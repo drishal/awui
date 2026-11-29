@@ -47,9 +47,8 @@
   display: none;
 }
 
-/* The composer is the containing block used to measure a popover. The panel itself opens below
-   the visible card (above it only when the viewport has no room), aligned to its chip's column,
-   so it never covers the prompt it belongs to. */
+/* Model, effort, and agent menus stay local to their own chips. The card owns
+   spacing, never the screen-independent placement of a compact side-pane popup. */
 .composer {
   position: relative;
 }
@@ -243,9 +242,28 @@
 .model-tag + .model-check {
   margin-left: 8px;
 }
+/* A narrow split pane is a container constraint, not a phone. Keep a coherent settings group
+   on its own row, combined with attachments and the one action, instead of a scattered wrap. */
+.composer { container-type: inline-size; }
 
-/* The thinking picker: an effort slider from Faster to Smarter, one stop per level, with a liquid thumb
-   (effort-spring.ts's springs write transform and --x; the CSS never animates left or width). */
+@container (max-width: 600px) {
+  .composer:not(.is-folded) .composer-controls {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    order: 1;
+    gap: 6px;
+  }
+
+  .composer:not(.is-folded) .composer-actions { margin-inline-start: auto; }
+  .composer:not(.is-folded) .composer-pickers { flex: 1 1 auto; flex-wrap: wrap; }
+  .composer:not(.is-folded) .composer-pickers > .model-picker { flex: 0 0 auto; }
+  .composer:not(.is-folded) .composer-pill { flex: 1 1 auto; }
+  .composer:not(.is-folded) .composer-pill .harness-menu-wrap > button.harness-chip { max-width: 104px; }
+  .composer:not(.is-folded) .composer-pill-settings { flex: 1 1 auto; min-width: 0; }
+  .composer:not(.is-folded) .composer-pill-settings > .model-picker { flex: 1 1 50%; min-width: 0; }
+  .composer:not(.is-folded) .composer-pill-settings .pill-trigger { max-width: none; width: 100%; min-width: 0; }
+}
+
 .effort-pop {
   width: 280px;
   padding: 12px 14px 14px;

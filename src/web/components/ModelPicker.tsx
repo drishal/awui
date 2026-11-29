@@ -144,14 +144,15 @@ export function ModelPicker({
     if (onThinking && thinking && !next.includes(thinking)) onThinking("");
   };
 
-  // Size to the real space around the chip. Model and effort share their local containing block;
-  // the catalog can grow without changing its distance from the trigger.
+  // Reserve a twelve-pixel band above the card so even a populated catalogue leaves the
+  // prompt and its controls visible; otherwise it grows upward to the trigger at full size.
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
     const composer = trigger.current.closest<HTMLElement>(".composer-pickers")?.closest<HTMLElement>(".composer");
     const rect = (composer ?? trigger.current).getBoundingClientRect();
     const band = clipBand(trigger.current);
-    const above = rect.top - band.top - 16;
+    const card = composer?.querySelector<HTMLElement>(".composer-card")?.getBoundingClientRect();
+    const above = (card?.top ?? rect.top) - band.top - 8;
     const below = band.bottom - rect.bottom - 16;
     // Side selection is from the chip, just like its CSS anchor. In the composer there is
     // deliberately no room below the card, so the model opens upward beside its own chip.

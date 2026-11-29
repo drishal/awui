@@ -2,7 +2,7 @@
 // effects and the phone sheet. Model inference is still the scripted fixture.
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { signInAndOpen, openCodeChat, newChat } from "./helpers.js";
+import { signInAndOpen, openCodeChat, newChat, chooseHarness } from "./helpers.js";
 
 
 function assertPhase<T>(value: T | null, phase: string): T {
@@ -760,6 +760,43 @@ test("phone role selection applies before closing and keeps errors in the owning
     await expect(page.getByRole("dialog", { name: "Primary agent", exact: true })).toBeVisible();
     await expect(page.locator(".config-error")).toHaveCount(0);
   } finally { await context.close(); }
+});
+
+
+test("a narrow side pane keeps model and effort popups inside the viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await signInAndOpen(page);
+  if (await page.locator(".chat-header").getByRole("button", { name: "Close the chat beside", exact: true }).isVisible()) {
+    await page.locator(".chat-header").getByRole("button", { name: "Close the chat beside", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Chat beside" })).toHaveCount(0);
+  }
+  if (await page.getByRole("button", { name: "Expand sidebar", exact: true }).isVisible()) await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+  await chooseHarness(page, "Fake");
+  await page.getByRole("textbox", { name: "Message" }).fill("side-pane clipping fixture");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("side-pane clipping fixture");
+  await newChat(page);
+  await page.getByRole("textbox", { name: "Message" }).fill("right chat for a side-pane clipping fixture");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  await page.locator('.session[title="side-pane clipping fixture · alpha"]').click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("side-pane clipping fixture");
+  await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
+  const side = page.getByRole("region", { name: "Chat beside" });
+  await side.getByRole("button", { name: /right chat for a side-pane clipping fixture/ }).click();
+  for (const [trigger, dialog] of [["model-picker", "Choose a model"], ["thinking-picker", "Thinking effort"]] as const) {
+    await side.getByTestId(trigger).click();
+    const pop = side.getByRole("dialog", { name: dialog, exact: true });
+    await pop.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished.catch(() => undefined))); });
+    const box = await pop.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(8);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(1272);
+    await page.screenshot({ path: `test-results/side-${trigger}-contained.png` });
+    await page.keyboard.press("Escape");
+    await expect(pop).toHaveCount(0);
+  }
 });
 
 

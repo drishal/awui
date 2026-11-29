@@ -48,13 +48,20 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     // Locally anchored model and effort panels share the motion below but never inherit
     // the composer card's coordinates as their catalogue or slider changes size.
     const measure = () => {
+      if (getComputedStyle(face).position === "fixed") return;
+      const chipRect = chip.getBoundingClientRect();
+      if (local) {
+        // The local left is -4px from the chip. A narrow split pane can leave less room than
+        // the panel needs on that side; move only its horizontal edge, never its trigger gap.
+        face.style.left = `${Math.round(Math.min(0, window.innerWidth - 8 - chipRect.right - face.getBoundingClientRect().width))}px`;
+        return;
+      }
       const card = chip.closest<HTMLElement>(".composer");
-      if (local || !card || getComputedStyle(face).position === "fixed") return;
+      if (!card) return;
       const owner = face.offsetParent instanceof HTMLElement ? face.offsetParent : null;
       const socket = face.getBoundingClientRect();
       const origin = owner?.getBoundingClientRect();
       if (!origin) return;
-      const chipRect = chip.getBoundingClientRect();
       const left = Math.max(8, Math.min(window.innerWidth - 8 - socket.width, chipRect.left));
       const visibleCard = chip.closest<HTMLElement>(".composer-card") ?? card;
       const cardRect = visibleCard.getBoundingClientRect();
