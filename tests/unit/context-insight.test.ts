@@ -6,8 +6,8 @@ const usage = (over: Partial<SessionUsage> = {}): SessionUsage => ({ turns: 1, s
 const child = (id: string, state: DelegatedTaskView["state"], resultUsage: SessionUsage | null = usage()): DelegatedTaskView => ({
   id, parentChatId: "p", childChatId: id, title: id, harnessId: asHarnessId("omp"), model: null, role: "worker", profile: null, depth: 1,
   state, outcome: "done", createdAt: 1, endedAt: state === "result_available" ? 2 : null,
-  activity: null, asking: null,
-  ...(resultUsage !== undefined ? { result: { finalText: "result", error: null, usage: resultUsage } } : {}),
+  activity: null, reviewable: false, asking: null,
+  result: resultUsage === undefined ? null : { finalText: "result", error: null, usage: resultUsage },
 });
 
 describe("delegated context usage", () => {
