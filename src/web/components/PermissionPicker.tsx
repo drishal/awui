@@ -50,7 +50,8 @@ export function PermissionPicker({
     if (!open || !list.current || !wrap.current) return;
     const left = wrap.current.getBoundingClientRect().left + list.current.offsetLeft;
     const right = left + list.current.offsetWidth;
-    setShift(Math.floor(Math.max(8 - left, Math.min(0, window.innerWidth - 8 - right))));
+    const rightEdge = wrap.current.closest<HTMLElement>(".dialog-body")?.getBoundingClientRect().right ?? window.innerWidth;
+    setShift(Math.floor(Math.max(8 - left, Math.min(0, rightEdge - 8 - right))));
   }, [open]);
 
   // Focus moves into the list as soon as it renders.

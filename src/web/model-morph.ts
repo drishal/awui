@@ -50,20 +50,23 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     const measure = () => {
       if (getComputedStyle(face).position === "fixed") return;
       const chipRect = chip.getBoundingClientRect();
-      if (local) {
-        const card = chip.closest<HTMLElement>(".composer-card");
-        // A narrow pane's catalogue belongs above its card, not across the other chat's
-        // messages. Other pickers keep their trigger's four-pixel left alignment.
-        face.style.maxWidth = card && !face.classList.contains("effort-pop") ? `${Math.max(240, card.clientWidth - 24)}px` : "";
+      const card = chip.closest<HTMLElement>(".composer");
+      if (local || !card || chip.closest(".dialog-body")) {
+        const owner = chip.closest<HTMLElement>(".dialog-body, .composer-card");
+        const dialog = owner?.classList.contains("dialog-body") === true;
+        // A native dialog is the visible owner here: the catalogue must never turn its
+        // settings sheet sideways to reach a still-viewport-contained outlying popup.
+        const maxWidth = dialog || !face.classList.contains("effort-pop")
+          ? `${Math.max(120, (owner?.clientWidth ?? window.innerWidth) - (dialog ? 36 : 24))}px`
+          : "";
+        face.style.maxWidth = maxWidth;
         const width = face.getBoundingClientRect().width;
-        const first = card ? card.getBoundingClientRect().left + 12 : 8;
-        const last = card ? card.getBoundingClientRect().right - 12 : window.innerWidth - 8;
+        const first = owner ? owner.getBoundingClientRect().left + (dialog ? 18 : 12) : 8;
+        const last = owner ? owner.getBoundingClientRect().right - (dialog ? 18 : 12) : window.innerWidth - 8;
         const left = Math.max(first, Math.min(last - width, chipRect.left - 4));
         face.style.left = `${Math.round(left - chipRect.left)}px`;
         return;
       }
-      const card = chip.closest<HTMLElement>(".composer");
-      if (!card) return;
       const owner = face.offsetParent instanceof HTMLElement ? face.offsetParent : null;
       const socket = face.getBoundingClientRect();
       const origin = owner?.getBoundingClientRect();

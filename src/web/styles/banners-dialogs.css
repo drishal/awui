@@ -672,6 +672,7 @@
 }
 
 .dialog-body {
+  position: relative;
   padding: 16px 18px 18px;
 }
 

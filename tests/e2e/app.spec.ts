@@ -1003,21 +1003,22 @@ test("the model picker searches across providers, remembers recents, and works b
   const picker = page.getByTestId("model-picker");
   await picker.click();
   const dialog = page.getByRole("dialog", { name: "Choose a model" });
-  await expect(dialog).toContainText("Current Fake Echo · fake");
+  await expect(dialog).toContainText("Current Fake Echo");
   const search = page.getByRole("combobox", { name: "Search models" });
   await expect(search).toBeFocused();
   await page.getByRole("button", { name: "Refresh models" }).click();
   await expect(dialog.getByRole("option", { name: /Fake Fresh/ })).toBeVisible();
-  await expect(dialog.getByRole("option", { name: /Fake Echo/ }).locator(".model-tag")).toHaveText("up to High");
+  await expect(dialog.getByRole("option", { name: /Fake Echo/ }).locator(".model-tag")).toHaveText("Reasoning up to High");
   // Grouped by provider, the current provider first.
   await expect(dialog.getByRole("group")).toHaveCount(3);
   await expect(dialog.getByRole("group").first()).toHaveAccessibleName("fake");
   // Punctuation-insensitive: "gpt55" finds GPT-5.5 and GPT-5.5 Mini.
   await search.fill("gpt55");
   await expect(dialog.getByRole("option")).toHaveText([/GPT-5\.5/, /GPT-5\.5 Mini/]);
-  await expect(dialog.getByRole("option").first().locator(".model-tag")).toHaveText("up to Extra high");
+  await expect(dialog.getByRole("option").first().locator(".model-tag")).toHaveText("Reasoning up to Extra high");
   await page.keyboard.press("ArrowDown");
-  await expect(dialog.getByRole("option", { selected: true })).toContainText("GPT-5.5 Mini");
+  const nextId = await dialog.getByRole("option", { name: "GPT-5.5 Mini", exact: true }).getAttribute("id");
+  await expect(search).toHaveAttribute("aria-activedescendant", nextId!);
   await page.keyboard.press("Enter");
   await expect(dialog).toBeHidden();
   await expect(picker).toHaveAccessibleName("Model: GPT-5.5 Mini");

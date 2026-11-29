@@ -789,14 +789,30 @@ test("a narrow side pane keeps model and effort popups inside the viewport", asy
   await side.getByTestId("config-chip").click();
   const settings = page.getByRole("dialog", { name: "Chat settings", exact: true });
   await expect(settings).toBeVisible();
-  for (const [trigger, dialog] of [["model-picker", "Choose a model"], ["thinking-picker", "Thinking effort"]] as const) {
+  for (const [trigger, dialog] of [["model-picker", "Choose a model"], ["thinking-picker", "Thinking effort"], ["permission-picker", "Permissions"]] as const) {
     await settings.getByTestId(trigger).click();
-    const pop = page.getByRole("dialog", { name: dialog, exact: true });
-    await pop.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished.catch(() => undefined))); });
+    const pop = dialog === "Permissions" ? settings.getByRole("listbox", { name: "Permission mode", exact: true }) : page.getByRole("dialog", { name: dialog, exact: true });
+    if (trigger === "model-picker") await expect(pop.getByRole("combobox", { name: "Search models" })).toBeVisible();
+    else if (trigger === "thinking-picker") await expect(pop.getByRole("slider", { name: "Thinking", exact: true })).toBeVisible();
+    else await expect(pop.getByRole("option").first()).toBeVisible();
+    await pop.evaluate(async el => {
+      await Promise.all(el.getAnimations().map(a => a.finished.catch(() => undefined)));
+      const settled = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => settled.resolve()));
+      await settled.promise;
+    });
     const box = await pop.boundingBox();
     expect(box).not.toBeNull();
     expect(box!.x).toBeGreaterThanOrEqual(8);
     expect(box!.x + box!.width).toBeLessThanOrEqual(1272);
+    const bounds = await settings.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left + 18, right: r.right - 18, scrollLeft: el.scrollLeft, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
+    });
+    expect(bounds.scrollLeft).toBe(0);
+    expect(bounds.scrollWidth, JSON.stringify(await pop.evaluate(el => ({ left: el.getBoundingClientRect().left, right: el.getBoundingClientRect().right, style: el.getAttribute("style"), top: getComputedStyle(el).top, bottom: getComputedStyle(el).bottom, containing: el.parentElement?.className })))).toBeLessThanOrEqual(bounds.clientWidth + 1);
+    expect(box!.x).toBeGreaterThanOrEqual(bounds.left - 1);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(bounds.right + 1);
     await page.screenshot({ path: `test-results/side-${trigger}-contained.png` });
     await page.keyboard.press("Escape");
     await expect(pop).toHaveCount(0);
