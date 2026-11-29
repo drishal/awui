@@ -79,7 +79,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
           const below = chipRect.bottom + 8;
           face.style.maxHeight = `${Math.max(120, body.bottom - 18 - floor)}px`;
           const availableHeight = face.offsetHeight;
-          const top = above < floor && below + availableHeight <= body.bottom - 18 ? below : floor;
+          const top = above < floor && below + availableHeight <= body.bottom - 18 ? below : Math.max(floor, above);
           face.style.bottom = "auto";
           face.style.top = `${Math.round(top - chipRect.top)}px`;
         }
