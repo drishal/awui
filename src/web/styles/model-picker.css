@@ -54,12 +54,8 @@
   position: relative;
 }
 
-.composer-pickers .model-picker:has(> .model-trigger) {
-  position: static;
-}
-
 .composer-pickers .model-picker:has(> .model-trigger) > .model-pop {
-  left: 12px;
+  left: -4px;
   bottom: calc(100% + 8px);
 }
 

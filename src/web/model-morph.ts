@@ -39,18 +39,17 @@ export function morphShift(chip: Box, panel: Box): { x: number; y: number } {
  * choices and selection check remain laid out at full size throughout the glide;
  * none is bisected by an animated crop. Motion off does no WAAPI work. `visible`
  * stays true during the owner's leave, so reopening cancels a glide without a jump. */
-export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, visible: boolean, leaving: boolean): void {
+export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, visible: boolean, leaving: boolean, local = false): void {
   useLayoutEffect(() => {
-    if (!visible || panel.current?.classList.contains("effort-pop")) return;
+    if (!visible) return;
     const face = panel.current;
     const chip = trigger.current;
     if (!face || !chip) return;
-    // The model catalogue grows after open, so measure on every size change: re-anchor to
-    // the chip's column and flip sides when the room below disappears. The compact effort
-    // slider keeps its trigger-local CSS anchor instead of inheriting this card-wide geometry.
+    // Locally anchored model and effort panels share the motion below but never inherit
+    // the composer card's coordinates as their catalogue or slider changes size.
     const measure = () => {
       const card = chip.closest<HTMLElement>(".composer");
-      if (!card || getComputedStyle(face).position === "fixed") return;
+      if (local || !card || getComputedStyle(face).position === "fixed") return;
       const owner = face.offsetParent instanceof HTMLElement ? face.offsetParent : null;
       const socket = face.getBoundingClientRect();
       const origin = owner?.getBoundingClientRect();
@@ -70,7 +69,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       face.style.top = `${Math.round(top - origin.top)}px`;
     };
     measure();
-    // Content arriving late (model lists, role descriptions) changes the panel's height; re-place it.
+    // Content arriving late can change a card-anchored panel's height and chosen side.
     const grow = new ResizeObserver(() => measure());
     grow.observe(face);
     window.addEventListener("resize", measure);
@@ -118,5 +117,5 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       window.removeEventListener("resize", measure);
       run.cancel();
     };
-  }, [visible, leaving, trigger, panel]);
+  }, [visible, leaving, trigger, panel, local]);
 }

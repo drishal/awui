@@ -52,7 +52,7 @@ export function ThinkingPicker({
     setBelow(room < 150 && band.bottom - rect.bottom > room);
   }, [open]);
 
-  usePopupMorph(trigger, pop, showPop, leaving);
+  usePopupMorph(trigger, pop, showPop, leaving, true);
   return (
     <div className="model-picker" ref={wrap}>
       <button

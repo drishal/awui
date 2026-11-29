@@ -144,8 +144,8 @@ export function ModelPicker({
     if (onThinking && thinking && !next.includes(thinking)) onThinking("");
   };
 
-  // Size to the space around the box the chip sits in. In the composer that is the card itself;
-  // model-morph then places the panel below it (or above when there is no room), never over the prompt.
+  // Size to the real space around the chip. Model and effort share their local containing block;
+  // the catalog can grow without changing its distance from the trigger.
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
     const composer = trigger.current.closest<HTMLElement>(".composer-pickers")?.closest<HTMLElement>(".composer");
@@ -153,11 +153,10 @@ export function ModelPicker({
     const band = clipBand(trigger.current);
     const above = rect.top - band.top - 16;
     const below = band.bottom - rect.bottom - 16;
-    // The composer's model list prefers opening below its card (model-morph flips the
-    // panel if the room below disappears), so give it the room on that side; a chip
-    // elsewhere (Board's combined chip) turns to the roomier side outright.
-    const useBelow = Boolean(composer) || (above < 280 && below > above);
-    const room = composer ? Math.max(above, below) : (useBelow ? below : above);
+    // Side selection is from the chip, just like its CSS anchor. In the composer there is
+    // deliberately no room below the card, so the model opens upward beside its own chip.
+    const useBelow = !composer && above < 280 && below > above;
+    const room = useBelow ? below : above;
     setPlace({ below: useBelow, maxHeight: Math.max(120, Math.min(520, room)) });
     const start = flat.findIndex((m) => m.key === current);
     // Typed ahead, the first match is the one Enter takes; opened plain, the current model is.
@@ -170,7 +169,7 @@ export function ModelPicker({
   const pop = useRef<HTMLDivElement>(null);
   // Every composer picker contracts to its actual trigger; measurements are taken in the panel's
   // own local space, regardless of whether its containing block is a card, a phone sheet or a page.
-  usePopupMorph(trigger, pop, showPop, leaving);
+  usePopupMorph(trigger, pop, showPop, leaving, true);
 
   useEffect(() => {
     if (!open) return;
