@@ -47,6 +47,15 @@ describe("the composer's chips", () => {
     expect(label(chips[2] as DraftPiece)).toMatchObject({ label: "src/g.ts", lines: "3", linesOnly: false });
   });
 
+  it("draws only metadata-bound Image # tags, preserving every other character", () => {
+    const text = "Look at [Image #1] here, and [Image #2]";
+    const refs = [...text.matchAll(/\[Image #\d+\]/g)].map((match, index) => ({ id: index === 0 ? 7 : 11, start: match.index!, length: match[0].length }));
+    const parts = draftPieces(text, undefined, [], refs);
+    expect(parts.map(p => p.raw).join("")).toBe(text);
+    expect(parts.filter(p => p.kind === "image")).toMatchObject([{ imageId: 7, index: 1 }, { imageId: 11, index: 2 }]);
+    expect(chipLabel(parts[1] as DraftPiece, [])).toMatchObject({ label: "[Image #1]", title: "Image #1" });
+  });
+
   it("removes a chip's text and nothing else", () => {
     const text = "fix @src/a.ts now";
     const chip = draftPieces(text).find((p) => p.kind === "file") as DraftPiece;

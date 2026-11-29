@@ -260,6 +260,13 @@
   display: block;
 }
 
+.bubble-text .bubble-url {
+  color: var(--link);
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* Code blocks: a slim header with the language, Wrap, Run (one-line shell blocks), and Copy, over the block.
    The header is in the flow from the first streamed line, so the block's height never jumps when it is added. */
 .code-block {

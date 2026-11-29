@@ -30,6 +30,7 @@ import { QuoteButton } from "./QuoteButton.js";
 import { addToDraft, asQuote, quoteParts } from "../draft-bus.js";
 import { useLongPress } from "../gestures.js";
 import { ActionSheet, type SheetAction } from "./ActionSheet.js";
+import { LinkifiedText } from "./LinkifiedText.js";
 import { formatFullWhen, formatWhen, timingLabel, turnTiming } from "../turn-time.js";
 import { turnMarkdown as turnMarkdownOf } from "../turn-markdown.js";
 import { DiffBadge, ToolBody } from "./ToolBody.js";
@@ -734,7 +735,7 @@ function UserPrompt({
                   </blockquote>
                 ) : (
                   <span key={i} className="bubble-text">
-                    {part.text}
+                    <LinkifiedText text={part.text} />
                   </span>
                 ),
               )

@@ -16,7 +16,7 @@
 // chip (or Enter or Space on its label) turns it back into plain text, for good.
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { DraftHistory, type DraftSnap } from "../draft-history.js";
-import { chipLabel, draftPieces, withoutPiece, type DraftPiece } from "../draft-chips.js";
+import { chipLabel, draftPieces, imageRef, withoutPiece, type DraftPiece, type ImageRefRange } from "../draft-chips.js";
 import { addRange, isLongPaste, shiftRanges, shiftRangesDiff, usableRanges, type PasteRange } from "../paste-ranges.js";
 
 /** What the composer reads and moves, as it did on its textarea. */
@@ -32,6 +32,8 @@ export interface ChipEditorHandle {
 type Props = {
   value: string;
   onChange: (value: string) => void;
+  imageRefs?: readonly ImageRefRange[];
+  onRemoveImage?: (id: number) => void;
   onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
   onPaste?: (e: React.ClipboardEvent<HTMLDivElement>) => void;
   placeholder?: string;
@@ -50,6 +52,7 @@ const ICONS = {
   lines: ["M3 4h10M3 8h10M3 12h6"],
   paste: ["M5.5 2.75h5v1.5h-5z", "M4 3.5H3.5v10.75h9V3.5H12", "M6 7.5h4M6 10h4"],
   quote: ["M3.5 11.5c1.6-.6 2.5-1.9 2.5-3.8V4.5H3v3.2h2.6", "M9.5 11.5c1.6-.6 2.5-1.9 2.5-3.8V4.5H9v3.2h2.6"],
+  image: ["M2 2.75h12v10.5H2z", "M5.75 7.35a1.1 1.1 0 1 0 0-2.2 1.1 1.1 0 0 0 0 2.2z", "M2.5 11.5l3.25-3 2.5 2.25 2-1.75 3.25 2.75"],
   x: ["M4.5 4.5l7 7M11.5 4.5l-7 7"],
 } as const;
 
@@ -73,7 +76,7 @@ function chipNode(piece: Exclude<DraftPiece, { kind: "text" }>, before: readonly
   chip.contentEditable = "false";
   chip.dataset.raw = piece.raw;
   chip.title = title;
-  chip.appendChild(icon(piece.kind === "quote" ? ICONS.quote : piece.kind === "paste" ? ICONS.paste : linesOnly ? ICONS.lines : ICONS.file, "draft-chip-icon"));
+  chip.appendChild(icon(piece.kind === "image" ? ICONS.image : piece.kind === "quote" ? ICONS.quote : piece.kind === "paste" ? ICONS.paste : linesOnly ? ICONS.lines : ICONS.file, "draft-chip-icon"));
   const name = document.createElement("span");
   name.className = "draft-chip-label";
   name.textContent = piece.kind === "quote" ? `“${label}”` : linesOnly ? lines : label;
@@ -95,7 +98,7 @@ function chipNode(piece: Exclude<DraftPiece, { kind: "text" }>, before: readonly
   x.type = "button";
   x.className = "draft-chip-x";
   x.tabIndex = -1;
-  x.setAttribute("aria-label", `Remove ${piece.kind === "quote" ? "the quote" : piece.kind === "paste" ? "the pasted text" : piece.raw.slice(1)}`);
+  x.setAttribute("aria-label", piece.kind === "image" ? `Remove Image #${piece.index}` : `Remove ${piece.kind === "quote" ? "the quote" : piece.kind === "paste" ? "the pasted text" : piece.raw.slice(1)}`);
   x.appendChild(icon(ICONS.x, ""));
   chip.appendChild(x);
   return chip;
@@ -144,7 +147,7 @@ const chipsOf = (pieces: DraftPiece[]) =>
     .join("\u0000");
 
 export const ChipEditor = forwardRef<ChipEditorHandle, Props>(function ChipEditor(props, ref) {
-  const { value, onChange, onKeyDown, onPaste, placeholder, disabled, className, style, enterKeyHint } = props;
+  const { value, onChange, imageRefs = [], onRemoveImage, onKeyDown, onPaste, placeholder, disabled, className, style, enterKeyHint } = props;
   const box = useRef<HTMLDivElement>(null);
   const current = useRef(value);
   current.current = value;
@@ -259,7 +262,7 @@ export const ChipEditor = forwardRef<ChipEditorHandle, Props>(function ChipEdito
       pasteRanges.current = kept;
       known.current = value;
     }
-    const pieces = draftPieces(value, typed.current === value && start === end ? start : undefined, pasteRanges.current);
+    const pieces = draftPieces(value, typed.current === value && start === end ? start : undefined, pasteRanges.current, imageRefs);
     const shown = readText(root);
     if (shown.text === value && shown.flat && drawnChips(root) === chipsOf(pieces)) {
       if (pending.current) {
@@ -272,7 +275,7 @@ export const ChipEditor = forwardRef<ChipEditorHandle, Props>(function ChipEdito
     const at = pending.current ?? [Math.min(start, value.length), Math.min(end, value.length)];
     pending.current = null;
     if (focused) select(at[0], at[1]);
-  }, [value, shape]);
+  }, [value, shape, imageRefs]);
 
   // The textarea's handle; tests read the same `value` off the element.
   useImperativeHandle(ref, () => ({
@@ -359,10 +362,9 @@ export const ChipEditor = forwardRef<ChipEditorHandle, Props>(function ChipEdito
     const { text } = readText(root);
     typed.current = text;
     if (text !== current.current) {
-      // The caret before the change is where the old and new text first differ.
-      let p = 0;
-      while (p < text.length && p < current.current.length && text[p] === current.current[p]) p++;
-      change(text, [p, p], shiftRangesDiff(pasteRanges.current, current.current, text));
+      const before = current.current;
+      const p = before.startsWith(text) ? text.length : [...text].findIndex((c, i) => c !== before[i]);
+      change(text, [p, p], shiftRangesDiff(pasteRanges.current, before, text));
     }
   };
 
@@ -377,9 +379,10 @@ export const ChipEditor = forwardRef<ChipEditorHandle, Props>(function ChipEdito
     if (!root) return;
     const raw = chip.dataset.raw ?? "";
     const start = offsetOf(root, Array.from(root.childNodes).indexOf(chip));
-    const piece = draftPieces(current.current, undefined, pasteRanges.current).find((p) => p.start === start && p.raw === raw);
+    const piece = draftPieces(current.current, undefined, pasteRanges.current, imageRefs).find((p) => p.start === start && p.raw === raw);
     if (!piece) return;
     const { next, pastes } = withoutChip(piece);
+    if (piece.kind === "image") onRemoveImage?.(piece.imageId);
     pending.current = [start, start];
     typed.current = null;
     box.current?.focus();

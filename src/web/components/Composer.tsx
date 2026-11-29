@@ -16,6 +16,8 @@ import { managePrompts, useSavedPrompts } from "../saved-prompts.js";
 import { IconArrowUp, IconChevronDown, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconStop, IconTerminal, IconX, Spinner } from "../icons.js";
 import { draftImages, saveDraftImages } from "../draft-images.js";
 import { dataUrl, imageFiles, type PendingImage, pendingImage, prepareImage } from "../images.js";
+import { imageRef, type ImageRefRange } from "../draft-chips.js";
+import { normalizeImageTags, refsAfterTextEdit, removeImageRefAt } from "../image-tags.js";
 import { addQuestion, dropHint, insertReference, matchProjectFile, MAX_CHOICES, otherFiles, uploadProblem } from "../file-drop.js";
 import { UploadError, uploadToProject } from "../upload.js";
 import { canCaptureScreen, captureScreen } from "../screen-capture.js";
@@ -148,6 +150,9 @@ export function Composer({
   // Images are per chat like the text draft: the composer remounts on a tab switch
   // (App.tsx keys it by chatId), and a draft's pictures must come back with it.
   const [images, setImages] = useState<PendingImage[]>(() => draftImages(chat.chatId));
+  const [imageRefs, setImageRefs] = useState<ImageRefRange[]>([]);
+  const attachmentKey = images.map(image => image.id).join(",");
+
   const [imageError, setImageError] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
   // A big pasted blob the user chose to send as a file instead of inline text.
@@ -184,6 +189,11 @@ export function Composer({
     setPromptHeight(next);
     save("composerHeight", next);
   };
+  const editText = (next: string) => {
+    const updated = normalizeImageTags(next, imageRefs.length > 0 ? refsAfterTextEdit(imageRefs, text, next) : []);
+    setImageRefs(updated.refs);
+    setText(updated.text);
+  };
   const filePicker = useRef<HTMLInputElement>(null);
   const caps = chat.capabilities;
   const running = chat.status === "running";
@@ -201,10 +211,26 @@ export function Composer({
     saveDraftImages(chat.chatId, images);
   }, [chat.chatId, images]);
 
+  useLayoutEffect(() => {
+    const valid = normalizeImageTags(text, imageRefs.filter(ref => images.some(image => image.id === ref.id)));
+    setImageRefs(valid.refs);
+    if (valid.text !== text) setText(valid.text);
+  }, [attachmentKey]);
+
   useEffect(() => {
     draftPastes.set(chat.chatId, pastes);
   }, [chat.chatId, pastes]);
 
+  const proseAt = (refs: readonly ImageRefRange[]): string => {
+    let from = 0;
+    let prose = "";
+    for (const ref of refs) {
+      prose += text.slice(from, ref.start);
+      from = ref.start + ref.length;
+    }
+    return prose + text.slice(from);
+  };
+  const imageOnlyText = proseAt(imageRefs).trim();
   const tooLong = text.length > maxChars;
 
   // ↑/↓ walk this chat's sent prompts (prompt-history.ts); an edit ends the walk.
@@ -268,7 +294,7 @@ export function Composer({
   const submit = useCallback(
     async (mode: SendMode) => {
       const value = text.trim();
-      if (!value || sending || tooLong) return false;
+      if (!imageOnlyText || sending || tooLong) return false;
       // Clear immediately so text typed while the request is in flight survives;
       // restore only if the send failed and nothing new was typed or attached.
       const attached = images;
@@ -354,6 +380,19 @@ export function Composer({
       }
     }
     if (files.length > room) setImageError(`Up to ${MAX_IMAGES} images per message`);
+    let next = text;
+    let caret = area.current?.selectionEnd ?? next.length;
+    const refs = [...imageRefs];
+    for (const image of added) {
+      const token = imageRef(refs.length + 1);
+      const start = Math.min(caret, next.length);
+      const insertion = insertReference(next, start, start, token);
+      next = insertion.text;
+      caret = insertion.caret;
+      refs.push({ id: image.id, start, length: token.length });
+    }
+    setTextAt(next, caret);
+    setImageRefs(refs);
     setImages((current) => [...current, ...added].slice(0, MAX_IMAGES));
     area.current?.focus();
   };
@@ -706,11 +745,11 @@ export function Composer({
       if (!busy) void submit("normal").then((ok) => ok && onNewChat?.());
       return;
     }
-    if (!busy) void submit("normal");
-    else if (caps.supportsSteer && running) void submit("steer");
+    if (!busy) { if (imageOnlyText) void submit("normal"); }
+    else if (caps.supportsSteer && running && imageOnlyText) void submit("steer");
   };
 
-  const empty = !text.trim();
+  const empty = !imageOnlyText;
   // A phone's composer rests as one pill row and opens into the box and its controls when you write (Claude's
   // app): the open is a morph, the card's height springing and its parts gliding to their new places.
   const phone = useMediaQuery("(max-width: 600px)");
@@ -949,7 +988,15 @@ export function Composer({
                       type="button"
                       className="composer-image-remove"
                       aria-label={`Remove image #${i + 1}`}
-                      onClick={() => setImages((current) => current.filter((x) => x.id !== image.id))}
+                      onClick={() => {
+                        const ref = imageRefs.find(r => r.id === image.id);
+                        if (ref) {
+                          const updated = removeImageRefAt(text, imageRefs, ref.start);
+                          setText(updated.text);
+                          setImageRefs(updated.refs);
+                        } else setImageRefs(current => current.filter(r => r.id !== image.id));
+                        setImages((current) => current.filter((x) => x.id !== image.id));
+                      }}
                     >
                       <IconX size={11} />
                     </button>
@@ -1105,7 +1152,9 @@ export function Composer({
                         "Message…"
                       : (placeholder ?? "Message the agent…")
             }
-            onChange={setText}
+            onChange={editText}
+            imageRefs={imageRefs}
+            onRemoveImage={(id) => setImages(current => current.filter(image => image.id !== id))}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             aria-label="Message"

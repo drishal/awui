@@ -14,7 +14,18 @@ export type DraftPiece =
   | { kind: "text"; start: number; raw: string }
   | { kind: "file"; start: number; raw: string; path: string; line?: number; end?: number }
   | { kind: "quote"; start: number; raw: string; text: string }
-  | { kind: "paste"; start: number; raw: string; id: number };
+  | { kind: "paste"; start: number; raw: string; id: number }
+  | { kind: "image"; start: number; raw: string; imageId: number; index: number };
+
+/** Raw text for a visible numbered reference; `images` maps it to composer attachment state, never HTML. */
+export const imageRef = (index: number): string => `[Image #${index}]`;
+
+/** Where this numbered chip lives; this is metadata just like long paste ranges, not harness-provided wiring. */
+export interface ImageRefRange {
+  id: number;
+  start: number;
+  length: number;
+}
 
 /** One quoted line: `>` at the start of the line, its text after an optional space. */
 const QUOTE_LINE = /^>[ \t]?(.*)$/;
@@ -47,13 +58,13 @@ function filePieces(text: string, at: number, out: DraftPiece[]) {
  * types: a reference ending there is still being written, so it stays text
  * until something follows it. `pastes` are the long pastes the editor knows of.
  */
-export function draftPieces(text: string, typing?: number, pastes?: readonly PasteRange[]): DraftPiece[] {
+export function draftPieces(text: string, typing?: number, pastes?: readonly PasteRange[], images: readonly ImageRefRange[] = []): DraftPiece[] {
   const ranges = pastes && pastes.length > 0 ? usableRanges(text, pastes) : [];
-  if (ranges.length === 0) return textPieces(text, typing);
+  if (ranges.length === 0) return textPieces(text, typing, images);
   const out: DraftPiece[] = [];
   const gap = (from: number, to: number) => {
     if (to <= from) return;
-    for (const p of textPieces(text.slice(from, to), typing !== undefined && typing >= from && typing <= to ? typing - from : undefined)) out.push({ ...p, start: p.start + from });
+    for (const p of textPieces(text.slice(from, to), typing !== undefined && typing >= from && typing <= to ? typing - from : undefined, images.filter(r => r.start >= from && r.start + r.length <= to).map(r => ({ ...r, start: r.start - from })))) out.push({ ...p, start: p.start + from });
   };
   let at = 0;
   for (const r of ranges) {
@@ -62,11 +73,11 @@ export function draftPieces(text: string, typing?: number, pastes?: readonly Pas
     at = r.start + r.length;
   }
   gap(at, text.length);
-  return out;
+  return imagePieces(text, out, images);
 }
 
 /** The pieces of a run of text with no pastes in it. */
-function textPieces(text: string, typing?: number): DraftPiece[] {
+function textPieces(text: string, typing?: number, images: readonly ImageRefRange[] = []): DraftPiece[] {
   const out: DraftPiece[] = [];
   const lines = text.split("\n");
   let offset = 0;
@@ -100,7 +111,7 @@ function textPieces(text: string, typing?: number): DraftPiece[] {
     plainFrom = to;
   }
   if (plainFrom < text.length) filePieces(text.slice(plainFrom), plainFrom, out);
-  if (typing === undefined) return out;
+  if (typing === undefined) return imagePieces(text, out, images);
   // A reference the caret is still at the end of is being typed: text, merged with its neighbours.
   const merged: DraftPiece[] = [];
   for (const p of out) {
@@ -109,7 +120,28 @@ function textPieces(text: string, typing?: number): DraftPiece[] {
     if ((open || p.kind === "text") && prev?.kind === "text") merged[merged.length - 1] = { ...prev, raw: prev.raw + p.raw };
     else merged.push(open ? { kind: "text", start: p.start, raw: p.raw } : p);
   }
-  return merged;
+  return imagePieces(text, merged, images);
+}
+
+/** Only tokens the composer bound to actual attachments become chips; text and raw protocol stay exactly as written. */
+function imagePieces(text: string, pieces: DraftPiece[], images: readonly ImageRefRange[]): DraftPiece[] {
+  const ranges = usableRanges(text, images).filter(r => /^\[Image #\d+\]$/.test(text.slice(r.start, r.start + r.length)));
+  if (ranges.length === 0) return pieces;
+  if (!ranges.every(r => pieces.some(p => p.kind === "text" && p.start <= r.start && p.start + p.raw.length >= r.start + r.length))) return pieces;
+  return pieces.flatMap(piece => {
+    if (piece.kind !== "text") return [piece];
+    const within = ranges.filter(r => piece.start <= r.start && piece.start + piece.raw.length >= r.start + r.length);
+    let at = piece.start;
+    const out: DraftPiece[] = [];
+    for (const ref of within) {
+      const target = text.slice(ref.start, ref.start + ref.length);
+      if (ref.start > at) out.push({ ...piece, start: at, raw: text.slice(at, ref.start) });
+      out.push({ kind: "image", start: ref.start, raw: target, imageId: ref.id, index: Number(/#(\d+)/.exec(target)?.[1]) });
+      at = ref.start + ref.length;
+    }
+    if (at < piece.start + piece.raw.length) out.push({ ...piece, start: at, raw: text.slice(at, piece.start + piece.raw.length) });
+    return out;
+  });
 }
 
 /** "44–58", "12", or nothing: a reference's lines as the chip shows them. */
@@ -129,6 +161,7 @@ export function chipLabel(piece: DraftPiece, before: readonly DraftPiece[]): { l
     return { label: flat.length > 72 ? `${flat.slice(0, 70)}…` : flat, lines: "", title: piece.text, linesOnly: false };
   }
   if (piece.kind === "text") return { label: piece.raw, lines: "", title: "", linesOnly: false };
+  if (piece.kind === "image") return { label: imageRef(piece.index), lines: "", title: `Image #${piece.index}`, linesOnly: false };
   if (piece.kind === "paste") return { label: pasteLabel(piece.raw), lines: "", title: piece.raw.length > 300 ? `${piece.raw.slice(0, 300)}…` : piece.raw, linesOnly: false };
   const lines = linesLabel(piece);
   const named = before.some((p) => p.kind === "file" && p.path === piece.path && p.line === undefined);
@@ -141,7 +174,7 @@ export function withoutPiece(text: string, piece: DraftPiece): string {
   const before = text.slice(0, piece.start);
   const after = text.slice(piece.start + piece.raw.length);
   // A reference in a sentence leaves one space, not two.
-  if (piece.kind === "file" && / $/.test(before) && /^ /.test(after)) return before + after.slice(1);
+  if ((piece.kind === "file" || piece.kind === "image") && / $/.test(before) && /^ /.test(after)) return before + after.slice(1);
   // A quote between two words took their blank lines with it: one space keeps them apart.
   if (piece.kind === "quote" && /\S$/.test(before) && /^\S/.test(after)) return `${before} ${after}`;
   return before + after;

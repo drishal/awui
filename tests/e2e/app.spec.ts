@@ -1061,7 +1061,22 @@ test("the model picker opens as a bottom sheet on phones", async ({ page }) => {
   await expect(page.getByTestId("config-chip")).toContainText("GLM-5.3-Flash");
 });
 
+test("raw pasted URLs in a user prompt become proper external links", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  const target = "https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/tree/main";
+  const prompt = `Hmm do you think if this is a better idea over the other inkling 2 mini ${target}`;
+  await sendAndWait(page, prompt);
+  const link = page.getByTestId("user-prompt").last().getByRole("link", { name: target });
+  await expect(link).toHaveAttribute("href", target);
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer nofollow");
+  await expect(page.getByTestId("user-prompt").last()).toHaveText(prompt);
+});
+
 test("markdown never renders raw HTML or unsafe links", async ({ page }) => {
+
+
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, 'x [bad](javascript:alert(1)) [ok](https://example.com) <img src=x onerror="window.pwned=1"> ![pic](https://example.com/p.png)');
@@ -1594,6 +1609,38 @@ test("composer harness chip hands the chat off to another harness", async ({ pag
 
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
+test("image paste inserts real inline # tags and keeps attachment identity across removals", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page, "Fake B");
+  const box = page.getByRole("textbox", { name: "Message" });
+  const strip = page.getByRole("list", { name: "Attached images" });
+  await box.fill("explain ");
+  await page.locator('.composer input[type=file]').setInputFiles([{ name: "one.png", mimeType: "image/png", buffer: Buffer.from(PNG_1X1, "base64") }, { name: "two.png", mimeType: "image/png", buffer: Buffer.from(PNG_1X1, "base64") }]);
+  await expect(strip.getByRole("img")).toHaveCount(2);
+  await expect(box).toContainText("explain [Image #1] [Image #2]");
+  await expect(box.locator(".draft-chip.is-image")).toHaveCount(2);
+  await expect(strip.locator(".image-label strong")).toHaveText(["#1", "#2"]);
+  // The thumbnail and its tag are one attachment: delete number one and the survivor moves to number one.
+  await strip.getByRole("button", { name: "Remove image #1", exact: true }).click();
+  await expect(strip.getByRole("img")).toHaveCount(1);
+  await expect(strip.locator(".image-label strong")).toHaveText("#1");
+  await expect(box).toContainText("explain [Image #1]");
+  await expect(box).not.toContainText("[Image #2]");
+  // Select to send. A real tagged image goes out with text, not a silent image-only message.
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("user-prompt").last()).toHaveText("explain [Image #1]");
+  await expect(page.locator(".turn-prompt .sent-image").last().locator(".image-label strong")).toHaveText("#1");
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  // Once sent, another paste introduces the same tag only when there really is an image beside it.
+  await box.fill("fresh image ");
+  await page.locator('.composer input[type=file]').setInputFiles({ name: "new.png", mimeType: "image/png", buffer: Buffer.from(PNG_1X1, "base64") });
+  await expect(box).toContainText("fresh image [Image #1]");
+  await expect(box.locator(".draft-chip.is-image")).toHaveCount(1);
+  await box.locator(".draft-chip.is-image").getByRole("button", { name: "Remove Image #1" }).click();
+  await expect(strip).toHaveCount(0);
+  await expect(box).toHaveText("fresh image ");
+});
+
 test("images can be pasted, dropped, or picked, then removed or sent with the prompt", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
@@ -1633,8 +1680,8 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
   await expect(page.getByRole("dialog")).toBeHidden();
   await page.locator('.composer input[type="file"]').setInputFiles({ name: "c.png", mimeType: "image/png", buffer: Buffer.from(PNG_1X1, "base64") });
   await expect(strip.getByRole("img")).toHaveCount(3);
-  await page.getByRole("button", { name: "Remove image #3" }).click();
-  await page.getByRole("button", { name: "Remove image #2" }).click();
+  await strip.getByRole("button", { name: "Remove image #3" }).click();
+  await strip.getByRole("button", { name: "Remove image #2" }).click();
   await expect(strip.getByRole("img")).toHaveCount(1);
   await expect(box).toHaveAttribute("aria-placeholder", "Say what to do with the image…");
 
