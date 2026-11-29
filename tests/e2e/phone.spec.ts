@@ -149,6 +149,29 @@ test("a share from another app opens a new chat with the text and image in its c
   await expect(page.getByRole("list", { name: "Attached images" }).getByRole("listitem")).toHaveCount(1);
 });
 
+test("the full context report uses the phone screen and stays scrollable and dismissible", async ({ page }) => {
+  await signInAndOpen(page);
+  await page.keyboard.press("Escape");
+  await newChat(page);
+  await sendAndWait(page, "showcase");
+  await page.getByTestId("context-ring").click();
+  await page.getByRole("dialog", { name: "Context and usage" }).getByTestId("usage-more").click();
+  const report = page.getByRole("dialog", { name: "Context, usage, and timing" });
+  await expect(report).toBeVisible();
+  await expect.poll(() => report.evaluate((el) => getComputedStyle(el).transform)).toBe("none");
+  const screen = await report.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return { left: box.left, top: box.top, width: box.width, height: box.height, radius: getComputedStyle(el).borderRadius, scrollable: el.scrollHeight > el.clientHeight };
+  });
+  expect(screen).toMatchObject({ left: 0, top: 0, width: 390, height: 844, radius: "0px", scrollable: true });
+  await expect(report.locator(".usage-row", { hasText: "Free space" })).toHaveCount(1);
+  await report.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect.poll(() => report.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await report.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(report).toHaveCount(0);
+  await expect(page.getByTestId("context-ring")).toBeVisible();
+});
+
 test("a phone composer folds its pickers into one settings chip", async ({ page }) => {
   await signInAndOpen(page);
   await page.keyboard.press("Escape");
