@@ -14,4 +14,10 @@ dist-bin/
 /screenshots/
 .commandcode/
 # the normalizer eval writes this on every run; the corpus it scored is the fixture folder
+
+# agent scratch state (T3/awui worktrees, delegated-task scratch, caches): never committed,
+# and excluded so per-turn checkpoints never snapshot them (they wrote 51G once)
+.awui/
+.tmp/
+*.tsbuildinfo
 tests/fixtures/normalizer/report.json
