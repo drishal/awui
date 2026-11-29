@@ -735,6 +735,11 @@ class FakeLiveChat implements LiveChat {
         await sleep(1500);
         this.emit({ type: "extension_status", key: "fake:status", text: null });
       }
+      if (/\blongcode\b/i.test(text)) {
+        const source = Array.from({ length: 72 }, (_, i) => `const fact${String(i + 1).padStart(2, "0")} = ${i + 1};`).join("\n");
+        await this.say(`Here is a complete implementation, not a truncated fixture.\n\n\`\`\`ts\n${source}\n\`\`\`\n\n**Conclusion:** all seventy-two code lines remain available for copying.\n\n${Array.from({ length: 34 }, (_, i) => `Explanation ${i + 1}: this paragraph is deliberately long enough to need a reader-directed fold.`).join("\n\n")}`, signal);
+        return;
+      }
       if (/\bbloat\b/i.test(text)) for (let i = 0; i < 70; i++) this.session.messages.push({ role: "custom", content: "filler" });
       if (/\bquiz\b/i.test(text)) {
         const chose = await this.question(signal, /\bdescribed\b/i.test(text));

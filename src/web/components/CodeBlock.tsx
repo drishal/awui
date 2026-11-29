@@ -9,6 +9,7 @@
 import { useContext, useMemo, useState, useSyncExternalStore } from "react";
 import type { RunResult } from "../../shared/protocol.js";
 import { gutterDigits, highlightLanguage, languageLabel, NUMBERED_FROM, richBlock, runnable } from "../code-blocks.js";
+import { codeFold } from "../reading-limits.js";
 import { highlightLines } from "../highlight.js";
 import { load, save } from "../storage.js";
 import { api, errorText } from "../api.js";
@@ -35,11 +36,18 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
   const chatId = useContext(ChatIdContext);
   const wrap = useSyncExternalStore(onWrap, wrapNow, () => false);
   const label = languageLabel(lang);
+  const preview = codeFold(code);
+  const [expanded, setExpanded] = useState(false);
+  const reveal = !streaming && preview.available && !expanded;
+  const squeezed = reveal ? preview.folded : code;
+  const fold = () => {
+    setExpanded(next => !next);
+  };
   // Colours and numbers wait for the answer to settle (a block that grows would shift) and skip a huge block.
   const rows = useMemo(() => {
-    if (streaming || !richBlock(code)) return null;
-    return highlightLines(code.replace(/\n$/, ""), highlightLanguage(lang));
-  }, [streaming, code, lang]);
+    if (streaming || !richBlock(squeezed)) return null;
+    return highlightLines(squeezed.replace(/\n$/, ""), highlightLanguage(lang));
+  }, [streaming, squeezed, lang]);
   const run = allowRun && chatId ? runnable(lang, code) : null;
   const [state, setState] = useState<{ running: boolean; result?: RunResult; error?: string } | null>(null);
 
@@ -59,7 +67,7 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
   // Nothing to name and nothing to run: no header band, only the actions over its corner (conversation.css).
   const bare = !label && !run;
   return (
-    <div className={`code-block${wrap ? " is-wrapped" : ""}${bare ? " is-bare" : ""}`}>
+    <div className={`code-block${wrap ? " is-wrapped" : ""}${bare ? " is-bare" : ""}${reveal ? " is-folded" : ""}`}>
       <div className="code-head">
         {label ? <span className="code-lang">{label}</span> : null}
         <div className="code-actions">
@@ -71,6 +79,7 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
           <button type="button" className="code-action" aria-pressed={wrap} title={wrap ? "Scroll long lines sideways" : "Wrap long lines"} onClick={() => setWrap(!wrap)}>
             Wrap
           </button>
+          {preview.available && !streaming ? <button type="button" className="code-action code-fold-button" data-fold="code" aria-expanded={expanded} onClick={fold}>{reveal ? `Show all ${preview.originalLines} lines` : "Show less"}</button> : null}
           <CopyButton className="code-action" iconSize={13} label="Copy code" title="Copy code" icon={<IconCopy size={13} />} onCopy={() => navigator.clipboard?.writeText(code.replace(/\n$/, ""))} />
         </div>
       </div>
@@ -93,7 +102,7 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
           </code>
         </pre>
       ) : (
-        <pre>{children}</pre>
+        <pre>{reveal ? code.replace(/\n$/, "").split("\n").slice(0, 18).join("\n") : children}</pre>
       )}
       {state && !state.running ? (
         <div className={`run-output${result && result.exitCode !== 0 ? " is-failed" : ""}`} data-testid="run-output">

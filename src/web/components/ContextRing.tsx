@@ -10,10 +10,13 @@
 // is worth a mention (token-estimate.ts), which stays even where the ring is
 // hidden; the panel adds what sending it does to the context.
 import { type CSSProperties, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChatItem, ChatStatus, ContextCategory, ContextPoint, ContextUsage, SessionUsage } from "../../shared/protocol.js";
+import type { ChatItem, ChatStatus, ContextCategory, ContextPoint, ContextUsage, DelegatedTaskView, SessionUsage } from "../../shared/protocol.js";
+import { cacheExpiry, capacityMix } from "../usage.js";
+import { delegatedUsage } from "../context-insight.js";
+import { ContextCapacity } from "./ContextCapacity.js";
 import { CONTEXT_DANGER_PERCENT, CONTEXT_WARN_PERCENT, contextTone, hasContextFigure } from "../context-tone.js";
 import { coarse } from "../gestures.js";
-import { useDismiss, useLeave } from "../hooks.js";
+import { useDismiss, useLeave, useNow } from "../hooks.js";
 import { sparkline, SPARK_H, SPARK_W } from "../sparkline.js";
 import { type DraftSize, draftRow, draftSize, draftWarning } from "../token-estimate.js";
 import { buildTurns, type Turn } from "../turns.js";
@@ -54,7 +57,7 @@ const SWATCH: Record<string, string> = {
   messages: "var(--accent)",
 };
 const FALLBACK = ["var(--orange)", "var(--rare)", "var(--text-2)"];
-const swatch = (c: ContextCategory, i: number) => SWATCH[c.id] ?? FALLBACK[i % FALLBACK.length];
+const swatch = (c: ContextCategory, i: number): string => SWATCH[c.id] ?? FALLBACK[i % FALLBACK.length] ?? "var(--text-2)";
 
 function Row({
   label,
@@ -131,6 +134,8 @@ function UsageBody({
 
   const uncached = usage ? usage.input + usage.cacheWrite : 0;
   const inputTotal = usage ? uncached + usage.cachedInput : 0;
+  const cap = capacityMix(context);
+  const expiry = usage ? cacheExpiry(usage) : "No live expiry";
   const cacheHit = inputTotal > 0 && usage ? `${Math.round((usage.cachedInput / inputTotal) * 100)}%` : "—";
   const timed = usage !== null && (usage.llmMs !== null || usage.tokensPerSecond !== null);
   // A fresh session has nothing to report but zeros; show those sections after its first model call.
@@ -155,6 +160,8 @@ function UsageBody({
             {spark.points.map((p, i) => (p.drop ? <circle key={i} className="usage-spark-drop" cx={p.x} cy={p.y} r="2.5" /> : null))}
           </svg>
         ) : null}
+        <ContextCapacity mix={cap} colorAt={i => swatch(categories[i] ?? { id: "remaining", label: "Remaining", tokens: 0 }, i) ?? "var(--accent)"} />
+        <span className="context-expiry-label" title={expiry === "No live expiry" ? "No live provider expiry is reported here; this does not mean that the cache is expired." : undefined}>Cache: {expiry}</span>
         <div className="usage-bar" aria-hidden="true">
           {categories.length > 0 ? (
             categories.map((x, i) => (
@@ -260,6 +267,7 @@ const sharePct = (n: number, whole: number) => {
 function DetailsBody({
   context,
   usage,
+  delegated,
   draft,
   canCompact,
   history,
@@ -270,6 +278,8 @@ function DetailsBody({
 }: {
   context: ContextUsage;
   usage: SessionUsage | null;
+  /** Exact results children reported, different from the parent's context window. */
+  delegated: DelegatedTaskView[];
   draft: DraftSize | null;
   canCompact: boolean;
   history: ContextPoint[];
@@ -297,6 +307,8 @@ function DetailsBody({
   const timed = usage !== null && (usage.llmMs !== null || usage.tokensPerSecond !== null);
   const llm = figureUnit(used?.llmMs != null ? duration(used.llmMs) : "—");
   const ttft = figureUnit(used?.ttftMs != null ? duration(used.ttftMs) : "—");
+  const expiry = cacheExpiry(usage ?? { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: null, llmMs: null, ttftMs: null, tokensPerSecond: null });
+  const childUsage = delegatedUsage(delegated);
   const mix = used
     ? [
         { id: "cached", label: "Cached input", note: "Read back from the cache", n: used.cachedInput, color: "var(--info)" },
@@ -355,6 +367,7 @@ function DetailsBody({
           ) : null}
         </div>
 
+        <ContextCapacity mix={capacityMix(context)} colorAt={(index) => swatch(categories[index] as ContextCategory, index) ?? FALLBACK[index % FALLBACK.length] as string} />
         <div className="usage-meter-wrap">
           <div className="usage-bar usage-meter" aria-hidden="true">
             <div className="usage-meter-fill">
@@ -390,6 +403,11 @@ function DetailsBody({
               <span className="usage-share" aria-hidden="true" />
             </div>
           ))}
+        <div className="context-insight-facts" aria-label="Cache and delegated work">
+          <span title="The harness's cache lifetime or explicit expiry; the UI does not infer expiry from cache activity">Cache: {expiry}</span>
+          {childUsage ? <span title="Only completed child tasks' actual SessionUsage totals. Not added to the parent window."><strong>Delegated:</strong> {full(childUsage.tokens)} tokens · {childUsage.children} completed {childUsage.children === 1 ? "child" : "children"} · {full(childUsage.cachedInput)} cached input</span> : <span title="Running tasks or child tasks missing a recorded usage report stay uncounted">Delegates are counted from recorded child sessions, separately.</span>}
+          <span className="context-window-note">Window slices are estimates of one context, not parent-versus-agent session totals.</span>
+        </div>
           {free !== null ? (
             <div className="usage-row" title={`${full(free)} tokens left of ${full(context.window)}`}>
               <span className="usage-swatch is-free" aria-hidden="true" />
@@ -531,6 +549,7 @@ export function ContextPie({ percent, size = 16 }: { percent: number; size?: num
 function ContextDetails({
   context,
   usage,
+  delegated,
   draft,
   canCompact,
   history,
@@ -540,6 +559,7 @@ function ContextDetails({
   onClose,
 }: {
   context: ContextUsage;
+  delegated: DelegatedTaskView[];
   usage: SessionUsage | null;
   draft: DraftSize | null;
   canCompact: boolean;
@@ -558,7 +578,7 @@ function ContextDetails({
   }, [items, status]);
   return (
     <Dialog title="Context, usage, and timing" onClose={onClose} className="usage-details">
-      <DetailsBody context={context} usage={usage} draft={draft} canCompact={canCompact} history={history} compacting={compacting} compacted={compacted} turn={turn} workspace={timing?.workspace ?? ""} />
+      <DetailsBody context={context} usage={usage} delegated={delegated} draft={draft} canCompact={canCompact} history={history} compacting={compacting} compacted={compacted} turn={turn} workspace={timing?.workspace ?? ""} />
     </Dialog>
   );
 }
@@ -567,6 +587,7 @@ function ContextDetails({
 export function ContextRing({
   context,
   usage,
+  delegated,
   draft,
   canCompact,
   history,
@@ -575,6 +596,8 @@ export function ContextRing({
 }: {
   context: ContextUsage | null;
   usage: SessionUsage | null;
+  /** Completed child-result usage only; running children don't pretend to a known total. */
+  delegated: DelegatedTaskView[];
   draft: { text: string; images: number };
   canCompact: boolean;
   history: ContextPoint[];
@@ -684,6 +707,7 @@ export function ContextRing({
       {details ? (
         <ContextDetails
           {...peek}
+          delegated={delegated}
           timing={timing}
           onClose={() => {
             setDetails(false);

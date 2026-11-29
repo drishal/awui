@@ -63,4 +63,8 @@
 @import "./styles/glass.css";
 @import "./styles/view-transition.css";
 @import "./styles/themes.css";
+@import "./styles/reading-tools.css";
+@import "./styles/model-compare.css";
+@import "./styles/insight-details.css";
+@import "./styles/document-reader.css";
 @import "./styles/pele.css";

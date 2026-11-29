@@ -75,6 +75,8 @@ import { ProjectSearch } from "./components/ProjectSearch.js";
 import { ShortcutSheet } from "./components/ShortcutSheet.js";
 import { ChatSearch } from "./components/ChatSearch.js";
 import { FileViewer } from "./components/FileViewer.js";
+import { DocumentReader } from "./components/DocumentReader.js";
+import { useDocumentRequests } from "./document-bus.js";
 import { SavedPromptsDialog } from "./components/SavedPromptsDialog.js";
 import { SidePane } from "./components/SidePane.js";
 import { LineageChip } from "./components/LineageChip.js";
@@ -341,9 +343,13 @@ export function App() {
   });
   /** Search every chat: open, with what it starts holding (the sidebar's query, or nothing). */
   const [chatSearch, setChatSearch] = useState<string | null>(null);
-  /** The file viewer: open, on a file (and a line) or on its "Go to file" box. */
+  /** A file viewer: open, on a file (and a line) or on its "Go to file" box. */
   const [viewer, setViewer] = useState<{ request: FileRequest | null } | null>(null);
-  useFileRequests((request) => setViewer({ request }));
+  useFileRequests((request) => { setReadingDocument(null); setViewer({ request }); });
+  /** Deliberately read a supported project document beside the conversation (not an implicit second chat). */
+  const [readingDocument, setReadingDocument] = useState<{ workspaceId: string; path: string | null } | null>(null);
+  useDocumentRequests((path) => { if (chat) { setViewer(null); setReadingDocument({ workspaceId: chat.workspace.id, path }); } });
+  if (readingDocument && (!chat || chat.workspace.id !== readingDocument.workspaceId || room.roomId)) setReadingDocument(null);
   /** The saved prompts' manager: open, perhaps starting a new prompt from a draft. */
   const [promptsOpen, setPromptsOpen] = useState<{ draft?: string } | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -2589,9 +2595,10 @@ export function App() {
                 </button>
               </div>
             ) : null}
-            {workspace && !room.roomId ? (
+            {workspace && chatMenu ? (
               <div className="head-group">
                 {/* On a phone these two fold into the chat menu when there is one (header-tool), so the title keeps its room. */}
+                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null })}><IconFile size={16} /></button>
                 <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}`} aria-label="Terminal" title="Open a project terminal" onClick={() => openTool("terminal")}><IconTerminal size={16} /></button>
                 <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}`} aria-label="GitHub and pull requests" title="Push or create a pull request" onClick={() => openTool("github")}><IconBranch size={16} /></button>
               </div>
@@ -2663,6 +2670,11 @@ export function App() {
                         </li>
                         {workspace ? (
                           <>
+                            <li role="none" className="menu-phone-only">
+                              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setReadingDocument({ workspaceId: workspace.id, path: null }); }}>
+                                Read a project document
+                              </button>
+                            </li>
                             <li role="none" className="menu-phone-only">
                               <button
                                 type="button"
@@ -2775,10 +2787,10 @@ export function App() {
           </div>
         ) : null}
 
-        <div className="context-work">
+        <div className={`context-work${readingDocument ? " has-document" : ""}`}>
         <div
           ref={splitViewport}
-          className={`chat-split${side ? " is-split" : ""}${toolPanel && toolWorkspace ? ` has-work-panel is-${toolPanel}` : ""}${split.dragging ? " is-dragging" : ""}`}
+          className={`chat-split${side ? " is-split" : ""}${toolPanel && toolWorkspace ? ` has-work-panel is-${toolPanel}` : ""}${readingDocument && workspace ? " has-document-panel" : ""}${split.dragging ? " is-dragging" : ""}`}
           style={split.style}
         >
           <div className="chat-body" data-pane="main">
@@ -2983,6 +2995,7 @@ export function App() {
             onDoubleClick={split.toggle}
           /> : null}
           {toolPanel && toolWorkspace && chat ? <div className="work-panel-slot"><LazyPanel>{toolPanel === "terminal" ? <TerminalPanel workspace={toolWorkspace} onClose={() => surfaceSwap(() => setToolPanel(null))} /> : <GitHubPanel workspace={toolWorkspace} chat={chat} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => surfaceSwap(() => setToolPanel(null))} />}</LazyPanel></div> : null}
+          {readingDocument && workspace ? <DocumentReader key={`${readingDocument.workspaceId}:${readingDocument.path ?? "picker"}`} workspace={workspace} request={readingDocument.path} onClose={() => setReadingDocument(null)} /> : null}
           {side ? (
             <SidePane
               initial={side.initial}
@@ -3005,7 +3018,7 @@ export function App() {
             />
           ) : null}
         </div>
-          {chat && (!wide ? contextSheet : !contextClosed) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} expanded={!side && !toolPanel && !viewer} composerVisible={!side && !toolPanel && !viewer} onOpen={() => setContextSheet(true)} onClose={() => setContextSheet(false)} mode={!wide ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
+          {chat && (!wide ? contextSheet : !contextClosed) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} onOpen={() => setContextSheet(true)} onClose={() => setContextSheet(false)} mode={!wide ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
             const button = document.querySelector<HTMLButtonElement>(`[data-pane="main"] [data-testid="context-ring"]`);
             // Not a click: that opens the ring's small popover. This asks for the full view (ContextRing.tsx listens).
             button?.dispatchEvent(new CustomEvent("awui:context-details"));

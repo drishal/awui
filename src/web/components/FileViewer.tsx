@@ -16,6 +16,8 @@ import type { FileChanges } from "../review.js";
 import { DiffBadge } from "./ToolBody.js";
 import { Markdown } from "./Markdown.js";
 import { CopyButton } from "./CopyButton.js";
+import { openDocument } from "../document-bus.js";
+import { documentKind } from "../document-reader.js";
 import { previewKind } from "../preview.js";
 import { uploadToProject } from "../upload.js";
 
@@ -294,6 +296,7 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
                 </span>
               ) : null}
               <CopyButton className="btn btn-small btn-ghost" label="Copy path" text="Copy path" icon={<IconCopy size={13} />} iconSize={13} onCopy={() => navigator.clipboard?.writeText(path)} />
+              {documentKind(path) ? <button type="button" className="btn btn-small btn-ghost" onClick={() => { onClose(); openDocument(path); }}>Read beside chat</button> : null}
               <button type="button" className="btn btn-small btn-primary" onClick={mention} title="Put this file, or the marked line, into your message">
                 Mention {marked ? `line ${marked}` : "file"}
               </button>

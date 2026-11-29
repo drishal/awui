@@ -284,6 +284,22 @@ export function EffortSlider({
   };
 
   const shown = levels[value] ?? current ?? "default";
+  // The inline assessment: the chosen stop's place among the real levels. A model-default stop
+  // says its own words ("Model default"), never a phantom rank among the levels it precedes.
+  const hasDefault = levels[0] === "";
+  const realCount = levels.length - (hasDefault ? 1 : 0);
+  const level = levels[value];
+  const assess = level === undefined ? null : level === "" ? titleOf(level) : `${value - (hasDefault ? 1 : 0) + 1} of ${realCount}`;
+  // What the keys do, over the stops in their saved order (weakest first): factual about Home,
+  // End and the arrows, naming only stops the harness actually offers.
+  const orderDesc =
+    levels.length > 1
+      ? `Stops, weakest to strongest: ${levels.map((l) => titleOf(l)).join(", ")}. Arrow keys move one stop; Home to the first stop, End to the last; Page Up and Page Down move two.`
+      : undefined;
+  const orderDescId = useId();
+  const assessId = useId();
+  const describedBy =
+    [assess ? assessId : null, orderDesc ? orderDescId : null].filter((v): v is string => v !== null).join(" ") || undefined;
   const wide = useMemo(() => levels.reduce((w, l) => Math.max(w, titleOf(l).length), 0), [levels, titleOf]);
   const bodyStyle: CSSProperties = { ["--effort-wide" as string]: `${Math.max(4, wide)}ch` };
   return (
@@ -295,8 +311,18 @@ export function EffortSlider({
             {titleOf(shown)}
           </span>
         </span>
+        {assess ? (
+          <span id={assessId} className="effort-assess">
+            Reasoning budget · {assess}
+          </span>
+        ) : null}
       </div>
       {sent && shown === current ? <p className="effort-note">Sends {titleOf(sent)} on this route</p> : null}
+      {orderDesc ? (
+        <p id={orderDescId} className="effort-note">
+          {orderDesc}
+        </p>
+      ) : null}
       <div className="effort-ends" aria-hidden="true">
         <span>Faster</span>
         <span>Smarter</span>
@@ -312,6 +338,7 @@ export function EffortSlider({
         aria-valuemax={last}
         aria-valuenow={value}
         aria-valuetext={titleOf(shown)}
+        aria-describedby={describedBy}
         aria-disabled={disabled || undefined}
         onKeyDown={onKeyDown}
         onLostPointerCapture={onPointerCancel}

@@ -1,0 +1,92 @@
+/* ---- model picker: compare view -------------------------------------------------
+   The toggle lives in the search row; the compare list reuses .model-list's scroll
+   and the popover's measured --pop-max-h, so nothing here changes the panel's
+   height contract. Rows state only declared facts (model-capabilities.ts). */
+
+/* The mode toggle: a quiet control in the search row that says which list is shown. */
+.model-compare-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.model-compare-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.model-compare-toggle.is-on {
+  background: var(--active);
+  color: var(--text);
+}
+
+/* A compare row states the model's declared facts as quiet text; the favorite
+   button is the row's one control and does not activate the row itself. */
+.model-option.is-compare {
+  padding-right: 4px;
+}
+
+.model-caps {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+.model-cap {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+.model-fav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-text);
+}
+
+.model-fav:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.model-fav.is-fav {
+  color: var(--accent);
+}
+
+/* Touch: a 44px tap target inside the row, kept from stretching it. */
+@media (pointer: coarse) {
+  .model-compare-toggle,
+  .model-fav {
+    height: 44px;
+    margin-block: -9px;
+  }
+}
+
+/* The effort slider's inline assessment (EffortSlider.tsx): the same quiet note
+   style as the route note, one line under the head. */
+.effort-assess {
+  font-variant-numeric: tabular-nums;
+}

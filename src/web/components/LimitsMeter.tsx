@@ -4,6 +4,7 @@
 import type { UsageLimits } from "../../shared/protocol.js";
 import { accountName, level, percent, resetsIn } from "../limits.js";
 import { dotted } from "./Dot.js";
+import { limitPace, resetExact } from "../forecast.js";
 
 /** Every account's windows, a card each. */
 export function LimitsPanel({ limits }: { limits: UsageLimits | null }) {
@@ -27,7 +28,11 @@ export function LimitsPanel({ limits }: { limits: UsageLimits | null }) {
                   <span className={`limits-fill is-${level(w.used)}`} style={{ width: `${Math.round((w.used ?? 0) * 100)}%` }} />
                 </span>
                 <span className="limits-pct">{percent(w.used)}</span>
-                {w.resetsAt ? <span className="limits-reset">resets {resetsIn(w.resetsAt)}</span> : null}
+                {w.resetsAt ? <span className="limits-reset" title={resetExact(w.resetsAt)}>resets {resetsIn(w.resetsAt)}</span> : null}
+                {(() => {
+                  const pace = limitPace(w);
+                  return pace ? <span className="limits-pace usage-runway-note" title={`${pace.text}. Calculated only from this window's reported usage and resetsAt; never converted from session tokens.`}>{pace.text}</span> : null;
+                })()}
               </div>
             ))}
           </div>

@@ -13,6 +13,7 @@ import { heatMonths, heatmapCells, heatStep, type HeatMetric } from "../heatmap.
 import { IconRefresh, Spinner } from "../icons.js";
 import { ago } from "../turns.js";
 import { cacheShare, dayBars, dayLabels, dollars, shortTokens, tokensOf } from "../usage.js";
+import { limitPace, resetExact, runway, RUNWAY_MIN_DAYS } from "../forecast.js";
 import { Dialog } from "./Dialog.js";
 import { LimitsPanel } from "./LimitsMeter.js";
 import { dotted } from "./Dot.js";
@@ -189,6 +190,7 @@ export function UsageDialog({
   const t = report?.totals;
   const share = t ? cacheShare(t) : null;
   const most = (list: Array<{ totals: UsageTotals }>) => Math.max(1, ...list.map((x) => tokensOf(x.totals)));
+  const forecast = report ? runway(report.byDay) : null;
   const project = (id: string) => report?.workspaces.find((w) => w.id === id);
 
   return (
@@ -238,6 +240,18 @@ export function UsageDialog({
             </div>
 
             <Heatmap byDay={report.byDay} />
+
+            <section className="usage-runway" aria-labelledby="usage-runway-title">
+              <h3 id="usage-runway-title">Runway</h3>
+              {forecast ? <><p>{forecast.text}</p><p className="usage-runway-note">Projection from {forecast.days} recent active days; not a provider quota or a promise. {forecast.quietDays} {forecast.quietDays === 1 ? "day" : "days"} with no recorded usage were not treated as a zero-dollar allowance.</p></> : <p className="usage-runway-note">At least {RUNWAY_MIN_DAYS} recent active days are needed for a projection. No costs or limits are inferred from model names.</p>}
+            </section>
+            {limits?.accounts.length ? <div className="usage-pace-list">
+              {limits.accounts.flatMap(account => account.windows.map(window => ({ account, window, pace: limitPace(window) }))).filter(row => row.pace && row.window.resetsAt !== null).map(({ account, window, pace }) => (
+                <p key={`${account.id}-${window.label}`} className="usage-runway-note" title="Uses this provider window's own used percentage and reset time. Session tokens are not converted into quota.">
+                  <strong>{account.source} · {window.label}:</strong> {pace?.text ?? `${Math.round((window.used ?? 0) * 100)}% used`}; resets {window.resetsAt ? resetExact(window.resetsAt) : "time unknown"}.
+                </p>
+              ))}
+            </div> : null}
 
             <section className="usage-chart" aria-label="Tokens by day">
               <div className="usage-bars">

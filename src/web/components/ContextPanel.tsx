@@ -16,6 +16,7 @@ import { DiffBadge } from "./ToolBody.js";
 import { ContextGroup, ContextList, ContextRow, ContextRowButton, ContextStatus } from "./ContextRows.js";
 import { ContextPie } from "./ContextRing.js";
 import { contextTone } from "../context-tone.js";
+import { delegatedUsage } from "../context-insight.js";
 import { gitSummary, jobEntries, jobReadout, raceCount, runEntries, runReadout, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
 
 export interface ContextActions {
@@ -267,6 +268,10 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
           ring and second line: the rail keeps its own pie and puts the percentage in that button's accessible name. */}
       {chat.context ? <ContextGroup id="memory" label={labels.memory} open={open.memory} attention={chat.context.percent !== null && chat.context.percent >= 80 ? "warn" : false} onToggle={toggle}>
         <ContextList>
+          {(() => {
+            const report = delegatedUsage(tasks);
+            return report ? <ContextRow icon={<IconAgents size={13} />} title="Delegated work tokens" meta={`${tokenCount(report.tokens)} tokens across ${report.children} ${report.children === 1 ? "child" : "children"} with reported usage · ${tokenCount(report.cachedInput)} cached input`} note="Actual completed child-session totals, separate from the parent's window and session usage. Running or unreported child work is excluded." actions={report.childSessionIds[0] ? <ContextRowButton label="Open delegated child usage" onClick={() => onOpenChat(report.childSessionIds[0] as string)}><IconChevronRight size={13} /></ContextRowButton> : undefined} /> : null;
+          })()}
           <ContextRow className="context-usage-row" icon={<span className={`context-pie tone-${contextTone(chat.context.percent ?? 0)}`}><ContextPie percent={chat.context.percent ?? 0} size={24} /></span>} title="Context used" meta={`${tokenCount(chat.context.tokens)} of ${tokenCount(chat.context.window)} tokens`} actions={<ContextRowButton label="Open context and timings" onClick={onUsage}><IconChevronRight size={13} /></ContextRowButton>} />
         </ContextList>
       </ContextGroup> : null}

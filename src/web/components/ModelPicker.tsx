@@ -8,12 +8,14 @@ import { useDismiss, useLeave } from "../hooks.js";
 import { IconCheck, IconChevronDown, IconRefresh, IconSearch, Spinner } from "../icons.js";
 import { levelTitle } from "../config-summary.js";
 
-import { groupModels, type ModelGroup } from "../model-search.js";
+import { groupModels, compareModels, type ModelGroup } from "../model-search.js";
+import { capabilityLines, loadFavorites, toggleFavorite } from "../model-capabilities.js";
 import { usePopupMorph } from "../model-morph.js";
 import { load, save } from "../storage.js";
 import { Dot } from "./Dot.js";
 import { EffortSlider } from "./EffortSlider.js";
 import { harnessColor } from "../harness-colors.js";
+import { IconSpark } from "../icons.js";
 
 /** A start-level stop's words: no level at all is the model's own default. */
 const startLevelTitle = (level: string): string => (level === "" ? "Model default" : levelTitle(level));
@@ -85,14 +87,22 @@ export function ModelPicker({
   const { render: showPop, leaving } = useLeave(open);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  // Compare models: the same catalogue ordered by favorites instead of the search rank.
+  const [comparing, setComparing] = useState(false);
+  const [favorites, setFavorites] = useState<string[]>(() => loadFavorites(harnessId));
   const [place, setPlace] = useState<{ below: boolean; maxHeight: number }>({ below: false, maxHeight: 520 });
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const compareToggle = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   const listId = useId();
   const recentKey = `recentModels.${harnessId}`;
+  // Favorites are per harness: Board's header switches catalogs inside this picker.
+  useEffect(() => {
+    setFavorites(loadFavorites(harnessId));
+  }, [harnessId]);
   // Nothing picked: show the harness's own default's name (and its reasoning share) when it said one,
   // not the bare "Default model". The pick list still opens on the real default and the user picks first.
   const effectiveKey = current ?? defaultModel?.model ?? null;
@@ -119,6 +129,13 @@ export function ModelPicker({
     return recent.length > 0 ? [{ provider: "Recent", models: recent, recent: true }, ...groups] : groups;
   }, [showPop, models, query, current, recentKey]);
   const flat = useMemo(() => sections.flatMap((s) => s.models), [sections]);
+
+  // The compare list: the same catalogue, favorites first, filtered by the same
+  // search. The favourite button stays usable when nothing matches.
+  const compareFlat = useMemo(
+    () => (comparing ? compareModels(models, query, favorites) : []),
+    [comparing, models, query, favorites],
+  );
 
   const close = (refocus = true) => {
     if (!open) return;
@@ -182,10 +199,11 @@ export function ModelPicker({
   useDismiss(wrap, open, () => close(false), { escape: true, escapeFocus: () => trigger.current?.focus() });
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const rows = comparing ? compareFlat : flat;
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
-        setActive((i) => Math.min(i + 1, flat.length - 1));
+        setActive((i) => Math.min(i + 1, rows.length - 1));
         break;
       case "ArrowUp":
         e.preventDefault();
@@ -193,7 +211,7 @@ export function ModelPicker({
         break;
       case "PageDown":
         e.preventDefault();
-        setActive((i) => Math.min(i + 8, flat.length - 1));
+        setActive((i) => Math.min(i + 8, rows.length - 1));
         break;
       case "PageUp":
         e.preventDefault();
@@ -201,7 +219,7 @@ export function ModelPicker({
         break;
       case "Enter": {
         e.preventDefault();
-        const model = flat[active];
+        const model = rows[active];
         if (model) choose(model);
         break;
       }
@@ -210,10 +228,10 @@ export function ModelPicker({
         close();
         break;
       case "Tab":
-        // Tab reaches the refresh button; past it, the picker closes.
-        if (!e.shiftKey && refreshButton.current && !refreshButton.current.disabled) {
+        // Tab reaches the compare toggle, then the refresh button; past them, the picker closes.
+        if (!e.shiftKey && compareToggle.current) {
           e.preventDefault();
-          refreshButton.current.focus();
+          compareToggle.current.focus();
         } else close(false);
         break;
       default:
@@ -278,8 +296,39 @@ export function ModelPicker({
                 onKeyDown={onKeyDown}
               />
               <span className="model-count" aria-live="polite">
-                {flat.length} {flat.length === 1 ? "model" : "models"}
+                {(comparing ? compareFlat : flat).length} {(comparing ? compareFlat : flat).length === 1 ? "model" : "models"}
               </span>
+              <button
+                ref={compareToggle}
+                type="button"
+                className={`model-compare-toggle${comparing ? " is-on" : ""}`}
+                aria-pressed={comparing}
+                aria-label="Compare models"
+                title="Compare models"
+                onClick={() => {
+                  setComparing((c) => !c);
+                  setActive(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    close();
+                  } else if (e.key === "Tab") {
+                    // Shift+Tab back to the search; Tab on to the refresh button, whose
+                    // own Tab handler closes the picker past it.
+                    if (e.shiftKey) {
+                      e.preventDefault();
+                      input.current?.focus();
+                    } else if (refreshButton.current && !refreshButton.current.disabled) {
+                      e.preventDefault();
+                      refreshButton.current.focus();
+                    } else close(false);
+                  }
+                }}
+              >
+                <IconSpark size={12} />
+                Compare
+              </button>
               <button
                 ref={refreshButton}
                 type="button"
@@ -317,7 +366,51 @@ export function ModelPicker({
               </div>
             ) : null}
             <div className="model-list" id={listId} role="listbox" aria-label="Models">
-              {sections.map((section) => (
+              {comparing ? (
+                <>
+                  {compareFlat.map((model) => {
+                    index += 1;
+                    const i = index;
+                    const fav = favorites.includes(model.key);
+                    return (
+                      <div
+                        key={`cmp:${model.key}`}
+                        id={`${listId}-opt-${i}`}
+                        role="option"
+                        aria-selected={model.key === current}
+                        aria-label={model.name}
+                        className={`model-option is-compare${i === active ? " is-active" : ""}${model.key === current ? " is-current" : ""}`}
+                        onPointerMove={() => setActive(i)}
+                        onClick={() => choose(model)}
+                      >
+                        <span className="model-name">{model.name}</span>
+                        <span className="model-caps">
+                          {capabilityLines(model).map((line) => (
+                            <span key={line} className="model-cap">
+                              {line}
+                            </span>
+                          ))}
+                        </span>
+                        <button
+                          type="button"
+                          className={`model-fav${fav ? " is-fav" : ""}`}
+                          aria-pressed={fav}
+                          aria-label={fav ? `Unfavorite ${model.name}` : `Favorite ${model.name}`}
+                          title={fav ? `Unfavorite ${model.name}` : `Favorite ${model.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFavorites(toggleFavorite(harnessId, model.key));
+                          }}
+                        >
+                          <IconSpark size={13} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {compareFlat.length === 0 ? <div className="model-empty">No models match “{query}”</div> : null}
+                </>
+              ) : (
+                sections.map((section) => (
                 <div key={section.provider} role="group" aria-label={providerLabel(section)} className="model-group">
                   <div className="model-group-head" aria-hidden="true">
                     <span>{providerLabel(section)}</span>
@@ -351,8 +444,9 @@ export function ModelPicker({
                     );
                   })}
                 </div>
-              ))}
-              {flat.length === 0 ? <div className="model-empty">No models match “{query}”</div> : null}
+              ))
+              )}
+              {!comparing && flat.length === 0 ? <div className="model-empty">No models match “{query}”</div> : null}
             </div>
             {footerLevels.length > 0 && onThinking ? (
               // The level a new chat starts on, as the effort slider (its first stop is the model's own default). A model

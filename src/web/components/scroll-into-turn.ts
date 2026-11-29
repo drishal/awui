@@ -11,6 +11,8 @@
 
 /** Scroll `turnEl` to the top edge of the `scroller` it lives in. */
 export function scrollTurnIntoView(scroller: HTMLElement, turnEl: HTMLElement, behavior: ScrollBehavior = "smooth"): void {
-  const top = turnEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  const header = scroller.closest(".chat-body")?.querySelector(".chat-header");
+  const clearance = header instanceof HTMLElement ? header.getBoundingClientRect().height + 8 : 0;
+  const top = turnEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - clearance;
   scroller.scrollTo({ top, behavior });
 }

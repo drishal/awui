@@ -1,0 +1,160 @@
+/* Insight details: the context capacity gauge, the usage runway, and the limits' exact-reset
+   detail — the forecast surfaces owned by ContextRing.tsx and UsageDialog.tsx, which import
+   this file directly (the terminal shell's pattern), so styles.css keeps its cascade order
+   untouched. Colours come from tokens only; the meters are flat, with the hatched free space
+   the usage-details meter already uses — no glass, no new optical effect. */
+
+/* ---- Context capacity: filled / free / reported, a thin gauge inside the existing section - */
+
+.capacity {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 2px;
+}
+
+.capacity-bar {
+  display: flex;
+  gap: 1px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+/* Each part's measured fraction travels as --w, its colour as --c (CSSOM, so the strict CSP allows them). */
+.capacity-bar span {
+  flex: none;
+  min-width: 2px;
+  width: var(--w);
+  height: 100%;
+  background: var(--c, var(--accent));
+}
+
+.capacity-bar .is-free {
+  min-width: 0;
+  background:
+    repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in srgb, var(--text) 6%, transparent) 4px 5px),
+    color-mix(in srgb, var(--text) 3%, transparent);
+  box-shadow: none;
+}
+
+.capacity-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.capacity-legend b {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.usage-details .capacity {
+  margin: 10px 0 0;
+}
+
+/* ---- Runway: the report's own days, projected one week out -------------------------------- */
+
+.usage-runway {
+  margin-top: 16px;
+}
+
+.usage-runway h3 {
+  margin: 0 0 8px;
+  color: var(--muted-text);
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+
+.usage-runway-line {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.usage-runway-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+/* ---- Limits detail: each window's share again, thin, with its exact reset and its pace ---- */
+
+.usage-limit-detail {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.usage-limit-account {
+  display: grid;
+  gap: 6px;
+}
+
+.usage-limit-name {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.usage-limit-window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--muted-text);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-limit-meter {
+  flex: none;
+  align-self: center;
+  width: 72px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--hover);
+}
+
+.usage-limit-fill {
+  display: block;
+  width: var(--used, 0%);
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ok);
+}
+
+.usage-limit-fill.is-warn {
+  background: var(--warn);
+}
+
+.usage-limit-fill.is-full {
+  background: var(--danger);
+}
+
+.usage-limit-reset {
+  color: var(--text-2);
+}
+
+.usage-limit-pace {
+  flex-basis: 100%;
+}
+
+.usage-limit-pace.is-plain {
+  font-size: 11px;
+}
+
+/* A phone keeps the same lines; only the meter narrows with the card. */
+@media (hover: none) and (max-width: 640px) {
+  .usage-limit-meter {
+    width: 56px;
+  }
+}

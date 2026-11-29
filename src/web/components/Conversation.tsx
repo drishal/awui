@@ -5,7 +5,7 @@
 //  - Hermes Desktop: flat-not-boxed, pinned prompts, red only for failures.
 import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
-import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
+import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
 import { promptLink } from "../prompt-link.js";
 import { findOffsets, foldsToOpen, stepMatch } from "../find.js";
 import { useToolStyle } from "../tool-style.js";
@@ -36,6 +36,7 @@ import { turnMarkdown as turnMarkdownOf } from "../turn-markdown.js";
 import { DiffBadge, ToolBody } from "./ToolBody.js";
 import { OutputPanel } from "./OutputPanel.js";
 import { FileLink } from "./FileLink.js";
+import { openFile } from "../file-bus.js";
 import { HtmlRenderFrame } from "./HtmlRenderFrame.js";
 import { Collapse } from "./Collapse.js";
 import { CopyButton } from "./CopyButton.js";
@@ -46,6 +47,10 @@ import { StickyPrompt } from "./StickyPrompt.js";
 import { scrollTurnIntoView } from "./scroll-into-turn.js";
 import { IMPLEMENT_TEXT, PlanCard } from "./PlanCard.js";
 import { TurnTiming } from "./TurnTiming.js";
+import { ChapterOutline } from "./ChapterOutline.js";
+import { chapters } from "../chapters.js";
+import { recapOf, recapCounts, type WorkEvidence } from "../work-recap.js";
+import { shouldReduceResponse } from "../reading-limits.js";
 
 const PIN_DISTANCE_PX = 96;
 /**
@@ -863,11 +868,31 @@ function Answer({
   // that is often at the bottom of the conversation.
   const moreButton = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<DOMRect | null>(null);
+  const [reduced, setReduced] = useState(() => !item.streaming && shouldReduceResponse(item.text));
+  const settled = useRef(false);
+  if (!item.streaming && !settled.current) {
+    settled.current = true;
+    if (shouldReduceResponse(item.text)) setReduced(true);
+  }
+  const prose = useRef<HTMLDivElement>(null);
+  const reduce = () => {
+    const before = prose.current?.getBoundingClientRect().top ?? 0;
+    setReduced(value => !value);
+    window.requestAnimationFrame(() => {
+      const currentViewport = prose.current?.getBoundingClientRect().top;
+      if (currentViewport !== undefined) {
+        const delta = currentViewport - before;
+        const scroller = prose.current?.closest<HTMLElement>(".conversation, .side-body");
+        if (scroller) scroller.scrollTop += delta;
+      }
+    });
+  }
   return (
     <div className={`answer${arrival}${item.streaming ? " is-streaming" : ""}`} data-testid="answer" {...press}>
       {sheet ? <ActionSheet title={timing ? `Reply · ${timing}` : "Reply"} actions={sheetActions} onClose={() => setSheet(false)} /> : null}
 
-      {item.text ? <Markdown text={item.text} allowRun={!item.streaming} streaming={item.streaming} /> : null}
+      {item.text ? <div ref={prose} className={`answer-prose${reduced ? " is-reduced" : ""}`}><Markdown text={item.text} allowRun={!item.streaming} streaming={item.streaming} /></div> : null}
+      {item.text && shouldReduceResponse(item.text) && !item.streaming ? <button type="button" className="reading-limit-toggle" aria-expanded={!reduced} onClick={reduce}>{reduced ? "Show full response" : "Show less"}</button> : null}
       {item.streaming && !item.text ? <span className="typing" aria-label="Writing">…</span> : null}
       {stopped ? <span className="stopped-pill">Stopped</span> : null}
       {item.error && !stopped ? <p className="answer-error">{item.error}</p> : null}
@@ -1054,7 +1079,7 @@ const FoldContext = createContext<Record<string, boolean>>({});
  * while it streams (the answer's thought from its own step to the fold's end, a stretch from an inline
  * thought to a card), and a state kept inside the row would forget the choice and fold the row back up.
  */
-const RowOpenContext = createContext<{ values: Record<string, boolean>; set: (id: string, open: boolean) => void } | null>(null);
+export const RowOpenContext = createContext<{ values: Record<string, boolean>; set: (id: string, open: boolean) => void } | null>(null);
 
 /** No choices yet: one object, so a chat that has none keeps the context value it had (and its rows unmoved). */
 const NO_ROWS: Record<string, boolean> = {};
@@ -1423,6 +1448,21 @@ function TurnBody({
   const hasProcess = turn.process.length > 0 || Boolean(turn.answer?.thinking);
   const chatId = useContext(ChatIdContext);
   const segments = hasProcess ? workSegments(turn) : [];
+  const recap = useMemo(() => recapOf(turn, workspace), [turn, workspace]);
+  const recallEvidence = (evidence: WorkEvidence) => {
+    if (evidence.kind === "edit" && evidence.path) { openFile({ path: evidence.path }); return; }
+    const target = document.getElementById(`turn-${turn.id}`);
+    if (target) {
+      const head = Array.from(target.querySelectorAll<HTMLButtonElement>('.process-head[aria-expanded="false"]'));
+      head.forEach(button => button.click());
+      window.requestAnimationFrame(() => {
+        const node = evidence.kind === "waiting" ? target.querySelector<HTMLElement>(`[data-request-id="${CSS.escape(evidence.itemId ?? "")}"]`) : Array.from(target.querySelectorAll<HTMLElement>("[data-tool-id]")).find(row => row.dataset.toolId === evidence.itemId);
+        if (!node) { target.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+        node.scrollIntoView({ block: "center", behavior: "smooth" });
+        node.querySelector<HTMLElement>('button, input, select, textarea')?.focus({ preventScroll: true });
+      });
+    }
+  };
   const split = segments.some((segment) => segment.reply !== null);
   // Work the agent did after writing its reply draws below it, as its own fold.
   const afterWork = workAfterSegment(turn);
@@ -1473,6 +1513,18 @@ function TurnBody({
       {turn.errors.map((item) => (
         <NoticeRow key={item.id} item={item} />
       ))}
+      {recap ? <section className="work-recap" aria-label="Work recap">
+        <details>
+          <summary><IconTool size={13} /><span><strong>Work recap</strong><span className="work-recap-count">{recapCounts(recap)}</span></span><IconChevronDown size={13} className="work-recap-chevron" /></summary>
+          <p className="work-recap-note">Recorded from this turn’s actual tools and results. A finding links back to its container, not a generated summary.</p>
+          {[...recap.files, ...recap.tests, ...recap.issues, ...recap.pending].map(evidence => <button type="button" className={`work-evidence is-${evidence.kind}`} key={evidence.id} onClick={() => recallEvidence(evidence)}>
+            <span className="work-evidence-kind">{evidence.kind === "edit" ? "File" : evidence.kind === "test" ? "Check" : evidence.kind === "waiting" ? "Needs you" : "Issue"}</span>
+            <span className="work-evidence-label" title={evidence.path ?? evidence.label}>{evidence.label}{evidence.added !== undefined ? <small> +{evidence.added} −{evidence.removed ?? 0}</small> : null}</span>
+            <IconChevronRight size={13} />
+          </button>)}
+          {onReview && recap.files.length > 0 ? <button type="button" className="link-btn work-recap-review" onClick={onReview}>Review changed files</button> : null}
+        </details>
+      </section> : null}
       {turn.changedFiles.length > 0 && !turn.live ? <ChangedFiles id={`changed-${turn.id}`} files={turn.changedFiles} workspace={workspace} stat={turn.changeStat} lines={turn.changedLines} {...(onReview ? { onReview } : {})} /> : null}
       {turn.after.length > 0 ? (
         <div className="turn-after">
@@ -1685,6 +1737,7 @@ export function Conversation({
     return stable;
   }, [items, status, runStartedAt]);
   const switches = useMemo(() => modelSwitches(turns), [turns]);
+  const chapterItems = useMemo(() => chapters(turns), [turns]);
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
 
@@ -1723,9 +1776,13 @@ export function Conversation({
     const id = revealing.current;
     if (from > 0 || !id) return;
     revealing.current = null;
-    const el = scroller.current;
+    window.clearTimeout(travelTimer.current);
+    travelling.current = true;
+    pinned.current = false;
+    jumpingRef.current = false;
+    travelTimer.current = window.setTimeout(() => { travelling.current = false; }, 1500);
     const node = document.getElementById(`turn-${id}`);
-    if (el && node) scrollTurnIntoView(el, node, "auto");
+    if (scroller.current && node) scrollTurnIntoView(scroller.current, node, "auto");
   }, [from]);
 
   // `open` is what the fold shows now, so a fold that was following its turn flips from what it showed.
@@ -1772,7 +1829,14 @@ export function Conversation({
   const settle = useCallback(() => {
     window.clearTimeout(settleTimer.current);
     const el = scroller.current;
-    if (!el || !jumpingRef.current) return;
+    if (!el || !jumpingRef.current || travelling.current) {
+      if (travelling.current) {
+        jumpingRef.current = false;
+        setShowJump(true);
+        return;
+      }
+      return;
+    }
     jumpingRef.current = false;
     el.scrollTop = el.scrollHeight;
     pinned.current = true;
@@ -1912,8 +1976,8 @@ export function Conversation({
       if (!(event.target instanceof Element)) return;
       if (event.type === "keydown" && !(event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " "))) return;
       const control = event.target.closest("button");
-      if (!control?.matches(".process-head, .drow-head, .tool-head")) return;
-      if (control.closest(".process.is-live, .process-card.is-live, .answer.is-streaming")) return;
+      if (!control?.matches(".process-head, .drow-head, .tool-head, .reading-limit-toggle, .code-fold-button")) return;
+      if (control.closest(".process.is-live, .process-card.is-live, .answer.is-streaming") && control.matches(".process-head, .drow-head, .tool-head")) return;
       pinned.current = false;
       // The same leaveEnd as turn-rail navigation: a bottom scroll event on the next layout
       // pass must not re-pin and yank the just-opened history back under the latest reply.
@@ -2124,6 +2188,11 @@ export function Conversation({
           </ArrivalsContext.Provider>
         </ChatIdContext.Provider>
       </div>
+      <ChapterOutline items={chapterItems} onPick={chapter => {
+        const node = document.getElementById(`turn-${chapter.id}`);
+        if (node && scroller.current) { leaveEnd(); scrollTurnIntoView(scroller.current, node, "auto"); }
+        else reveal(chapter.id);
+      }} />
       <QuoteButton scope={scroller} />
       <TurnRail
         turns={turns}
@@ -2131,6 +2200,7 @@ export function Conversation({
         onReveal={reveal}
         onBeforeGo={leaveEnd}
       />
+
       {/* The find bar owns the top corner while it is open; going back leaves the end of the chat, so the end stops pulling the view down. */}
       <StickyPrompt
         turns={turns}

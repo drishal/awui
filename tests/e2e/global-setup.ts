@@ -26,7 +26,7 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
   // A Markdown file for the viewer's rendered preview (unified.spec.ts).
   writeFileSync(path.join(gitProject, "pic.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
   writeFileSync(path.join(gitProject, "page.html"), '<!doctype html><h1>Preview</h1><script>document.body.dataset.ran = "1";</script>\n');
-  writeFileSync(path.join(gitProject, "notes.md"), "# Notes\n\nSome **bold** words and a [link](https://example.com).\n");
+  writeFileSync(path.join(gitProject, "notes.md"), "# Notes\n\nSome **bold** words and a [link](https://example.com).\n\n```text\n# Not an outline\n```\n\n## Testing notes\n\nEnough detail to make this section an actual reading target.\n");
   // A repository that declares its own awui.yml (worktree-config.spec.ts): one commit, one
   // setup command that writes a file. Nothing else in the suite runs in it.
   const configProject = path.join(root, "delta");

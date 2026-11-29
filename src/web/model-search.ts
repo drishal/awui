@@ -35,6 +35,21 @@ export interface ModelGroup {
 }
 
 /**
+ * The compare list's order: the harness's favorites first in their saved
+ * order (bounded by the caller), then the rest filtered by the same match as
+ * the ordinary list, by name. A favorite that the filter drops stays dropped.
+ */
+export function compareModels(models: ModelInfo[], query: string, favorites: string[]): ModelInfo[] {
+  const matched = models.filter((model) => matchRank(query, model) !== null);
+  const favRank = new Map(favorites.map((key, i) => [key, i]));
+  return matched.sort((a, b) => {
+    const ra = favRank.get(a.key) ?? favorites.length;
+    const rb = favRank.get(b.key) ?? favorites.length;
+    return ra - rb || a.name.localeCompare(b.name);
+  });
+}
+
+/**
  * Provider groups for the list: the current model's provider first, then the
  * rest alphabetically; models by rank, then name. Empty groups are dropped.
  */
