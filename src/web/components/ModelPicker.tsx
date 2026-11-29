@@ -337,7 +337,7 @@ export function ModelPicker({
                         onClick={() => choose(model)}
                       >
                         <span className="model-name">{model.name}</span>
-                        {model.name.toLowerCase().replaceAll(" ", "-") !== model.id ? <span className="model-id">{section.recent ? model.key : model.id}</span> : null}
+                        {model.name.toLowerCase().replaceAll(" ", "-") !== model.id && providerLabel(section).toLowerCase() !== model.id.toLowerCase() ? <span className="model-id">{section.recent ? model.key : model.id}</span> : null}
                         {model.levels?.length ? (
                           // The strongest level; the harness lists them weakest first.
                           // The strongest level the model takes, said as the ceiling it is: the chat's own level is

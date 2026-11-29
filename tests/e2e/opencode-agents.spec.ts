@@ -785,9 +785,13 @@ test("a narrow side pane keeps model and effort popups inside the viewport", asy
   await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
   const side = page.getByRole("region", { name: "Chat beside" });
   await side.getByRole("button", { name: /right chat for a side-pane clipping fixture/ }).click();
+  await expect(side.locator(".config-summary")).toContainText("Fake Echo · Low");
+  await side.getByTestId("config-chip").click();
+  const settings = page.getByRole("dialog", { name: "Chat settings", exact: true });
+  await expect(settings).toBeVisible();
   for (const [trigger, dialog] of [["model-picker", "Choose a model"], ["thinking-picker", "Thinking effort"]] as const) {
-    await side.getByTestId(trigger).click();
-    const pop = side.getByRole("dialog", { name: dialog, exact: true });
+    await settings.getByTestId(trigger).click();
+    const pop = page.getByRole("dialog", { name: dialog, exact: true });
     await pop.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished.catch(() => undefined))); });
     const box = await pop.boundingBox();
     expect(box).not.toBeNull();

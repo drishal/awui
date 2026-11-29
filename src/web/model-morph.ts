@@ -51,9 +51,15 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       if (getComputedStyle(face).position === "fixed") return;
       const chipRect = chip.getBoundingClientRect();
       if (local) {
-        // The local left is -4px from the chip. A narrow split pane can leave less room than
-        // the panel needs on that side; move only its horizontal edge, never its trigger gap.
-        face.style.left = `${Math.round(Math.min(0, window.innerWidth - 8 - chipRect.right - face.getBoundingClientRect().width))}px`;
+        const card = chip.closest<HTMLElement>(".composer-card");
+        // A narrow pane's catalogue belongs above its card, not across the other chat's
+        // messages. Other pickers keep their trigger's four-pixel left alignment.
+        face.style.maxWidth = card && !face.classList.contains("effort-pop") ? `${Math.max(240, card.clientWidth - 24)}px` : "";
+        const width = face.getBoundingClientRect().width;
+        const first = card ? card.getBoundingClientRect().left + 12 : 8;
+        const last = card ? card.getBoundingClientRect().right - 12 : window.innerWidth - 8;
+        const left = Math.max(first, Math.min(last - width, chipRect.left - 4));
+        face.style.left = `${Math.round(left - chipRect.left)}px`;
         return;
       }
       const card = chip.closest<HTMLElement>(".composer");
