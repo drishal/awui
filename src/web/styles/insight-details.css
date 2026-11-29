@@ -144,6 +144,31 @@
   color: var(--text-2);
 }
 
+/* Facts belong after the context figures, not as a long third column in .usage-parts. */
+.usage-details .context-insight-facts {
+  column-span: all;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.usage-details .context-insight-facts > div { display: contents; }
+.usage-details .context-insight-facts dt { color: var(--text-2); font-weight: 500; }
+.usage-details .context-insight-facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.usage-details .context-insight-facts .context-window-note {
+  grid-column: 1 / -1;
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.usage-details .context-expiry-label { display: block; margin: 4px 0; color: var(--muted-text); font-size: 11px; }
+
+
 .usage-limit-pace {
   flex-basis: 100%;
 }

@@ -403,11 +403,6 @@ function DetailsBody({
               <span className="usage-share" aria-hidden="true" />
             </div>
           ))}
-        <div className="context-insight-facts" aria-label="Cache and delegated work">
-          <span title="The harness's cache lifetime or explicit expiry; the UI does not infer expiry from cache activity">Cache: {expiry}</span>
-          {childUsage ? <span title="Only completed child tasks' actual SessionUsage totals. Not added to the parent window."><strong>Delegated:</strong> {full(childUsage.tokens)} tokens · {childUsage.children} completed {childUsage.children === 1 ? "child" : "children"} · {full(childUsage.cachedInput)} cached input</span> : <span title="Running tasks or child tasks missing a recorded usage report stay uncounted">Delegates are counted from recorded child sessions, separately.</span>}
-          <span className="context-window-note">Window slices are estimates of one context, not parent-versus-agent session totals.</span>
-        </div>
           {free !== null ? (
             <div className="usage-row" title={`${full(free)} tokens left of ${full(context.window)}`}>
               <span className="usage-swatch is-free" aria-hidden="true" />
@@ -416,6 +411,11 @@ function DetailsBody({
               <span className="usage-pct">{share((free / context.window) * 100)}</span>
             </div>
           ) : null}
+        <dl className="context-insight-facts" aria-label="Cache and delegated work">
+          <div><dt>Cache</dt><dd>{expiry}</dd></div>
+          <div><dt>Delegates</dt><dd>{childUsage ? `${full(childUsage.tokens)} tokens · ${childUsage.children} completed ${childUsage.children === 1 ? "child" : "children"} · ${full(childUsage.cachedInput)} cached input` : "Recorded child sessions, separately"}</dd></div>
+          <p className="context-window-note">Window slices are estimates of one context, not parent-versus-agent session totals.</p>
+        </dl>
         </div>
 
         {draft ? (

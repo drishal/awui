@@ -1,0 +1,62 @@
+// Motion exposure: measure real native DOM/CSS, not a smoothened static mock.
+import { expect, test } from "@playwright/test";
+import { openChat, signInAndOpen } from "./helpers.js";
+
+test("context and effort water are present then stop when reduced motion wins", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByTestId("model-picker").click();
+  await page.getByRole("button", { name: "Compare models", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("thinking-picker").click();
+  await expect(page.getByRole("dialog", { name: "Thinking effort" })).toBeVisible();
+  await expect(page.locator(".effort-wash")).toHaveCSS("animation-name", "effort-water-tide");
+  await page.screenshot({ path: "/tmp/awui-effort-water-desktop.png"});
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".composer-config-chip").click();
+  await expect(page.getByRole("dialog", { name: "Chat settings", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Thinking: low", exact: true }).click();
+  await expect(page.locator(".effort-body")).toBeVisible();
+  await page.locator(".effort-body").screenshot({ path: "/tmp/awui-effort-water-phone.png"});
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByTestId("context-ring").click();
+  const cap = page.getByTestId("context-capacity");
+  await expect(cap.locator(".capillary")).toBeVisible();
+  await page.screenshot({ path: "/tmp/awui-context-liquid-desktop.png"});
+  await page.getByTestId("usage-more").click();
+  await expect(page.locator(".usage-details .capillary-depth-water")).toHaveCSS("animation-name", "liquid-depth");
+  await page.locator(".usage-details .usage-hero").screenshot({ path: "/tmp/awui-context-liquid-full.png"});
+  await page.getByRole("button", { name: "Close", exact: true }).first().click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId("context-ring").click();
+  await expect(cap.locator(".capillary-depth-water")).toHaveCSS("animation-name", "liquid-depth");
+  await page.getByTestId("context-ring").focus();
+  await expect(page.getByRole("dialog", { name: "Context and usage", exact: true })).toBeVisible();
+  await expect(cap.locator(".capillary-depth-water")).toHaveCSS("animation-name", "liquid-depth");
+  await expect(cap.locator(".capillary-meniscus")).toHaveCSS("animation-name", "liquid-meniscus");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(cap.locator(".capillary-depth-water")).toHaveCSS("animation-name", "none");
+  await expect(cap.locator(".capillary-meniscus")).toHaveCSS("animation-name", "none");
+  await page.getByRole("button", { name: "Simple bars", exact: true }).click();
+  await expect(cap.locator(".capillary")).toHaveCount(0);
+  await expect(cap.locator(".capacity-bar.is-liquid-bar")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.getByRole("button", { name: "Liquid capillary motion", exact: true }).click();
+  await expect(page.locator(".capillary")).toBeVisible();
+});
+
+test("meter supplies fraction-based real values independent of the kinetic skin", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByTestId("context-ring").click();
+  const track = page.locator(".capillary");
+  await expect(track).toBeVisible();
+  const clip = await track.locator('clipPath[id*="-channel"] rect').boundingBox();
+  const root = await track.boundingBox();
+  expect(clip && root ? clip.width / root.width : 0).toBeGreaterThan(0.06);
+  expect(clip && root ? clip.width / root.width : 0).toBeLessThan(0.12);
+  expect(await track.evaluate(el => getComputedStyle(el).pointerEvents)).toBe("auto");
+});

@@ -1,0 +1,125 @@
+/* Consistent native fluid surfaces for the original semantic progress tracks.
+   Pseudo-elements decorate fill interiors and advancing edges only.
+   Track sizes and progress roles/values remain owned by the semantic widget. */
+
+.capillary {
+  position: relative;
+  overflow: hidden;
+}
+:is(.test-meter-fill, .job-track-fill, .limits-fill)::after {
+  content: "";
+  position: absolute;
+  inset: -2px -8px -2px -4px;
+  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--surface) 18%, transparent) 44%, transparent 62%);
+  border-radius: 0 68% 64% 0 / 0 55% 82% 0;
+  animation: fluid-surface 11s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+:is(.test-meter-fill, .job-track-fill, .limits-fill)::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  right: -5px;
+  width: 9px;
+  border-radius: 42% 48% 60% 45%;
+  background: color-mix(in srgb, var(--surface) 35%, transparent);
+  animation: fluid-meniscus 6.5s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+.capillary {
+  height: 18px;
+  width: 100%;
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+.capillary svg { display: block; position: relative; z-index: 0; }
+.capillary-meniscus { direction: normal; }
+.capillary-depth-water { direction: normal; }
+.capillary.is-moving .capillary-meniscus { animation: liquid-meniscus 8s ease-in-out infinite alternate; }
+.capillary.is-moving .capillary-depth-water { animation: liquid-depth 13s ease-in-out infinite alternate; }
+.capacity-bar.is-liquid-bar { opacity: 0; position: absolute; pointer-events: none; }
+.capacity {
+  position: relative;
+}
+.capacity-switch {
+  position: absolute;
+  top: 14px;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-text);
+  font-size: 10px;
+}
+.capacity-switch button {
+  min-height: 32px;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-text);
+  font-size: 10px;
+}
+.capacity-switch button[aria-pressed="true"] { color: var(--text-2); font-weight: 600; }
+.capacity-toggle { transition: color 0.14s ease-in-out; }
+.usage-pop .capacity-switch, .usage-sheet .capacity-switch { top: 7px; }
+.usage-details .capacity-switch { top: 18px; right: 18px; }
+.usage-details .capacity + .usage-meter-wrap > .context-capacity-meter { display: none; }
+@keyframes liquid-meniscus {
+  0% { transform: translate3d(-1px, -1px, 0); }
+  47% { transform: translate3d(0.7px, 1px, 0); }
+  70% { transform: translate3d(1px, 0, 0); }
+  100% { transform: translate3d(-0.4px, -0.6px, 0); }
+}
+@keyframes liquid-depth {
+  0% { transform: scaleX(1) translate3d(-4px, 0, 0); }
+  50% { transform: scaleX(1.018) translate3d(3px, 0.8px, 0); }
+  100% { transform: scaleX(1) translate3d(0, -0.6px, 0); }
+}
+@keyframes fluid-surface {
+  0% { transform: translateX(-9px) scaleX(1.08); }
+  58% { transform: translateX(16px) scaleX(1.13); }
+  100% { transform: translateX(5px) scaleX(1.08); }
+}
+@keyframes effort-water-tide {
+  0%, 100% { opacity: 0.72; }
+  42% { opacity: 0.95; }
+  67% { opacity: 0.8; }
+}
+.effort-wash {
+  animation: effort-water-tide 10s ease-in-out infinite;
+  will-change: opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .effort-wash,
+  :is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
+  :is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
+  .capillary-meniscus,
+  .capillary-depth-water { animation: none !important; }
+}
+@keyframes fluid-meniscus {
+  0% { transform: translate(0, 0) scaleX(0.65); }
+  35% { transform: translate(2px, 0.4px) scaleX(0.7); }
+  70% { transform: translate(-1px, -0.4px) scaleX(1); }
+  100% { transform: translate(3px, 0.2px) scaleX(0.75); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
+  :is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
+  .capillary-meniscus,
+  .capillary-depth-water {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+@media (pointer: coarse) {
+  .capacity-switch button { min-height: 44px; min-width: 44px; }
+}
+@media (max-width: 640px) {
+  .capacity-switch { top: 9px; right: 2px; }
+  .capacity-legend { max-width: calc(100% - 136px); }
+  .usage-pop .capacity-legend, .usage-sheet .capacity-legend { margin-top: 14px; }
+}

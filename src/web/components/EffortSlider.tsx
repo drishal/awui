@@ -354,12 +354,12 @@ export function EffortSlider({
           <svg className="effort-wash" aria-hidden="true" width={size.width} height={size.height}>
             <defs>
               <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="0" x2={size.width}>
-                <stop offset="0" stopColor="var(--thinking)" stopOpacity=".1" />
-                <stop offset="1" stopColor="var(--thinking)" stopOpacity=".3" />
+                <stop offset="0" stopColor="var(--thinking)" stopOpacity=".22" />
+                <stop offset="1" stopColor="var(--thinking)" stopOpacity=".42" />
               </linearGradient>
             </defs>
             <path ref={wash} className="effort-wash-body" fill={`url(#${gradientId})`} clipPath="inset(0 round 15px)" />
-            <path ref={rim} className="effort-wash-rim" />
+            <path ref={rim} className="effort-wash-rim" stroke="var(--thinking)" strokeOpacity="0.45" strokeWidth="0.65" />
           </svg>
           <span className="effort-stops" ref={stops} aria-hidden="true">
             {levels.map((level, i) => (
