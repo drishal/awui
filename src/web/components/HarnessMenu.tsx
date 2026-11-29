@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { HarnessStatus } from "../../shared/protocol.js";
 import { harnessColor } from "../harness-colors.js";
 import { useDismiss, useLeave } from "../hooks.js";
+import { usePopupMorph } from "../model-morph.js";
 import { IconCheck, IconChevronDown } from "../icons.js";
 import { HarnessMark } from "./HarnessMark.js";
 
@@ -82,6 +83,8 @@ export function HarnessMenu({
   useEffect(() => {
     if (open) list.current?.focus();
   }, [open]);
+
+  usePopupMorph(trigger, list, showMenu, leaving, variant === "chip");
 
   const pick = (i: number) => {
     const choice = choices[i];

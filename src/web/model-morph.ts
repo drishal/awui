@@ -114,25 +114,34 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
         window.removeEventListener("resize", measure);
       };
     }
+    // Do not start the clock while placement and styles are still changing. On reopen,
+    // retain the position already visible under the leave rather than snapping back to rest.
+    const openingRun = face.getAnimations().find(animation => animation.id === "morph:popup");
+    openingRun?.pause();
     const a = face.getBoundingClientRect();
     const b = chip.getBoundingClientRect();
     const shift = morphShift({ top: b.top - a.top, left: b.left - a.left, right: b.right - a.left, bottom: b.bottom - a.top }, { top: 0, left: 0, right: a.width, bottom: a.height });
-    const away = { transform: `translate(${shift.x}px, ${shift.y}px)` };
-    const rest = { transform: "translate(0, 0)", opacity: "1" };
-    // The panel starts already displaced and slightly translucent, so the first
-    // visible frame is in motion rather than painting a finished pop.
-    face.style.transform = `translate(${shift.x}px, ${shift.y}px)`;
-    face.style.opacity = leaving ? "1" : "0.86";
+    const facing = `translate(${shift.x}px, ${shift.y}px)`;
+    const currentTransform = getComputedStyle(face).transform;
+    const currentOpacity = getComputedStyle(face).opacity;
+    const from = { transform: currentTransform === "none" ? "translate(0, 0)" : currentTransform, opacity: currentOpacity };
+    // Normal opening has the small facing-axis glide and a single linear opacity ramp.
+    // A leave reverses it monotonically, never holding for two frames before drifting away.
+    const away = leaving ? from : { transform: facing, opacity: "0.96" };
+    const rest = { transform: "translate(0, 0)", opacity: leaving ? "0" : "1" };
+    // WAAPI owns the initial offset from frame zero; an inline transform above the newer
+    // animation would override it and can look like a first-frame snap on a fast refresh.
+    face.style.transform = "none";
+    face.style.opacity = from.opacity;
     const previousCompositing = face.style.willChange;
-    face.style.willChange = "transform";
+    face.style.willChange = "transform, opacity";
     face.dataset.morph = leaving ? "leaving" : "";
-    const run = face.animate(leaving
-      ? [{ transform: "translate(0, 0)", opacity: "1" }, { ...away, opacity: "0.6", offset: 0.6 }, { ...away, opacity: "0" }]
-      : [{ ...away, opacity: "0.86" }, rest], {
+    const run = face.animate([away, rest], {
       id: "morph:popup",
       duration: leaving ? POPUP_LEAVE_MS : POPUP_ENTER_MS,
-      easing: leaving ? getComputedStyle(face).getPropertyValue("--ease-out").trim() || "ease-out" : "cubic-bezier(.65, 0, .35, 1)",
+      easing: "cubic-bezier(.2, 0, 0, 1)",
     });
+
     void run.finished.then(() => {
       face.style.transform = "";
       // A leave stays invisible until useLeave unmounts it; clearing the inline style here

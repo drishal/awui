@@ -24,26 +24,20 @@ export const LEAVE_MS = 160;
  */
 export function useLeave(open: boolean): { render: boolean; leaving: boolean } {
   const [render, setRender] = useState(open);
-  const [leaving, setLeaving] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   // Opening mounts in the same commit (focus and layout effects see the panel at once);
-  // only the unmount waits, so the furl can play. Reopening inside the window cancels it.
-  if (open && (!render || leaving)) {
-    setRender(true);
-    setLeaving(false);
-  }
+  // only the unmount waits, so the furl can play. Reopening inside that window cancels the timer.
+  if (open && !render) setRender(true);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => {
     window.clearTimeout(timer.current);
     if (!open && render) {
-      setLeaving(true);
-      timer.current = window.setTimeout(() => {
-        setRender(false);
-        setLeaving(false);
-      }, LEAVE_MS);
+      timer.current = window.setTimeout(() => setRender(false), LEAVE_MS);
     }
   }, [open, render]);
-  return { render, leaving };
+  // Derive the leave in this commit rather than from a later effect. `open && !render`
+  // is one render while a prior unmount completes, and must not animate as a leave.
+  return { render, leaving: !open && render };
 }
 
 export interface DismissOptions {

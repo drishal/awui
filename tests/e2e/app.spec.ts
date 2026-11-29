@@ -1580,7 +1580,7 @@ test("composer harness chip hands the chat off to another harness", async ({ pag
   await sendAndWait(page, "first tool question");
   await expect(prompts(page)).toHaveText(["first tool question"]);
   // The chip shows the current harness; its menu lists the others.
-  await page.getByRole("button", { name: "Hand off to another harness" }).click();
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
   const targets = page.getByRole("listbox", { name: "Hand off to" });
   // The chat's own harness is listed but cannot be picked; a target says how it continues.
   await expect(targets.getByRole("option", { name: "Fake", exact: true })).toHaveAttribute("aria-disabled", "true");
