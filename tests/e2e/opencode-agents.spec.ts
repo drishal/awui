@@ -763,6 +763,22 @@ test("phone role selection applies before closing and keeps errors in the owning
 });
 
 
+test("the effort slider stays one gap above its trigger", async ({ page }) => {
+  await openCodeChat(page);
+  await page.getByTestId("thinking-picker").click();
+  const pop = page.locator(".effort-pop");
+  await expect(pop).toBeVisible();
+  await pop.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished.catch(() => undefined))); });
+  const chip = await page.getByTestId("thinking-picker").boundingBox();
+  const box = await pop.boundingBox();
+  expect(chip).not.toBeNull();
+  expect(box).not.toBeNull();
+  expect(chip!.y - box!.y - box!.height).toBe(8);
+  await page.keyboard.press("Escape");
+  await expect(pop).toHaveCount(0);
+});
+
+
 test("model popovers keep their choices, contrast and native lifecycle while opening and closing", async ({ page }) => {
   await openCodeChat(page);
   const trigger = page.getByTestId("model-picker");
@@ -797,10 +813,12 @@ test("model popovers keep their choices, contrast and native lifecycle while ope
   expect(opening.parts.length).toBeGreaterThan(1);
   await pop.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished.catch(() => undefined))); });
   expect(await pop.evaluate(el => Number(getComputedStyle(el).opacity)), "the settled menu is fully opaque over the hero").toBe(1);
-  // However tall the catalogue is, the settled panel stays inside the viewport.
+  // However tall the catalogue is, the settled panel stays inside the viewport. When it flips
+  // above the card, its lower edge stays one gap away rather than floating off into the transcript.
   const box = await pop.evaluate(el => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height, viewport: innerHeight }; });
   expect(box.top).toBeGreaterThanOrEqual(8);
   expect(box.bottom).toBeLessThanOrEqual(box.viewport - 8);
+  expect(box.bottom).toBeGreaterThanOrEqual(await page.locator(".composer-card").evaluate(el => el.getBoundingClientRect().top - 8));
   await pop.screenshot({ path: "test-results/model-motion-rest.png" });
   expect(await pop.evaluate(el => getComputedStyle(el).willChange)).toBe("auto");
   await page.keyboard.press("Escape");

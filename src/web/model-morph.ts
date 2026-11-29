@@ -41,13 +41,13 @@ export function morphShift(chip: Box, panel: Box): { x: number; y: number } {
  * stays true during the owner's leave, so reopening cancels a glide without a jump. */
 export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, visible: boolean, leaving: boolean): void {
   useLayoutEffect(() => {
-    if (!visible) return;
+    if (!visible || panel.current?.classList.contains("effort-pop")) return;
     const face = panel.current;
     const chip = trigger.current;
     if (!face || !chip) return;
-    // The panel grows after open (a model catalogue loads asynchronously), so measure on
-    // every size change: re-anchor to the chip's column and flip sides when the room below
-    // disappears. The panel never covers the prompt or leaves the viewport.
+    // The model catalogue grows after open, so measure on every size change: re-anchor to
+    // the chip's column and flip sides when the room below disappears. The compact effort
+    // slider keeps its trigger-local CSS anchor instead of inheriting this card-wide geometry.
     const measure = () => {
       const card = chip.closest<HTMLElement>(".composer");
       if (!card || getComputedStyle(face).position === "fixed") return;
