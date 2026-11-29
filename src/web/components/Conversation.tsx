@@ -58,7 +58,7 @@ const MORE_TURNS = 12;
 const LONG_PROMPT_CHARS = 600;
 const LONG_PROMPT_LINES = 8;
 
-/** One quiet line that expands: icon (chevron on hover), title · summary. */
+/** One quiet line that expands: stable category glyph, title · summary, then one end chevron. */
 function DisclosureRow({
   icon,
   title,
@@ -95,21 +95,16 @@ function DisclosureRow({
   const [open, setOpen] = useRowOpen(rowId, autoOpen ?? defaultOpen);
   const expandable = children !== undefined && children !== null && children !== false;
   return (
-    <div className={`drow${open ? " is-open" : ""}${tone ? ` tone-${tone}` : ""}`} data-testid={testId}>
+    <div className={`drow drow-disclosure${open ? " is-open" : ""}${tone ? ` tone-${tone}` : ""}`} data-testid={testId}>
       <button
         type="button"
-        className="drow-head"
+        className="drow-head process-row-head"
         aria-expanded={expandable ? open : undefined}
         disabled={!expandable}
         onClick={() => setOpen(!open)}
       >
         <span className="drow-lead">
           <span className="drow-icon">{icon}</span>
-          {expandable ? (
-            <span className="drow-chevron">
-              <IconChevronDown size={14} />
-            </span>
-          ) : null}
         </span>
         <span className="drow-title">{title}</span>
         {summary && !(open && hideSummaryWhenOpen) ? (
@@ -120,6 +115,7 @@ function DisclosureRow({
         ) : null}
         {after ? <span className="drow-after">{after}</span> : null}
         {aside ? <span className="drow-aside">{aside}</span> : null}
+        {expandable ? <IconChevronDown size={14} className="drow-chevron" aria-hidden="true" /> : null}
       </button>
       {expandable ? (
         <Collapse open={open}>
@@ -172,7 +168,7 @@ const ThoughtRow = memo(function ThoughtRow({ id, thinking, streaming, at, ended
   }, [thinking, streaming]);
   return (
     <DisclosureRow
-      icon={streaming ? <Spinner size={13} /> : <IconSpark size={14} />}
+      icon={<IconSpark size={14} />}
       title={streaming ? "Thinking" : took ? `Thought · ${took}` : "Thought"}
       summary={<span className="drow-prose">{summaryLine(thinking)}</span>}
       autoOpen={streaming}
@@ -181,9 +177,9 @@ const ThoughtRow = memo(function ThoughtRow({ id, thinking, streaming, at, ended
       testId="thought-row"
     >
       <div className="thought-body" ref={body}>
-        {/* Drawn as plain text, a blank line between paragraphs would be a whole 1.6-line row, twice an answer's
-            paragraph gap; as paragraphs the gap is a margin, and single line breaks inside one still show. */}
-        {thinking.split(/\n\s*\n/).filter((p) => p.trim()).map((p, i) => <p key={i}>{p}</p>)}
+        {/* Keep the same safe Markdown as a reply, with no tool actions or diagram viewers inside a thought.
+            In particular, numbered findings and inline identifiers must not leak as raw Markdown syntax. */}
+        <Markdown text={thinking} streaming={streaming} />
       </div>
     </DisclosureRow>
   );
@@ -194,7 +190,7 @@ const ThoughtRow = memo(function ThoughtRow({ id, thinking, streaming, at, ended
 function KindChip({ kind, running = false }: { kind: ToolKindChip; running?: boolean }) {
   return (
     <span className={`kind-chip${kind.server ? ` is-server hue-${serverHue(kind.server)}` : ""}${kind.test ? " is-test" : ""}`} aria-hidden="true">
-      {running ? <Spinner size={12} /> : kind.server ? <span className="kind-mono">{monogram(kind.server)}</span> : <ToolIcon category={kind.category} size={12} test={kind.test === true} plan={kind.plan === true} />}
+      {running ? <Spinner size={14} /> : kind.server ? <span className="kind-mono">{monogram(kind.server)}</span> : <ToolIcon category={kind.category} size={14} test={kind.test === true} plan={kind.plan === true} />}
     </span>
   );
 }
@@ -257,7 +253,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
         <div className="tool-row-line">
           <button
             type="button"
-            className="drow-head tool-head"
+            className="drow-head tool-head process-row-head"
             aria-expanded={open}
             aria-label={label}
             onClick={() => setOpen(!open)}
@@ -268,7 +264,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
                 {running ? <Spinner size={13} /> : failed ? <IconAlertCircle size={14} /> : <ToolIcon {...rowMark(kind)} size={14} />}
               </span>
             ) : (
-              <KindChip kind={kind} running={running} />
+              <KindChip kind={kind} running={lines && running} />
             )}
             <span className="tool-sentence">
               <span className="tool-verb">{sentence.verb}</span>
@@ -1140,11 +1136,6 @@ function ProcessFold({
   const open = segment === undefined ? turnOpen : (folds[foldId] ?? segmentStartsOpen(turnOpen, segment, failedCalls));
   const live = turn.live && (place === undefined || place === "last");
   const now = useNow(live);
-  // Seen working: when the run settles in view, the spinner gives way to a check that draws itself.
-  const [wasLive, setWasLive] = useState(live);
-  useEffect(() => {
-    if (live) setWasLive(true);
-  }, [live]);
   const phase = useSteadyPhase(live ? workingPhase(turn, workspace) : "");
   // Held by a question: the status column wears the still amber dot the request row below it wears, not the
   // working mark, so the fold, the row and the card name one state with one mark.
@@ -1243,9 +1234,9 @@ function ProcessFold({
           {leading && turn.changeStat && (turn.live || turn.changedFiles.length === 0) ? <ChangeCounts stat={turn.changeStat} /> : null}
           {/* The run's status sits in the rows' status column, as a row's does: the icon stack then lines up with the
               rows' icons, and the spinner giving way to the check moves nothing. */}
-          {live || wasLive ? (
-            <span className={`process-status${live ? "" : " is-done"}`} data-testid="process-status" aria-hidden="true">
-              {waiting ? <span className="request-wait-dot" /> : live ? <RaySpinner size={14} /> : <IconCheck size={14} draw />}
+          {live || waiting ? (
+            <span className="process-status" data-testid="process-status" aria-hidden="true">
+              {waiting ? <span className="request-wait-dot" /> : <RaySpinner size={14} />}
             </span>
           ) : null}
           <IconChevronDown size={14} className="process-chevron" />
@@ -1914,12 +1905,31 @@ export function Conversation({
       jumpingRef.current = false;
       travelling.current = false;
     };
+    // A disclosure is an explicit reading action, not streamed content. Let the rows settle in place instead of
+    // interpreting the user's own height change as a reason to snap to the newest output. Live work still follows.
+    const inspect = (event: Event) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.type === "keydown" && !(event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " "))) return;
+      const control = event.target.closest("button");
+      if (!control?.matches(".process-head, .drow-head, .tool-head")) return;
+      if (control.closest(".process.is-live, .process-card.is-live, .answer.is-streaming")) return;
+      pinned.current = false;
+      // The same leaveEnd as turn-rail navigation: a bottom scroll event on the next layout
+      // pass must not re-pin and yank the just-opened history back under the latest reply.
+      travelling.current = true;
+      window.clearTimeout(travelTimer.current);
+      setShowJump(true);
+    };
+    outer.addEventListener("click", inspect);
+    outer.addEventListener("keydown", inspect);
     outer.addEventListener("wheel", takeOver, { passive: true });
     outer.addEventListener("pointerdown", takeOver);
     outer.addEventListener("keydown", takeOver);
     el.addEventListener("scrollend", settle);
     return () => {
       observer.disconnect();
+      outer.removeEventListener("click", inspect);
+      outer.removeEventListener("keydown", inspect);
       outer.removeEventListener("wheel", takeOver);
       outer.removeEventListener("pointerdown", takeOver);
       outer.removeEventListener("keydown", takeOver);

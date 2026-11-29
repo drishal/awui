@@ -2136,8 +2136,9 @@ test("a thought reads itself out while it streams, then folds to one line when t
   // Once it is past, a click still opens it for reading.
   await head.click();
   await expect(thought.locator(".thought-body")).toBeVisible();
-  // The body is what the agent wrote, markers and all.
-  await expect(thought.locator(".thought-body")).toContainText("**model**");
+  // The body preserves raw text for copy and code, but bold prose and lists must read as they were written, not as source markers.
+  await expect(thought.locator(".thought-body")).not.toContainText("**model**");
+  await expect(thought.locator(".thought-body strong")).toHaveText("model");
 });
 
 test("work above a reply folds away as the reply lands, while the work after it stays open", async ({ page }) => {

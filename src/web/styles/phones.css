@@ -20,7 +20,7 @@ body {
      turns a process fold into mostly air (ten calls were 450 px of phone). */
   .drow-head {
     height: auto;
-    min-height: 34px;
+    min-height: 44px;
   }
 
   .process-head {

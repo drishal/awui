@@ -84,7 +84,7 @@ test("an opened call is one tile: the sentence keeps its verb and facts, the bod
   await expect(row.getByTestId("tool-error")).toBeVisible();
 });
 
-test("thinking shaped like narration folds as a Thought, and its wide line wraps inside the card once opened", async ({ page }) => {
+test("thinking shaped like narration folds as a Thought, and its wide line scrolls inside the card once opened", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   // Two calls with thinking between that has a list, bold, and a code line far wider than the column: still a thought.
@@ -107,14 +107,22 @@ test("thinking shaped like narration folds as a Thought, and its wide line wraps
   expect(mask.padding).toBe("12px");
   const [cardWidth, bodyWidth] = await Promise.all([card.evaluate((el) => el.clientWidth), body.evaluate((el) => el.getBoundingClientRect().width)]);
   expect(bodyWidth).toBeLessThanOrEqual(cardWidth);
-  // Its blank lines are paragraph breaks with a margin between, not a whole empty line of text each.
-  await expect(body.locator("p")).toHaveCount(4);
-  const { gap, lineHeight } = await body.evaluate((el) => {
-    const [first, second] = [...el.querySelectorAll("p")];
-    return { gap: second!.getBoundingClientRect().top - first!.getBoundingClientRect().bottom, lineHeight: parseFloat(getComputedStyle(el).lineHeight) };
-  });
-  expect(gap).toBeGreaterThan(0);
-  expect(gap).toBeLessThan(lineHeight);
+  // Bold technical words become text, identifiers get their own code styling, and numbered findings stay a real list.
+  await expect(body.locator("strong").first()).toHaveText("USB interface");
+  await expect(body.locator("p").first()).not.toContainText("**");
+  await expect(body.locator("ol > li")).toHaveCount(2);
+  expect(await body.locator("pre").evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  const code = body.locator("pre");
+  await code.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+  expect(await code.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  expect(await body.locator("pre").evaluate((el) => el.clientWidth)).toBeLessThanOrEqual(bodyWidth);
+  await expect(body.locator(".code-block .code-head")).toBeVisible();
+  await expect(body.getByRole("button", { name: "Run in the project folder" })).toHaveCount(0);
+  // The paragraph gap reads as a paragraph gap, not several extra blank lines.
+  const bodyLayout = await body.evaluate((el) => ({ left: el.getBoundingClientRect().left, textLeft: el.querySelector("li")?.getBoundingClientRect().left }));
+  const label = await thought.locator(".drow-title").boundingBox();
+  expect(Math.abs(label!.x - bodyLayout.left)).toBeLessThanOrEqual(1);
+  expect(bodyLayout.textLeft ?? 0).toBeGreaterThan(bodyLayout.left);
 });
 
 test("a failed call tints its row with the reason, opens its card, and the tally goes to it", async ({ page }) => {
@@ -181,6 +189,8 @@ test("a running call reads in the present tense with a spinner, then settles wit
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const row = page.locator('[data-tool="bash"]');
   await expect(row.locator(".tool-sentence")).toHaveText("Running npm test");
+  await expect(row.locator('.tool-status[aria-label="running"] .spinner')).toHaveCount(1);
+  await expect(row.locator(".kind-chip .spinner")).toHaveCount(0);
   await expect(row.locator('.tool-status[aria-label="running"]')).toBeVisible();
   await expect(row.locator(".tool-sentence")).toHaveText("Ran npm test", { timeout: 20_000 });
   // Settled, the spinner gives way to nothing: the call's outcome is the row's quiet end, and the card's header

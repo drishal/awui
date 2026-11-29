@@ -232,6 +232,13 @@ test("a phone composer folds its pickers into one settings chip", async ({ page 
 test("a phone keeps prompts and tool rows compact", async ({ page }) => {
   await signInAndOpen(page);
   await page.keyboard.press("Escape");
+  await sendAndWait(page, "widethought");
+  const fold = page.locator(".process-card").last().getByTestId("process-toggle");
+  if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
+  await expect(fold.locator(".process-body .process-row-head")).toHaveCount(0);
+  const body = page.locator(".process-card").last().locator(".process-body");
+  const heads = body.locator(".process-row-head");
+  for (const head of await heads.all()) await expect(head).toHaveCSS("min-height", "44px");
   // A long prompt clamps at four lines on a phone (six on a wide screen).
   await newChat(page);
   const long = Array.from({ length: 10 }, (_, i) => `line ${i + 1} of a prompt long enough to wrap twice over on a phone screen`).join("\n");

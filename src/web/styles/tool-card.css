@@ -6,7 +6,7 @@
    tokens; motion is short and eased out (tokens.css switches it off). */
 .process-card {
   /* The card's own radius, so its head can take the same corners while it morphs. */
-  --card-r: 14px;
+  --card-r: var(--r-lg);
   position: relative;
   /* One rectangle: rows, hovers, and an opened call's panel run edge to edge and take the card's corners. */
   overflow: hidden;
@@ -14,9 +14,10 @@
   background: var(--card);
   /* A little firmer than a hairline, and lifted off the page: a card drawn only with a 1px edge reads as a
      table division at a glance. The ring is drawn inside the radius, so it never squares the corners. */
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--text) calc(var(--hairline-mix) + 3%), transparent),
-    var(--shadow-soft);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+
+  /* A quiet row group: ordinary history should not compete with the reply, a live run or a failed row. */
+  --card-r: var(--r-lg);
 }
 
 .process-bar {
@@ -64,13 +65,9 @@
 /* A live head's clock keeps the run's life too: a narrow sheen crossing its surface-2 pad, slow enough to read as a
    pulse rather than a spinner. tokens.css switches every animation off under reduced motion. The pad frames the
    number alone: the " · " before it separates it on the head's own background, so the clock never reads as a button. */
+/* Duration is information, not a fourth animated liveness signal. Rays or waiting state carry the activity. */
 .process-card.is-live .process-time .roll {
-  padding: 0 4px;
-  border-radius: 4px;
-  background:
-    linear-gradient(100deg, transparent 49%, color-mix(in srgb, var(--text) 16%, transparent) 50%, transparent 51%) 0 0 / 400% 100%,
-    var(--surface-2);
-  animation: shimmer 2.4s linear infinite;
+  font-variant-numeric: tabular-nums;
 }
 
 /* While an approval waits, the user is the bottleneck, not the model: the run's own motion settles to one quiet
@@ -95,7 +92,7 @@
 
 .process-card .process-chevron {
   margin-left: auto;
-  color: var(--muted-text);
+  flex: none;
   transform: none;
 }
 
@@ -135,7 +132,8 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
+
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   transition: background-color var(--dur-hover) ease;
@@ -145,10 +143,11 @@
   background: color-mix(in srgb, var(--danger) 18%, transparent);
 }
 
-/* The live thought is a pill in the card's gutter, as wide as it needs and no wider. */
+/* Same flat row grammar as a thought inside the expanded card. */
 .process-card .process-thought {
-  align-self: flex-start;
-  margin: 0 12px 8px;
+  align-self: stretch;
+  gap: 6px;
+  margin: 0 10px 8px;
 }
 
 /* The icon stack: one glyph per kind of tool, side by side and bare (overlapping ringed discs
@@ -241,13 +240,18 @@
 
 /* A thought (or a notice) inside the card is a row of the same list, not a pill in a box: its lead takes
    the 20px slot a call's chip takes, and its words start where a call's sentence starts (+40). */
+.process-card .process-body > .drow > .drow-head,
+.process-card .process-body > .process-step > .drow > .drow-head,
+.process-inline > .process-step > .drow > .drow-head {
+  gap: 10px;
+}
+
 .process-card .process-body > .process-step .drow-lead,
 .process-card .process-body > .drow .drow-lead,
 .process-card .process-body > .notice-row .drow-lead,
 .process-card .process-body > .request-row .drow-lead {
   width: 20px;
   height: 20px;
-  margin-right: 10px;
 }
 
 .process-card .process-body > .process-step .drow-body,
@@ -304,7 +308,6 @@
 }
 
 :root:not([data-density="compact"]) .tool-head {
-  min-height: calc((var(--drow-h) + 12px) * var(--chat-scale));
   padding-block: 5px;
 }
 
@@ -351,7 +354,8 @@
   gap: 8px;
   min-width: 8ch;
   color: var(--muted-text);
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
+
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
@@ -363,7 +367,7 @@
 .tool-time {
   min-width: 4ch;
   margin-left: 1px;
-  color: color-mix(in srgb, var(--muted-text) 85%, transparent);
+  color: var(--muted-text);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -656,7 +660,8 @@
   padding: 7px 12px 0;
   color: var(--muted-text);
   font-family: var(--font-sans);
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
+
 }
 
 .tool-card-caption .file-link {
@@ -682,7 +687,8 @@
   min-height: 0;
   padding: 2px 8px;
   color: var(--muted-text);
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
+
 }
 
 .tool-body-foot .tool-full:hover {
@@ -695,11 +701,7 @@
 }
 
 .tool-row[data-status="running"] .tool-verb {
-  background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 35%, color-mix(in srgb, var(--accent) 14%, var(--text)) 50%, var(--muted) 65%, var(--muted) 100%) 0 0 / 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 1.8s linear infinite;
+  font-weight: 500;
 }
 
 /* Phones: the facts drop under the sentence rather than squeezing it; status and chevron stay on the first line.
@@ -809,13 +811,8 @@
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 35%, color-mix(in srgb, var(--accent) 14%, var(--text)) 50%, var(--muted) 65%, var(--muted) 100%) 0 0 / 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation:
-    shimmer 1.8s linear infinite,
-    phase-in var(--dur-enter) var(--ease-out);
+  color: var(--text-2);
+  animation: phase-in var(--dur-enter) var(--ease-out);
 }
 
 /* It starts part-visible: phases change as often as every 600 ms, and the label must never read as empty. */
@@ -1002,6 +999,10 @@
   color: var(--text);
 }
 
+:root[data-tool-style="lines"] .process-card .process-head .process-chevron {
+  margin-left: 0;
+}
+
 :root[data-tool-style="lines"] .process-card .process-body {
   border-top: 0;
   padding: 4px 0 0;
@@ -1045,7 +1046,7 @@
    inset is the header's. The head's own 10px gap is the space a thought's lead margin already
    uses, so the sentence starts where "Thought" does — an extra margin on the icon would stack
    on that gap and shove the sentence right. */
-:root[data-tool-style="lines"] .tool-head {
+:root[data-tool-style="lines"] .process-card .tool-head {
   padding: 3px 2px;
   justify-content: flex-start;
 }
@@ -1077,6 +1078,24 @@
 /* The body is already under the sentence, so the card's side padding would shift a picture. */
 :root[data-tool-style="lines"] .tool-images {
   padding-inline: 0;
+}
+
+/* Each skin sets its gutter and text flow; only the shared family below owns the first-line row pitch. */
+.process-row-head {
+  height: auto;
+  min-height: calc((var(--drow-h) + 8px) * var(--chat-scale));
+}
+
+:root:not([data-density="compact"]) .process-row-head {
+  min-height: calc((var(--drow-h) + 8px) * var(--chat-scale));
+  padding-block: 3px;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  :root:not([data-density="compact"]) .process-row-head {
+    height: auto;
+    min-height: 44px;
+  }
 }
 
 /* Reduced motion: the press has no give (tokens.css stops every animation and transition, but a static

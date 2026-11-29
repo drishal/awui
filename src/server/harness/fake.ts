@@ -29,6 +29,7 @@
 //   "longlog"  a command call that prints forty lines, past the framed call's cap
 //   "imagecall" a read of a picture, whose result carries an image block
 //   "todolist" a rpiv-todo `todo` call whose result carries the whole numbered list (the status stack's source)
+//   "alignexamples" repeated short/long/failed calls with interspersed thoughts, for row-geometry evidence
 //   "widethought" a call, thinking shaped like narration with a code line wider than the column, another call
 //   "moaref" a MoA turn's reference advice as Markdown notice folds, and its status line
 //   "noticefold" a reply, an extension's notice, then a second reply (a tool-less stretch between replies)
@@ -763,6 +764,19 @@ class FakeLiveChat implements LiveChat {
         // A reply to the user, then a command, then the answer: the reply is not process text.
         await this.reply("this is reply block 1", signal);
         await this.call({ name: "bash", args: { command: "sleep 1" }, output: "" }, signal);
+      }
+      if (/\balignexamples\b/i.test(text)) {
+        // The dense command/thought mix the row's shared icon and disclosure grammar must survive.
+        // It follows ordinary tool events; no caller can introduce arbitrary HTML or fake a style result.
+        await this.call({ name: "bash", args: { command: "hyprctl layers -j | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"layers\"])'", timeout: 2200 }, output: "Error: Command exited with code 1", isError: true, details: { exit: 1 } }, signal);
+        await this.think("The top-level layer object may not be arrays, so inspect its keys before unpacking.", signal);
+        await this.call({ name: "bash", args: { command: "hyprctl layers 2>&1 | head -40", timeout: 2500 }, output: "background\nbottom\noverlay" }, signal);
+        await this.call({ name: "bash", args: { command: "hyprctl monitors -j | jq '.[] | {name, width, height, x, y, scale, reserved}'", timeout: 2500 }, output: '[{"name":"eDP-1","width":1920}]' }, signal);
+        await this.think("One monitor, not per-output workspaces. I need to create windows on both outputs **explicitly**.", signal);
+        await this.call({ name: "bash", args: { command: "p=/nix/store/awui-neo-sdl3-1.2.4-i8cp0kvx0cygkdzn7hyjyyk5g1jawhwm-b387106e0f4ca991ffd4/src/core/linux/SDL_evdev.c; cmp -s \"$p\" /tmp/xdg-shell-kbdl/SDL_evdev.c >/dev/null && echo IDENTICAL || echo DIFFER", timeout: 1500 }, output: "DIFFER" }, signal);
+        await this.think("The Tern copy has my extra patches. Reconcile SDL2 with the existing T2 fork before writing the launcher/desktop entry.", signal);
+        await this.call({ name: "bash", args: { command: "hyprctl clients -w", timeout: 1500 }, output: "Window started\nMapStarted" }, signal);
+        return;
       }
       if (/\bwidethought\b/i.test(text)) {
         // A call, then a step that only thinks, shaped like narration (it still folds as a Thought), then another call.

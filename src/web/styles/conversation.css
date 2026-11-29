@@ -171,24 +171,26 @@
   text-overflow: ellipsis;
 }
 
-/* A folded live turn keeps its latest thought in view under its head: one quiet pill, the label saying it is a
-   thought and how long it has run, one clause of what it says. Full-bleed narration made the fold's one moving part
-   look like a call. */
+/* A folded live turn keeps its latest thought next to the work header: same 20px marker,
+   13px text and ellipsized clause as the card's expanded reasoning row. */
 .process-thought {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  min-height: 28px;
   max-width: 100%;
-  padding: 2px 8px;
-  border-radius: var(--r-control);
-  background: var(--surface-2);
+  padding: 2px 0;
   color: var(--muted-text);
-  font-size: 11.5px;
+  font-size: var(--chat-small);
   line-height: 1.5;
 }
 
 .process-thought .icon {
   flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--cat-agent);
 }
 
 .process-thought-label {
@@ -199,6 +201,7 @@
 }
 
 .process-thought-text {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 60ch;
   overflow: hidden;
@@ -786,7 +789,7 @@
   font-size: var(--chat-small);
 }
 
-/* One-line disclosure rows: icon turns into a chevron on hover. */
+/* One-line disclosure rows: a stable lead glyph and one end chevron; no marker swap on hover, focus or opening. */
 .drow {
   display: flex;
   flex-direction: column;
@@ -798,7 +801,9 @@
   align-items: center;
   width: 100%;
   min-width: 0;
-  height: calc(var(--drow-h) * var(--chat-scale));
+  min-height: calc((var(--drow-h) + 8px) * var(--chat-scale));
+  height: auto;
+  gap: 10px;
   padding: 0;
   border: 0;
   background: none;
@@ -812,11 +817,10 @@
   color: var(--text-2);
 }
 
-/* An open disclosure keeps a clear collapse affordance: the whole head reads as the
-   row's handle (rounded surface), and its chevron stays put instead of hovering back. */
+/* Open changes the persistent right chevron and reveals the body. The label does not become a second card. */
 .drow.is-open > .drow-head {
-  background: var(--hover);
-  border-radius: var(--r-sm);
+  background: none;
+  color: var(--text-2);
 }
 
 .drow-lead {
@@ -824,26 +828,38 @@
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 16px;
-  height: 16px;
-  margin-right: 7px;
+  width: 20px;
+  height: 20px;
 }
 
-.drow-icon,
-.drow-chevron {
-  grid-area: 1 / 1;
+.drow-icon {
   display: inline-flex;
-  transition: opacity 0.1s ease;
+}
+
+/* A thought's glyph names its category, never the expand action. It stays on grid when hovered or opened. */
+.drow-disclosure[data-testid="thought-row"] .drow-lead {
+  place-items: center;
+  width: 20px;
+}
+
+.drow-disclosure[data-testid="thought-row"] .drow-icon,
+.process-thought > .icon {
+  color: var(--cat-agent);
+}
+
+.drow-disclosure[data-testid="thought-row"] .drow-title {
+  color: var(--text-2);
+  font-weight: 500;
 }
 
 .drow-chevron {
-  opacity: 0;
-}
-
-.drow-head:not(:disabled):hover .drow-icon,
-.drow-head:focus-visible .drow-icon,
-.drow.is-open > .drow-head .drow-icon {
-  opacity: 0;
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  align-self: center;
+  color: var(--muted-text);
+  opacity: 0.6;
+  transition: transform var(--dur-spring) var(--spring);
 }
 
 .drow-head:not(:disabled):hover .drow-chevron,
@@ -871,7 +887,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
 }
 
 .drow-prose {
@@ -887,7 +903,7 @@
   display: flex;
   align-items: center;
   flex: none;
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
 }
 
 /* The tool row's elapsed/duration stopwatch: quiet, tabular so it ticks in place. */
@@ -914,7 +930,7 @@
 
 /* "+42 −7" on a turn's fold line and its Changed files row: numbers in the diff colours, quiet words between. */
 .change-stat {
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
   white-space: nowrap;
 }
 
@@ -926,7 +942,7 @@
   flex: none;
   margin-left: auto;
   padding-left: 8px;
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
 }
 
 .diff-added {
@@ -947,29 +963,94 @@
 }
 
 .drow-body {
-  padding: 2px 0 8px 23px;
+  padding: 2px 0 8px 30px;
 }
 
 .thought-body {
+  --chat-code: calc(13px * var(--chat-scale));
   margin: 0;
-  max-height: 320px;
+  max-height: min(360px, max(200px, 60dvh));
   overflow-y: auto;
   overscroll-behavior-y: auto;
   color: var(--text-2);
-  font-family: var(--font-sans);
-  font-size: var(--chat-small);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  font-size: var(--chat-font);
+  line-height: 1.62;
 }
 
-/* A thought's paragraphs sit 0.6em apart, near an answer's 0.7em at its larger size, not a full blank line. */
-.thought-body > p {
-  margin: 0;
+/* Compact code inside a bounded reasoning disclosure: it stays code without pretending to be the reply's
+   executable code block. A long command scrolls horizontally, rather than wrapping into broken fragments. */
+.thought-body .md > p,
+.thought-body .md > :is(ul, ol) {
+  max-width: 78ch;
 }
 
-.thought-body > p + p {
-  margin-top: 0.6em;
+.thought-body .md > :is(p, ul, ol) + :is(p, ul, ol) {
+  margin-top: 0.65em;
+}
+
+.thought-body .md pre {
+  max-width: 100%;
+  margin: 9px 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--code-bg);
+  color: var(--text-2);
+  font-size: var(--chat-code);
+  line-height: 1.55;
+  tab-size: 2;
+}
+
+.thought-body .md :is(code, kbd) {
+  font-family: var(--font-mono);
+}
+
+.thought-body .md :not(pre) > code {
+  padding: 0.08em 0.25em;
+  border-radius: var(--r-xs);
+  background: var(--code-bg);
+  font-size: 0.9em;
+}
+
+.thought-body .md .code-block {
+  margin: 0.65em 0;
+  position: relative;
+}
+
+/* An unlabelled thought block still keeps Copy clear of the first line, without a large empty language bar.
+ * Touch reserves a 44px real click target; the icon remains small and quiet. */
+.thought-body .md .code-block.is-bare pre {
+  padding-right: 48px;
+}
+
+.thought-body .md .code-block.is-bare .code-head {
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  right: 5px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--code-bg);
+}
+
+.thought-body .md .code-lang { display: none; }
+.thought-body .md .code-actions { margin-left: auto; }
+.thought-body .md .code-actions:not(:hover):not(:focus-within) { opacity: 0.65; }
+.thought-body .md .code-action[title="Wrap long lines"],
+.thought-body .md .code-action[title="Scroll long lines sideways"] { display: none; }
+
+@media (pointer: coarse) {
+  .thought-body .md .code-block.is-bare .code-head { min-height: 44px; }
+  .thought-body .md .code-block.is-bare .code-action { min-width: 44px; min-height: 44px; }
+}
+
+/* The complete code area stays bounded; copying never triggers any underlying tool execution. */
+.thought-body .md pre {
+  overflow-x: auto;
+  padding: 10px 12px;
 }
 
 .request-outcome {
@@ -1904,7 +1985,7 @@
 /* The rest of a long list, and the way back: a quiet row of its own, in the link's colour. */
 .changed-more {
   color: var(--link);
-  font-size: calc(var(--chat-small) - 0.6px);
+  font-size: var(--chat-small);
 }
 
 .changed-more:hover {

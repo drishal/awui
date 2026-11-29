@@ -21,7 +21,9 @@ test("Jump to latest never covers the final row's chevron", async ({ page }) => 
   await page.setViewportSize({ width: 1200, height: 620 });
   await signInAndOpen(page);
   await newChat(page);
+  // The answer may still stream behind sendAndWait; only an Idle fold has a stable manual-scroll geometry.
   await sendAndWait(page, "manycalls");
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
   const card = page.locator(".process-card").last();
   const toggle = card.getByTestId("process-toggle");
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
@@ -32,10 +34,13 @@ test("Jump to latest never covers the final row's chevron", async ({ page }) => 
   await page.waitForTimeout(300);
   const jump = page.getByRole("button", { name: "Jump to latest" });
   await expect(jump).toBeVisible();
-  // Clicking proves the hit target: a covered chevron fails Playwright's actionability check.
-  // Its own open also re-pins the end, so Jump goes after the click; that is expected.
+  // The first one opens from the real row control. Manual history inspection must not repin and cover this
+  // same chevron under Jump; it stays visible only until the user explicitly asks to follow the newest output.
   await page.getByTestId("tool-row").last().locator(".tool-chevron").click();
+  await expect(jump).toBeVisible();
+  await jump.click();
   await expect(jump).toBeHidden();
+  await expect(page.getByTestId("tool-row").last().locator(".tool-chevron")).toBeVisible();
 });
 
 test("find in chat reaches a call inside a closed card", async ({ page }) => {
@@ -61,7 +66,7 @@ test("a test run wears the test icon in its row and in the header stack", async 
   await expect(page.locator('[data-tool="bash"] .kind-chip.is-test')).toHaveCount(1);
 });
 
-test("the working mark is eight rays, and gives way to a check that draws itself", async ({ page }) => {
+test("the working mark is eight rays, then gives way to the single expansion affordance", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   // Two calls: a settled card of one call drops its header, and the check is the header's.
@@ -71,10 +76,9 @@ test("the working mark is eight rays, and gives way to a check that draws itself
   const ray = await toggle.locator(".rays path").nth(3).evaluate((el) => getComputedStyle(el).animationName);
   expect(ray).toBe("ray-fade");
   await expect(toggle).toHaveText(/Worked for/, { timeout: 20_000 });
+  // The rays leave once work settles: no redundant success mark crowds history's one expansion affordance.
   await expect(toggle.locator(".rays")).toHaveCount(0);
-  const check = toggle.locator(".check-draw path");
-  await expect(check).toHaveAttribute("pathLength", "1");
-  expect(await check.evaluate((el) => getComputedStyle(el).strokeDasharray)).toBe("1px, 2px");
+  await expect(toggle.locator(".process-chevron")).toBeVisible();
 });
 
 test("a turn loaded from history shows no check", async ({ page }) => {
@@ -88,13 +92,13 @@ test("a turn loaded from history shows no check", async ({ page }) => {
 
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
-  test("the rays and the check do not animate", async ({ page }) => {
+  test("the running spinner and settled chevron stay static with reduced motion", async ({ page }) => {
     await signInAndOpen(page);
     await newChat(page);
     await send(page, "tool ticking");
     const toggle = page.getByTestId("process-toggle").last();
     expect(await toggle.locator(".rays path").first().evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
     await expect(toggle).toHaveText(/Worked for/, { timeout: 20_000 });
-    expect(await toggle.locator(".check-draw path").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    expect(await toggle.locator(".process-chevron").evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
   });
 });

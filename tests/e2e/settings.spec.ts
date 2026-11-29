@@ -229,6 +229,26 @@ test.describe("shared look in config.yml", () => {
     expect(Math.abs(thoughtLead.x - toolLead.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(thoughtTitle.x - sentence.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(headChevron.x + headChevron.width - (toolChevron.x + toolChevron.width))).toBeLessThanOrEqual(1);
+    const [thoughtHead, toolHead, thoughtChevron, thoughtIcon, toolIcon, thoughtText, toolText] = await Promise.all([
+      box(thought.locator(".drow-head")), box(call.locator(".tool-head")), box(thought.locator(".drow-chevron")), box(thought.locator(".drow-icon svg")), box(call.locator(".tool-plain-lead svg")),
+      box(thought.locator(".drow-title")), box(call.locator(".tool-sentence")),
+    ]);
+    const rowStyles = await Promise.all([thought.locator(".drow-head"), call.locator(".tool-head")].map(el => el.evaluate(node => ({
+      h: node.getBoundingClientRect().height, minH: getComputedStyle(node).minHeight, padding: getComputedStyle(node).padding, scale: getComputedStyle(node).getPropertyValue("--chat-scale"), parent: node.parentElement?.outerHTML.slice(0, 270),
+      children: [...node.children].map(child => `${child.tagName}:${child.getBoundingClientRect().height}`),
+    }))));
+    expect(Math.abs(thoughtHead.height - toolHead.height), JSON.stringify({ thoughtHead, toolHead, rowStyles })).toBeLessThanOrEqual(1);
+    expect(Math.abs(thoughtIcon.y + thoughtIcon.height / 2 - (toolIcon.y + toolIcon.height / 2) - (thoughtHead.y + thoughtHead.height / 2 - (toolHead.y + toolHead.height / 2)))).toBeLessThanOrEqual(1);
+    expect(Math.abs(thoughtText.y + thoughtText.height / 2 - (thoughtIcon.y + thoughtIcon.height / 2))).toBeLessThanOrEqual(2);
+    expect(Math.abs(headChevron.x - toolChevron.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(thoughtChevron.x - toolChevron.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(thoughtChevron.width - toolChevron.width)).toBeLessThanOrEqual(1);
+    await thought.locator(".drow-head").hover();
+    expect(await thought.locator(".drow-icon svg").evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+    await thought.locator(".drow-head").click();
+    await expect(thought.locator(".thought-body")).toBeVisible();
+    const textBody = await thought.locator(".thought-body").boundingBox();
+    expect(Math.abs((textBody?.x ?? 0) - thoughtTitle.x)).toBeLessThanOrEqual(1);
     // And on the next page load.
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-tool-style", "lines");
