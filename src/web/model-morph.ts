@@ -65,6 +65,17 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
         const last = owner ? owner.getBoundingClientRect().right - (dialog ? 18 : 12) : window.innerWidth - 8;
         const left = Math.max(first, Math.min(last - width, chipRect.left - 4));
         face.style.left = `${Math.round(left - chipRect.left)}px`;
+        if (dialog) {
+          // Permission can rise over the title grip/Close in a short sheet. Prefer below
+          // when it fits; otherwise clamp to visible body content without hiding a header.
+          const height = face.getBoundingClientRect().height;
+          const body = owner!.getBoundingClientRect();
+          const above = chipRect.top - height - 8;
+          const below = chipRect.bottom + 8;
+          const top = above < body.top + 18 && below + height <= body.bottom - 18 ? below : Math.max(body.top + 18, above);
+          face.style.bottom = "auto";
+          face.style.top = `${Math.round(top - chipRect.top)}px`;
+        }
         return;
       }
       const owner = face.offsetParent instanceof HTMLElement ? face.offsetParent : null;

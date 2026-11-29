@@ -807,12 +807,14 @@ test("a narrow side pane keeps model and effort popups inside the viewport", asy
     expect(box!.x + box!.width).toBeLessThanOrEqual(1272);
     const bounds = await settings.evaluate(el => {
       const r = el.getBoundingClientRect();
-      return { left: r.left + 18, right: r.right - 18, scrollLeft: el.scrollLeft, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
+      return { left: r.left + 18, right: r.right - 18, top: r.top + 18, bottom: r.bottom - 18, scrollLeft: el.scrollLeft, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
     });
     expect(bounds.scrollLeft).toBe(0);
     expect(bounds.scrollWidth, JSON.stringify(await pop.evaluate(el => ({ left: el.getBoundingClientRect().left, right: el.getBoundingClientRect().right, style: el.getAttribute("style"), top: getComputedStyle(el).top, bottom: getComputedStyle(el).bottom, containing: el.parentElement?.className })))).toBeLessThanOrEqual(bounds.clientWidth + 1);
     expect(box!.x).toBeGreaterThanOrEqual(bounds.left - 1);
     expect(box!.x + box!.width).toBeLessThanOrEqual(bounds.right + 1);
+    expect(box!.y).toBeGreaterThanOrEqual(bounds.top - 1);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(bounds.bottom + 1);
     await page.screenshot({ path: `test-results/side-${trigger}-contained.png` });
     await page.keyboard.press("Escape");
     await expect(pop).toHaveCount(0);
