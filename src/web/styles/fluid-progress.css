@@ -44,29 +44,6 @@
 .capacity {
   position: relative;
 }
-.capacity-switch {
-  position: absolute;
-  top: 14px;
-  right: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--muted-text);
-  font-size: 10px;
-}
-.capacity-switch button {
-  min-height: 32px;
-  padding: 0 3px;
-  border: 0;
-  background: transparent;
-  color: var(--muted-text);
-  font-size: 10px;
-}
-.capacity-switch button[aria-pressed="true"] { color: var(--text-2); font-weight: 600; }
-.capacity-toggle { transition: color 0.14s ease-in-out; }
-.usage-pop .capacity-switch, .usage-sheet .capacity-switch { top: 7px; }
-.usage-details .capacity-switch { top: 18px; right: 18px; }
 .usage-details .capacity + .usage-meter-wrap > .context-capacity-meter { display: none; }
 @keyframes liquid-meniscus {
   0% { transform: translate3d(-1px, -1px, 0); }
@@ -115,11 +92,16 @@
     transform: none !important;
   }
 }
-@media (pointer: coarse) {
-  .capacity-switch button { min-height: 44px; min-width: 44px; }
+/* Every decoratively fluid body obeys the one shared Appearance choice, independent of infrastructure metrics. */
+:is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
+:is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
+.capillary,
+.effort-wash {
+  display: initial;
 }
-@media (max-width: 640px) {
-  .capacity-switch { top: 9px; right: 2px; }
-  .capacity-legend { max-width: calc(100% - 136px); }
-  .usage-pop .capacity-legend, .usage-sheet .capacity-legend { margin-top: 14px; }
+:root:not([data-fluid-effects]) :is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
+:root:not([data-fluid-effects]) :is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
+:root:not([data-fluid-effects]) .effort-wash {
+  animation: none !important;
+  will-change: auto;
 }

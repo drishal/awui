@@ -26,6 +26,7 @@ import { InvitationsPanel } from "./InvitationsPanel.js";
 import { PeersPanel } from "./PeersPanel.js";
 import type { NotifyState } from "../notify.js";
 import { chime, chimeOn, setChime } from "../attention.js";
+import { fluidEffectsOn, setFluidEffects } from "../capillary.js";
 import { matchSettings, type SettingsSectionText } from "../settings-search.js";
 import { load as loadStored, save as saveStored } from "../storage.js";
 import { HarnessMark } from "./HarnessMark.js";
@@ -586,6 +587,11 @@ export function SettingsDialog({
 
   const [notifyBusy, setNotifyBusy] = useState(false);
   const [chimes, setChimes] = useState(chimeOn);
+  const [fluidEffects, setFluidEffectsState] = useState(fluidEffectsOn);
+  const motionState = (on: boolean) => {
+    setFluidEffects(on);
+    setFluidEffectsState(on);
+  };
   const [notifyError, setNotifyError] = useState<string | null>(null);
   const notifyOn = notify.mode === "push" || notify.mode === "page";
   const notifyAction = async (action: () => Promise<void>) => {
@@ -932,6 +938,14 @@ export function SettingsDialog({
                       { value: "compact", label: "Compact" },
                     ]}
                     onChange={(density) => update({ density })}
+                  />
+                </FormRow>
+                <FormRow row="motion" hidden={!shows("look", "motion")} label="Motion" desc="Liquid capillary and progress fills on this device. System reduced motion keeps them still.">
+                  <Segmented<"liquid" | "simple">
+                    label="Motion"
+                    value={fluidEffects ? "liquid" : "simple"}
+                    options={[{ value: "liquid", label: "Liquid" }, { value: "simple", label: "Simple bars" }]}
+                    onChange={(next) => motionState(next === "liquid")}
                   />
                 </FormRow>
                 <FormRow

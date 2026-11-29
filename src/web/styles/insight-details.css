@@ -1,8 +1,7 @@
-/* Insight details: the context capacity gauge, the usage runway, and the limits' exact-reset
-   detail — the forecast surfaces owned by ContextRing.tsx and UsageDialog.tsx, which import
-   this file directly (the terminal shell's pattern), so styles.css keeps its cascade order
-   untouched. Colours come from tokens only; the meters are flat, with the hatched free space
-   the usage-details meter already uses — no glass, no new optical effect. */
+/* Independent capillary-channel and native progress-fill controls. The global
+   Appearance preference owns this local-only presentation; reduced-motion sets
+   the motion to still even if Fluid/Liquid is selected. No external shaders or runtime dependencies. */
+
 
 /* ---- Context capacity: filled / free / reported, a thin gauge inside the existing section - */
 

@@ -1,13 +1,11 @@
-// The context capacity meter: the window as filled, free, and the harness's reported
-// categories in one thin gauge, drawn inside the section the popover and the full
-// dialog already have — no new panel, no new decorative effect. Fractions travel as
-// custom properties through the style prop (CSSOM, so the strict CSP allows them);
-// colours come from the caller, which owns the category swatches.
+// The capacity meter's appearance follows Settings → Appearance → Motion. Its
+// filled/free/category composition remains actual ContextUsage data; fluid motion
+// happens along that measured width without remaking the reasons for it.
+// No shader script, runtime dependency, external layout, or meter-local settings.
 import type { CSSProperties } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { CapacityMix } from "../usage.js";
-import { capillaryAmp, capillaryMotionEnabled } from "../capillary.js";
-import { load, save } from "../storage.js";
+import { capillaryAmp, capillaryMotionEnabled, fluidEffectsOn } from "../capillary.js";
 import { motionOff } from "../morph.js";
 
 const vars = (v: Record<string, string | number>) => v as CSSProperties;
@@ -74,22 +72,18 @@ export function ContextCapacity({
   /** Colour of the category at `mix.categories`' index; the caller owns the swatches. */
   colorAt: (index: number) => string;
 }) {
-  const [liquid, setLiquid] = useState(() => load<boolean>("capacity.liquid", true));
+  const [liquid, setLiquid] = useState(fluidEffectsOn);
+  useEffect(() => {
+    const change = (event: Event) => setLiquid(Boolean((event as CustomEvent<boolean>).detail));
+    window.addEventListener("awui:fluid-effects", change);
+    return () => window.removeEventListener("awui:fluid-effects", change);
+  }, []);
   const label =
     `Context capacity: ${Math.round(mix.filledShare)}% of the window used` +
     (mix.freeTokens !== null ? `, ${full(mix.freeTokens)} tokens free` : "");
-  const choose = (on: boolean) => {
-    setLiquid(on);
-    save("capacity.liquid", on);
-  };
   return (
     <div className="capacity" data-testid="context-capacity">
       {liquid ? <LiquidBar mix={mix} on={liquid} colorAt={colorAt} /> : null}
-      <div className="capacity-switch" role="group" aria-label="Capacity presentation">
-        <button type="button" aria-pressed={liquid} aria-label="Liquid capillary motion" onClick={() => choose(true)} title="Default native liquid surface; reduced motion makes it still">Liquid</button>
-        <span aria-hidden="true">/</span>
-        <button type="button" aria-pressed={!liquid} onClick={() => choose(false)}>Simple bars</button>
-      </div>
       <div className={`capacity-bar${liquid ? " is-liquid-bar" : ""}`} role="img" aria-label={label}>
         {mix.categories.map((c, i) => (
           <span key={c.id} style={vars({ "--w": `${c.share}%`, "--c": colorAt(i) })} />

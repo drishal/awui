@@ -5,6 +5,9 @@ import { installRipple } from "./ripple.js";
 import { mountGuestOrApp } from "./guest-view.js";
 import "./styles.css";
 
+import { applyFluidEffects, fluidEffectsOn } from "./capillary.js";
+
+applyFluidEffects(fluidEffectsOn());
 installRipple();
 
 const root = document.getElementById("root");

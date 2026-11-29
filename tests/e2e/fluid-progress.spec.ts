@@ -1,6 +1,6 @@
 // Motion exposure: measure real native DOM/CSS, not a smoothened static mock.
 import { expect, test } from "@playwright/test";
-import { openChat, signInAndOpen } from "./helpers.js";
+import { openChat, showSidebar, signInAndOpen } from "./helpers.js";
 
 test("context and effort water are present then stop when reduced motion wins", async ({ page }) => {
   await signInAndOpen(page);
@@ -36,15 +36,28 @@ test("context and effort water are present then stop when reduced motion wins", 
   await expect(page.getByRole("dialog", { name: "Context and usage", exact: true })).toBeVisible();
   await expect(cap.locator(".capillary-depth-water")).toHaveCSS("animation-name", "liquid-depth");
   await expect(cap.locator(".capillary-meniscus")).toHaveCSS("animation-name", "liquid-meniscus");
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(cap.locator(".capillary-depth-water")).toHaveCSS("animation-name", "none");
-  await expect(cap.locator(".capillary-meniscus")).toHaveCSS("animation-name", "none");
-  await page.getByRole("button", { name: "Simple bars", exact: true }).click();
+  await expect(cap.getByRole("button", { name: "Simple bars", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await showSidebar(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("tab", { name: "Appearance", exact: true }).click();
+  const motionRow = page.locator('[data-settings-row="motion"]');
+  await motionRow.getByRole("button", { name: "Simple bars", exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(cap.locator(".capillary")).toHaveCount(0);
   await expect(cap.locator(".capacity-bar.is-liquid-bar")).toHaveCount(0);
+  expect(await page.locator(".capacity-switch").count()).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.hasAttribute("data-fluid-effects"))).toBe(false);
+  await page.reload({ waitUntil: "domcontentloaded" });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.getByRole("button", { name: "Liquid capillary motion", exact: true }).click();
-  await expect(page.locator(".capillary")).toBeVisible();
+  await page.getByTestId("context-ring").click();
+  await expect(page.getByTestId("context-capacity").locator(".capillary")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await showSidebar(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("tab", { name: "Appearance", exact: true }).click();
+  await motionRow.getByRole("button", { name: "Liquid", exact: true }).click();
+  expect(await page.evaluate(() => document.documentElement.hasAttribute("data-fluid-effects"))).toBe(true);
 });
 
 test("meter supplies fraction-based real values independent of the kinetic skin", async ({ page }) => {

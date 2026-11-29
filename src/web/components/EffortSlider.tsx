@@ -8,6 +8,7 @@
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { levelTitle } from "../config-summary.js";
 import { motionOff } from "../morph.js";
+import { fluidEffectsOn } from "../capillary.js";
 import { startSprings, type SpringLoop } from "../effort-spring.js";
 
 /** Quiet time after the last step before the level is sent. */
@@ -71,7 +72,7 @@ export function EffortSlider({
     () => typeof navigator !== "undefined" && navigator.hardwareConcurrency <= 4 && window.matchMedia?.("(pointer: coarse)").matches === true,
     [],
   );
-  const goo = !still && !lowEnd;
+  const goo = !still && !lowEnd && fluidEffectsOn();
 
   const pending = useRef<(() => void) | null>(null);
   const commit = (i: number, now = false) => {
