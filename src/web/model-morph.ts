@@ -68,11 +68,18 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
         if (dialog) {
           // Permission can rise over the title grip/Close in a short sheet. Prefer below
           // when it fits; otherwise clamp to visible body content without hiding a header.
-          const height = face.getBoundingClientRect().height;
           const body = owner!.getBoundingClientRect();
+          const header = owner!.querySelector<HTMLElement>(".dialog-head");
+          const height = face.getBoundingClientRect().height;
+          const headerBottom = header ? header.getBoundingClientRect().bottom : body.top + 18;
+          // The parent edge does not settle usability: a top-clamped menu must also leave
+          // the dialog's title and Close glyph visibly and interactively available.
+          const floor = headerBottom + 8;
           const above = chipRect.top - height - 8;
           const below = chipRect.bottom + 8;
-          const top = above < body.top + 18 && below + height <= body.bottom - 18 ? below : Math.max(body.top + 18, above);
+          face.style.maxHeight = `${Math.max(120, body.bottom - 18 - floor)}px`;
+          const availableHeight = face.offsetHeight;
+          const top = above < floor && below + availableHeight <= body.bottom - 18 ? below : floor;
           face.style.bottom = "auto";
           face.style.top = `${Math.round(top - chipRect.top)}px`;
         }
