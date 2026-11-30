@@ -168,45 +168,59 @@
 }
 
 .work-evidence {
+  /* A button, but not a browser's button: `appearance: none` is what keeps Chromium's ButtonFace off this row,
+     where it read as a heavy grey slab (a near-invisible one in light mode). The face is the dock's own. */
+  appearance: none;
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
   width: 100%;
-  min-height: 28px;
-  padding: 6px 8px;
+  min-height: 26px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--r-sm);
+  background: transparent;
   text-align: left;
 }
 
 .work-evidence:hover,
 .work-evidence:focus-visible {
+  /* A real background, replacing the transparent face rather than a wash laid over it. */
   background: var(--hover);
 }
 
 .work-evidence .stack-icon {
   flex: none;
+  width: 14px;
+  align-items: center;
+  justify-content: center;
   color: var(--muted-text);
 }
 
-.work-evidence .stack-kind {
-  flex: none;
-  width: 66px;
-  color: var(--muted-text);
-  font-size: 11px;
+/* Severity sits on the mark alone, in every kind's own colour; the message keeps --text-2 so amber text never
+   lands on a light surface. */
+.work-evidence.is-error .stack-icon,
+.work-evidence.is-test.is-failed .stack-icon {
+  color: var(--danger);
+}
+
+.work-evidence.is-test .stack-icon {
+  color: var(--ok);
 }
 
 .work-evidence .stack-text {
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--text-2);
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
-.work-evidence.is-error .stack-text,
-.work-evidence.is-waiting .stack-text {
-  color: var(--warn);
+/* A path is read as a path: the one mono message in the group. */
+.work-evidence.is-edit .stack-text {
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 /* The diff counts after the label: small, quiet, and never broken across lines. */
@@ -244,10 +258,5 @@
   .work-evidence {
     min-height: 44px;
     padding-block: 8px;
-  }
-
-  .work-evidence .stack-kind {
-    width: 52px;
-    flex-shrink: 0;
   }
 }

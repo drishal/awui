@@ -1,7 +1,7 @@
 // A genuine end-to-end check of the new reading controls and model picker.
 // Browser selects the existing fake harness's real emitted tool/Markdown frames.
-import { expect, test } from "@playwright/test";
-import { newChat, openChat, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { newChat, openChat, send, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
 
 test("a long reply, its code block, and a long prompt render in full, with no reading fold", async ({ page }) => {
   await signInAndOpen(page);
@@ -116,3 +116,132 @@ test("context detail and usage projector state what was measured and what is a p
   await expect(usage.locator(".usage-runway")).toContainText("At least 3 recent active days");
   await expect(usage.locator(".usage-runway")).toContainText("No costs or limits are inferred from model names");
 });
+
+test("Work recap evidence rows sit on the card, carry severity on their mark, and still recall their call", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  // A long answer first, so recalling an issue has to scroll to reach it.
+  await sendAndWait(page, "longcode");
+  // A passing check, a failing check, and a failed call in one turn (the fake's own summaries).
+  await sendAndWait(page, "ticking testrun toolfail edit");
+  const recap = page.locator(".work-recap").last();
+  const head = recap.locator(".stack-group-head");
+  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  const rows = recap.locator(".work-evidence");
+  const failed = recap.locator(".work-evidence.is-test.is-failed");
+  const passed = recap.locator(".work-evidence.is-test:not(.is-failed)");
+  const issue = recap.getByRole("button", { name: "Issue: Error: port 4791 is already in use" });
+  await expect(issue).toBeVisible();
+  await expect(passed).toHaveCount(1);
+  // The kind is the row's own accessible word, not a column of labels repeated under the count.
+  await expect(recap.locator(".stack-kind")).toHaveCount(0);
+  await expect(rows.first()).toHaveAccessibleName("File: src/app.ts");
+  const inset = await rows.first().evaluate((el) => {
+    const text = el.querySelector(".stack-text");
+    return text ? text.getBoundingClientRect().left - el.getBoundingClientRect().left : -1;
+  });
+  expect(inset).toBeGreaterThan(0);
+  expect(inset).toBeLessThanOrEqual(30);
+
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.mouse.move(2, 2);
+    // No slab: a transparent face of its own, not Chromium's ButtonFace.
+    const rest = await rows.evaluateAll((els) => els.map((el) => `${getComputedStyle(el).backgroundColor} ${getComputedStyle(el).appearance}`));
+    expect(rest).toEqual(rest.map(() => "rgba(0, 0, 0, 0) none"));
+    // Hover replaces that face with the one hover token, never a wash over a browser face.
+    await issue.hover();
+    await expect(issue).toHaveCSS("background-color", await tokenColor(page, "--hover"));
+    await expect(issue).toHaveCSS("background-image", "none");
+    await page.mouse.move(2, 2);
+    // Severity is the mark's, in this scheme's own token.
+    await expect(issue.locator(".stack-icon")).toHaveCSS("color", await tokenColor(page, "--danger"));
+    await expect(issue.locator(".stack-icon svg")).toBeVisible();
+    await expect(failed.locator(".stack-icon")).toHaveCSS("color", await tokenColor(page, "--danger"));
+    await expect(passed.locator(".stack-icon")).toHaveCSS("color", await tokenColor(page, "--ok"));
+    // The message is legible on the card it sits on, in either scheme.
+    for (const row of [issue, failed, passed]) {
+      const colour = await row.locator(".stack-text").evaluate((el) => getComputedStyle(el).color);
+      expect(contrastRatio(colour, await backgroundBehind(row))).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+  // A click recalls the call itself: its row unfolds and comes into view up the transcript.
+  await issue.click();
+  await expect(page.locator("[data-tool-id]").filter({ hasText: "port 4791" }).first()).toBeInViewport();
+});
+
+test("Work recap keeps amber on the asking dot and its message in the text token", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await send(page, "quiz please");
+  const recap = page.locator(".work-recap").last();
+  const waiting = recap.getByRole("button", { name: /^Needs you: / });
+  await expect(waiting).toBeVisible();
+  const dot = waiting.locator(".session-asking-dot");
+  await expect(dot).toBeVisible();
+  expect(Math.round((await dot.boundingBox())?.width ?? 0)).toBe(7);
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await expect(dot).toHaveCSS("background-color", await tokenColor(page, "--warn"));
+    const message = waiting.locator(".stack-text");
+    await expect(message).toHaveCSS("color", await tokenColor(page, "--text-2"));
+    expect(contrastRatio(await message.evaluate((el) => getComputedStyle(el).color), await backgroundBehind(waiting))).toBeGreaterThanOrEqual(4.5);
+  }
+  // Leave no question open behind the test.
+  await page.getByTestId("approval-card").getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
+});
+
+/** A CSS custom property as this page resolves it, read off a probe rather than the UI. */
+function tokenColor(page: Page, name: string): Promise<string> {
+  return page.evaluate((property) => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = `var(${property})`;
+    document.body.append(probe);
+    const value = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return value;
+  }, name);
+}
+
+/** A computed colour's channels: rgb()/rgba() at 0–255, color(srgb …)'s floats at 0–1 scaled to match. */
+function channels(value: string): [number, number, number, number] {
+  const n = (value.match(/-?[\d.]+(?:e-?\d+)?/g) ?? []).map(Number);
+  const scale = value.startsWith("color(") ? 255 : 1;
+  return [(n[0] ?? 0) * scale, (n[1] ?? 0) * scale, (n[2] ?? 0) * scale, n[3] ?? 1];
+}
+
+function luminance([r, g, b]: readonly [number, number, number]): number {
+  const linear = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+/** WCAG 2 contrast between a text colour (composited onto its background by its own alpha) and that background. */
+function contrastRatio(text: string, background: readonly [number, number, number]): number {
+  const [r, g, b, a] = channels(text);
+  const over: [number, number, number] = [r * a + background[0] * (1 - a), g * a + background[1] * (1 - a), b * a + background[2] * (1 - a)];
+  const [light, dark] = [luminance(over), luminance(background)].sort((x, y) => y - x) as [number, number];
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/** The colour behind a row: every non-transparent ancestor composited in, not only the nearest one. */
+async function backgroundBehind(row: Locator): Promise<[number, number, number]> {
+  const layers = (await row.evaluate((el) => {
+    const found: string[] = [];
+    for (let node: Element | null = el; node; node = node.parentElement) found.push(getComputedStyle(node).backgroundColor);
+    return found;
+  })).map(channels).filter((layer) => layer[3] > 0);
+  const floor = layers.findIndex((layer) => layer[3] >= 1);
+  const base: [number, number, number] = floor < 0 ? [255, 255, 255] : [layers[floor]?.[0] ?? 255, layers[floor]?.[1] ?? 255, layers[floor]?.[2] ?? 255];
+  for (let i = (floor < 0 ? layers.length : floor) - 1; i >= 0; i--) {
+    const layer = layers[i] as [number, number, number, number];
+    const a = layer[3];
+    base[0] = layer[0] * a + base[0] * (1 - a);
+    base[1] = layer[1] * a + base[1] * (1 - a);
+    base[2] = layer[2] * a + base[2] * (1 - a);
+  }
+  return base;
+}

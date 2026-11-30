@@ -17,7 +17,7 @@ import type { ComposeRecap, WorkEvidence } from "../work-recap.js";
 import type { ChainStep, QueueState, TodoItem } from "../../shared/protocol.js";
 import { recapCounts } from "../work-recap.js";
 import { useMediaQuery } from "../hooks.js";
-import { IconAgents, IconChevronDown, IconChevronRight, IconClock, IconEdit, IconQueue, IconSteer, IconSwap, IconTool, IconWarning, IconX, Spinner } from "../icons.js";
+import { IconAgents, IconAlertCircle, IconChevronDown, IconClock, IconEdit, IconFile, IconFlask, IconQueue, IconSteer, IconSwap, IconWarning, IconX, Spinner } from "../icons.js";
 import { jobLine, type JobProgress } from "../job-progress.js";
 import { announceLanding, ranFromQueue, type Spot } from "../queue-glide.js";
 import { load, save } from "../storage.js";
@@ -28,6 +28,19 @@ import type { ChatJob } from "../jobs.js";
 import { DelegatedTasks } from "./DelegatedTasks.js";
 import { tasksMeta } from "../delegated-tasks.js";
 import type { DelegatedTaskView } from "../../shared/protocol.js";
+
+/** The kind word a recap row carries as its accessible name's first word: the group header counts the rows, so
+ *  the rows never repeat a column of labels ("Issue" four times under "4 issues"). */
+const EVIDENCE_WORD: Record<WorkEvidence["kind"], string> = { edit: "File", test: "Check", waiting: "Needs you", error: "Issue" };
+
+/** A recap row's leading mark, and the only place the row carries severity: the message stays --text-2 so both
+ *  schemes keep it legible (amber text on a light surface fails contrast). */
+function evidenceMark(evidence: WorkEvidence) {
+  if (evidence.kind === "edit") return <IconFile size={13} />;
+  if (evidence.kind === "test") return <IconFlask size={13} />;
+  if (evidence.kind === "waiting") return <span className="session-asking-dot" aria-hidden="true" />;
+  return <IconAlertCircle size={13} />;
+}
 
 function Group({
   title,
@@ -365,12 +378,12 @@ export function StatusStack({
                 ].map(evidence => (
                   <button
                     type="button"
-                    className={`stack-row work-evidence is-${evidence.kind}`}
+                    className={`stack-row work-evidence is-${evidence.kind}${evidence.failed ? " is-failed" : ""}`}
                     key={evidence.id}
+                    aria-label={`${EVIDENCE_WORD[evidence.kind]}: ${evidence.label}`}
                     onClick={() => recallEvidence(evidence)}
                   >
-                    <span className="stack-icon">{evidence.kind === "test" ? <IconTool size={13} /> : <IconChevronRight size={13} />}</span>
-                    <span className="stack-kind">{evidence.kind === "edit" ? "File" : evidence.kind === "test" ? "Check" : evidence.kind === "waiting" ? "Needs you" : "Issue"}</span>
+                    <span className="stack-icon">{evidenceMark(evidence)}</span>
                     <span className="stack-text" title={evidence.path ?? evidence.label}>{evidence.label}{evidence.added !== undefined ? <small> +{evidence.added} −{evidence.removed ?? 0}</small> : null}</span>
                   </button>
                 ))}
