@@ -108,8 +108,14 @@ test.describe("shared look in config.yml", () => {
     await expect(state).toHaveText("Unsaved changes");
     await expect(save).toBeEnabled();
     await save.click();
-    // The one click writes config.yml and says so; the form now holds what the server has.
-    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    // The one click writes config.yml and says so on the button itself for a beat: a check and the word, with the
+    // status line beside it announced for a screen reader (role="status" carries aria-live=polite).
+    const savedFace = settings.getByRole("button", { name: "Saved", exact: true });
+    await expect(savedFace).toBeVisible();
+    await expect(savedFace).toBeDisabled();
+    await expect(state).toHaveAttribute("aria-live", "polite");
+    await expect(state).toHaveText("Saved.");
+    // It settles back to the ordinary Save, disabled while the form is clean.
     await expect(save).toBeDisabled();
     expect(readFileSync(configFile, "utf8")).toContain("chat_width: wide");
     await settings.getByRole("button", { name: "Close" }).click();
@@ -119,6 +125,68 @@ test.describe("shared look in config.yml", () => {
     // Back to the default, which is saved as no setting at all, so this row leaves nothing behind.
     await width.getByRole("button", { name: "Comfortable", exact: true }).click();
     await save.click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).not.toContain("chat_width");
+    await settings.getByRole("button", { name: "Close" }).click();
+  });
+
+  test("a save that fails names the failure on the button and leaves it ready for the retry", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    // Only the write fails: the dialog still reads its settings.
+    await page.route("**/api/settings", (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "The settings file could not be written." }) })
+        : route.continue(),
+    );
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Appearance");
+    await settings.getByRole("group", { name: "Chat width" }).getByRole("button", { name: "Wide", exact: true }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    // No success face: the button itself names the failure, the bar keeps the server's reason, and the form stays dirty.
+    const failed = settings.getByRole("button", { name: "Couldn't save", exact: true });
+    await expect(failed).toBeVisible();
+    await expect(failed).toBeEnabled();
+    await expect(settings.locator(".settings-bar").getByRole("alert")).toContainText("could not be written");
+    await expect(settings.getByRole("button", { name: "Saved", exact: true })).toHaveCount(0);
+    await expect(settings.getByText("Unsaved changes")).toBeVisible();
+    // The retry is the same button: with the write path back, it saves and wears the success face.
+    await page.unroute("**/api/settings");
+    await failed.click();
+    await expect(settings.getByRole("button", { name: "Saved", exact: true })).toBeVisible();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).toContain("chat_width: wide");
+    // Back to the default, saved as no setting at all, so this row leaves nothing behind.
+    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await settings.getByRole("group", { name: "Chat width" }).getByRole("button", { name: "Comfortable", exact: true }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).not.toContain("chat_width");
+    await settings.getByRole("button", { name: "Close" }).click();
+  });
+
+  test("under reduced motion the saved face is instant, still announced, and still settles back", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Appearance");
+    await settings.getByRole("group", { name: "Chat width" }).getByRole("button", { name: "Wide", exact: true }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    const savedFace = settings.getByRole("button", { name: "Saved", exact: true });
+    await expect(savedFace).toBeVisible();
+    // No pop, no sweep, no fade: the global reduced-motion rule leaves the two faces and their words.
+    expect(await savedFace.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    expect(await savedFace.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+    await expect(settings.locator(".settings-foot-state")).toHaveText("Saved.");
+    // It still returns to the ordinary Save, disabled while the form is clean.
+    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await settings.getByRole("group", { name: "Chat width" }).getByRole("button", { name: "Comfortable", exact: true }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
     await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
     expect(readFileSync(configFile, "utf8")).not.toContain("chat_width");
     await settings.getByRole("button", { name: "Close" }).click();
@@ -578,5 +646,76 @@ test.describe("shared look in config.yml", () => {
     await expect(comfortable).toHaveAttribute("aria-pressed", "true");
     await expect.poll(() => gap(comfortable)).toBeLessThanOrEqual(1);
     await page.emulateMedia({ reducedMotion: "no-preference" });
+  });
+
+  test("the rail's face glides to the open section, and snaps under reduced motion", async ({ page }) => {
+    const { base } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const face = settings.locator(".settings-rail-face");
+    const row = (name: string) => settings.getByRole("tab", { name, exact: true });
+    await expect(face).toBeVisible();
+    // Both boxes in one snapshot: the dialog is still easing in, so two round trips would read it at two instants.
+    const onActiveRow = async () => {
+      const at = await settings.evaluate(() => {
+        const face = document.querySelector(".settings-rail-face")?.getBoundingClientRect();
+        const row = document.querySelector('.settings-rail-item[aria-selected="true"]')?.getBoundingClientRect();
+        return face && row ? { faceY: Math.round(face.y), rowY: Math.round(row.y), faceH: Math.round(face.height), rowH: Math.round(row.height) } : null;
+      });
+      return at ? { ...at, gap: at.faceY - at.rowY } : null;
+    };
+    await expect.poll(async () => (await onActiveRow())?.gap ?? null).toBe(0);
+    const [first, device] = [(await onActiveRow())!, await row("This device")];
+    expect(first.faceH).toBe(first.rowH);
+    // On the same two tempos a tab underline uses: the edge toward the target leads, the trailing one follows.
+    expect(await face.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("top, height, transform");
+    expect(await face.evaluate((el) => getComputedStyle(el).transitionDuration)).not.toBe("0s");
+    // The chosen row gives its own fill to the face and keeps its ink and weight.
+    await expect(device).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await openSection(settings, "Layout");
+    await expect.poll(async () => (await onActiveRow())?.gap ?? null).toBe(0);
+    // Reduced motion: the same face, placed with no glide at all.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openSection(settings, "Appearance");
+    expect(await face.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+    await expect.poll(async () => (await onActiveRow())?.gap ?? null).toBe(0);
+  });
+
+  test("a field's menu opens on the measured popover path, inside its pane, and closes again", async ({ page }) => {
+    const { base } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Appearance");
+    await settings.getByRole("button", { name: "Theme", exact: true }).click();
+    const menu = settings.getByRole("listbox", { name: "Theme" });
+    await expect(menu).toBeVisible();
+    // The marker and the measured placement the composer's pickers wear: the panel is put where its chip leaves it,
+    // not left to the menu's own corner rule.
+    await expect(menu).toHaveAttribute("data-morph", "");
+    expect(await menu.evaluate((el) => el.style.left)).not.toBe("");
+    expect(await menu.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    // A list of choices keeps a readable width, and stays inside the pane that owns the field.
+    const [box, pane] = [await menu.boundingBox(), await settings.locator(".settings-pane").boundingBox()];
+    expect(box!.width).toBeGreaterThanOrEqual(220);
+    expect(box!.x).toBeGreaterThanOrEqual(pane!.x);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(pane!.x + pane!.width);
+    await menu.getByRole("option", { name: "Light", exact: true }).click();
+    await expect(menu).toHaveCount(0);
+  });
+
+  test("a dialog's backdrop wears the shared overlay frost", async ({ page }) => {
+    const { base } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await expect(settings).toBeVisible();
+    const token = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--glass-blur-overlay").trim());
+    expect(token).toBe("6px");
+    expect(await settings.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(`blur(${token})`);
   });
 });

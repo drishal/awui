@@ -55,7 +55,7 @@ banners-dialogs.css), so search rather than guess.
 | Delegated tasks: the parent's rows (state chip, agent, clock, Open / Cancel) in that stack | `DelegatedTasks.tsx` (its words: `delegated-tasks.ts`), fed by `chat-state.ts`'s `task` fold; the child's lineage chip is `LineageChip.tsx` in the chat header | `tasks.css`, `header.css` | `delegated.spec.ts` |
 | Approvals and questions | `ApprovalStack.tsx` | `approvals.css` | `app.spec.ts` |
 | Themes: the sidebar's theme menu, Settings' scheme cards, the theme editor, swatches | `ThemeMenu.tsx`, `ThemeLibrary.tsx`, `ThemeEditor.tsx`, `ThemeSwatch.tsx`; the shared list in `themes.ts`, the page preview in `theme.ts` | `themes.css` | `themes.spec.ts` |
-| Dialogs: settings (a rail of sections, the open one, and one Save bar under both), folders, restore, palette, images | `Dialog.tsx`, `SettingsDialog.tsx` (its search's matching: `settings-search.ts`), `WorkspacePicker.tsx`, `RestoreDialog.tsx`, `HerdrDialog.tsx`, `CommandPalette.tsx`, `ImageViewer.tsx`, `LoginForm.tsx` | `banners-dialogs.css`, `settings.css` | `settings.spec.ts`, `app.spec.ts`, `herdr.spec.ts`, `remote-login.spec.ts` |
+| Dialogs: settings (a rail of sections whose open face glides down it, the open one, and one Save bar under both), folders, restore, palette, images; a phone's sheet grows out of the chip that opened it, and every backdrop wears the one overlay frost (`--glass-blur-overlay`); the one Save answers on itself (a check and the word on the success face for a beat, then the idle button; a danger face naming a refused write, with the live status beside it) | `Dialog.tsx` (the sheet's measured growth: `morph.ts`), `SettingsDialog.tsx` (its search's matching: `settings-search.ts`), `SlidingIndicator.tsx` (the rail's face), `SaveButton.tsx` (the footer's Save face), `WorkspacePicker.tsx`, `RestoreDialog.tsx`, `HerdrDialog.tsx`, `CommandPalette.tsx`, `ImageViewer.tsx`, `LoginForm.tsx` | `banners-dialogs.css`, `settings.css`, `indicator.css`, `phones.css`, `glass.css` | `settings.spec.ts`, `phone.spec.ts`, `app.spec.ts`, `herdr.spec.ts`, `remote-login.spec.ts` |
 | Searches: every chat, in project, find in chat | `ChatSearch.tsx`, `ProjectSearch.tsx`, `find.ts` | `chat-search.css`, `project-search.css`, `find.css` | `unified.spec.ts`, `composer-extras.spec.ts` |
 | File viewer, review (threads on diff lines, their pins in `review.ts`), file timeline | `FileViewer.tsx`, `ReviewPanel.tsx`, `TimelineDialog.tsx` | `file-viewer.css`, `banners-dialogs.css`, `timeline.css` | `unified.spec.ts`, `review.spec.ts` |
 | Usage and limits (the heatmap of days: `heatmap.ts`) | `UsageDialog.tsx`, `LimitsMeter.tsx` | `usage.css` | `unified.spec.ts`, `usage-and-actions.spec.ts` |
@@ -351,6 +351,12 @@ a literal colour.
   laid out at full size throughout; the glide never slices words or scales text.
   The CSS fallback follows the same facing-axis movement and ends opaque, without
   a clip wipe.
+  A form's field takes that same measured path (`Select.tsx`, `usePopupMorph`): the
+  theme list and every settings popover rise toward its chip on the 190 ms facing
+  glide and leave the same way, placed and clamped inside the dialog that owns the
+  field rather than against the window, and `motion.css` keeps the old corner
+  spring for the detached harness menus only. Reduced motion returns before any
+  WAAPI work, so the menu simply appears and disappears.
   The phone's role sheet portals its one scrim and the panel together; Tab closes
   the listbox and returns focus to the invoking chip, exactly as Escape does. The
   native role sub-pane has the same modest composed entrance inside its one owning

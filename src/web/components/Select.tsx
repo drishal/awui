@@ -5,6 +5,7 @@
 // like every other menu here — dots, a hint line, a check on the selected row.
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useDismiss, useLeave } from "../hooks.js";
+import { usePopupMorph } from "../model-morph.js";
 import { IconCheck, IconChevronDown } from "../icons.js";
 
 export interface SelectOption {
@@ -53,6 +54,10 @@ export function Select({
     if (refocus) trigger.current?.focus();
   };
   useDismiss(wrap, open, () => close(false));
+  // A form's menu opens on the same measured path as the composer's pickers (model-morph.ts): a short travel
+  // toward its chip, the leave reversing it, and placement clamped inside the dialog that owns the field. It is
+  // local, so it never inherits the composer card's coordinates.
+  usePopupMorph(trigger, list, showMenu, leaving, true);
 
   const show = () => {
     if (!canOpen) return;

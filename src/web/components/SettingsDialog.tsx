@@ -19,6 +19,8 @@ import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
 import { Segmented } from "./Segmented.js";
 import { Select } from "./Select.js";
+import { SlidingIndicator } from "./SlidingIndicator.js";
+import { SaveButton, type SaveFace } from "./SaveButton.js";
 import { Switch } from "./Switch.js";
 import { TEXT_SCALES } from "./Sidebar.js";
 import { IconPlus, IconRefresh, IconX } from "../icons.js";
@@ -34,6 +36,8 @@ import { ThemeLibrary } from "./ThemeLibrary.js";
 import { schemeKey } from "../themes.js";
 import { removeHarnessIcon, uploadHarnessIcon } from "../harness-icon-upload.js";
 
+/** How long the Save button keeps a successful save on its face before settling back to the idle button. */
+const SAVE_FACE_MS = 1000;
 const NOTIFY_NOTE: Record<NotifyState["mode"], string> = {
   off: "When a run finishes, fails, or asks for an answer.",
   push: "On, even with this page closed.",
@@ -434,6 +438,10 @@ export function SettingsDialog({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  /** The Save button's own face after an attempt; it settles back to idle a beat later (the status keeps "Saved."). */
+  const [saveFace, setSaveFace] = useState<SaveFace>("idle");
+  const faceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(faceTimer.current), []);
   const [restarting, setRestarting] = useState(false);
   /** Each ACP agent's last Test: its own line when it draws one, else its error. */
   const [acpTests, setAcpTests] = useState<Record<string, { busy: boolean; line?: string; error?: string }>>({});
@@ -486,20 +494,37 @@ export function SettingsDialog({
   const dirty = Object.keys(patch).length > 0;
   const overridden = (key: keyof ServerSettingsValues) => server?.envOverrides.includes(key) ?? false;
   const field = (key: keyof ServerSettingsValues) => !editable || overridden(key);
+  /** Show a result face on the Save button; `settle` puts the idle button back after a beat (the successful one). */
+  const showFace = (face: SaveFace, settle = false) => {
+    window.clearTimeout(faceTimer.current);
+    setSaveFace(face);
+    if (settle) faceTimer.current = window.setTimeout(() => setSaveFace("idle"), SAVE_FACE_MS);
+  };
   const update = (change: Partial<Draft>) => {
     setDraft((d) => (d ? { ...d, ...change } : d));
     setSaved(false);
+    // An edit takes a left-over failure face away: the button is the idle Save again until the next attempt.
+    showFace("idle");
+  };
+
+  /** Throw the draft away: the button goes back to the idle Save with it. */
+  const discard = () => {
+    if (server) setDraft(draftOf(server.values));
+    showFace("idle");
   };
 
   const save = async () => {
     if (!server || !draft || !dirty) return;
     setSaving(true);
     setError(null);
+    // The face names the attempt from the first frame: an old result never sits through a new save.
+    showFace("saving");
     try {
       const next = await api<ServerSettings>("/api/settings", { method: "PUT", body: patch });
       setServer(next);
       setDraft(draftOf(next.values));
       setSaved(true);
+      showFace("saved", true);
       if (
         patch.theme !== undefined ||
         patch.themeScheme !== undefined ||
@@ -529,6 +554,8 @@ export function SettingsDialog({
       }
     } catch (e) {
       setError(errorText(e));
+      // A failed save says so on the button itself; it stays until the form is edited or saved again.
+      showFace("failed");
     } finally {
       setSaving(false);
     }
@@ -537,6 +564,7 @@ export function SettingsDialog({
   const saveAwui = async () => {
     if (!awui || awui.busy) return;
     setAwui({ ...awui, busy: true, error: null, saved: false });
+    showFace("saving");
     try {
       const providers: Record<string, { baseUrl: string; api: string; apiKey?: string }> = {};
       for (const r of awui.rows) {
@@ -548,8 +576,10 @@ export function SettingsDialog({
       const shareAuth = awui.shareAuth !== awui.loadedShareAuth ? awui.shareAuth : undefined;
       const next = await api<AwuiSettingsResponse>("/api/awui/settings", { method: "PUT", body: { providers, ...(shareAuth !== undefined ? { shareAuth } : {}) } });
       setAwui({ ...draftAwui(next), saved: true });
+      showFace("saved", true);
     } catch (e) {
       setAwui({ ...awui, busy: false, error: errorText(e) });
+      showFace("failed");
     }
   };
 
@@ -677,6 +707,8 @@ export function SettingsDialog({
   const currentLabel = SECTIONS.find((s) => s.id === current)?.label ?? "";
   const matches = useMemo(() => matchSettings(index, query), [index, query]);
   const railSections = matches ? sections.filter((s) => matches.sections.includes(s.id)) : sections;
+  /** Where the open section sits in the rail as the search leaves it: its face glides to that row. */
+  const railAt = railSections.findIndex((s) => s.id === current);
   /** Whether a row survives the search (every row does when nothing was typed). */
   const shows = (id: SectionId, row: string) => {
     const rows = matches?.rows[id];
@@ -759,6 +791,8 @@ export function SettingsDialog({
           }}
         />
         <div className="settings-rail-list" role="tablist" aria-label="Settings sections" aria-orientation="vertical" ref={rail} onKeyDown={railKeys}>
+          {/* The open section's face, one element that glides down the rail (SlidingIndicator, indicator.css). */}
+          <SlidingIndicator target={rail} active={railAt} of=".settings-rail-item" axis="y" className="settings-rail-face" />
           {railSections.map((s) => (
             <button
               key={s.id}
@@ -1458,27 +1492,23 @@ export function SettingsDialog({
           <span className="settings-version">awui v{version}</span>
           {current === "invites" || current === "peers" ? null : current === "awui" && awui ? (
             <>
-              <span className="settings-foot-state" role="status">
+              <span className="settings-foot-state" role="status" aria-live="polite">
                 {awui.busy ? "Saving…" : awui.saved ? "Saved." : ""}
               </span>
               <button type="button" className="btn btn-small btn-ghost" onClick={() => setAwui({ ...awui, saved: false, rows: [...awui.rows, { name: "", baseUrl: "", api: "openai-completions", apiKey: "", hadKey: false }] })}>
                 <IconPlus size={13} /> Add provider
               </button>
-              <button type="button" className="btn btn-small btn-primary" disabled={awui.busy} onClick={() => void saveAwui()}>
-                {awui.busy ? "Saving…" : "Save"}
-              </button>
+              <SaveButton face={saveFace} onClick={() => void saveAwui()} />
             </>
           ) : editable ? (
             <>
-              <span className={`settings-foot-state${dirty ? " is-dirty" : ""}`} role="status">
+              <span className={`settings-foot-state${dirty ? " is-dirty" : ""}`} role="status" aria-live="polite">
                 {saving ? "Saving…" : dirty ? "Unsaved changes" : saved ? "Saved." : ""}
               </span>
-              <button type="button" className="btn btn-small btn-ghost" disabled={!dirty || saving} onClick={() => server && setDraft(draftOf(server.values))}>
+              <button type="button" className="btn btn-small btn-ghost" disabled={!dirty || saving} onClick={discard}>
                 Discard
               </button>
-              <button type="submit" form="settings-form" className="btn btn-small btn-primary" disabled={!dirty || saving}>
-                {saving ? "Saving…" : "Save"}
-              </button>
+              <SaveButton face={saving ? "saving" : saveFace} form="settings-form" disabled={!dirty} />
             </>
           ) : null}
         </div>

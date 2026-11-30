@@ -1,12 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { useSwipeDown } from "../gestures.js";
+import { glide, motionOff } from "../morph.js";
+
+/** A phone's sheet rises out of the chip that opened it; this is how long that one move takes. */
+const SHEET_GROW_MS = 280;
+
+/** Whether a dialog is a bottom sheet here (styles/phones.css): a narrow, touch-only screen, where nothing
+ *  travels sideways. A mouse at 390 px wide still gets a dialog, so it takes no sheet motion. */
+function sheetLayout(): boolean {
+  return window.matchMedia?.("(hover: none) and (max-width: 640px)").matches ?? false;
+}
 
 /**
  * Native modal <dialog>: focus trap, Escape, and inert background for free.
  * On a phone it is a bottom sheet (styles/phones.css): a handle on top, and a drag
  * down on the handle or the title closes it.
  */
-export function Dialog({ title, onClose, children, className, closeLocked = false, ownerRef, returnFocus }: {
+export function Dialog({ title, onClose, children, className, closeLocked = false, ownerRef, returnFocus, morphFrom }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
@@ -17,6 +27,8 @@ export function Dialog({ title, onClose, children, className, closeLocked = fals
   ownerRef?: { current: HTMLDialogElement | null };
   /** The invoker outside this dialog, when a nested view changes its original inner focus owner. */
   returnFocus?: { current: HTMLElement | null };
+  /** The chip that opened this sheet: on a phone the sheet grows out of its box (a wide screen ignores it). */
+  morphFrom?: { current: HTMLElement | null };
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -46,6 +58,26 @@ export function Dialog({ title, onClose, children, className, closeLocked = fals
     deadline.current += 1;
     setLeaving(false);
     if (el && !el.open) el.showModal();
+    // A phone's sheet grows out of the chip that opened it: the body's box is measured with the dialog already
+    // open (so its sheet geometry is the one it will keep) and travels up from the chip's row while its height
+    // grows into place. The marker tells the stylesheet the measured move owns the entrance, and tells a test
+    // the sheet arrived this way; with motion off, or on a screen where this is a dialog rather than a sheet,
+    // the sheet is simply there.
+    const sheet = body.current;
+    const chip = morphFrom?.current;
+    if (sheet && chip && !motionOff() && sheetLayout()) {
+      sheet.dataset.morph = "sheet";
+      const chipBox = chip.getBoundingClientRect();
+      if (chipBox.width > 0 && chipBox.height > 0) {
+        const here = sheet.getBoundingClientRect();
+        glide({ left: here.left, top: chipBox.top, width: here.width, height: chipBox.height }, sheet, {
+          id: "morph:sheet",
+          duration: SHEET_GROW_MS,
+          height: true,
+          while: "is-sheet-morph",
+        });
+      }
+    }
     const previous = document.activeElement as HTMLElement | null;
     return () => {
       ++deadline.current;

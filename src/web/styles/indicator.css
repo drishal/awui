@@ -1,11 +1,10 @@
 /* ---- indicator: the one glide a sliding face takes ------------------------ */
 
-/* SlidingIndicator.tsx measures the active child and writes `left`, `width` and `--lead` on the node; this is
-   the one place the glide's timing lives, so the tab underline and the segmented pill stretch the same way.
-   A face keeps its own colour, height, radius and shadow in the sheet that owns it; the surfaces still to
-   come (the settings rail, the sidebar's session wash) reuse the component and these tokens, never a second
-   copy of this rule. The global reduced-motion rule (tokens.css) drops the transition, and the node still
-   lands on its measured box with no glide. */
+/* SlidingIndicator.tsx measures the active child and writes that axis's offset and size (`left`/`width`, or
+   `top`/`height` down a vertical strip) plus `--lead` on the node; this is the one place the glide's timing
+   lives, so the tab underline, the segmented pill, and the settings rail's face stretch the same way. A face
+   keeps its own colour, radius and shadow in the sheet that owns it. The global reduced-motion rule
+   (tokens.css) drops the transition, and the node still lands on its measured box with no glide. */
 .sliding-indicator {
   transition:
     left var(--dur-lag) var(--spring-indicator),
@@ -18,5 +17,21 @@
   transition:
     left var(--dur-lead) var(--ease-out),
     width var(--dur-lag) var(--spring-indicator),
+    transform var(--dur-press) var(--spring-press);
+}
+
+/* The same two tempos down a strip: moving down, the top edge trails; moving up, it leads and the height
+   follows. */
+.sliding-indicator.is-vertical {
+  transition:
+    top var(--dur-lag) var(--spring-indicator),
+    height var(--dur-lead) var(--ease-out),
+    transform var(--dur-press) var(--spring-press);
+}
+
+.sliding-indicator.is-vertical[style*="--lead: top"] {
+  transition:
+    top var(--dur-lead) var(--ease-out),
+    height var(--dur-lag) var(--spring-indicator),
     transform var(--dur-press) var(--spring-press);
 }

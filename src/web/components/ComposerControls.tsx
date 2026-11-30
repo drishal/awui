@@ -1,7 +1,7 @@
 // Model, thinking, and permission mode live inside the composer card's bottom
 // row (DeepSeek Harness). Tools are never narrowed: each harness keeps its
 // normal tool set.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AgentPicker } from "./AgentPicker.js";
 import type { ChatState } from "../chat-state.js";
 import type { ConfigPatch, HarnessStatus } from "../../shared/protocol.js";
@@ -76,6 +76,8 @@ export function ComposerControls({
   const idle = chat.status === "idle" || chat.status === "error";
   const { config } = chat;
   const [settings, setSettings] = useState(false);
+  /** The chip that opens the settings sheet: on a phone the sheet grows out of this box. */
+  const chip = useRef<HTMLButtonElement>(null);
   const phone = useMediaQuery("(max-width: 600px)");
   const current = harnesses.find((h) => h.id === chat.harnessId);
   // A resumed chat's harness is still coming up: its pickers fade in and out until its own models arrive.
@@ -129,6 +131,7 @@ export function ComposerControls({
         ) : null}
       </div>
       <button
+        ref={chip}
         type="button"
         className="pill-trigger composer-config-chip"
         aria-haspopup="dialog"
@@ -143,6 +146,7 @@ export function ComposerControls({
       </button>
       {settings ? (
         <ConfigSheet
+          morphFrom={chip}
           chat={chat}
           harnesses={harnesses}
           onConfig={onConfig}

@@ -193,3 +193,41 @@ test("Settings uploads, makes, edits, and deletes a theme, and Undo brings a del
   expect(config()).toContain("theme_scheme: nord-test");
   await expect.poll(() => background(page)).toBe("rgb(46, 52, 64)");
 });
+
+test("the chosen scheme card carries the shared face, and no card in the grid is frosted", async ({ page }) => {
+  const { base } = ctx as NonNullable<typeof ctx>;
+  await start(page);
+  await page.request.put(`${base}/api/settings`, { data: { theme: "base16", themeScheme: "gruvbox-dark" } });
+  await page.reload();
+  await openSettings(page);
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
+  const cards = settings.getByRole("radiogroup", { name: "Schemes" });
+  const chosen = cards.locator(".theme-card.is-chosen");
+  await expect(chosen).toHaveCount(1);
+  await expect(chosen.getByRole("radio")).toHaveAccessibleName("Gruvbox Dark");
+  // Uncovered to the whole tile from its middle, in the accent over the card's own face; every other card keeps the
+  // plain face. A grid of cards carries no backdrop filter: it would repaint under the pane's scroll.
+  const faces = await cards.locator(".theme-card").evaluateAll((els) => els.map((el) => {
+    const face = getComputedStyle(el, "::before");
+    return { chosen: el.classList.contains("is-chosen"), clip: face.clipPath, opacity: face.opacity, frost: getComputedStyle(el).backdropFilter, pick: getComputedStyle(el.querySelector(".theme-card-pick") as HTMLElement).position };
+  }));
+  expect(faces.filter((face) => face.chosen).map((face) => [face.clip, face.opacity])).toEqual([["inset(0px round 10px)", "1"]]);
+  const others = faces.filter((face) => !face.chosen);
+  expect(others.length).toBeGreaterThan(0);
+  for (const face of others) {
+    expect(face.clip).toBe("inset(46% 6% round 10px)");
+    expect(face.opacity).toBe("0");
+  }
+  for (const face of faces) {
+    expect(face.frost).toBe("none");
+    // The card's own content is above the face, so the swatch and the name are what is read.
+    expect(face.pick).toBe("relative");
+  }
+  // The press is the family's least give, on the shared press spring.
+  const pick = chosen.getByRole("radio");
+  await pick.hover();
+  await page.mouse.down();
+  await expect.poll(() => pick.evaluate((el) => getComputedStyle(el).transform)).toContain("0.985");
+  await page.mouse.up();
+});

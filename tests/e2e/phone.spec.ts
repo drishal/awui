@@ -380,3 +380,32 @@ test("the drawer is a modal: the chat behind it is inert, Tab stays inside, and 
   await expect(drawer).toHaveCount(0);
   await expect(open).toBeFocused();
 });
+
+test("a phone's settings sheet grows out of its chip, and reduced motion just shows it", async ({ page }) => {
+  await signInAndOpen(page);
+  await page.keyboard.press("Escape");
+  await openChat(page);
+  const chip = page.getByTestId("config-chip");
+  const sheet = page.getByRole("dialog", { name: "Chat settings" });
+  await chip.click();
+  await expect(sheet).toBeVisible();
+  // It grew from the chip's row: the body carries the marker the sheet motion sets, and it settles as the
+  // full-width bottom sheet (top radius, the window's own edges).
+  await expect(sheet.locator(".dialog-body")).toHaveAttribute("data-morph", "sheet");
+  const box = (await sheet.boundingBox())!;
+  expect(Math.round(box.x)).toBe(0);
+  expect(Math.round(box.width)).toBe(390);
+  await expect(sheet).toHaveCSS("border-top-left-radius", "14px");
+  // The drag-back a short swipe leaves behind is still there to play: the body's transform settles at rest.
+  await expect.poll(() => sheet.locator(".dialog-body").evaluate((el) => getComputedStyle(el).transform)).toBe("none");
+  await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  // Reduced motion: the same sheet, simply there.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await chip.click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator(".dialog-body")).not.toHaveAttribute("data-morph", "sheet");
+  await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(chip).toBeVisible();
+});

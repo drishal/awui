@@ -224,6 +224,36 @@
   box-shadow: 0 0 0 1px var(--hairline);
 }
 
+/* The chosen card carries the family's highlight as one face, uncovered from its middle outward: a clip, never a
+   scale, so the name and the swatch stay sharp. Unchosen cards keep the plain card face, and no card takes a
+   backdrop filter — a grid of them would repaint under the pane's scroll on every frame. */
+.theme-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 10%, var(--raised));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, var(--hairline));
+  clip-path: inset(46% 6% round var(--r-md));
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    clip-path var(--dur-open) var(--ease-out),
+    opacity var(--dur-enter) var(--ease-out);
+}
+
+.theme-card.is-chosen::before {
+  clip-path: inset(0 round var(--r-md));
+  opacity: 1;
+}
+
+/* The card's own content sits above that face. */
+.theme-card-pick,
+.theme-card-actions {
+  position: relative;
+  z-index: 1;
+}
+
 .theme-card.is-chosen {
   box-shadow: 0 0 0 2px var(--accent);
 }

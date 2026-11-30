@@ -592,7 +592,9 @@
   opacity: 0.7;
 }
 
-.select-wrap > .harness-menu {
+/* Two classes on the wrap, three here: the sidebar's `.is-row > .harness-menu` below drops that floor for its own
+   row, and a form's field must keep it (a menu narrowed to its label cut every option's words). */
+.harness-menu-wrap.is-row.select-wrap > .harness-menu {
   right: auto;
   width: max-content;
   min-width: max(100%, 220px);

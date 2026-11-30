@@ -48,12 +48,30 @@
 }
 
 .settings-rail-list {
+  /* The open section's face is measured against this list (SlidingIndicator), so the list is its containing box. */
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
+/* The open section's face is one element that glides to it (SlidingIndicator, indicator.css), the recipe a
+   segmented pill already wears: --raised under one hairline. It is decorative, so the row keeps aria-selected,
+   its weight and its ink, and gives up its own flat fill to the face behind it. */
+.sliding-indicator.settings-rail-face {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: var(--r-control);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow-soft);
+  pointer-events: none;
+}
+
 .settings-rail-item {
+  /* Above the face: the row is what is read and clicked, the face is what moves. */
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -74,8 +92,9 @@
   color: var(--text);
 }
 
+/* The chosen row's fill is behind it (the face above), so its own box stays empty and its ink and weight
+   carry the state. */
 .settings-rail-item[aria-selected="true"] {
-  background: var(--active);
   color: var(--text);
   font-weight: 500;
 }
@@ -344,6 +363,49 @@
   color: var(--muted-text);
 }
 
+
+/* The Save that just landed says so on the button itself for a beat: the family's success face, the check
+   drawing itself in, and one gloss passing over it. Reduced motion (tokens.css) leaves the two faces and drops
+   the pop and the sweep, so the result is still instant and still visible. */
+.save-btn {
+  transition:
+    background-color var(--dur-press) var(--ease-out),
+    color var(--dur-press) var(--ease-out);
+}
+
+.save-btn.is-saved {
+  border-color: transparent;
+  background: var(--ok);
+  color: var(--bg);
+  animation: save-land var(--dur-open) var(--spring);
+}
+
+.save-btn.is-saved::after {
+  animation: sheen-sweep var(--dur-spring) var(--ease-out);
+}
+
+/* A save that failed wears the danger face and stays usable: the retry is the same button. */
+.save-btn.is-failed {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--bg);
+}
+
+.save-btn.is-failed:hover:not(:disabled) {
+  background: var(--danger-hover);
+}
+
+@keyframes save-land {
+  0% {
+    transform: scale(0.96);
+  }
+  60% {
+    transform: scale(1.02);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
 .settings-foot-state.is-dirty {
   color: var(--text-2);
 }

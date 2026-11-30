@@ -48,8 +48,10 @@ function AgentPane({ harnessName, agents, current, disabled, applying, returning
 
 
 
-export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandoff, onRefreshModels, onClose }: {
+export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandoff, onRefreshModels, onClose, morphFrom }: {
   chat: ChatState;
+  /** The chip that opened this sheet: on a phone the sheet grows out of its box (Dialog). */
+  morphFrom?: { current: HTMLElement | null };
   harnesses: HarnessStatus[];
   onConfig: (patch: ConfigPatch) => Promise<void>;
   /** Starts a fresh native chat on the harness default; only supplied when the harness supports this inverse. */
@@ -168,7 +170,7 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandof
     setChoosing(true);
   };
   return (
-    <Dialog title={choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} className="config-sheet">
+    <Dialog title={choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
       {agents && choosing ? (
         <AgentPane harnessName={harnesses.find(h => h.id === chat.harnessId)?.displayName ?? chat.harnessId} agents={agents} current={config.agent ?? null} disabled={!idle || applying} applying={applying} returning={returning} error={configError} onBack={back} onSelect={(agent) => pick({ agent })} onDefault={useDefault} />
       ) : (

@@ -781,6 +781,7 @@
 
 .image-lightbox::backdrop {
   background: rgb(0 0 0 / 0.78);
+  -webkit-backdrop-filter: blur(var(--glass-blur-overlay));
   backdrop-filter: blur(var(--glass-blur-overlay));
   animation: fade-in 0.24s ease;
 }

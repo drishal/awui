@@ -157,6 +157,14 @@
   animation: pop-down-leave var(--dur-hover) var(--ease-out) forwards;
 }
 
+/* A form's menu opens on the measured path (model-morph.ts, from Select.tsx): that placement and travel own the
+   open and the leave, so the corner spring above must not also run. Scoped to the field's own menu: the detached
+   harness menus keep their clip. */
+.harness-menu-wrap.select-wrap > .harness-menu[data-morph],
+.harness-menu-wrap.select-wrap > .harness-menu.is-leaving[data-morph] {
+  animation: none;
+}
+
 @keyframes pop-up-leave {
   from {
     opacity: 1;
