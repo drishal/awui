@@ -30,6 +30,7 @@ export function HarnessMenu({
   ariaKeyShortcuts,
   handoff = false,
   hint,
+  dismiss,
   onPick,
 }: {
   choices: HarnessChoice[];
@@ -43,6 +44,8 @@ export function HarnessMenu({
   /** Replaces the harness name on the trigger (e.g. while a handoff runs). */
   triggerText?: string;
   static?: boolean;
+  /** A count a screen bumps to close this menu from outside (the start screen's send dismisses its chips). */
+  dismiss?: number;
   /** Disable the picker during a handoff. */
   disabled?: boolean;
   /** What a key press on the trigger does (the start screen's agent chip: Enter opens the menu). */
@@ -54,6 +57,7 @@ export function HarnessMenu({
   onPick: (harnessId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const dismissed = useRef(dismiss);
   const { render: showMenu, leaving } = useLeave(open);
   const [active, setActive] = useState(-1);
   const wrap = useRef<HTMLDivElement>(null);
@@ -69,6 +73,12 @@ export function HarnessMenu({
     setActive(-1);
     if (refocus) trigger.current?.focus();
   };
+  // Opened from the start screen, this menu closes when its send bumps the count: the swap is the dismissal.
+  useEffect(() => {
+    if (dismiss === undefined || dismiss === dismissed.current) return;
+    dismissed.current = dismiss;
+    close(false);
+  }, [dismiss]);
   useDismiss(wrap, open, () => close(false));
 
   const show = () => {

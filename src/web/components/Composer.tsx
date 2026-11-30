@@ -42,9 +42,8 @@ import { COLD_RESUME_OFF_KEY, coldResumeHint, lastActivity } from "../cold-resum
 import { ROTATION_OFF_KEY, chatRotation } from "../rotation.js";
 import { fluidEffectsOn } from "../capillary.js";
 import { boxOf } from "../measure.js";
-import { takeStartRemainder } from "../start-screen.js";
 import { useDismiss, useLeave, useMediaQuery, useMorph, useNow } from "../hooks.js";
-import { durationMs, glide, handheld, land, motionOff, pending as pendingHandoff, takeBox } from "../morph.js";
+import { durationMs, glide, handheld, land, motionOff, pending as pendingHandoff, takeBox, type Box } from "../morph.js";
 import { composerFolded } from "../composer-fold.js";
 import { DirenvRow, GitPanel, GitRow } from "./GitStatusView.js";
 import { useGitStatus } from "../git.js";
@@ -83,6 +82,21 @@ export function releasePastes(chatId: string): PasteAttachment[] {
 }
 
 /** Needed before the position changes; only a real exchange asks for it. */
+/**
+ * The flight from a start screen's box to this dock's: its animation, the base box it flies against, where it was
+ * last painted, when it ends, and the one way it stops (which also ends the watch that measures it).
+ */
+interface Flight {
+  run: Animation;
+  /** The card's layout bottom with the flight's translate taken out: the base that must not move under it. */
+  bottom: number;
+  width: number;
+  endAt: number;
+  /** The last painted box, which a retarget flies from so the card does not step. */
+  painted: Box;
+  stop: () => void;
+}
+
 interface MutableDraftRef {
   current: (() => void) | null;
 }
@@ -145,8 +159,7 @@ export function Composer({
   onReview?: () => void;
 }) {
   const draftKey = `draft.${chat.chatId}`;
-  // A chat a start screen just made opens with its own draft, else with the words typed there after Send.
-  const [text, setText] = useState(() => load<string>(draftKey, "") || (pendingHandoff("start-card") ? takeStartRemainder() : ""));
+  const [text, setText] = useState(() => load<string>(draftKey, ""));
   const [sending, setSending] = useState(false);
   // One idempotency key per send attempt: the same prompt sent again after a failure reuses it
   // (so a lost answer cannot send twice), while any edit is a new message with a new key.
@@ -766,14 +779,20 @@ export function Composer({
   const pillRow = composerFolded({ phone, hero: Boolean(hero), closed, writing, text, images: images.length, pastes: pastes.length, menuOpen, dragging, busy });
   useMorph(cardRef, pillRow, MORPH_PARTS);
   // A chat that a start screen just made: the box glides down from where the start screen's was (morph.ts) on an
-  // ease, not the spring, since a large surface that bounces looks cheap. Nothing waits for it, so nothing is left to do.
-  const landing = useRef<{ run: Animation; bottom: number; width: number; endAt: number } | null>(null);
+  // ease, not the spring, since a large surface that bounces looks cheap. One flight, then nothing: the watch below
+  // stops with the animation it was watching.
+  const landing = useRef<Flight | null>(null);
   /** Where the card lays out, with its own flight taken back out: the height it animates and the move it paints. */
   const baseBottomOf = (el: HTMLElement): number => {
     const rect = el.getBoundingClientRect();
     const move = /matrix\(([^)]+)\)/.exec(getComputedStyle(el).transform);
     const dy = move?.[1]?.split(",")[5];
     return rect.bottom - (dy === undefined ? 0 : Number.parseFloat(dy) || 0);
+  };
+  /** The card's painted box: what the eye sees, flight transform included. */
+  const paintedOf = (el: HTMLElement): Box => {
+    const rect = el.getBoundingClientRect();
+    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
   };
   /** The field is the reader's from the frame the dock exists: focused, caret after the draft it opened with. */
   const focusLanded = () => {
@@ -785,12 +804,6 @@ export function Composer({
   useLayoutEffect(() => {
     const el = cardRef.current;
     if (hero || handheld() || !el || !pendingHandoff("start-card")) return;
-    // The dock's first placement is committed with the card's own transitions off (its face, its ring): a write,
-    // a forced style read, then motion — the lesson the sidebar's wash learned. Without this the card would ease
-    // from the start screen's face to its own while it is already flying.
-    el.dataset.placing = "true";
-    void el.offsetWidth;
-    delete el.dataset.placing;
     // No glide on Simple bars or under reduced motion: the share is spent, so no later mount can claim it.
     if (motionOff() || !fluidEffectsOn()) {
       takeBox("start-card");
@@ -803,52 +816,79 @@ export function Composer({
       focusLanded();
       return;
     }
-    landing.current = { run, bottom: baseBottomOf(el), width: el.getBoundingClientRect().width, endAt: performance.now() + ms };
-    // The field is the reader's from the frame the dock exists, not from the end of the glide: focus it at once,
-    // with the caret after whatever draft it opened with.
+    // The field is the reader's from the frame the dock exists, not from the end of the glide.
     focusLanded();
-  }, []);
-  // A glide whose destination moves underneath it (a send's queue row, the first stream events growing the status
-  // stack, the transcript drawing its first turn) would jump: the flight is a transform against a base box, so any
-  // shift of that box moves the card with it mid-air. Watched where a layout shift shows and the card's own height
-  // animation does not — its base bottom and width — the flight is retargeted from where the card is painted to the
-  // box it now lays out in, over what is left of its time. A keyboard that resizes the viewport ends it outright
-  // (a phone tablet): the dock is simply placed.
-  useEffect(() => {
-    const el = cardRef.current;
-    if (!landing.current || !el) return;
     let frame = 0;
+    let over = false;
+    const stop = () => {
+      over = true;
+      if (frame) cancelAnimationFrame(frame);
+      landing.current = null;
+      delete el.dataset.landingWatch;
+    };
+    // The flight's own end ends the watch: a frame loop that outlived its glide would measure the dock for the
+    // chat's whole life. The marker is what a test reads to see that nothing is still watching.
+    const finished = () => {
+      el.classList.remove("is-landing");
+      stop();
+    };
+    run.onfinish = run.oncancel = finished;
+    landing.current = { run, bottom: baseBottomOf(el), width: paintedOf(el).width, endAt: performance.now() + ms, painted: paintedOf(el), stop };
+    el.dataset.landingWatch = "true";
+    // A glide whose destination moves underneath it (a send's queue row, the first stream events growing the status
+    // stack, the transcript drawing its first turn) would jump: the flight is a transform against a base box, so any
+    // shift of that box moves the card with it mid-air. Watched where a layout shift shows and the card's own height
+    // animation does not — its base bottom and width — the flight is retargeted from where it was last painted to the
+    // box it now lays out in, over what is left of its time.
     const watch = () => {
+      frame = 0;
       const flight = landing.current;
-      if (!flight) return;
-      const shift = Math.abs(baseBottomOf(el) - flight.bottom);
-      const width = el.getBoundingClientRect().width;
-      if (shift > 0.5 || Math.abs(width - flight.width) > 0.5) {
-        const painted = el.getBoundingClientRect();
+      if (over || !flight) return;
+      // A flight can reach its end without its finish event being delivered (an animation paused at its very end is
+      // no longer "relevant", so the platform drops it and fires nothing): the watch is the one thing still looking,
+      // so it ends the flight itself rather than letting the marker and the loop outlive it.
+      const total = flight.run.effect?.getComputedTiming().duration;
+      const at = flight.run.currentTime;
+      if (flight.run.playState === "finished" || (typeof total === "number" && typeof at === "number" && total > 0 && at >= total - 0.5)) {
+        finished();
+        return;
+      }
+      const painted = paintedOf(el);
+      if (Math.abs(baseBottomOf(el) - flight.bottom) > 0.5 || Math.abs(painted.width - flight.width) > 0.5) {
         const left = Math.max(80, flight.endAt - performance.now());
-        // The old flight is dropped by hand: its cancel handler would otherwise strip the marker the new one needs,
-        // one task after the new run put it back.
+        // Where the card was last painted, not its rect now: the base moved, so the rect carries the old flight plus
+        // the shift, and starting there would step the card by the shift in this frame.
+        const from = { ...flight.painted };
         flight.run.oncancel = flight.run.onfinish = null;
         flight.run.cancel();
-        const again = glide({ left: painted.left, top: painted.top, width: painted.width, height: painted.height }, el, { height: true, while: "is-landing", duration: left, id: "morph:start-card" });
+        const again = glide(from, el, { height: true, while: "is-landing", duration: left, id: "morph:start-card" });
         if (!again) {
-          landing.current = null;
+          stop();
           return;
         }
-        landing.current = { run: again, bottom: baseBottomOf(el), width: el.getBoundingClientRect().width, endAt: performance.now() + left };
+        again.onfinish = again.oncancel = finished;
+        landing.current = { run: again, bottom: baseBottomOf(el), width: paintedOf(el).width, endAt: performance.now() + left, painted: paintedOf(el), stop };
+      } else {
+        flight.painted = painted;
       }
       frame = requestAnimationFrame(watch);
     };
     frame = requestAnimationFrame(watch);
-    const keyboard = () => {
-      landing.current = null;
-      el.getAnimations().find((run) => run.id === "morph:start-card")?.cancel();
+    // A keyboard resizing the visual viewport ends the flight and leaves the dock where it now lays out. A desktop
+    // window resize fires this too (the visual viewport follows it), so resizing the window cancels the glide; that
+    // is acceptable for a flight that lasts 380 ms.
+    const resized = () => {
+      const flight = landing.current;
+      if (!flight) return;
+      flight.run.oncancel = flight.run.onfinish = null;
+      flight.run.cancel();
+      el.classList.remove("is-landing");
+      stop();
     };
-    window.visualViewport?.addEventListener("resize", keyboard);
+    window.visualViewport?.addEventListener("resize", resized);
     return () => {
-      cancelAnimationFrame(frame);
-      window.visualViewport?.removeEventListener("resize", keyboard);
-      landing.current = null;
+      stop();
+      window.visualViewport?.removeEventListener("resize", resized);
     };
   }, []);
   const model = chat.config.models.find((m) => m.key === chat.config.model);

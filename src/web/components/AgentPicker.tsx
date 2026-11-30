@@ -1,14 +1,14 @@
 // The harness's primary-role trigger and ordinary popover, or a phone viewport
 // sheet. A native parent sheet may own the role pane through onOpen instead.
 import { createPortal } from "react-dom";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentInfo } from "../../shared/protocol.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { usePopupMorph } from "../model-morph.js";
 import { IconChevronDown } from "../icons.js";
 import { AgentOptions } from "./AgentOptions.js";
 
-export function AgentPicker({ agents, current, disabled, viewportSheet = false, onSelect, onDefault, onOpen }: {
+export function AgentPicker({ agents, current, disabled, viewportSheet = false, onSelect, onDefault, onOpen, dismiss }: {
   agents: AgentInfo[];
   current: string | null;
   disabled: boolean;
@@ -17,8 +17,11 @@ export function AgentPicker({ agents, current, disabled, viewportSheet = false, 
   /** A harness can start a fresh default-native chat; the existing session's explicit role stays. */
   onDefault?: () => void;
   onOpen?: () => void;
+  /** A count a screen bumps to close this menu from outside (the start screen's send dismisses its chips). */
+  dismiss?: number;
 }) {
   const [open, setOpen] = useState(false);
+  const dismissed = useRef(dismiss);
   const { render: showMenu, leaving } = useLeave(open);
   const [shift, setShift] = useState(0);
   const wrap = useRef<HTMLDivElement>(null);
@@ -29,6 +32,12 @@ export function AgentPicker({ agents, current, disabled, viewportSheet = false, 
     setOpen(false);
     if (refocus) trigger.current?.focus();
   };
+  // Opened from the start screen, this menu closes when its send bumps the count: the swap is the dismissal.
+  useEffect(() => {
+    if (dismiss === undefined || dismiss === dismissed.current) return;
+    dismissed.current = dismiss;
+    setOpen(false);
+  }, [dismiss]);
   useDismiss(wrap, open, () => close(false), { escape: true });
   const show = () => {
     if (disabled || agents.length === 0) return;

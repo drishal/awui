@@ -11,7 +11,6 @@ import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { handoff, type Box } from "../morph.js";
 import { boxOf } from "../measure.js";
-import { keepStartRemainder } from "../start-screen.js";
 import { IconArrowUp, IconChevronDown, IconFolder, IconImage, IconLink, IconPlus, IconX, Spinner } from "../icons.js";
 import { dataUrl, imageFiles, prepareImage, type PendingImage } from "../images.js";
 import { projectScoped } from "../harness-policy.js";
@@ -99,6 +98,8 @@ export function StartScreen({
 }) {
   const [draft, setText] = useState(initialText);
   const [attached, setImages] = useState<PendingImage[]>(initialImages ?? []);
+  /** Bumped by a send: every chip menu on this screen closes on it (the model, the agent, the harness). */
+  const [dismiss, setDismiss] = useState(0);
   // Once sent, the screen shows what it sent however its own state is cleared meanwhile.
   const text = landing ? landing.text : draft;
   const images = landing ? landing.images : attached;
@@ -201,23 +202,17 @@ export function StartScreen({
     }
     if (action.kind === "blocked") return;
     // Images go with the first message; the chat keeps them as its attachments.
-    // The words this send carries: anything typed while it was in flight stays, and the chat's dock opens with it.
     const sent = text;
-    // A chip's open menu (the model, the agent) closes before the swap, not with it: it would otherwise hang over
-    // the glide as a fading list. A click already dismisses one; a keyboard send is this.
-    if (card.current?.querySelector('[aria-expanded="true"]')) {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    }
+    // A chip's open menu closes before the swap, not with it: it would otherwise hang over the glide as a fading
+    // list. Each picker closes on this count, so the send dismisses the menu it owns instead of pressing Escape at
+    // the document and hoping the right one hears it.
+    setDismiss((n) => n + 1);
     // The box and the words are handed over now, not only when this screen goes: a harness that echoes the prompt
     // before the first paint after it never shows the held screen, and the dock still has to fly from here.
     leaveFor(sent);
     const ok = await onSend(text.trim(), images);
     if (ok) {
-      setText((current) => {
-        if (current === sent) return "";
-        keepStartRemainder(current);
-        return current;
-      });
+      setText("");
       setImages([]);
       setImageError(null);
       setLinkedHidden(null);
@@ -379,7 +374,7 @@ export function StartScreen({
                 {/* The same split pill a chat's composer draws: the harness mark, then the model (and
                     its level) as one sentence. The folder stays its own chip: it is a different kind
                     of choice. */}
-                {showAgents ? <AgentPicker agents={agents} current={agent} viewportSheet={window.matchMedia("(max-width: 819px)").matches} disabled={busy} onSelect={(id) => onAgent?.(id)} onDefault={() => onAgent?.(null)} /> : null}
+                {showAgents ? <AgentPicker agents={agents} current={agent} viewportSheet={window.matchMedia("(max-width: 819px)").matches} disabled={busy} onSelect={(id) => onAgent?.(id)} onDefault={() => onAgent?.(null)} dismiss={dismiss} /> : null}
                 <div className="composer-pill">
                   <HarnessMenu
                     variant="chip"
@@ -389,6 +384,7 @@ export function StartScreen({
                     choices={harnesses.map((h) => ({ harness: h, blocked: h.available ? null : (h.reason ?? "Not available") }))}
                     onPick={onHarness}
                     ariaKeyShortcuts="Enter"
+                    dismiss={dismiss}
                   />
                   {showModel && harnessId ? (
                     <div className="composer-pill-settings">
@@ -404,6 +400,7 @@ export function StartScreen({
                         levels={thinkingLevels}
                         thinking={thinking}
                         onThinking={onThinking}
+                        dismiss={dismiss}
                       />
                     </div>
                   ) : null}

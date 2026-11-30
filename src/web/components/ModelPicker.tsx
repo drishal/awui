@@ -59,6 +59,7 @@ export function ModelPicker({
   levels,
   thinking,
   onThinking,
+  dismiss,
 }: {
   models: ModelInfo[];
   current: string | null;
@@ -81,8 +82,11 @@ export function ModelPicker({
   levels?: string[];
   thinking?: string;
   onThinking?: (level: string) => void;
+  /** A count a screen bumps to close this menu from outside (the start screen's send dismisses its chips). */
+  dismiss?: number;
 }) {
   const [open, setOpen] = useState(false);
+  const dismissed = useRef(dismiss);
   // Closing furls the panel back into the chip for a moment before it goes (see .model-pop.is-leaving).
   const { render: showPop, leaving } = useLeave(open);
   const [query, setQuery] = useState("");
@@ -143,6 +147,13 @@ export function ModelPicker({
     if (refocus) trigger.current?.focus();
     setOpen(false);
   };
+  // Opened from the start screen, this menu closes when its send bumps the count: the swap is the dismissal.
+  useEffect(() => {
+    if (dismiss === undefined || dismiss === dismissed.current) return;
+    dismissed.current = dismiss;
+    setQuery("");
+    setOpen(false);
+  }, [dismiss]);
   /** Open the picker, with `text` already typed into its search. */
   const openWith = (text: string) => {
     setQuery(text);
