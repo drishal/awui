@@ -16,6 +16,8 @@
 @import "./styles/sidebar.css";
 @import "./styles/header.css";
 @import "./styles/controls.css";
+/* The glide every sliding face shares, before the sheets that draw those faces. */
+@import "./styles/indicator.css";
 @import "./styles/conversation.css";
 @import "./styles/toasts.css";
 @import "./styles/composer.css";

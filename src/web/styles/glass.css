@@ -14,7 +14,12 @@
 
    A blur is the most expensive thing on this page after the transcript itself, so it is never repeated:
    the face fades to plain card tone under `prefers-reduced-transparency: reduce`, and a browser without
-   backdrop-filter gets a 98% face and the hairline instead of a blur that does nothing. */
+   backdrop-filter gets a 98% face and the hairline instead of a blur that does nothing.
+
+   This is the one liquid surface recipe. A later author adding static chrome (a dock, a floating bar, a
+   sheet) uses `.is-glass`, or copies these tokens and the two rules below, and never puts frost on a row
+   inside a scrolling list (a session row, a tool card, a settings row): it would repaint on every frame.
+   A dimmed backdrop behind a dialog is the one other blur, and it is smaller: --glass-blur-overlay. */
 
 :root {
   /* The composer's face is opaque and shared with the status stack. Its frost keeps the hue of what passes below. */
@@ -23,6 +28,8 @@
   --glass-tint: 76%;
   --glass-blur: 12px;
   --glass-saturate: 1.6;
+  /* A dimmed backdrop behind a dialog: full-page, so smaller than a card's frost, and never a second material. */
+  --glass-blur-overlay: 6px;
 }
 
 .composer-card,
@@ -85,6 +92,20 @@
   .command-menu,
   .is-glass {
     background: color-mix(in srgb, var(--glass-face, var(--card)) 98%, transparent);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* A dialog's dim is a full-page wash, not a card: it keeps the smaller overlay blur, and gives it up the same
+   way when the reader asks for no transparency (the dim alone still separates the dialog). A browser without
+   backdrop-filter simply draws the dim, so there is nothing else to fall back to. */
+@media (prefers-reduced-transparency: reduce) {
+  .dialog::backdrop,
+  .review::backdrop,
+  .palette::backdrop,
+  .viewer::backdrop,
+  .image-lightbox::backdrop {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

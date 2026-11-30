@@ -13,9 +13,22 @@
   /* A real spring, which cubic-bezier can't draw: a damped oscillator's step (damping 0.72, launched at
      about ease-out's speed), sampled. It reaches its mark at 31%, runs 5.5% past it at 45%, and settles. */
   --spring: linear(0, 0.261 5.2%, 0.424 8.8%, 0.569 12.2%, 0.693 15.8%, 0.796 19.2%, 0.882 23%, 0.948 26.8%, 0.996 30.8%, 1.023 34%, 1.041 37.2%, 1.051 41%, 1.055 45.2%, 1.049 51.7%, 1.008 76.8%, 1);
+  /* The same oscillator damped harder, for a press: it runs 2.8% past the mark at 32% and settles by 62%,
+     so a control gives quickly and comes back without a wobble. */
+  --spring-press: linear(0, 0.34 4%, 0.55 7%, 0.71 10%, 0.83 13%, 0.91 16%, 0.97 19%, 1.005 22.5%, 1.02 26%, 1.028 29%, 1.028 32%, 1.024 37%, 1.012 45%, 1 62%, 1);
+  /* What a sliding face glides on (the tab underline, the segmented pill): its own name, so the glide can
+     be tuned without changing what a popover or a dialog lands on. */
+  --spring-indicator: var(--spring);
   --dur-spring: 0.38s;
+  /* A press-in is slower than it looks in a mock: at a flick's speed it would snap instead of give. */
+  --dur-press: 0.22s;
   --dur-enter: 0.18s;
   --dur-hover: 0.12s;
+  /* A sliding face's leading edge moves first, at --dur-lead; its trailing edge follows at --dur-lag. */
+  --dur-lead: 0.16s;
+  --dur-lag: var(--dur-spring);
+  /* A popover, menu, or disclosure opening. Later phases retarget their own rules to it. */
+  --dur-open: var(--dur-spring);
 }
 
 /* The pops unfurl from the side they open on: a clip uncovers them from their anchor while they settle a few
@@ -452,7 +465,7 @@
   }
 }
 
-/* Buttons give a little under the pointer, quickly, and spring back when it lets go. */
+/* Buttons give a little under the pointer, on the press spring, and spring back on the longer one. */
 .btn:active:not(:disabled),
 .ghost-icon:active:not(:disabled),
 .round-btn:active:not(:disabled),
@@ -461,7 +474,7 @@
   transition:
     background-color 0.12s ease,
     color 0.12s ease,
-    transform 0.08s var(--ease-out),
+    transform var(--dur-press) var(--spring-press),
     box-shadow 0.12s ease;
 }
 

@@ -1,0 +1,20 @@
+/* ---- indicator: the one glide a sliding face takes ------------------------ */
+
+/* SlidingIndicator.tsx measures the active child and writes `left`, `width` and `--lead` on the node; this is
+   the one place the glide's timing lives, so the tab underline and the segmented pill stretch the same way.
+   A face keeps its own colour, height, radius and shadow in the sheet that owns it; the surfaces still to
+   come (the settings rail, the sidebar's session wash) reuse the component and these tokens, never a second
+   copy of this rule. The global reduced-motion rule (tokens.css) drops the transition, and the node still
+   lands on its measured box with no glide. */
+.sliding-indicator {
+  transition:
+    left var(--dur-lag) var(--spring-indicator),
+    width var(--dur-lead) var(--ease-out);
+}
+
+/* The edge toward the target leads: moving right, the left edge trails; moving left, the right one does. */
+.sliding-indicator[style*="--lead: left"] {
+  transition:
+    left var(--dur-lead) var(--ease-out),
+    width var(--dur-lag) var(--spring-indicator);
+}
