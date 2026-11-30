@@ -100,13 +100,19 @@ describe("rowSubline", () => {
 describe("rowState", () => {
   const state = (extra: Partial<ProjectSession> = {}, opts: Partial<{ working: boolean; showHarness: boolean; section: "needs" | "working" | null; now: number }> = {}) =>
     rowState(s(extra), { working: false, showHarness: false, now: 1_000, ...opts });
-  it("puts a run's ring or the amber question in the leading slot, and nothing when neither is true", () => {
-    expect(state({ status: "running" }, { working: true }).mark).toBe("working");
-    // Waiting on a person is not work in progress: the row shows one or the other.
-    expect(state({ asking: true, status: "running" }, { working: true }).mark).toBe("needs");
-    expect(state().mark).toBe("blank");
-    // A list that mixes harnesses keeps the harness dot, muted by the adapter's colour.
+  it("marks the leading column only where the list shows harness identity", () => {
+    // A list that mixes harnesses: a run's ring, the amber question (waiting on a person is not work in
+    // progress, so the row shows one or the other), else the harness's dot, muted by the adapter's colour.
+    expect(state({ status: "running" }, { working: true, showHarness: true }).mark).toBe("working");
+    expect(state({ asking: true, status: "running" }, { working: true, showHarness: true }).mark).toBe("needs");
     expect(state({}, { showHarness: true }).mark).toBe("harness");
+    expect(state({}, { showHarness: true }).metaMark).toBeNull();
+    // A list of one harness has no identity to show, so it draws no column at all: the run states itself in
+    // the meta slot instead, beside the word that names it.
+    expect(state().mark).toBeNull();
+    expect(state().metaMark).toBeNull();
+    expect(state({ status: "running" }, { working: true }).metaMark).toBe("working");
+    expect(state({ asking: true }).metaMark).toBe("needs");
   });
 
   it("says one word in the age's place: Needs you, Working, Review or Done", () => {

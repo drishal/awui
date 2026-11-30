@@ -222,10 +222,17 @@ a literal colour.
   `+` in the flow and the count beside it); "Show N more" then drops the folder's name the
   head already said; its rows are not indented under it, so
   a folder's titles are as wide as the flat list's. A folder's preview rows carry no date
-  headings until the folder is opened: the age on each row already says when. Recent
-  has one text edge: a date heading's text and every section head's label start on the
-  rows' titles' edge (38px into a 292px panel); only marks hang in the mark column
-  (18px), and every count ends on the age column. A date heading carries its bucket's
+  headings until the folder is opened: the age on each row already says when. Every list
+  has one text edge: a date heading's text, "Show more" and the focused head's back arrow
+  start on the rows' titles' edge (38px into a 292px panel where the list keeps its mark
+  column, 22px where it draws none), and every count ends on the age column. That edge follows the list's own mark rule, set as `data-marks` on the group:
+  a list that shows harness identity (`harness`, a panel mixing harnesses) keeps a 10px
+  mark column, so its words start 26px in and only marks hang in that column (18px); a list
+  of one harness has no identity to show and draws **no** column (`none`), so its words
+  start on the row's own padding — 10px, or 8px at compact density and in the compact style
+  — and a folder badge or section icon hangs in the panel's gutter to keep its head's name
+  on that same edge. A run's ring and a question's amber dot then state themselves in the
+  meta slot, before "Working"/"Needs you" or the age, so no run moves a title. A date heading carries its bucket's
   size there — or, where the page stopped inside that bucket, how much of it the page drew
   (`12 of 15`, 11px, the rest in its `title`) — and a section head outranks it: the state a
   section names reads in
@@ -297,8 +304,9 @@ a literal colour.
   hides completely and the chat header's expand button returns it. The project switch menu
   orders itself as places then actions: All projects, every folder with the one you are in
   checked (`role="menuitemradio"`), a rule, then "Set an icon…". The focus head is a separate
-  24 px muted **All projects** back button (its glyph in the mark column, never the current
-  project's accent — the `is-current` accent rule excludes `.focus-back-chevron`), then the
+  24 px muted **All projects** back button (its glyph in the mark column, or on the words'
+  edge where the list draws no column, and never the current project's accent — the
+  `is-current` accent rule excludes `.focus-back-chevron`), then the
   switch (name at the rows' title edge, branch after its `·` only off the trunk, ⌄), then **+**; the
   Every menu row reserves a 13px check slot, so all counts share one right edge.
   focused rows sit at the list's own edge (`.focus-group .session-sublist{padding-left:0}`),

@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { newChat, send, sendAndWait, showAllProjects, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { chooseHarness, newChat, send, sendAndWait, showAllProjects, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
 /** Longer than the row can hold: the title must be cut, not wrapped. */
 const LONG_TITLE =
@@ -92,15 +92,22 @@ test.describe("the separated rows", () => {
     expect(Math.round((box as { height: number }).height), "a one-line row is 36px").toBe(36);
   });
 
-  test("the rows sit on a 12px gutter and the titles on one 26px edge", async ({ page, request }) => {
+  test("the rows sit on a 12px gutter and a one-harness list keeps one text edge with no mark column", async ({ page, request }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     const root = process.env.AWUI_E2E_ROOT as string;
     const beta = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/beta` } })).json()) as { id: string };
     const other = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: beta.id } })).json()) as { chatId: string };
     await request.post(`/api/chats/${other.chatId}/messages`, { data: { text: "a second folder head", mode: "normal" } });
+    // Nothing said yet, so this session has no date: the list draws its labelled bucket under the run of what
+    // was done last, which is the heading this test measures. It is made in alpha, not beta: another spec counts
+    // beta's rows.
+    const alpha = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/alpha` } })).json()) as { id: string };
+    await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: alpha.id } });
     await signInAndOpen(page);
     await newChat(page);
     await sendAndWait(page, "one shared title edge");
+    // One harness, chosen here rather than read from whatever the suite left open: the mark rule follows it.
+    await chooseHarness(page, "Fake");
     await showSidebar(page);
     await expect(sidebar(page).locator(".date-divider").first()).toBeVisible();
     const flat = await page.evaluate(() => {
@@ -117,16 +124,20 @@ test.describe("the separated rows", () => {
     });
     expect(flat, "a row and a date heading are drawn").not.toBeNull();
     expect(flat?.rowGutter ?? 0, "the rows sit on the panel's 12px gutter").toBeCloseTo(12, 0);
-    expect(flat?.titleInset ?? 0, "the titles start 26px into a row").toBeCloseTo(26, 0);
-    // Default keeps the existing blank identity court and exactly one project badge on the subline.
+    // One harness: no identity to repeat down the list, so there is no mark column and the titles start on the
+    // row's own 10px padding (16px further left than a column would leave them).
+    expect(flat?.titleInset ?? 0, "the titles start on the row's own padding").toBeCloseTo(10, 0);
     const marked = await sidebar(page).locator(".session", { hasText: "one shared title edge" }).evaluate((el) => {
-      const slot = el.querySelector(":scope > .harness-dot.is-blank");
       const badge = el.querySelector(".session-sub > .project-badge");
-      if (!(slot instanceof HTMLElement) || !(badge instanceof HTMLElement)) return null;
-      return { count: el.querySelectorAll(".project-badge").length, width: slot.getBoundingClientRect().width, blank: true, font: getComputedStyle(badge).fontSize };
+      if (!(badge instanceof HTMLElement)) return null;
+      return {
+        marks: el.querySelectorAll(":scope > .harness-dot, :scope > .working-ring, :scope > .session-asking-dot").length,
+        count: el.querySelectorAll(".project-badge").length,
+        font: getComputedStyle(badge).fontSize,
+      };
     });
-    expect(marked, "one project badge in the default subline").toEqual({ count: 1, width: 6, blank: true, font: "9px" });
-    expect(flat?.dateEdge ?? 0, "a date label starts on the titles' edge").toBeCloseTo(38, 0);
+    expect(marked, "no mark cell, and the one project badge on the subline").toEqual({ marks: 0, count: 1, font: "9px" });
+    expect(flat?.dateEdge ?? 0, "a date label starts on the titles' edge").toBeCloseTo(22, 0);
 
     await useProjectsView(page);
     await page.reload();
@@ -137,11 +148,13 @@ test.describe("the separated rows", () => {
       const sidebar = document.querySelector(".sidebar")?.getBoundingClientRect();
       return sidebar ? el.getBoundingClientRect().left - sidebar.left : null;
     });
-    expect(folderEdge ?? 0, "a folder head's name shares the titles' 38px edge").toBeCloseTo(38, 0);
+    expect(folderEdge ?? 0, "a folder head's name shares the titles' 22px edge").toBeCloseTo(22, 0);
   });
 
   test("a folder head and its rows share the list's one edge", async ({ page, request }) => {
     await useProjectsView(page);
+    // The list is read straight after a menu action: with motion off it is not mid-glide when it is measured.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     // Focus mode needs a second project with a session of its own (the suite shares one server).
     const beta = (await (await request.post("/api/workspaces/open", { data: { path: `${process.env.AWUI_E2E_ROOT as string}/beta` } })).json()) as { id: string };
     const other = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: beta.id } })).json()) as { chatId: string };
@@ -149,6 +162,7 @@ test.describe("the separated rows", () => {
     await signInAndOpen(page);
     await newChat(page);
     await sendAndWait(page, "aligned row under the head");
+    await chooseHarness(page, "Fake");
     await showSidebar(page);
     // The all-projects list, whose heads have no back button: a head is the badge, the name, the chevron.
     await expect(page.getByTestId("focused-project")).toBeVisible();
@@ -171,21 +185,96 @@ test.describe("the separated rows", () => {
         rowLeft: item.left,
         rowRight: item.right,
         headRight: headBox.right,
-        badgeCentre: badge.left + badge.width / 2,
-        markCentre: headBox.left + 10 + 5,
+        badgeLeft: badge.left,
+        badgeRight: badge.right,
         chevronLeft: chevron.left,
         nameRight: name.right,
       };
     });
     expect(edge, "the head and the row are both drawn").not.toBeNull();
-    const e = edge as { headLeft: number; name: number; title: number; rowLeft: number; rowRight: number; headRight: number; badgeCentre: number; markCentre: number; chevronLeft: number; nameRight: number };
-    // One text edge, and no indent: the head's name and its rows' titles start on the same x, the row
-    // spans the list, and the badge hangs in the mark column left of it.
+    const e = edge as { headLeft: number; name: number; title: number; rowLeft: number; rowRight: number; headRight: number; badgeLeft: number; badgeRight: number; chevronLeft: number; nameRight: number };
+    // One text edge, and no indent: the head's name and its rows' titles start on the same x, and the row
+    // spans the list. No list of one harness draws a mark column, so the head's badge hangs in the panel's
+    // own gutter, left of that edge, instead of taking a court beside the name.
     expect(Math.abs(e.title - e.name), "the head's name is on the titles' edge").toBeLessThanOrEqual(2);
     expect(Math.abs(e.rowLeft - e.headLeft), "a folder's rows are not indented under it").toBeLessThanOrEqual(1);
     expect(Math.abs(e.rowRight - e.headRight), "a folder's rows span the list").toBeLessThanOrEqual(1);
-    expect(Math.abs(e.badgeCentre - e.markCentre), "the badge hangs in the mark column").toBeLessThanOrEqual(0.5);
+    expect(e.badgeRight, "the badge ends on the edge its name starts on").toBeLessThanOrEqual(e.name + 0.5);
+    // It hangs by the mark slot and the gap it stood in (a 16px badge over a 10px court): no further, which
+    // keeps it inside the panel's gutter however the list is drawn.
+    expect(e.headLeft - e.badgeLeft, "the badge hangs just left of the head").toBeGreaterThan(0);
+    expect(e.headLeft - e.badgeLeft, "and no further than its own width").toBeLessThanOrEqual(16);
     expect(e.chevronLeft, "the fold chevron follows the name").toBeGreaterThan(e.nameRight);
+  });
+
+  test("a one-harness folder draws no mark column: its arrow, titles and Show more share one edge", async ({ page, request }) => {
+    await useProjectsView(page);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const root = process.env.AWUI_E2E_ROOT as string;
+    // Two folders of this test's own: focus mode needs a second folder with a session, and the list it measures
+    // has to be long enough to page. Other specs count the sessions of the suite's own folders.
+    const mine = path.join(root, "edge-folder");
+    const partner = path.join(root, "edge-partner");
+    mkdirSync(mine, { recursive: true });
+    mkdirSync(partner, { recursive: true });
+    const alpha = (await (await request.post("/api/workspaces/open", { data: { path: mine } })).json()) as { id: string };
+    const beta = (await (await request.post("/api/workspaces/open", { data: { path: partner } })).json()) as { id: string };
+    const other = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: beta.id } })).json()) as { chatId: string };
+    await request.post(`/api/chats/${other.chatId}/messages`, { data: { text: "the focused folder's other project", mode: "normal" } });
+    for (let i = 0; i < 10; i++) {
+      const made = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: alpha.id } })).json()) as { chatId: string };
+      await request.post(`/api/chats/${made.chatId}/messages`, { data: { text: `edge row ${i}`, mode: "normal" } });
+    }
+
+    await signInAndOpen(page, "edge-folder");
+    await chooseHarness(page, "Fake");
+    await newChat(page);
+    await sendAndWait(page, "the row this test opens");
+    await showSidebar(page);
+    await expect(page.getByTestId("focused-project").locator(".project-name")).toHaveText("edge-folder");
+    // Every call has settled, so the folder's own page is what the list draws (a run would sit in its section).
+    await expect(sidebar(page).getByTestId("working-group")).toHaveCount(0);
+    await expect(sidebar(page).locator(".focus-group")).toHaveAttribute("data-marks", "none");
+    await expect(sidebar(page).locator(".focus-group .show-more")).toBeVisible();
+
+    const edges = () =>
+      page.evaluate(() => {
+        const left = (el: Element | null | undefined) => (el ? Math.round(el.getBoundingClientRect().left * 10) / 10 : null);
+        const list = document.querySelector(".focus-group");
+        const row = list?.querySelector(".session")?.getBoundingClientRect();
+        const title = list?.querySelector(".session-title")?.getBoundingClientRect();
+        const more = list?.querySelector(".show-more") as HTMLElement | null;
+        return {
+          row: left(list?.querySelector(".session")),
+          title: left(list?.querySelector(".session-title")),
+          arrow: left(document.querySelector(".focus-head .focus-back-chevron")),
+          more: more ? Math.round((more.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(more).paddingLeft)) * 10) / 10 : null,
+          inset: row && title ? Math.round((title.left - row.left) * 10) / 10 : null,
+          marks: list ? list.querySelectorAll(".session > .harness-dot, .session > .working-ring, .session > .session-asking-dot").length : -1,
+        };
+      });
+
+    // The list is one harness: no column, no blank cell, and the back arrow's glyph starts on the titles' edge.
+    const roomy = await edges();
+    expect(roomy.marks, "no row holds a leading mark of its own").toBe(0);
+    expect(roomy.inset, "the titles start on the row's own 10px padding").toBeCloseTo(10, 0);
+    expect(Math.abs((roomy.arrow ?? 0) - (roomy.title ?? 0)), "the back arrow starts on the titles' edge").toBeLessThanOrEqual(2);
+    expect(Math.abs((roomy.more ?? 0) - (roomy.title ?? 0)), "'Show more' starts on the titles' edge").toBeLessThanOrEqual(2);
+
+    // Compact density takes 2px off the row's padding: the whole list moves with it, still one edge.
+    await page.evaluate(() => document.documentElement.setAttribute("data-density", "compact"));
+    await expect.poll(async () => (await edges()).inset ?? 0, "the compact row's padding is 8px").toBeCloseTo(8, 0);
+    const tight = await edges();
+    expect(Math.abs((tight.arrow ?? 0) - (tight.title ?? 0)), "the arrow keeps that edge at compact density").toBeLessThanOrEqual(2);
+    expect(Math.abs((tight.more ?? 0) - (tight.title ?? 0)), "'Show more' keeps that edge at compact density").toBeLessThanOrEqual(2);
+    await page.evaluate(() => document.documentElement.removeAttribute("data-density"));
+
+    // A question moves to the meta slot with its word: the ring and the amber dot never take the titles' edge.
+    const asking = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: alpha.id } })).json()) as { chatId: string };
+    await request.post(`/api/chats/${asking.chatId}/messages`, { data: { text: "ask", mode: "normal" } });
+    const waiting = sidebar(page).locator(".session-item").filter({ has: page.locator(".session-meta > .session-asking-dot") }).first();
+    await expect(waiting, "the amber dot sits in the meta slot").toHaveCount(1);
+    await expect(sidebar(page).locator(".session > .session-asking-dot"), "no leading column holds it").toHaveCount(0);
   });
 
   test("a long title stops at one line with an ellipsis, and hover never moves it", async ({ page }) => {
@@ -549,10 +638,9 @@ test.describe("the compact rows", () => {
           const title = el.querySelector(".session-title")?.textContent ?? "";
           const rect = el.getBoundingClientRect();
           const padding = parseFloat(getComputedStyle(el).paddingRight);
-          // The active row's wash is its own box, and it is what the row's ink must stay inside.
-          // A list with no active row keeps a hidden (0×0) wash of its own: only a drawn one bounds the row.
-          const wash = (el.closest("li")?.parentElement?.querySelector(":scope > .session-active-bg") as HTMLElement | null)?.getBoundingClientRect();
-          const edge = Math.min(rect.right, wash && wash.width > 0 ? wash.right : Infinity) - padding;
+          // The row's own box bounds its ink. The active row's wash is the same box, but it is drawn by a
+          // glide that can still be settling: measuring it caught a 1.6px transform, not a word out of place.
+          const edge = rect.right - padding;
           for (const part of [".session-title-line", ".session-sub-name", ".session-slot"]) {
             const box = el.querySelector(part)?.getBoundingClientRect();
             if (box && box.right > edge + 0.5) over.push({ title, w, part, over: Math.round((box.right - edge) * 10) / 10 });
@@ -601,8 +689,8 @@ test.describe("the compact rows", () => {
           }
           expect(pieces.project, `the project is not drawn beside a fact at ${width}px`).toBeLessThanOrEqual(1.5);
           expect(pieces.fact, `the fact takes the suffix's room at ${width}px`).toBeGreaterThan(WAS_FACT_WIDTH[width] ?? 0);
-          await expect(active.locator(":scope > .session > .session-project-mark"), "only the reserved slot carries the project mark").toHaveCount(1);
-          await expect(active.locator(".project-badge:visible"), "its one project mark does not repeat beside the fact").toHaveCount(1);
+          await expect(active.locator(":scope > .session > .session-project-mark"), "no mark cell is left to carry the project's badge").toHaveCount(0);
+          await expect(active.locator(".project-badge:visible"), "its one project mark stays on the project's name line").toHaveCount(1);
           expect(pieces.name, "a clipped project keeps its words in the accessible name").toContain(pieces.projectName);
           // The native tooltip says what the drawn line cuts: the agent's whole sentence and the project.
           const tooltip = (await active.locator(".session").first().getAttribute("title")) ?? "";

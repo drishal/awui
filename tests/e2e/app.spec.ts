@@ -1430,9 +1430,19 @@ test("the sidebar focuses the current project and opens its sessions across harn
   await chooseHarness(page, "Fake B");
   await expect(focused.locator(".project-name")).toHaveText("beta");
   await expect(list.locator(".session")).toHaveCount(1);
-  // The list is one harness, so the rows drop their identity dot and keep its slot: the harness picker above
-  // is the only place the name has to appear once.
-  await expect(list.locator(".session", { hasText: "xproj one" }).locator(".harness-dot.is-blank")).toHaveCount(1);
+  // The list is one harness, so it draws no mark column at all: the harness picker above names it once, and the
+  // titles start on the row's own padding instead of a column held open for a mark that never comes.
+  await expect(list).toHaveAttribute("data-marks", "none");
+  const one = list.locator(".session", { hasText: "xproj one" }).first();
+  await expect(one.locator(":scope > .harness-dot, :scope > .working-ring, :scope > .session-asking-dot")).toHaveCount(0);
+  expect(
+    await one.evaluate((el) => {
+      const row = el.getBoundingClientRect();
+      const title = el.querySelector(".session-title")?.getBoundingClientRect();
+      return title ? Math.round((title.left - row.left) * 10) / 10 : null;
+    }),
+    "a one-harness row's title starts on its own padding",
+  ).toBeCloseTo(10, 0);
   await expect(list.locator(".session", { hasText: "xproj six" })).toHaveCount(0);
 
   // A search covers every chat in one unscoped list: a Fake session in beta found from alpha's folder.

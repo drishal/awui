@@ -821,8 +821,9 @@
 
 /* A calendar heading is a signpost in the list, not a title: sentence case at the size of a subline, in
    the muted ink, with no tracking. Uppercase was a third voice arguing with the rows. Every word in the
-   list starts on the titles' edge: the heading's 24px inset is the row's own 8px, its 10px mark slot and
-   the 6px gap after it, so only icons and marks hang in the mark column. It is a plain divider, not a
+   list starts on the titles' edge (--sid-edge): the row's own padding, its 10px mark slot and the 6px gap
+   after it — or just the padding, where the list draws no mark column — so only icons and marks hang in
+   that column. It is a plain divider, not a
    sticky label (T3 Code's has none): a stuck heading's fade and hairline kept ghosting the first row of a
    search and cutting a passing row in half on a phone, and the bucket's name is one scroll away. */
 .date-divider {
@@ -831,7 +832,7 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  padding: calc(var(--section-pad-top) + 2px) 8px 4px 24px;
+  padding: calc(var(--section-pad-top) + 2px) 8px 4px var(--sid-edge, 24px);
   background: var(--surface);
   font-size: 11.5px;
   font-weight: 500;
@@ -854,6 +855,14 @@
    row, so it reads as that group's label rather than one more row of the list. */
 .project-group {
   padding-top: 4px;
+  /* Where a row's words start inside this list: its own inline padding, its 10px mark slot and the 6px gap
+     after it. A date heading, "Show more" and the focused head's back arrow read this one value, so a list has
+     one text edge; a list whose rows draw no column (data-marks="none") sets only that padding. */
+  --sid-edge: 24px;
+}
+
+.project-group[data-marks="none"] {
+  --sid-edge: 8px;
 }
 
 .project-group + .project-group {
@@ -982,6 +991,13 @@
 
 .section-group .group-count {
   font-variant-numeric: tabular-nums;
+}
+
+/* A list whose rows draw no mark column has no court for its head's mark either: the folder's badge or the
+   section's icon hangs 16px left — the mark slot and the gap after it — in the panel's own gutter, and the
+   head's name lands on the rows' text edge instead of 16px right of it. */
+[data-marks="none"] > .project-head :is(.head-mark, .section-icon) {
+  margin-left: -16px;
 }
 
 /* A section head names a state, not a time, so it outranks a date heading: its label takes the second ink
@@ -1168,12 +1184,6 @@
   margin-top: 4px;
 }
 
-/* A list of one harness keeps the slot and drops the colour: the harness row above the list says it
-   once, and eight identical dots down the column say nothing. */
-.session .harness-dot.is-blank {
-  background: none;
-}
-
 /* Harness selectors carry recognisable marks; session rows above keep their tiny
    identity/status dots. Local masks, or the built-in ACP glyph for custom agents. */
 .harness-dot .harness-mark {
@@ -1265,6 +1275,13 @@
   margin-top: 5px;
 }
 
+/* A list with no leading column states a run in the meta instead: there the ring or the amber dot is centred
+   on the words it leads, so the row's own leading-column offsets do not apply. */
+.session-meta > :is(.working-ring, .session-asking-dot) {
+  align-self: center;
+  margin-top: 0;
+}
+
 .project-toggle .working-ring {
   margin-left: 2px;
 }
@@ -1286,13 +1303,11 @@
   text-align: left;
 }
 
-/* The title's column: 8px of row padding, the 10px mark and its 6px gap, over the sublist's own inset. */
-.project-group .show-more {
-  --show-more-pad: 24px;
-}
-
+/* The title's column, from the list itself: a row's padding, its mark slot and the gap after it — or just the
+   padding where the list draws no mark column (see .project-group's --sid-edge). */
+.project-group .show-more,
 .flat-group .show-more {
-  --show-more-pad: 24px;
+  --show-more-pad: var(--sid-edge, 24px);
 }
 
 .list-toggles .show-more {
@@ -1456,9 +1471,7 @@
    pixels is the smallest weight-700 letter that still reads as one: at 8px a D and an A were a smudge in a
    screenshot, which is how they are met in a scrolled list. */
 .session-sub .project-badge,
-.session-sub .project-badge[data-icon],
-.session-project-mark > .project-badge,
-.session-project-mark > .project-badge[data-icon] {
+.session-sub .project-badge[data-icon] {
   border-radius: 3px;
   font-size: 9px;
 }
@@ -1720,12 +1733,19 @@
   cursor: pointer;
 }
 
-/* Back is a separate small muted button before the switch, its glyph on the rows' mark column. */
+/* Back is a separate small muted button before the switch, its glyph on the rows' mark column — and, in a
+   list that draws no column, on the words' own edge: the target keeps its width and its glyph moves right. */
 .focus-head .focus-back {
   flex: none;
   width: 24px;
   height: 24px;
   color: var(--muted-text);
+}
+
+[data-marks="none"] .focus-head .focus-back {
+  width: calc(var(--sid-edge) + 16px);
+  justify-content: flex-start;
+  padding-left: var(--sid-edge);
 }
 
 .focus-switch .focus-back-chevron {
@@ -1739,7 +1759,8 @@
   padding-left: 0;
 }
 
-/* The switch's name starts on the rows' titles' edge: the 24px back target sits in the mark column. */
+/* The switch's name starts on the rows' titles' edge: the back target sits in the mark column, or on the
+   words' own edge where the list draws no column (its glyph moves right inside a target of the same width). */
 .focus-head .focus-switch {
   padding-left: 0;
 }
@@ -2138,8 +2159,9 @@ body.is-resizing {
 }
 
 /* On a mouse, the default rows take their room from the panel gutter and the wash, rather than more
-   text: 12px at the panel, 10px at the row's edge, and one 26px edge for titles, heads and dates.
-   Compact style, compact density and coarse pointers keep their own pitches. */
+   text: 12px at the panel, 10px at the row's edge, and one 26px edge for titles, heads and dates — or 10px
+   where the list draws no mark column at all. Compact style, compact density and coarse pointers keep their
+   own pitches. */
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar {
     padding: 12px 12px 6px;
@@ -2154,6 +2176,12 @@ body.is-resizing {
   /* Recent is shorter than Projects: the longer view label needs 4px of the search minimum back at the floor. */
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar[data-narrow-field] .search-field > input {
     min-width: 86px;
+  }
+  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .project-group {
+    --sid-edge: 26px;
+  }
+  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .project-group[data-marks="none"] {
+    --sid-edge: 10px;
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .session {
     padding: 9px 10px;
@@ -2187,7 +2215,7 @@ body.is-resizing {
     margin-top: 0;
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .date-divider {
-    padding: calc(var(--section-pad-top) + 6px) 10px 6px 26px;
+    padding: calc(var(--section-pad-top) + 6px) 10px 6px var(--sid-edge, 26px);
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .section-group .project-toggle {
     height: 28px;
@@ -2215,10 +2243,6 @@ body.is-resizing {
      airy 26px rule below nor the plain 4px note gutter (the actual title's screen leading edge). */
   :root[data-density="compact"]:not([data-sidebar="compact"]) .search-scope {
     padding: 0 10px 0 24px;
-  }
-  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .project-group .show-more,
-  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .flat-group .show-more {
-    --show-more-pad: 26px;
   }
 }
 
@@ -2434,21 +2458,8 @@ body.is-resizing {
   bottom: auto;
 }
 
-/* The marks are positioned for a two-line row's first line; on the one centred line they centre too. */
-/* The mark rides the harness dot's own court — its 6px box and 2px side margins — with the 12px badge
-   centred in it (it overlaps 3px into each side's gap): a tag row spends no more width than a blank
-   one, so every title keeps one left edge. The compact centring rule below centres the whole mark on
-   the one 28px line; the default style keeps it on the title's own line, as the ring and blank dot sit. */
-.session-project-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.session-project-mark > .project-badge {
-  flex: none;
-}
-
+/* The marks are positioned for a two-line row's first line; on the one centred line they centre too — the
+   leading column where the list draws one, and a run's ring or a question's dot in the meta slot. */
 :root[data-sidebar="compact"] .session :is(.harness-dot, .working-ring, .session-asking-dot) {
   align-self: center;
   margin-top: 0;

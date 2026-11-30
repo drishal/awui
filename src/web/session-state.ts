@@ -142,7 +142,10 @@ function wordsOf(text: string | null): TagFact | null {
 }
 
 /** The leading slot a row's 10px mark takes, in the order the row chooses one. */
-export type RowMark = "working" | "needs" | "harness" | "blank";
+export type RowMark = "working" | "needs" | "harness";
+
+/** The two state marks a list with no leading column states in its trailing slot instead. */
+export type RowMetaMark = "working" | "needs";
 
 /** The one state word the right-hand slot can carry in place of the age, and its one colour. */
 export interface RowWord {
@@ -158,7 +161,10 @@ export interface RowGlyph {
 }
 
 export interface RowState {
-  mark: RowMark;
+  /** The leading column's mark, or null where the list shows no harness identity: it draws no column at all. */
+  mark: RowMark | null;
+  /** A run's ring or a question's dot in the trailing slot, where the list has no leading column for it. */
+  metaMark: RowMetaMark | null;
   /** The word in the age's place, or null where the age stays. */
   word: RowWord | null;
   glyph: RowGlyph | null;
@@ -168,8 +174,10 @@ export interface RowState {
 /**
  * What a row's two state slots say (the plan's colour contract, docs/ui.md):
  *  - the leading mark is a run's ring, the amber question of a row waiting on you, or — in a list that
- *    mixes harnesses — the harness's dot; a list of one harness keeps the slot but not the colour;
+ *    mixes harnesses — the harness's dot; a list of one harness has no identity to show, so it draws no
+ *    column and gives its titles that 16px back;
  *  - the meta holds the age, or one state word elsewhere than its own Needs-you/Working section.
+ *    A list with no leading column states the run in the meta instead, in front of its word (or the age).
  *    Inside either section the row's mark and heading carry the state, so no word repeats it.
  *  - the parked / herdr / handover marks collapse into one glyph (handover wins over herdr wins over
  *    parked); the card names the rest.
@@ -178,8 +186,12 @@ export interface RowState {
  */
 export function rowState(s: ProjectSession, opts: { working: boolean; showHarness: boolean; section?: "needs" | "working" | null; now?: number }): RowState {
   const snoozed = (s.snoozedUntil ?? 0) > (opts.now ?? Date.now());
-  const mark: RowMark = opts.working && !s.asking ? "working" : s.asking ? "needs" : opts.showHarness ? "harness" : "blank";
-  return { mark, word: rowWord(s, opts.working, snoozed, opts.section), glyph: rowGlyph(s), unread: s.unread === true };
+  const run: RowMetaMark | null = opts.working && !s.asking ? "working" : s.asking ? "needs" : null;
+  const mark: RowMark | null = opts.showHarness ? (run ?? "harness") : null;
+  // A list of one harness has no column to put them in, and a run's state must not move the titles: the ring
+  // and the amber dot go in the meta slot, where their word already sits.
+  const metaMark = opts.showHarness ? null : run;
+  return { mark, metaMark, word: rowWord(s, opts.working, snoozed, opts.section), glyph: rowGlyph(s), unread: s.unread === true };
 }
 
 function rowWord(s: ProjectSession, working: boolean, snoozed: boolean, section?: "needs" | "working" | null): RowWord | null {

@@ -1,8 +1,9 @@
-// Section rows state their Needs-you / Working status once: the leading mark plus the age.
-// Elsewhere the age may carry a state word. Unread is weight and full ink, with visually
-// hidden supporting text for assistive technology, not a second accent dot. See docs/ui.md.
+// Section rows state their Needs-you / Working status once: the mark in the meta slot, plus the age.
+// Elsewhere the age may carry a state word. A list of one harness draws no leading column at all, so the
+// mark a row's state wears is never on its left edge. Unread is weight and full ink, with visually hidden
+// supporting text for assistive technology, not a second accent dot. See docs/ui.md.
 import { expect, type Page, test } from "@playwright/test";
-import { newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { chooseHarness, newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Sessions" });
 const row = (page: Page, title: string) => sidebar(page).locator(".session-item", { hasText: title }).first();
@@ -30,9 +31,15 @@ test("a row waiting in Needs you wears the amber mark, and its age stays muted",
   await page.getByRole("button", { name: "New chat in a new tab" }).click();
   await sendAndWait(page, "ordinary state row");
   await showSidebar(page);
+  // One harness in the list, chosen here rather than read from whatever the suite left open: the mark rule
+  // follows it.
+  await chooseHarness(page, "Fake");
 
   const waiting = page.getByTestId("needs-group").locator(".session-item", { hasText: "ask please approve the state row" });
-  await expect(waiting.locator(".session-asking-dot")).toBeVisible();
+  // One harness in the list: no mark column, so the amber dot stands in the meta slot, in front of the age.
+  await expect(page.getByTestId("needs-group")).toHaveAttribute("data-marks", "none");
+  await expect(waiting.locator(".session-meta > .session-asking-dot")).toBeVisible();
+  await expect(waiting.locator(".session > .session-asking-dot")).toHaveCount(0);
   await expect(waiting.locator(".session-state")).toHaveCount(0);
   // The section's head and the row's dot are the state's cues, so the age keeps the muted ink (the amber
   // age beside the amber dot and the amber heading said one fact three times).
@@ -50,20 +57,21 @@ test("a row waiting in Needs you wears the amber mark, and its age stays muted",
   const widths = await Promise.all([waiting, ordinary].map((item) => item.locator(".session-title").evaluate((el) => el.getBoundingClientRect().width)));
   expect(widths[0]).toBe(widths[1]);
   expect(widths[0]).toBeGreaterThan(200);
-  // The section's head is laid on its rows' columns: the icon centred on the marks, the label on the
-  // titles' edge, and the count ending where the ages do.
+  // The section's head is laid on its rows' one text edge: with no mark column under it, the icon hangs in
+  // the panel's gutter, the label starts on the titles' edge, and the count ends where the ages do.
   const columns = await page.getByTestId("needs-group").evaluate((group) => {
     const box = (sel: string) => group.querySelector(sel)?.getBoundingClientRect();
-    const [icon, label, count, mark, title, age] = [".section-icon", ".section-name", ".group-count", ".session-asking-dot", ".session-title", ".session-meta"].map(box);
+    const [icon, label, count, mark, title, age] = [".section-icon", ".section-name", ".group-count", ".session-meta > .session-asking-dot", ".session-title", ".session-meta"].map(box);
     return icon && label && count && mark && title && age
-      ? { icon: icon.left + icon.width / 2, mark: mark.left + mark.width / 2, label: label.left, title: title.left, count: count.right, age: age.right }
+      ? { iconRight: icon.right, markLeft: mark.left, label: label.left, title: title.left, count: count.right, age: age.right }
       : null;
   });
   expect(columns, "the section has a head and a row").not.toBeNull();
   const c = columns as NonNullable<typeof columns>;
-  expect(Math.abs(c.icon - c.mark)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(c.label - c.title)).toBeLessThanOrEqual(0.5);
+  expect(c.iconRight, "the head's icon hangs left of the label and the titles").toBeLessThanOrEqual(c.label);
+  expect(Math.abs(c.label - c.title), "the head's label is on the titles' edge").toBeLessThanOrEqual(0.5);
   expect(Math.abs(c.count - c.age)).toBeLessThanOrEqual(0.5);
+  expect(c.markLeft, "the row's state mark sits before the age, inside the row").toBeGreaterThan(c.title);
   // No green "live" dot: being open on this server is not a state the list paints.
   await expect(sidebar(page).locator(".live-dot")).toHaveCount(0);
 });
