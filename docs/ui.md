@@ -61,7 +61,7 @@ banners-dialogs.css), so search rather than guess.
 | Usage and limits (the heatmap of days: `heatmap.ts`) | `UsageDialog.tsx`, `LimitsMeter.tsx` | `usage.css` | `unified.spec.ts`, `usage-and-actions.spec.ts` |
 | Saved prompts, shortcuts | `SavedPromptsDialog.tsx`, `ShortcutSheet.tsx` | `saved-prompts.css`, `shortcuts.css` | `unified.spec.ts` |
 | A chat beside the main one | `SidePane.tsx` | `side-pane.css` | `unified.spec.ts` |
-| Notice cards (finished, needs you, Undo): stacked, fanned on hover, swiped away on a phone; docked 12 px above the composer's stack or sticky prompt and left of the context rail, gone once you open their chat; a chat's name in the words (`notice-name.ts`: a title two chats share carries its project and age) | `ToastStack.tsx` (`toast-stack.ts`) | `toasts.css` | `toasts-and-swipes.spec.ts`, `tabs.spec.ts`, `notice-name.test.ts` |
+| Notice cards (finished, needs you, Undo): stacked, fanned on hover, swiped away on a phone; the dock's own face at 92 % (`--notice-face`) with a hairline, the menus' radius and no frost; they rise into their slot on `--dur-open`/`--spring`; docked 12 px above the composer's stack or sticky prompt and left of the context rail, gone once you open their chat; a chat's name in the words (`notice-name.ts`: a title two chats share carries its project and age) | `ToastStack.tsx` (`toast-stack.ts`) | `toasts.css` | `toasts-and-swipes.spec.ts`, `tabs.spec.ts`, `notice-name.test.ts` |
 | Board rooms: sidebar section, room view (bot runs drawn as chat turns through `Conversation.tsx`'s `RunTranscript`, consultation folds, approvals), editors | `RoomList.tsx`, `RoomView.tsx`, `RoomHeader.tsx` (its pane-header status and actions, in `App.tsx`), `RoomConversation.tsx`, `BotRun.tsx`, `RoomComposer.tsx`, `RoomMembers.tsx`, `BotEditor.tsx`, `RoomEditor.tsx` (fold: `room-state.ts`; stream: `use-room-stream.ts` over `stream.ts`'s shared core; mentions: `room-mentions.ts`) | `board.css` | `board.spec.ts` |
 | Project tools: worktrees, isolated comparison, and a comparison's races | `WorktreePicker.tsx`, `CompareDialog.tsx`, `RacePanel.tsx` (a race's rows, file diffs, winner pick, loser cleanup); checkout lifecycle and metadata in server `worktrees.ts`, race records and their git in server `races.ts`; root lookup revalidation in `workspaces.ts` | `worktrees.css`, `banners-dialogs.css` | `worktrees.test.ts`, `races.test.ts`, `workspace-features.test.ts`, `api.test.ts`, `race.spec.ts` |
 | Terminal: interactive workspace PTY | `TerminalPanel.tsx` and `terminal-shell.ts` (its iframe document) in the web client; `server/terminal.ts` lifecycle/replay | `terminal.css`, `terminal-shell.css` | `terminal-state.test.ts`, `workspace-features.test.ts` |
@@ -73,7 +73,7 @@ banners-dialogs.css), so search rather than guess.
 | Heavy auxiliary dialogs | `SettingsDialog.tsx`, `UsageDialog.tsx`, `TimelineDialog.tsx`, `RoutinesDialog.tsx`, board and project tools loaded through App.tsx's lazy boundaries | their area stylesheets; desktop chunks load only on open | build + relevant feature specs |
 | Phones: drawer, sheets, long press, row swipe actions | `ActionSheet.tsx`, `gestures.ts` (`useRowSwipe` in `Sidebar.tsx`'s rows) | `phones.css`, `responsive.css`, `sidebar.css` | `phone.spec.ts`, `toasts-and-swipes.spec.ts` |
 | Current-chat context rail and details | `ContextPanel.tsx` (a summary card whose last row opens review, then one card per group) over the shared rows and cards in `ContextRows.tsx`; derived facts, status words, and project summary in `context-panel.ts`; `App.tsx`'s outer context-work slot outside the original split; `styles/context-panel.css`; native `tool-row`/`request-row` ids attach directly to original tools and permission form, and race/comments/second-opinion interactions keep their existing owning views | 40px collapsed rail with count badges that opens its 240–280px detail (20vw, so the transcript keeps its measure) only while it has a row to show or the chevron asks for it, the usage group open by default around one 44px row with the context pie with its percentage-bearing accessible name and no extra bar or rail percentage, gives its detail back to native side/work panels, phone shows same details in `Dialog`; a group with nothing to say is left out rather than drawn as an empty "0", and a rail with nothing at all says so in one muted line; every fold saved through browser preference `context.folds` | `tests/e2e/context-panel.spec.ts`, `tests/unit/context-panel.test.ts` |
-| Motion and the ripple (turn entrance, start-screen mark) | `ripple.ts`, `arrivals.ts`, `morph.ts` (a box handed from one mount to the next: start screen → chat, a sidebar title → the header; `glide()` for the sidebar's active wash; `viewTransition()` for a tab, settings, dashboard or work-panel swap) | `motion.css`, `ripple.css`, `view-transition.css`, `glass.css` (the frosted composer, the status dock's two fixed cards and the command menu; the sticky prompt stays opaque) | `app.spec.ts`, `motion.spec.ts`, `start-screen.spec.ts`, `shell-motion.spec.ts` |
+| Motion and the ripple (turn entrance, start-screen mark; a fold's open spring — `--dur-open`/`--spring` for a card's unfurl, kept inside `Collapse.tsx`'s timers; one working clock, `--dur-pulse`/`working-pulse`, for a run's marks) | `ripple.ts`, `arrivals.ts`, `morph.ts` (a box handed from one mount to the next: start screen → chat, a sidebar title → the header; `glide()` for the sidebar's active wash; `viewTransition()` for a tab, settings, dashboard or work-panel swap) | `motion.css`, `ripple.css`, `view-transition.css`, `glass.css` (the frosted composer, the status dock's two fixed cards and the command menu; the sticky prompt stays opaque) | `app.spec.ts`, `motion.spec.ts`, `start-screen.spec.ts`, `shell-motion.spec.ts` |
 
 Every component opens with a comment saying what it draws and why it is
 shaped that way; read it before changing the file.
@@ -268,7 +268,9 @@ a literal colour.
   darkest theme, where 88/12 measured 4.16:1 (#a2a5b1 on #3b4057) and even 78/22 reached only
   4.42; halfway from `--text-2` to
   `--text` read 10.6:1 in light — and every word clears 4.5:1. That wash is
-  `--sidebar-active-wash`: 12% of the row's harness colour over `--surface-2`, and 8% on a light page,
+  `--sidebar-active-wash`, drawn on `.session-active-bg` at the indicator family's radius (`--r-control`,
+  as the segmented pill and the settings rail face), and it glides on `--spring-indicator` at `--dur-lag`:
+  12% of the row's harness colour over `--surface-2`, and 8% on a light page,
   where 12% read as a selected tab among grey rows rather than as the open chat (the title then measures
   14.6:1 and the subline 5.5:1, so the step is quieter without losing a word). The 2px rule stays in both.
 - **Sidebar menus, keys, and the rail:** each action menu (a row's ⋯ menu, the view
@@ -351,6 +353,9 @@ a literal colour.
   laid out at full size throughout; the glide never slices words or scales text.
   The CSS fallback follows the same facing-axis movement and ends opaque, without
   a clip wipe.
+  The context ring's usage panel takes it too (`ContextRing.tsx` calls `usePopupMorph` with `ownPlacement`, so
+  the hook borrows the glide and the panel keeps its own anchors); every composer picker shares that one
+  surface — the dock's face (`--dock-face`), a hairline and `--r-lg`, never a frost layer of its own.
   A form's field takes that same measured path (`Select.tsx`, `usePopupMorph`): the
   theme list and every settings popover rise toward its chip on the 190 ms facing
   glide and leave the same way, placed and clamped inside the pane that actually

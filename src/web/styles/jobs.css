@@ -287,7 +287,7 @@
   background:
     linear-gradient(100deg, transparent 30%, color-mix(in srgb, white 35%, transparent) 50%, transparent 70%) 0 0 / 200% 100%,
     var(--tone, var(--accent));
-  animation: shimmer 1.8s linear infinite;
+  animation: shimmer var(--dur-pulse) linear infinite;
 }
 
 /* A meter whose run failed is not amber: what passed is green, and the red cap says what did not. */

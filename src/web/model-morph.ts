@@ -56,8 +56,11 @@ export function morphShift(chip: Box, panel: Box): { x: number; y: number } {
 /** Open and close along the same facing edge. The entire panel, its heading,
  * choices and selection check remain laid out at full size throughout the glide;
  * none is bisected by an animated crop. Motion off does no WAAPI work. `visible`
- * stays true during the owner's leave, so reopening cancels a glide without a jump. */
-export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, visible: boolean, leaving: boolean, local = false): void {
+ * stays true during the owner's leave, so reopening cancels a glide without a jump.
+ *
+ * `ownPlacement` is for a panel that already owns its edges (the context ring's usage popover hangs off
+ * its own chip and measures its own room): it borrows the glide alone, and this hook never moves it. */
+export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, visible: boolean, leaving: boolean, local = false, ownPlacement = false): void {
   useLayoutEffect(() => {
     if (!visible) return;
     const face = panel.current;
@@ -128,17 +131,22 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       face.style.bottom = "auto";
       face.style.top = `${Math.round(top - origin.top)}px`;
     };
-    measure();
     // Content arriving late can change a card-anchored panel's height and chosen side.
     const grow = new ResizeObserver(() => measure());
-    grow.observe(face);
-    window.addEventListener("resize", measure);
+    const watch = () => {
+      if (ownPlacement) return;
+      measure();
+      grow.observe(face);
+      window.addEventListener("resize", measure);
+    };
+    watch();
+    const unwatch = () => {
+      grow.disconnect();
+      window.removeEventListener("resize", measure);
+    };
     if (motionOff() || typeof face.animate !== "function") {
       delete face.dataset.morph;
-      return () => {
-        grow.disconnect();
-        window.removeEventListener("resize", measure);
-      };
+      return unwatch;
     }
     // Do not start the clock while placement and styles are still changing. On reopen,
     // retain the position already visible under the leave rather than snapping back to rest.
@@ -182,9 +190,8 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       face.style.willChange = previousCompositing;
     });
     return () => {
-      grow.disconnect();
-      window.removeEventListener("resize", measure);
+      unwatch();
       run.cancel();
     };
-  }, [visible, leaving, trigger, panel, local]);
+  }, [visible, leaving, trigger, panel, local, ownPlacement]);
 }

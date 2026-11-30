@@ -393,6 +393,40 @@ test("the working label names what the agent is doing, then settles on Worked fo
   await expect(toggle.getByRole("status")).toHaveCount(0);
 });
 
+test("a card's body unfurls on the shared open spring, and a resumed thread opens still", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "showcase");
+  // Opened from the server's record, the thread is drawn where it was: no body unfolds under the reader.
+  await page.reload();
+  await expect(page.getByTestId("process-toggle").last()).toHaveAttribute("aria-expanded", "false");
+  expect(await page.locator(".collapse").count(), "the reopened thread has folds to open").toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => [...document.querySelectorAll(".collapse")].flatMap((el) => el.getAnimations()).length), "a resumed thread plays no unfurl").toBe(0);
+
+  await page.getByTestId("process-toggle").last().click();
+  // The grow is the popover's open spring (--dur-open on --spring), not a second curve of its own.
+  // The grow is the measured height; the fold's own opacity fade is a separate, shorter transition.
+  const grown = () =>
+    page.evaluate(() => {
+      for (const body of document.querySelectorAll<HTMLElement>(".collapse.is-unfurl")) {
+        for (const animation of body.getAnimations()) {
+          const effect = animation.effect as KeyframeEffect | null;
+          const grows = effect?.getKeyframes().some((frame) => "height" in frame) ?? false;
+          const value = effect?.getTiming();
+          if (grows && value && typeof value.duration === "number") return { easing: String(value.easing), duration: value.duration };
+        }
+      }
+      return null;
+    });
+  await expect.poll(grown, "the body's height is growing").not.toBeNull();
+  const timing = (await grown()) as { easing: string; duration: number };
+  expect(timing.duration, "the open token's clock (--dur-open)").toBe(380);
+  // The spring is a damped oscillator sampled into a linear() easing; its 5.5% overshoot names it, and a
+  // cubic-bezier (the old --ease-spring) could not carry that stop.
+  expect(timing.easing, "the shared spring, not a bezier").toMatch(/^linear\(/);
+  expect(timing.easing, "the spring's own overshoot").toContain("1.055 45.2%");
+});
+
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
   test("a settled mark and the card's chevron do not animate", async ({ page }) => {
@@ -402,6 +436,18 @@ test.describe("reduced motion", () => {
     await page.getByTestId("process-toggle").last().click();
     const animated = await page.locator(".tool-row .tool-status > svg, .process-chevron").evaluateAll((els) => els.map((el) => getComputedStyle(el).animationName + getComputedStyle(el).transitionDuration));
     for (const a of animated) expect(a).toMatch(/^none0s/);
+  });
+
+  test("a card's body is there at its final height with no travel", async ({ page }) => {
+    await signInAndOpen(page);
+    await newChat(page);
+    await sendAndWait(page, "showcase");
+    await page.getByTestId("process-toggle").last().click();
+    const body = page.locator(".collapse.is-unfurl").last();
+    await expect(body).toHaveClass(/is-open/);
+    // Nothing is animated: the rows' transition is off, and the measured grow never starts.
+    expect(await body.evaluate((el) => el.getAnimations().length)).toBe(0);
+    expect((await body.boundingBox())?.height ?? 0).toBeGreaterThan(0);
   });
 });
 

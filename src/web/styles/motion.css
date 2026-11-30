@@ -29,6 +29,10 @@
   --dur-lag: var(--dur-spring);
   /* A popover, menu, or disclosure opening. Later phases retarget their own rules to it. */
   --dur-open: var(--dur-spring);
+  /* The working clock: one slow, low-contrast swell for every mark that says "this is running" — the
+     sidebar's ring, a card's rays, a spinner, the header's dot — so no two of them beat against each
+     other. Slow enough to read as breathing, never a spinner's flicker. */
+  --dur-pulse: 2.6s;
 }
 
 /* The pops unfurl from the side they open on: a clip uncovers them from their anchor while they settle a few
@@ -108,6 +112,33 @@
   }
 }
 
+/* A mark that is working holds still and swells: one brand of "running" motion across the sidebar, the
+   tabs, the card headers, the composer and the header (WorkingRing, Spinner, RaySpinner). Nothing rotates,
+   nothing brightens, and the swell is shallow, so a run reads as alive rather than as an alarm. Simple bars
+   and reduced motion draw the same mark still (just below, and tokens.css). */
+@keyframes working-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* Simple bars: no liquid on this device, so no swell either — the mark stays in its own ink, still. The
+   list's ring, a card's rays, a spinner, a run's dot in the header (and the composer's) are one mark. */
+:root:not([data-fluid-effects]) :is(.working-ring, .spinner, .rays, .typing, .round-btn.is-stop, .context-ring.is-compacting svg) {
+  animation: none;
+}
+
+:root:not([data-fluid-effects]) :is(.status-running, .status-compacting)::before {
+  animation: none;
+}
+
+/* The live label's sheen is the same liquid: without it the words are simply still, in the second ink. */
+:root:not([data-fluid-effects]) :is(.process.is-live:not(.process-card) .process-label, .tool-row[data-status="running"] .drow-title, .drow-head:has(.spinner) .drow-title) {
+  background: none;
+  color: var(--text-2);
+  animation: none;
+}
+
 /* Popovers: up from the composer, down from the sidebar and the header. */
 .command-menu,
 .harness-menu,
@@ -116,11 +147,13 @@
   transform-origin: bottom left;
   animation: pop-up var(--dur-spring) var(--spring);
 }
-/* The model/agent/effort/permission picker owns a measured clip once data-morph appears (model-morph.ts).
- * Do not also run the original corner spring or remove a closing panel before its reverse is visible. */
+/* Every composer picker — model, effort, agent, permission, and the context ring's usage panel — owns the
+   measured glide once data-morph appears (model-morph.ts). Do not also run the original corner spring or
+   remove a closing panel before its reverse is visible. */
 .model-pop[data-morph],
 .permission-menu[data-morph],
-.permission-menu.is-leaving[data-morph] {
+.permission-menu.is-leaving[data-morph],
+.usage-pop[data-morph] {
   animation: none;
 }
 
@@ -296,12 +329,12 @@
   overflow: hidden;
 }
 
-/* A tool card's body unfurls (Collapse.tsx): its measured height grows on --ease-spring, running a little past
-   the body and settling back, so a tall output gives more than a short one. The rows go to 1fr at once, so the
-   body is laid out whole and the moving edge uncovers it, never a blank surface that fills in afterwards; it
-   rides down from a little above as it is uncovered. Closing rolls it back up on the rows' plain ease, the fade
-   held back until the edge has started moving, so the surface never shrinks around nothing. The timings stay
-   within Collapse.tsx's COLLAPSE_MS. */
+/* A tool card's body unfurls (Collapse.tsx): its measured height grows on the open spring a popover lands on
+   (--spring), running a little past the body and settling back, so a tall output gives more than a short one. The
+   rows go to 1fr at once, so the body is laid out whole and the moving edge uncovers it, never a blank surface
+   that fills in afterwards; it rides down from a little above as it is uncovered, on the same clock (--dur-open).
+   Closing rolls it back up on the rows' plain ease, the fade held back until the edge has started moving, so the
+   surface never shrinks around nothing. Nothing travels under reduced motion (tokens.css). */
 .collapse.is-unfurl.is-open {
   transition: opacity 0.12s var(--ease-out);
 }
@@ -327,7 +360,7 @@
 
 .collapse.is-unfurl.is-open > .collapse-inner > * {
   transform: none;
-  transition: transform 0.28s var(--ease-spring);
+  transition: transform var(--dur-open) var(--spring);
 }
 
 /* Done growing: a focus ring or a shadow at the edge is no longer clipped. */
@@ -416,8 +449,10 @@
   animation: fade-in 0.3s ease;
 }
 
-/* Working: the label shimmers while the turn, a tool, or a thought runs. A card's label leaves it
-   to its phase (tool-card.css): one clipped shimmer inside another can paint neither. */
+/* Working: the label carries one slow sheen while the turn, a tool, or a thought runs — the same working
+   clock as the marks beside it (--dur-pulse), and a shallow one: the band peaks at the second ink, not the
+   full text, so the sentence stays readable and never flashes. A card's label leaves it to its phase
+   (tool-card.css): one clipped shimmer inside another can paint neither. */
 .process.is-live:not(.process-card) .process-label,
 .tool-row[data-status="running"] .drow-title,
 .drow-head:has(.spinner) .drow-title {
@@ -425,7 +460,7 @@
       90deg,
       var(--muted) 0%,
       var(--muted) 35%,
-      var(--text) 50%,
+      var(--text-2) 50%,
       var(--muted) 65%,
       var(--muted) 100%
     )
@@ -433,7 +468,7 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: shimmer 1.8s linear infinite;
+  animation: shimmer var(--dur-pulse) linear infinite;
 }
 
 .process.is-live .process-label .dot {

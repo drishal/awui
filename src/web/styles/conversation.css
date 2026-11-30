@@ -1878,9 +1878,10 @@
   line-height: 18px;
 }
 
+/* The answer has begun but has no words yet: the app's one working swell, not a second blink. */
 .typing {
   color: var(--muted-text);
-  animation: pulse 1s ease-in-out infinite;
+  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
 }
 
 /* The turn's changed files as one small card: a head that says how many and how much (and the way into the

@@ -77,6 +77,51 @@ test("two background chats finishing stack as cards that fan out on hover and op
   await expect(cards(page)).toHaveCount(0);
 });
 
+test("a notice wears the dock's face — a hairline, the shared radius, and no frost", async ({ page }) => {
+  await twoFinishInTheBackground(page, "surfaced");
+  const card = cards(page).filter({ hasText: "surfaced one" }).first();
+  await expect(card).toBeVisible({ timeout: 25_000 });
+  const face = await card.evaluate((el) => {
+    const style = getComputedStyle(el);
+    // A colour-mix computes to color(srgb ...), so both sides are painted through a canvas before compare.
+    const paint = (colour: string) => {
+      const ctx = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+      ctx.fillStyle = colour;
+      ctx.fillRect(0, 0, 1, 1);
+      const data = ctx.getImageData(0, 0, 1, 1).data;
+      return { rgb: `rgb(${data[0] ?? 0}, ${data[1] ?? 0}, ${data[2] ?? 0})`, alpha: (data[3] ?? 255) / 255 };
+    };
+    // A token's computed value, read off a throwaway element that inherits it.
+    const probe = (property: string, value: string) => {
+      const span = document.createElement("span");
+      span.style.setProperty(property, value);
+      document.body.append(span);
+      const computed = getComputedStyle(span).getPropertyValue(property);
+      span.remove();
+      return computed;
+    };
+    return {
+      radius: style.borderTopLeftRadius,
+      border: style.borderTopWidth,
+      borderInk: paint(style.borderTopColor).rgb,
+      backdrop: style.backdropFilter || style.getPropertyValue("-webkit-backdrop-filter"),
+      animation: style.animationName,
+      // The face is the dock's own, nearly opaque, so what streams below never reads through it.
+      face: paint(style.backgroundColor),
+      dock: paint(probe("background-color", "var(--dock-face)")).rgb,
+      hairline: paint(probe("color", "var(--hairline)")).rgb,
+      shared: probe("border-radius", "var(--r-lg)"),
+    };
+  });
+  expect(face.animation, "a notice arrives on the open spring rather than the short enter curve").toBe("toast-in");
+  expect(face.radius).toBe(face.shared);
+  expect(face.border).toBe("1px");
+  expect(face.borderInk).toBe(face.hairline);
+  expect(face.backdrop, "never a frost over a moving transcript").toBe("none");
+  expect(face.face.alpha, "a nearly opaque face").toBeCloseTo(0.92, 1);
+  expect(face.face.rgb, "the dock's own face").toBe(face.dock);
+});
+
 test("a notice keeps its lane left of the context rail", async ({ page }) => {
   await twoFinishInTheBackground(page, "rail lane");
   await expect(cards(page).first()).toBeVisible();
@@ -243,5 +288,23 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
     await dragRow(page, "swipe row two", 0.9);
     await expect(page.getByTestId("toast")).toContainText("Pinned “swipe row two”");
     await expect(sidebar.getByRole("group", { name: "Actions for swipe row two" })).toHaveCount(0);
+  });
+});
+
+test.describe("reduced motion", () => {
+  test.use({ reducedMotion: "reduce" });
+
+  test("a notice simply appears: no entrance, and no height travels", async ({ page }) => {
+    await twoFinishInTheBackground(page, "still notice");
+    const card = cards(page).filter({ hasText: "still notice one" }).first();
+    await expect(card).toBeVisible({ timeout: 25_000 });
+    const drawn = await card.evaluate((el) => ({
+      animation: getComputedStyle(el).animationName,
+      animations: el.getAnimations().length,
+      height: getComputedStyle(el).height,
+    }));
+    expect(drawn.animation).toBe("none");
+    expect(drawn.animations).toBe(0);
+    expect(drawn.height, "the card's own fixed height, with no height travelling").toBe("44px");
   });
 });

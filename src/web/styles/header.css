@@ -279,10 +279,12 @@
   box-shadow: inset 0 0 0 1px var(--hairline-strong);
 }
 
+/* A run's dot beats on the app's working clock (motion.css's --dur-pulse), the same swell as the row's
+   ring and the card's rays; the state word beside it says what is happening. */
 .status-running::before,
 .status-compacting::before {
   background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
 }
 
 /* A request waiting on the person here: the attention colour, as the approval card's, and still. An asking chat is

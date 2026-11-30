@@ -47,8 +47,11 @@
   gap: 10px;
   height: var(--toast-h);
   padding: 6px 6px 6px 14px;
-  border-radius: var(--r-md);
-  background: var(--card);
+  border-radius: var(--r-lg);
+  /* The composer's nearly opaque face, with a hairline instead of a frost: a notice can hang over the
+     transcript, and a blur there would repaint on every frame of a streaming run (glass.css). */
+  border: 1px solid var(--hairline);
+  background: var(--notice-face);
   box-shadow: 0 1px 2px rgb(0 0 0 / calc(var(--shadow-strength) * 0.5)), 0 4px 10px rgb(0 0 0 / calc(var(--shadow-strength)));
   font-size: 13px;
   transform-origin: bottom center;
@@ -60,9 +63,9 @@
   transition:
     transform var(--dur-spring) var(--spring),
     opacity var(--dur-enter) var(--ease-out);
-  /* It arrives from just above, on the short enter curve: a notice that slides out of the header reads as
-     a card that was always there, while one that drops a long way takes the eye off the chat. */
-  animation: toast-in var(--dur-enter) var(--ease-out);
+  /* It rises the last few pixels into its slot on the open spring (toast-in), so the stack's depth and the
+     card's own arrival are one move. Reduced motion simply draws it (tokens.css). */
+  animation: toast-in var(--dur-open) var(--spring);
   pointer-events: auto;
   touch-action: pan-y;
 }
@@ -73,7 +76,7 @@
   position: absolute;
   inset: 0 auto 0 0;
   width: 3px;
-  border-radius: var(--r-md) 0 0 var(--r-md);
+  border-radius: var(--r-lg) 0 0 var(--r-lg);
   background: var(--muted-text);
 }
 
@@ -87,10 +90,12 @@
   opacity: 0;
 }
 
+/* From just above its slot, part-visible: the card gathers into the stack instead of dropping onto the
+   chat. No height travels: the stack's rows are fixed, and a growing card would move every sibling. */
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(calc(var(--rest-y) - 10px)) scale(var(--rest-scale));
   }
 }
 

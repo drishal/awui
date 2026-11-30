@@ -744,17 +744,29 @@
 }
 
 /* The list's first child, so it paints under the rows by order alone: a z-index on the rows would stack
-   each one over the menu opened from the row above it. */
+   each one over the menu opened from the row above it.
+   It wears the one indicator face's radius (--r-control, as the segmented pill and the settings rail do), so
+   the list, the tabs and the rail read as one family. A move across rows glides on the spring (Sidebar.tsx,
+   morph:session-active); a re-place that is not a move (a row inserted, the rail remeasured at another
+   density) has no glide to carry it, so it takes the same spring in CSS — the indicator's own tempos. */
 .session-active-bg {
   position: absolute;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-control);
   background: var(--sidebar-active-wash);
   box-shadow: inset 2px 0 0 color-mix(in oklab, var(--harness, var(--accent)) 75%, transparent);
+  transition:
+    left var(--dur-lag) var(--spring-indicator),
+    top var(--dur-lag) var(--spring-indicator),
+    width var(--dur-lag) var(--spring-indicator),
+    height var(--dur-lag) var(--spring-indicator);
   pointer-events: none;
 }
 
+/* A glide is already carrying the wash (a FLIP transform and its own height): the box must not also crawl
+   to its new place underneath it. */
 .session-active-bg[data-moved="true"] {
   animation: session-wash-in 90ms var(--ease-out);
+  transition: none;
 }
 
 .session-sublist:has(.session-active-bg) .session.is-active {
@@ -1205,8 +1217,9 @@
   opacity: 1;
 }
 
-/* A run in progress (Hermes Desktop's sidebar): a spinning ring, harness-coloured in the All
-   view. Reduced motion stops the spin and leaves the ring with its gap. */
+/* A run in progress (Hermes Desktop's sidebar): a still ring that swells on the working clock
+   (motion.css's --dur-pulse), harness-coloured in the All view. Same language as the composer's own
+   working state, never a spinner brand of its own; reduced motion and Simple bars leave it still. */
 .working-ring {
   flex: none;
   display: inline-block;
@@ -1219,15 +1232,15 @@
   border-top-color: currentColor;
   border-radius: 50%;
   color: var(--accent);
-  animation: spin 0.9s linear infinite;
+  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
 }
 
 .working-ring.is-harness {
   color: var(--harness, var(--accent));
 }
 
-/* A head that counts runs does not spin: the Working section's mark stands for its rows, and every one of
-   them already owns a ring. Three rings turning in one 110px column read as three runs for a single run;
+/* A head that counts runs does not swell: the Working section's mark stands for its rows, and every one of
+   them already owns a ring. Three rings pulsing in one 110px column read as three runs for a single run;
    motion in the list means "this row is the thing that is running". */
 .working-ring.is-still {
   animation: none;
@@ -2148,9 +2161,6 @@ body.is-resizing {
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .session:has(> .session-body.has-sub) {
     padding-bottom: 7px;
-  }
-  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .session-active-bg {
-    border-radius: var(--r-md);
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .session-title {
     font-size: 14px;

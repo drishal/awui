@@ -18,6 +18,7 @@ import { CONTEXT_DANGER_PERCENT, CONTEXT_WARN_PERCENT, contextTone, hasContextFi
 import { contextSwatch } from "../context-swatch.js";
 import { coarse } from "../gestures.js";
 import { useDismiss, useLeave, useNow } from "../hooks.js";
+import { usePopupMorph } from "../model-morph.js";
 import { sparkline, SPARK_H, SPARK_W } from "../sparkline.js";
 import { type DraftSize, draftRow, draftSize, draftWarning } from "../token-estimate.js";
 import { buildTurns, type Turn } from "../turns.js";
@@ -637,6 +638,9 @@ export function ContextRing({
   const wrap = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const ring = useRef<HTMLButtonElement>(null);
+  // Every composer picker takes the one measured glide (model-morph.ts). This panel anchors and clamps itself
+  // below, so it borrows the motion alone and the hook never moves it.
+  usePopupMorph(ring, pop, showPop, leaving, true, true);
 
   useDismiss(wrap, open, () => setOpen(false), { escape: true });
 

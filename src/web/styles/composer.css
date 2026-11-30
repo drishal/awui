@@ -64,7 +64,7 @@
   overscroll-behavior: contain;
   padding: 4px 6px 6px;
   border-radius: var(--r-lg);
-  background: var(--card);
+  background: var(--dock-face);
   box-shadow: var(--shadow-float), 0 0 0 1px var(--hairline);
 }
 
@@ -1211,13 +1211,14 @@
   background: var(--accent-hover);
 }
 
-/* Stop: a danger wash with a firmer edge, not a solid red fill. While it runs, a slow ring
-   breathes out of it: the card's one moving thing, and the words on the row say the same state. */
+/* Stop: a danger wash with a firmer edge, not a solid red fill. While it runs, a ring breathes out of it
+   on the app's working clock (motion.css's --dur-pulse), so the composer's one moving thing beats with the
+   sidebar's ring and the card's rays; the words on the row say the same state. */
 .round-btn.is-stop:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 30%, transparent);
   border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
   color: var(--danger);
-  animation: stop-breathe 1.4s ease-in-out infinite;
+  animation: stop-breathe var(--dur-pulse) ease-in-out infinite;
 }
 
 @keyframes stop-breathe {
@@ -1361,7 +1362,7 @@
   max-width: calc(100vw - 24px);
   padding: 4px 14px;
   border-radius: var(--r-lg);
-  background: var(--card);
+  background: var(--dock-face);
   box-shadow: var(--shadow-float), 0 0 0 1px var(--hairline);
   color: var(--text-2);
   font-size: 13px;
@@ -1473,13 +1474,14 @@
   opacity: 0.5;
 }
 
-/* Compacting: the conversation's row shimmers while the harness works on it. */
+/* Compacting: the conversation's row carries one slow sheen while the harness works on it, on the app's
+   working clock (motion.css). */
 .usage-row[data-state="busy"] .usage-label {
   background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 35%, var(--text) 50%, var(--muted) 65%, var(--muted) 100%) 0 0 / 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: shimmer 1.8s linear infinite;
+  animation: shimmer var(--dur-pulse) linear infinite;
 }
 
 .usage-compacted {
@@ -1500,7 +1502,7 @@
 }
 
 .context-ring.is-compacting svg {
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
 }
 
 .usage-row {

@@ -848,32 +848,34 @@
   visibility: hidden;
 }
 
-/* The working mark: eight rays that fade one after another (no rotation), then, when the run
-   settles in view, a check that draws itself (a one-unit path whose dash is pulled back; B7's 360 ms
-   and 80 ms delay). Switched off by the reduced-motion rule: the rays then sit lit, the check drawn. */
+/* The working mark: eight rays that swell around the circle without rotating, on the app's working clock
+   (motion.css's --dur-pulse), so the card's mark beats with the sidebar's ring and the composer's state.
+   Then, when the run settles in view, a check that draws itself (a one-unit path whose dash is pulled back;
+   B7's 360 ms and 80 ms delay). Reduced motion and Simple bars leave the rays lit, the check drawn. */
 .rays {
   flex: none;
   color: var(--muted-text);
 }
 
 .rays path {
-  animation: ray-fade 0.8s linear infinite;
+  animation: ray-fade var(--dur-pulse) ease-in-out infinite;
 }
 
-.rays path:nth-child(2) { animation-delay: 0.1s; }
-.rays path:nth-child(3) { animation-delay: 0.2s; }
-.rays path:nth-child(4) { animation-delay: 0.3s; }
-.rays path:nth-child(5) { animation-delay: 0.4s; }
-.rays path:nth-child(6) { animation-delay: 0.5s; }
-.rays path:nth-child(7) { animation-delay: 0.6s; }
-.rays path:nth-child(8) { animation-delay: 0.7s; }
+.rays path:nth-child(2) { animation-delay: 0.12s; }
+.rays path:nth-child(3) { animation-delay: 0.24s; }
+.rays path:nth-child(4) { animation-delay: 0.36s; }
+.rays path:nth-child(5) { animation-delay: 0.48s; }
+.rays path:nth-child(6) { animation-delay: 0.6s; }
+.rays path:nth-child(7) { animation-delay: 0.72s; }
+.rays path:nth-child(8) { animation-delay: 0.84s; }
 
+/* It never goes dark: a run reads as alive, not as an alarm blinking. */
 @keyframes ray-fade {
   0% {
     opacity: 1;
   }
   100% {
-    opacity: 0.15;
+    opacity: 0.4;
   }
 }
 
@@ -969,7 +971,7 @@
   background:
     linear-gradient(100deg, transparent 30%, color-mix(in srgb, white 35%, transparent) 50%, transparent 70%) 0 0 / 200% 100%,
     linear-gradient(90deg, color-mix(in srgb, var(--ok) 70%, var(--accent)), var(--ok));
-  animation: shimmer 1.8s linear infinite;
+  animation: shimmer var(--dur-pulse) linear infinite;
 }
 
 /* The failures sit at the end of what is done, so the bar reads green, then red, then the rest. */

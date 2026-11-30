@@ -111,3 +111,18 @@ test("typing on the focused model chip opens the picker with that text searched"
   await expect(dialog).toBeHidden();
   await expect(picker).toHaveAccessibleName(/^Model: GPT-5\.5$/);
 });
+
+test("the context ring's usage panel takes the composers' one morph, and closes again", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByTestId("context-ring").click();
+  const panel = page.getByTestId("usage-panel");
+  await expect(panel).toBeVisible();
+  // The measured glide owns the open (model-morph.ts): the panel carries data-morph, and the old corner
+  // spring's clip does not also run.
+  await expect(panel).toHaveAttribute("data-morph", "");
+  expect(await panel.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  await expect.poll(() => panel.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("morph:popup");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});

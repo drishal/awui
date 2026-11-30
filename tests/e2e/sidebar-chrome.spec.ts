@@ -981,3 +981,73 @@ test("the harness menu is exactly as wide as the search field and starts on the 
   expect(Math.abs(m.x - f.x), "the menu starts on the field's left edge").toBeLessThanOrEqual(8.5);
   expect(Math.abs(m.x + m.width - (f.x + f.width)), "and ends on its right edge").toBeLessThanOrEqual(8.5);
 });
+
+test("a run's mark holds still and swells on the one working clock", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "slow working mark");
+  const ring = page.locator(".session .working-ring").first();
+  await expect(ring).toBeVisible();
+  const marks = await page.evaluate(() => {
+    const pulse = getComputedStyle(document.documentElement).getPropertyValue("--dur-pulse").trim();
+    const ring = document.querySelector(".session .working-ring");
+    const dot = document.querySelector(".status.status-running");
+    const stop = document.querySelector(".round-btn.is-stop");
+    const read = (el: Element | null) => (el ? { name: getComputedStyle(el).animationName, duration: getComputedStyle(el).animationDuration } : null);
+    const readDot = dot ? { name: getComputedStyle(dot, "::before").animationName, duration: getComputedStyle(dot, "::before").animationDuration } : null;
+    return { pulse, ring: read(ring), dot: readDot, stop: read(stop) };
+  });
+  expect(marks.ring, "the sidebar row has a working ring").not.toBeNull();
+  // One language: a still mark swelling on the app's working clock, never a spinner beside it.
+  expect(marks.ring!.name).toBe("working-pulse");
+  expect(marks.ring!.duration).toBe(marks.pulse);
+  expect(marks.dot, "the header's running dot").not.toBeNull();
+  expect(marks.dot!.name, "the header's running dot takes the same clock").toBe("working-pulse");
+  expect(marks.dot!.duration).toBe(marks.pulse);
+  expect(marks.stop, "and the composer's stop ring breathes on it too").not.toBeNull();
+  expect(marks.stop!.duration).toBe(marks.pulse);
+
+  // Simple bars: the same mark, still. (Reduced motion is the same rule, tested above for the wash.)
+  await page.evaluate(() => document.documentElement.removeAttribute("data-fluid-effects"));
+  await expect(ring).toHaveCSS("animation-name", "none");
+  expect(await page.locator(".status.status-running").evaluate((el) => getComputedStyle(el, "::before").animationName)).toBe("none");
+});
+
+test("the open row's wash wears the indicator's radius and spring", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "the wash's own face");
+  await showSidebar(page);
+  const wash = page.locator(".session-active-bg:visible").first();
+  await expect(wash).toBeVisible();
+  await expect.poll(async () => wash.evaluate((el) => el.getAnimations().length)).toBe(0);
+  const read = await wash.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const probe = (property: "border-radius" | "transition-delay", value: string) => {
+      const span = document.createElement("span");
+      span.style.setProperty(property, value);
+      document.body.append(span);
+      const computed = getComputedStyle(span).getPropertyValue(property);
+      span.remove();
+      return computed;
+    };
+    const root = getComputedStyle(document.documentElement);
+    return {
+      radius: style.borderTopLeftRadius,
+      control: probe("border-radius", "var(--r-control)"),
+      duration: style.transitionDuration,
+      timing: style.transitionTimingFunction,
+      lag: root.getPropertyValue("--dur-lag").trim(),
+      spring: root.getPropertyValue("--spring-indicator").trim(),
+    };
+  });
+  // The list, the tabs and the settings rail are one indicator: one radius, one spring, one tempo.
+  expect(read.radius).toBe(read.control);
+  // Chromium's own engine words the same token as ".38s"; compare the times, not the strings.
+  expect([...new Set(read.duration.split(",").map((part) => Number.parseFloat(part)))]).toEqual([Number.parseFloat(read.lag)]);
+  // The indicator's own spring (--spring-indicator), a linear() oscillator: its 5.5% overshoot names it, and
+  // a plain ease-out could not carry that stop.
+  expect(read.timing).toMatch(/^linear\(/);
+  expect(read.timing).toContain("1.055 45.2%");
+  expect(read.spring).toContain("1.055 45.2%");
+});

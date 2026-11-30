@@ -23,8 +23,14 @@
    A dimmed backdrop behind a dialog is the one other blur, and it is smaller: --glass-blur-overlay. */
 
 :root {
-  /* The composer's face is opaque and shared with the status stack. Its frost keeps the hue of what passes below. */
+  /* The composer's face is opaque and shared with the status stack, the approval card, and every popover a
+     composer chip opens (the model, effort, agent, permission and usage panels): one dock, one face. Its frost
+     keeps the hue of what passes below where the frost is drawn. */
   --dock-face: color-mix(in srgb, var(--raised) 70%, var(--card));
+  /* A notice card's face: the dock's own face at the composer's tint, and no frost. A notice can hang over a
+     moving transcript, and a blur there would repaint on every streaming frame; the hairline and the float
+     shadow carry the edge instead. */
+  --notice-face: color-mix(in srgb, var(--dock-face) 92%, transparent);
   /* How much of its face a glass surface keeps over the page. */
   --glass-tint: 76%;
   --glass-blur: 12px;
