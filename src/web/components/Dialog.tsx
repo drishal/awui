@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useSwipeDown } from "../gestures.js";
-import { glide, motionOff } from "../morph.js";
+import { motionOff } from "../morph.js";
+import { boxOf } from "../measure.js";
 
 /** A phone's sheet rises out of the chip that opened it; this is how long that one move takes. */
 const SHEET_GROW_MS = 280;
@@ -58,24 +59,42 @@ export function Dialog({ title, onClose, children, className, closeLocked = fals
     deadline.current += 1;
     setLeaving(false);
     if (el && !el.open) el.showModal();
-    // A phone's sheet grows out of the chip that opened it: the body's box is measured with the dialog already
-    // open (so its sheet geometry is the one it will keep) and travels up from the chip's row while its height
-    // grows into place. The marker tells the stylesheet the measured move owns the entrance, and tells a test
-    // the sheet arrived this way; with motion off, or on a screen where this is a dialog rather than a sheet,
-    // the sheet is simply there.
+    // A phone's sheet grows out of the chip that opened it. The card the eye reads is the <dialog> itself — its
+    // background, its top radius and its shadow — and its height comes from its content, so growing the body's
+    // height also moves the body's layout top and would count the move twice. A clip on the dialog instead leaves
+    // layout alone: chrome and content are revealed together, from the chip's row up, on the compositor. With
+    // motion off, or on a screen where this is a dialog rather than a sheet, the sheet is simply there.
     const sheet = body.current;
+    const card = el;
     const chip = morphFrom?.current;
-    if (sheet && chip && !motionOff() && sheetLayout()) {
+    if (sheet && card && chip && !motionOff() && sheetLayout()) {
+      // The marker turns the sheet's own rise off *before* anything is measured: that rise carries an 18px
+      // translate, and a box read through it would place the clip 18px off. It stays only while the clip runs, so
+      // a sheet that ends up not morphing keeps the ordinary rise.
       sheet.dataset.morph = "sheet";
-      const chipBox = chip.getBoundingClientRect();
-      if (chipBox.width > 0 && chipBox.height > 0) {
-        const here = sheet.getBoundingClientRect();
-        glide({ left: here.left, top: chipBox.top, width: here.width, height: chipBox.height }, sheet, {
-          id: "morph:sheet",
-          duration: SHEET_GROW_MS,
-          height: true,
-          while: "is-sheet-morph",
-        });
+      // A pressed chip is drawn scaled while its layout box is where it will stay (measure.ts).
+      const chipBox = boxOf(chip);
+      const cardBox = card.getBoundingClientRect();
+      const reveal = Math.round(chipBox.top - cardBox.top);
+      // A chip above the sheet's own top has nothing to uncover: the sheet's ordinary rise plays instead.
+      if (chipBox.width <= 0 || chipBox.height <= 0 || reveal <= 0) {
+        // A chip above the sheet's own top has nothing to uncover: the sheet's ordinary rise plays instead.
+        delete sheet.dataset.morph;
+      } else {
+        const radius = getComputedStyle(card).borderTopLeftRadius || "0";
+        const easing = getComputedStyle(card).getPropertyValue("--ease-out").trim() || "ease-out";
+        const run = card.animate(
+          [
+            { clipPath: `inset(${reveal}px 0 0 0 round ${radius} ${radius} 0 0)` },
+            { clipPath: `inset(0 0 0 0 round ${radius} ${radius} 0 0)` },
+          ],
+          { id: "morph:sheet", duration: SHEET_GROW_MS, easing, fill: "backwards" },
+        );
+        // The marker tells the stylesheet the measured move owns the entrance (no second rise) and tells a test the
+        // sheet arrived this way; it goes when the move ends, so nothing keeps treating a settled sheet as mid-morph.
+        run.onfinish = run.oncancel = () => {
+          delete sheet.dataset.morph;
+        };
       }
     }
     const previous = document.activeElement as HTMLElement | null;

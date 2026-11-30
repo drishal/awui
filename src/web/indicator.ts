@@ -17,12 +17,21 @@ export function indicatorRect(boxes: readonly IndicatorBox[], active: number, st
   return { offset: Math.round(box.offset - stripOffset), size: Math.round(Math.max(0, box.size)) };
 }
 
-/** The edge that leads the glide: the face stretches toward the new box (its offset and its size transition
- * with slightly different durations, set in indicator.css, so the trailing edge lags a beat). Moving away from
- * the strip's start leads with that far edge, moving back with the near one. */
+/** The edge that leads the glide: the face stretches toward the new box by moving its two edges at slightly
+ * different tempos (indicator.css), so the trailing edge lags a beat. Moving away from the strip's start leads
+ * with that far edge, moving back with the near one. */
 export function leadingEdge(from: IndicatorBox | null, to: IndicatorBox): "start" | "end" {
   if (from === null) return "start";
   const fromMid = from.offset + from.size / 2;
   const toMid = to.offset + to.size / 2;
   return toMid >= fromMid ? "end" : "start";
+}
+
+/**
+ * The face's two insets along the strip: the room it leaves at the start edge and at the end edge. A face placed
+ * by both edges stretches through any move, however the old and new boxes are sized — placing it by an offset and
+ * a length only stretches when those two lengths differ, which equal rows never do.
+ */
+export function edgeInsets(rect: IndicatorBox, stripSize: number): { start: number; end: number } {
+  return { start: rect.offset, end: Math.round(Math.max(0, stripSize - rect.offset - rect.size)) };
 }

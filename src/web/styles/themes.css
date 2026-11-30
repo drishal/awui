@@ -242,9 +242,12 @@
     opacity var(--dur-enter) var(--ease-out);
 }
 
+/* The chosen card's edge is the ring below, so the face drops its own inset hairline: two lines a pixel apart read
+   as a doubled border, not as one chosen card. */
 .theme-card.is-chosen::before {
   clip-path: inset(0 round var(--r-md));
   opacity: 1;
+  box-shadow: none;
 }
 
 /* The card's own content sits above that face. */

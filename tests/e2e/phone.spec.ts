@@ -387,18 +387,57 @@ test("a phone's settings sheet grows out of its chip, and reduced motion just sh
   await openChat(page);
   const chip = page.getByTestId("config-chip");
   const sheet = page.getByRole("dialog", { name: "Chat settings" });
+  // Freeze the move on its first frame from inside the page: the round trip between a click and this spec's own read
+  // is longer than the 280 ms move on a loaded machine.
+  const freezeNextMove = () =>
+    page.evaluate(() => {
+      const freeze = () => {
+        const card = document.querySelector("dialog[open]");
+        const run = card?.getAnimations().find((animation) => animation.id === "morph:sheet");
+        if (!run) return requestAnimationFrame(freeze);
+        run.pause();
+        run.currentTime = 0;
+      };
+      document.addEventListener("click", () => requestAnimationFrame(freeze), { once: true, capture: true });
+    });
+  await freezeNextMove();
   await chip.click();
   await expect(sheet).toBeVisible();
-  // It grew from the chip's row: the body carries the marker the sheet motion sets, and it settles as the
-  // full-width bottom sheet (top radius, the window's own edges).
+  // It grew out of the chip's row: the body carries the marker the sheet motion sets, and the card's first frame is
+  // clipped to start on the chip's own row, so its visible top edge is where the chip is — chrome and content
+  // together, not a rising empty card.
   await expect(sheet.locator(".dialog-body")).toHaveAttribute("data-morph", "sheet");
+  const early = await sheet.evaluate((el) => {
+    const clip = getComputedStyle(el).clipPath;
+    return el.getBoundingClientRect().top + Number.parseFloat(clip.slice(clip.indexOf("(") + 1));
+  });
+  expect(Math.abs(early - (await chip.boundingBox())!.y)).toBeLessThanOrEqual(2);
+  // Let the move finish: the marker and the clip both go as it settles, and what is left is the full-width bottom
+  // sheet (top radius, the window's own edges).
+  await sheet.evaluate((el) => el.getAnimations().find((animation) => animation.id === "morph:sheet")?.finish());
+  await expect(sheet.locator(".dialog-body")).not.toHaveAttribute("data-morph", "sheet");
+  expect(await sheet.evaluate((el) => getComputedStyle(el).clipPath)).toBe("none");
   const box = (await sheet.boundingBox())!;
   expect(Math.round(box.x)).toBe(0);
   expect(Math.round(box.width)).toBe(390);
   await expect(sheet).toHaveCSS("border-top-left-radius", "14px");
-  // The drag-back a short swipe leaves behind is still there to play: the body's transform settles at rest.
   await expect.poll(() => sheet.locator(".dialog-body").evaluate((el) => getComputedStyle(el).transform)).toBe("none");
   await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  // Closed while it is still morphing: the exit is the sheet's own leave, not the washer the morph's marker used to
+  // keep (a sheet that lost its exit sat inert for 120 ms and then vanished).
+  await freezeNextMove();
+  await chip.click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator(".dialog-body")).toHaveAttribute("data-morph", "sheet");
+  const leaving = await sheet.evaluate(
+    (el) =>
+      new Promise<string>((resolve) => {
+        el.querySelector<HTMLElement>('button[aria-label="Close"]')?.click();
+        requestAnimationFrame(() => resolve(getComputedStyle(el).animationName));
+      }),
+  );
+  expect(leaving).toBe("dialog-out");
   await expect(sheet).toHaveCount(0);
   // Reduced motion: the same sheet, simply there.
   await page.emulateMedia({ reducedMotion: "reduce" });

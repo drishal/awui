@@ -1,8 +1,8 @@
-// The geometry of a sliding face: indicatorRect and leadingEdge (indicator.ts). One pair of functions serves a
-// strip that runs across the page (session tabs, a segmented pill) and one that runs down it (the settings rail),
-// because it only ever sees offsets and lengths along the strip.
+// The geometry of a sliding face: indicatorRect, leadingEdge, and edgeInsets (indicator.ts). One set of functions
+// serves a strip that runs across the page (session tabs, a segmented pill) and one that runs down it (the settings
+// rail), because they only ever see offsets and lengths along the strip.
 import { describe, expect, it } from "vitest";
-import { indicatorRect, leadingEdge, type IndicatorBox } from "../../src/web/indicator.js";
+import { edgeInsets, indicatorRect, leadingEdge, type IndicatorBox } from "../../src/web/indicator.js";
 
 describe("indicatorRect", () => {
   const boxes: IndicatorBox[] = [
@@ -58,5 +58,19 @@ describe("leadingEdge", () => {
     // The rail: a step from one row to the next leads with the row's bottom edge.
     expect(leadingEdge(at(120, 32), at(156, 32))).toBe("end");
     expect(leadingEdge(at(156, 32), at(120, 32))).toBe("start");
+  });
+});
+
+describe("edgeInsets", () => {
+  it("leaves the room the face does not take, at both ends of the strip", () => {
+    expect(edgeInsets({ offset: 40, size: 80 }, 300)).toEqual({ start: 40, end: 180 });
+    // A rail row deep down the list: the top inset and the bottom one both say where the row is.
+    expect(edgeInsets({ offset: 86, size: 32 }, 195)).toEqual({ start: 86, end: 77 });
+  });
+
+  it("never leaves negative room at the end, and rounds whole pixels", () => {
+    // A face measured past its strip's end (a tab half scrolled out) gets no inset, not a negative one.
+    expect(edgeInsets({ offset: 280, size: 50 }, 300)).toEqual({ start: 280, end: 0 });
+    expect(edgeInsets({ offset: 10, size: 40 }, 300.6)).toEqual({ start: 10, end: 251 });
   });
 });

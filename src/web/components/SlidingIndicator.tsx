@@ -1,10 +1,11 @@
 // An absolutely positioned face that glides to the active child of a strip (a tab underline, a segmented pill,
 // the settings rail's open section). It measures the children's boxes — across the strip for a tab list, down it
-// for the rail — in a layout effect and sets that axis's offset and size plus `--lead`, so the CSS can give the
-// edge toward the target the shorter transition and let the trailing edge lag a beat. Decorative only: the
-// children keep aria-selected.
+// for the rail — in a layout effect and writes both of that axis's edges plus `--lead`, so the CSS gives the edge
+// toward the target the shorter transition and lets the trailing edge lag a beat: the face stretches through the
+// move even when the two boxes are the same length, as every rail row is. Decorative only: the children keep
+// aria-selected.
 import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { indicatorRect, leadingEdge, type IndicatorBox } from "../indicator.js";
+import { edgeInsets, indicatorRect, leadingEdge, type IndicatorBox } from "../indicator.js";
 import { boxOf } from "../measure.js";
 
 export function SlidingIndicator<T extends Element = Element>({
@@ -31,11 +32,20 @@ export function SlidingIndicator<T extends Element = Element>({
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const prev = useRef<IndicatorBox | null>(null);
+  /** The strip's own length when the face was last placed: a strip still being laid out moves both edges. */
+  const placedAlong = useRef<number | null>(null);
   // A child's layout effect runs before its parent's ref is set, so an indicator inside its own strip (Segmented)
   // finds no strip on the first render. It measures again once the strip is there, and only then observes it.
   const [attached, setAttached] = useState(false);
   const vertical = axis === "y";
 
+  /** Write a placement with no glide: the far edge follows the strip's own layout, which is not a move to follow. */
+  const snap = () => {
+    const el = bar.current;
+    if (!el) return;
+    el.classList.add("is-placing");
+    requestAnimationFrame(() => el.classList.remove("is-placing"));
+  };
   /** Put the face over the active child; false when there is nothing to measure (the caller hides it). */
   const place = (): boolean => {
     const el = bar.current;
@@ -53,9 +63,20 @@ export function SlidingIndicator<T extends Element = Element>({
     const lead = leadingEdge(prev.current, rect);
     // The near edge leads a move back, the far one a move on (indicator.css reads `--lead` for both axes).
     const near = vertical ? "top" : "left";
-    el.style.setProperty("--lead", lead === "start" ? near : vertical ? "bottom" : "right");
-    el.style[vertical ? "top" : "left"] = `${rect.offset}px`;
-    el.style[vertical ? "height" : "width"] = `${rect.size}px`;
+    const far = vertical ? "bottom" : "right";
+    el.style.setProperty("--lead", lead === "start" ? near : far);
+    // Both edges are written, not an offset and a length: a stretch then happens on every move, whatever the two
+    // boxes' sizes are (equal rail rows never changed a length), and the two tempos still differ.
+    const along = vertical ? stripBox.height : stripBox.width;
+    // The trailing edge is pinned to the strip's own end, so a strip that is still being laid out (a dialog
+    // opening, a font arriving) drags it along. That is layout, not a move the eye should follow.
+    if (placedAlong.current !== along) {
+      placedAlong.current = along;
+      snap();
+    }
+    const edges = edgeInsets(rect, along);
+    el.style[vertical ? "top" : "left"] = `${edges.start}px`;
+    el.style[vertical ? "bottom" : "right"] = `${edges.end}px`;
     prev.current = rect;
     return true;
   };

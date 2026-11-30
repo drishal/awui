@@ -438,10 +438,15 @@ export function SettingsDialog({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  /** The Save button's own face after an attempt; it settles back to idle a beat later (the status keeps "Saved."). */
-  const [saveFace, setSaveFace] = useState<SaveFace>("idle");
-  const faceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(faceTimer.current), []);
+  /** Each footer's Save wears its own face after an attempt, settling back to idle a beat later (the status
+   *  keeps "Saved."). Two faces, not one: a failure in the form must never show on the Awui providers' Save. */
+  const [formFace, setFormFace] = useState<SaveFace>("idle");
+  const [awuiFace, setAwuiFace] = useState<SaveFace>("idle");
+  const faceTimers = useRef<{ form?: ReturnType<typeof setTimeout>; awui?: ReturnType<typeof setTimeout> }>({});
+  useEffect(() => () => {
+    window.clearTimeout(faceTimers.current.form);
+    window.clearTimeout(faceTimers.current.awui);
+  }, []);
   const [restarting, setRestarting] = useState(false);
   /** Each ACP agent's last Test: its own line when it draws one, else its error. */
   const [acpTests, setAcpTests] = useState<Record<string, { busy: boolean; line?: string; error?: string }>>({});
@@ -494,23 +499,24 @@ export function SettingsDialog({
   const dirty = Object.keys(patch).length > 0;
   const overridden = (key: keyof ServerSettingsValues) => server?.envOverrides.includes(key) ?? false;
   const field = (key: keyof ServerSettingsValues) => !editable || overridden(key);
-  /** Show a result face on the Save button; `settle` puts the idle button back after a beat (the successful one). */
-  const showFace = (face: SaveFace, settle = false) => {
-    window.clearTimeout(faceTimer.current);
-    setSaveFace(face);
-    if (settle) faceTimer.current = window.setTimeout(() => setSaveFace("idle"), SAVE_FACE_MS);
+  /** Show a result face on one footer's Save; `settle` puts the idle button back after a beat (the successful one). */
+  const showFace = (owner: "form" | "awui", face: SaveFace, settle = false) => {
+    window.clearTimeout(faceTimers.current[owner]);
+    const set = owner === "form" ? setFormFace : setAwuiFace;
+    set(face);
+    if (settle) faceTimers.current[owner] = window.setTimeout(() => set("idle"), SAVE_FACE_MS);
   };
   const update = (change: Partial<Draft>) => {
     setDraft((d) => (d ? { ...d, ...change } : d));
     setSaved(false);
     // An edit takes a left-over failure face away: the button is the idle Save again until the next attempt.
-    showFace("idle");
+    showFace("form", "idle");
   };
 
   /** Throw the draft away: the button goes back to the idle Save with it. */
   const discard = () => {
     if (server) setDraft(draftOf(server.values));
-    showFace("idle");
+    showFace("form", "idle");
   };
 
   const save = async () => {
@@ -518,13 +524,13 @@ export function SettingsDialog({
     setSaving(true);
     setError(null);
     // The face names the attempt from the first frame: an old result never sits through a new save.
-    showFace("saving");
+    showFace("form", "saving");
     try {
       const next = await api<ServerSettings>("/api/settings", { method: "PUT", body: patch });
       setServer(next);
       setDraft(draftOf(next.values));
       setSaved(true);
-      showFace("saved", true);
+      showFace("form", "saved", true);
       if (
         patch.theme !== undefined ||
         patch.themeScheme !== undefined ||
@@ -555,16 +561,23 @@ export function SettingsDialog({
     } catch (e) {
       setError(errorText(e));
       // A failed save says so on the button itself; it stays until the form is edited or saved again.
-      showFace("failed");
+      showFace("form", "failed");
     } finally {
       setSaving(false);
     }
   };
 
+  /** Every Awui edit path goes through here: it clears a left-over failure face, so the button is the plain
+   *  Save again while the user types (a retry is the next press, not a stale "Couldn't save"). */
+  const editAwui = (next: AwuiSettingsState) => {
+    setAwui({ ...next, saved: false });
+    showFace("awui", "idle");
+  };
+
   const saveAwui = async () => {
     if (!awui || awui.busy) return;
     setAwui({ ...awui, busy: true, error: null, saved: false });
-    showFace("saving");
+    showFace("awui", "saving");
     try {
       const providers: Record<string, { baseUrl: string; api: string; apiKey?: string }> = {};
       for (const r of awui.rows) {
@@ -576,10 +589,10 @@ export function SettingsDialog({
       const shareAuth = awui.shareAuth !== awui.loadedShareAuth ? awui.shareAuth : undefined;
       const next = await api<AwuiSettingsResponse>("/api/awui/settings", { method: "PUT", body: { providers, ...(shareAuth !== undefined ? { shareAuth } : {}) } });
       setAwui({ ...draftAwui(next), saved: true });
-      showFace("saved", true);
+      showFace("awui", "saved", true);
     } catch (e) {
       setAwui({ ...awui, busy: false, error: errorText(e) });
-      showFace("failed");
+      showFace("awui", "failed");
     }
   };
 
@@ -647,7 +660,7 @@ export function SettingsDialog({
     { value: "dark", label: "Dark" },
     { value: "base16", label: "base16", ...(chosenScheme ? { hint: chosenScheme.name } : {}) },
   ];
-  const setAwuiRow = (i: number, change: Partial<AwuiProviderRow>) => awui && setAwui({ ...awui, saved: false, rows: awui.rows.map((x, j) => (j === i ? { ...x, ...change } : x)) });
+  const setAwuiRow = (i: number, change: Partial<AwuiProviderRow>) => awui && editAwui({ ...awui, rows: awui.rows.map((x, j) => (j === i ? { ...x, ...change } : x)) });
 
   const setAcpRow = (i: number, change: Partial<AcpAgentRow>) => draft && update({ acpAgents: draft.acpAgents.map((row, j) => (j === i ? { ...row, ...change } : row)) });
   const setAgentProfileRow = (i: number, change: Partial<AgentProfileRow>) => draft && update({ agentProfiles: draft.agentProfiles.map((row, j) => (j === i ? { ...row, ...change } : row)) });
@@ -1434,7 +1447,7 @@ export function SettingsDialog({
                 }
                 toggle
               >
-                <Switch label="Share Pi's login" checked={awui.shareAuth} disabled={!awui.piLogin || awui.busy} onChange={(shareAuth) => setAwui({ ...awui, saved: false, shareAuth })} />
+                <Switch label="Share Pi's login" checked={awui.shareAuth} disabled={!awui.piLogin || awui.busy} onChange={(shareAuth) => editAwui({ ...awui, shareAuth })} />
               </FormRow>
               <div className="form-row is-stack" data-settings-row="providers" hidden={!shows("awui", "providers")}>
                 <span className="form-row-text">
@@ -1449,7 +1462,7 @@ export function SettingsDialog({
                         <input className="input" aria-label="Base URL" placeholder="http://host:8085/v1" value={r.baseUrl} onChange={(e) => setAwuiRow(i, { baseUrl: e.target.value })} />
                         <input className="input" aria-label="API kind" placeholder="openai-completions" value={r.api} onChange={(e) => setAwuiRow(i, { api: e.target.value })} />
                         <input className="input" type="password" aria-label="API key" autoComplete="new-password" placeholder={r.hadKey ? "Set (type to change)" : "No key"} value={r.apiKey} onChange={(e) => setAwuiRow(i, { apiKey: e.target.value })} />
-                        <button type="button" className="ghost-icon" aria-label={`Remove ${r.name || "provider"}`} title="Remove provider" onClick={() => setAwui({ ...awui, saved: false, rows: awui.rows.filter((_, j) => j !== i) })}>
+                        <button type="button" className="ghost-icon" aria-label={`Remove ${r.name || "provider"}`} title="Remove provider" onClick={() => editAwui({ ...awui, rows: awui.rows.filter((_, j) => j !== i) })}>
                           <IconX size={14} />
                         </button>
                       </div>
@@ -1492,23 +1505,23 @@ export function SettingsDialog({
           <span className="settings-version">awui v{version}</span>
           {current === "invites" || current === "peers" ? null : current === "awui" && awui ? (
             <>
-              <span className="settings-foot-state" role="status" aria-live="polite">
-                {awui.busy ? "Saving…" : awui.saved ? "Saved." : ""}
+              <span className="settings-foot-state" role="status">
+                {awui.busy ? "Saving…" : awuiFace === "failed" ? "Couldn't save." : awui.saved ? "Saved." : ""}
               </span>
-              <button type="button" className="btn btn-small btn-ghost" onClick={() => setAwui({ ...awui, saved: false, rows: [...awui.rows, { name: "", baseUrl: "", api: "openai-completions", apiKey: "", hadKey: false }] })}>
+              <button type="button" className="btn btn-small btn-ghost" onClick={() => editAwui({ ...awui, rows: [...awui.rows, { name: "", baseUrl: "", api: "openai-completions", apiKey: "", hadKey: false }] })}>
                 <IconPlus size={13} /> Add provider
               </button>
-              <SaveButton face={saveFace} onClick={() => void saveAwui()} />
+              <SaveButton face={awuiFace} onClick={() => void saveAwui()} />
             </>
           ) : editable ? (
             <>
-              <span className={`settings-foot-state${dirty ? " is-dirty" : ""}`} role="status" aria-live="polite">
-                {saving ? "Saving…" : dirty ? "Unsaved changes" : saved ? "Saved." : ""}
+              <span className={`settings-foot-state${dirty ? " is-dirty" : ""}`} role="status">
+                {saving ? "Saving…" : formFace === "failed" ? "Couldn't save." : dirty ? "Unsaved changes" : saved ? "Saved." : ""}
               </span>
               <button type="button" className="btn btn-small btn-ghost" disabled={!dirty || saving} onClick={discard}>
                 Discard
               </button>
-              <SaveButton face={saving ? "saving" : saveFace} form="settings-form" disabled={!dirty} />
+              <SaveButton face={formFace} form="settings-form" disabled={!dirty} />
             </>
           ) : null}
         </div>

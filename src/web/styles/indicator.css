@@ -1,37 +1,46 @@
 /* ---- indicator: the one glide a sliding face takes ------------------------ */
 
-/* SlidingIndicator.tsx measures the active child and writes that axis's offset and size (`left`/`width`, or
-   `top`/`height` down a vertical strip) plus `--lead` on the node; this is the one place the glide's timing
-   lives, so the tab underline, the segmented pill, and the settings rail's face stretch the same way. A face
-   keeps its own colour, radius and shadow in the sheet that owns it. The global reduced-motion rule
-   (tokens.css) drops the transition, and the node still lands on its measured box with no glide. */
+/* SlidingIndicator.tsx measures the active child and writes that axis's two edges (`left` and `right`, or `top`
+   and `bottom` down a vertical strip) plus `--lead` on the node; this is the one place the glide's timing lives,
+   so the tab underline, the segmented pill, and the settings rail's face stretch the same way. Both edges are
+   written rather than an offset and a length: those only stretch when the old and new lengths differ, which equal
+   rows never do, and a stretch is what makes the move read as one piece. A face keeps its own colour, radius and
+   shadow in the sheet that owns it. The global reduced-motion rule (tokens.css) drops the transition, and the
+   node still lands on its measured box with no glide. */
 .sliding-indicator {
   transition:
     left var(--dur-lag) var(--spring-indicator),
-    width var(--dur-lead) var(--ease-out),
+    right var(--dur-lead) var(--ease-out),
     transform var(--dur-press) var(--spring-press);
 }
 
-/* The edge toward the target leads: moving right, the left edge trails; moving left, the right one does. */
+/* The edge toward the target leads: moving right, the right edge leads and the left one trails; moving left, the
+   other way round. */
 .sliding-indicator[style*="--lead: left"] {
   transition:
     left var(--dur-lead) var(--ease-out),
-    width var(--dur-lag) var(--spring-indicator),
+    right var(--dur-lag) var(--spring-indicator),
     transform var(--dur-press) var(--spring-press);
 }
 
-/* The same two tempos down a strip: moving down, the top edge trails; moving up, it leads and the height
-   follows. */
+/* The same two tempos down a strip: moving down, the bottom edge leads; moving up, the top one does. */
 .sliding-indicator.is-vertical {
   transition:
     top var(--dur-lag) var(--spring-indicator),
-    height var(--dur-lead) var(--ease-out),
+    bottom var(--dur-lead) var(--ease-out),
     transform var(--dur-press) var(--spring-press);
 }
 
 .sliding-indicator.is-vertical[style*="--lead: top"] {
   transition:
     top var(--dur-lead) var(--ease-out),
-    height var(--dur-lag) var(--spring-indicator),
+    bottom var(--dur-lag) var(--spring-indicator),
     transform var(--dur-press) var(--spring-press);
+}
+
+/* Placed after the strip's own length changed (SlidingIndicator's `snap`): the far edge is pinned to that end, so
+   the pair lands at once instead of gliding after a strip that is still being laid out. Last, so it outranks the
+   lead rules above at the same specificity. */
+.sliding-indicator.is-placing {
+  transition: none;
 }

@@ -212,11 +212,14 @@ test("the chosen scheme card carries the shared face, and no card in the grid is
     const face = getComputedStyle(el, "::before");
     return { chosen: el.classList.contains("is-chosen"), clip: face.clipPath, opacity: face.opacity, frost: getComputedStyle(el).backdropFilter, pick: getComputedStyle(el.querySelector(".theme-card-pick") as HTMLElement).position };
   }));
-  expect(faces.filter((face) => face.chosen).map((face) => [face.clip, face.opacity])).toEqual([["inset(0px round 10px)", "1"]]);
+  // The radius is the card's own token, read rather than written out here.
+  const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-md").trim());
+  expect(radius).not.toBe("");
+  expect(faces.filter((face) => face.chosen).map((face) => [face.clip, face.opacity])).toEqual([[`inset(0px round ${radius})`, "1"]]);
   const others = faces.filter((face) => !face.chosen);
   expect(others.length).toBeGreaterThan(0);
   for (const face of others) {
-    expect(face.clip).toBe("inset(46% 6% round 10px)");
+    expect(face.clip).toBe(`inset(46% 6% round ${radius})`);
     expect(face.opacity).toBe("0");
   }
   for (const face of faces) {

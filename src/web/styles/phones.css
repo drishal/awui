@@ -377,14 +377,11 @@ body {
     animation: rise-in var(--dur-spring) var(--spring);
   }
 
-  /* A sheet that grew out of the chip that opened it (Dialog.tsx, morph.ts) is already moving: no second rise.
-     While it grows, its content is clipped to the box that is growing rather than spilling out of it. */
-  .dialog[open]:has(> .dialog-body[data-morph="sheet"]) {
+  /* A sheet that grew out of the chip that opened it (Dialog.tsx) is already moving: no second rise. The clip
+     path reveals chrome and content together, so nothing needs hiding here. A sheet on its way out is not
+     morphing any more: the exit animation must still play, so the marker never outranks .is-leaving. */
+  .dialog[open]:not(.is-leaving):has(> .dialog-body[data-morph="sheet"]) {
     animation: none;
-  }
-
-  .dialog-body.is-sheet-morph {
-    overflow: hidden;
   }
 
   /* Let go of a sheet short of dismissing it, and it springs back up. */

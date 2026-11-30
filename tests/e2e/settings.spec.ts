@@ -9,16 +9,18 @@ import { openSettings } from "./helpers.js";
 // (theme, text size) can be saved to config.yml without signing in.
 const PORT = Number(process.env.AWUI_E2E_PORT ?? 4791) + 1;
 
-async function startServer(directory?: string, withCustom = false): Promise<{ server: ChildProcess; configFile: string; base: string }> {
+/** A server of this file's own: the main one on `PORT`, and a second one on another port when a test needs
+ *  harnesses the shared server does not register (the Awui harness's own Save, below). */
+async function startServer(directory?: string, withCustom = false, port = PORT, harnesses = withCustom ? "fake,fake-b,custom" : "fake,fake-b"): Promise<{ server: ChildProcess; configFile: string; base: string }> {
   const dir = directory ?? mkdtempSync(path.join(tmpdir(), "awui-settings-"));
   const root = path.join(dir, "workspaces");
   mkdirSync(path.join(root, "proj"), { recursive: true });
   const configDir = path.join(dir, "awui");
   mkdirSync(configDir, { recursive: true });
   const configFile = path.join(configDir, "config.yml");
-  const env: NodeJS.ProcessEnv = { ...process.env, AWUI_CONFIG_DIR: configDir, AWUI_HARNESSES: withCustom ? "fake,fake-b,custom" : "fake,fake-b", WORKSPACE_ROOTS: root };
+  const env: NodeJS.ProcessEnv = { ...process.env, AWUI_CONFIG_DIR: configDir, AWUI_HARNESSES: harnesses, WORKSPACE_ROOTS: root };
   for (const key of ["HOST", "PORT", "AUTH_USERNAME", "AUTH_PASSWORD", "AUTH_CREDENTIALS_FILE", "ALLOWED_HOSTS"]) delete env[key];
-  env.PORT = String(PORT);
+  env.PORT = String(port);
   env.XDG_STATE_HOME = path.join(dir, "state");
   env.THEME_FILE = path.join(dir, "none.yaml");
   const server = spawn(process.execPath, ["dist/server/server/index.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -27,7 +29,7 @@ async function startServer(directory?: string, withCustom = false): Promise<{ se
     const timer = setTimeout(() => reject(new Error(`server did not start:\n${out}`)), 20_000);
     const onData = (c: Buffer) => {
       out += c.toString();
-      if (out.includes(`Local: http://127.0.0.1:${PORT}/`)) {
+      if (out.includes(`Local: http://127.0.0.1:${port}/`)) {
         clearTimeout(timer);
         resolve();
       }
@@ -36,7 +38,7 @@ async function startServer(directory?: string, withCustom = false): Promise<{ se
     server.stderr?.on("data", onData);
     server.once("exit", (code) => reject(new Error(`server exited (${code}):\n${out}`)));
   });
-  return { server, configFile, base: `http://127.0.0.1:${PORT}` };
+  return { server, configFile, base: `http://127.0.0.1:${port}` };
 }
 
 test.describe("shared look in config.yml", () => {
@@ -108,12 +110,12 @@ test.describe("shared look in config.yml", () => {
     await expect(state).toHaveText("Unsaved changes");
     await expect(save).toBeEnabled();
     await save.click();
-    // The one click writes config.yml and says so on the button itself for a beat: a check and the word, with the
-    // status line beside it announced for a screen reader (role="status" carries aria-live=polite).
+    // The one click writes config.yml and says so on the button itself for a beat: a check and the word. The bar's
+    // status line is the polite live region, so a screen reader hears it too (role="status" is aria-live=polite).
     const savedFace = settings.getByRole("button", { name: "Saved", exact: true });
     await expect(savedFace).toBeVisible();
     await expect(savedFace).toBeDisabled();
-    await expect(state).toHaveAttribute("aria-live", "polite");
+    await expect(settings.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
     await expect(state).toHaveText("Saved.");
     // It settles back to the ordinary Save, disabled while the form is clean.
     await expect(save).toBeDisabled();
@@ -144,17 +146,33 @@ test.describe("shared look in config.yml", () => {
     const settings = page.getByRole("dialog", { name: "Settings" });
     await openSection(settings, "Appearance");
     await settings.getByRole("group", { name: "Chat width" }).getByRole("button", { name: "Wide", exact: true }).click();
-    await settings.getByRole("button", { name: "Save", exact: true }).click();
-    // No success face: the button itself names the failure, the bar keeps the server's reason, and the form stays dirty.
+    const save = settings.getByRole("button", { name: "Save", exact: true });
+    const width = (await save.boundingBox())!.width;
+    // Pressed by keyboard: the button must not go disabled under the focus while the attempt runs, or a keyboard
+    // user would have to find the retry after "Couldn't save" appeared.
+    await save.focus();
+    await page.keyboard.press("Enter");
+    // No success face: the button itself names the failure, the bar keeps the server's reason, the status line says
+    // the same thing, and the form stays dirty.
     const failed = settings.getByRole("button", { name: "Couldn't save", exact: true });
     await expect(failed).toBeVisible();
     await expect(failed).toBeEnabled();
+    await expect(failed).toBeFocused();
     await expect(settings.locator(".settings-bar").getByRole("alert")).toContainText("could not be written");
     await expect(settings.getByRole("button", { name: "Saved", exact: true })).toHaveCount(0);
-    await expect(settings.getByText("Unsaved changes")).toBeVisible();
+    await expect(settings.locator(".settings-foot-state")).toHaveText("Couldn't save.");
+    // The face only changes what is written: the button keeps the width of its longest label, so Discard and the
+    // status beside it never shift sideways.
+    expect((await failed.boundingBox())!.width).toBe(width);
+    // An edit takes the failure away: the button is the plain Save again until the next attempt.
+    const widthRow = settings.getByRole("group", { name: "Chat width" });
+    await widthRow.getByRole("button", { name: "Comfortable", exact: true }).click();
+    await widthRow.getByRole("button", { name: "Wide", exact: true }).click();
+    await expect(save).toBeEnabled();
+    await expect(settings.locator(".settings-foot-state")).toHaveText("Unsaved changes");
     // The retry is the same button: with the write path back, it saves and wears the success face.
     await page.unroute("**/api/settings");
-    await failed.click();
+    await save.click();
     await expect(settings.getByRole("button", { name: "Saved", exact: true })).toBeVisible();
     await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
     expect(readFileSync(configFile, "utf8")).toContain("chat_width: wide");
@@ -179,8 +197,9 @@ test.describe("shared look in config.yml", () => {
     await settings.getByRole("button", { name: "Save", exact: true }).click();
     const savedFace = settings.getByRole("button", { name: "Saved", exact: true });
     await expect(savedFace).toBeVisible();
-    // No pop, no sweep, no fade: the global reduced-motion rule leaves the two faces and their words.
-    expect(await savedFace.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    // Nothing moves on the button while the face shows: no CSS animation and no WAAPI animation at all.
+    expect(await savedFace.evaluate((el) => el.getAnimations().length)).toBe(0);
+    expect(await savedFace.evaluate((el) => getComputedStyle(el).transform)).toBe("none");
     expect(await savedFace.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
     await expect(settings.locator(".settings-foot-state")).toHaveText("Saved.");
     // It still returns to the ordinary Save, disabled while the form is clean.
@@ -612,8 +631,13 @@ test.describe("shared look in config.yml", () => {
     const comfortable = density.getByRole("button", { name: "Comfortable" });
     const compact = density.getByRole("button", { name: "Compact" });
     await compact.scrollIntoViewIfNeeded();
-    /** What the indicator measured: the pill's inline left/width (layout pixels, in the strip's box). */
-    const measured = () => pill.evaluate((el) => ({ left: Number.parseFloat(el.style.left), width: Number.parseFloat(el.style.width) }));
+    /** The face as it is laid out: the indicator places it by both edges, so its box is what the two insets make. */
+    const measured = () =>
+      pill.evaluate((el) => {
+        const strip = el.parentElement!.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return { left: box.left - strip.left, width: box.width };
+      });
     /** The button's own layout box, which no press transform touches. */
     const layout = (locator: Locator) => locator.evaluate((el) => ({ left: (el as HTMLElement).offsetLeft, width: (el as HTMLElement).offsetWidth }));
     /** The worst gap between the face's measured box and a button's layout box. */
@@ -667,10 +691,12 @@ test.describe("shared look in config.yml", () => {
       return at ? { ...at, gap: at.faceY - at.rowY } : null;
     };
     await expect.poll(async () => (await onActiveRow())?.gap ?? null).toBe(0);
-    const [first, device] = [(await onActiveRow())!, await row("This device")];
+    const [first, device] = [(await onActiveRow())!, row("This device")];
     expect(first.faceH).toBe(first.rowH);
-    // On the same two tempos a tab underline uses: the edge toward the target leads, the trailing one follows.
-    expect(await face.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("top, height, transform");
+    // Both edges glide on the two tempos a tab underline uses: the edge toward the target leads, the trailing one
+    // follows, so a move between equal rows still stretches. Both were measured, not just one edge and a length.
+    expect(await face.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("top, bottom, transform");
+    expect(await face.evaluate((el) => [el.style.top, el.style.bottom])).toEqual([expect.stringMatching(/px$/), expect.stringMatching(/px$/)]);
     expect(await face.evaluate((el) => getComputedStyle(el).transitionDuration)).not.toBe("0s");
     // The chosen row gives its own fill to the face and keeps its ink and weight.
     await expect(device).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -705,6 +731,29 @@ test.describe("shared look in config.yml", () => {
     expect(box!.x + box!.width).toBeLessThanOrEqual(pane!.x + pane!.width);
     await menu.getByRole("option", { name: "Light", exact: true }).click();
     await expect(menu).toHaveCount(0);
+    // A field low in a long, scrolled section: the pane is what clips the menu (and fades its last rows), so the
+    // menu ends above that fade, keeps the stylesheet's own cap instead of an inline one, and is not cut off.
+    await page.setViewportSize({ width: 900, height: 600 });
+    await openSection(settings, "Tool cards");
+    const paneEl = settings.locator(".settings-pane");
+    await paneEl.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    const backend = settings.getByRole("button", { name: "Tool-card backend", exact: true });
+    await backend.scrollIntoViewIfNeeded();
+    await backend.click();
+    const low = settings.getByRole("listbox", { name: "Tool-card backend" });
+    await expect(low).toBeVisible();
+    const [lowBox, paneBox, fade] = [
+      await low.boundingBox(),
+      await paneEl.boundingBox(),
+      await paneEl.evaluate((el) => Number.parseFloat(getComputedStyle(el).getPropertyValue("--pane-fade"))),
+    ];
+    expect(fade).toBeGreaterThan(0);
+    expect(lowBox!.y + lowBox!.height).toBeLessThanOrEqual(paneBox!.y + paneBox!.height - fade);
+    expect(lowBox!.x).toBeGreaterThanOrEqual(paneBox!.x);
+    expect(await low.evaluate((el) => el.style.maxWidth)).toBe("");
+    expect(lowBox!.width).toBeLessThanOrEqual(360);
+    await page.keyboard.press("Escape");
+    await expect(low).toHaveCount(0);
   });
 
   test("a dialog's backdrop wears the shared overlay frost", async ({ page }) => {
@@ -717,5 +766,65 @@ test.describe("shared look in config.yml", () => {
     const token = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--glass-blur-overlay").trim());
     expect(token).toBe("6px");
     expect(await settings.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(`blur(${token})`);
+  });
+});
+
+// The Awui harness's providers have their own Save beside the form's, so the server here has it registered: a
+// result from one footer must never wear on the other.
+test.describe("the two Save faces in Settings", () => {
+  let ctx: { server: ChildProcess; configFile: string; base: string } | null = null;
+
+  test.beforeAll(async () => {
+    ctx = await startServer(undefined, false, PORT + 6, "fake,fake-b,awui");
+  });
+
+  test.afterAll(async () => {
+    if (!ctx || ctx.server.exitCode !== null) return;
+    const exited = new Promise((r) => ctx?.server.once("exit", r));
+    ctx.server.kill("SIGTERM");
+    await exited;
+  });
+
+  test("a failed form save never shows on the Awui providers' Save", async ({ page }) => {
+    const { base } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.route("**/api/settings", (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "The settings file could not be written." }) })
+        : route.continue(),
+    );
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const openSection = (name: string) => settings.getByRole("tab", { name, exact: true }).click();
+    await openSection("Appearance");
+    await settings.getByRole("group", { name: "Chat width" }).getByRole("button", { name: "Wide", exact: true }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByRole("button", { name: "Couldn't save", exact: true })).toBeVisible();
+    // The other footer never ran, so it is the plain, enabled Save — not a red "Couldn't save" over a form it never
+    // touched, and not a "Saving…" held by the other footer's attempt.
+    await openSection("Awui harness");
+    const awuiSave = settings.getByRole("button", { name: "Save", exact: true });
+    await expect(awuiSave).toBeVisible();
+    await expect(awuiSave).toBeEnabled();
+    await expect(awuiSave).not.toHaveClass(/is-failed/);
+    await expect(settings.getByRole("button", { name: "Couldn't save", exact: true })).toHaveCount(0);
+    // And the reverse: an Awui failure is cleared by editing a provider, not left on the button.
+    await page.unroute("**/api/settings");
+    await page.route("**/api/awui/settings", (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "The models file could not be written." }) })
+        : route.continue(),
+    );
+    await awuiSave.click();
+    const awuiFailed = settings.getByRole("button", { name: "Couldn't save", exact: true });
+    await expect(awuiFailed).toBeVisible();
+    await expect(settings.locator(".settings-foot-state")).toHaveText("Couldn't save.");
+    await settings.getByRole("button", { name: "Add provider" }).click();
+    await settings.getByLabel("Provider name").fill("litellm");
+    await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    await expect(settings.locator(".settings-foot-state")).toHaveText("");
+    await page.unroute("**/api/awui/settings");
+    await settings.getByRole("button", { name: "Close" }).click();
   });
 });

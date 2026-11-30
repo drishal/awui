@@ -87,7 +87,9 @@
   cursor: pointer;
 }
 
-.settings-rail-item:hover {
+/* A row under the pointer takes the hover tint, except the chosen one: its fill is the face behind it, and a
+   second wash on top would read as a different state. */
+.settings-rail-item:hover:not([aria-selected="true"]) {
   background: var(--hover);
   color: var(--text);
 }
@@ -137,8 +139,10 @@
   overflow-y: auto;
   /* Rows fade out at the bottom edge rather than being cut (as in the palette). The fade is short and the
      room under the last row is longer than it, so the last control is read at full strength: a 64px fade
-     over a 64px gap washed out whatever the pane had scrolled to. */
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+     over a 64px gap washed out whatever the pane had scrolled to. `--pane-fade` is read back by the measured
+     popover placement (model-morph.ts), so a menu opened low in the pane ends above the fade. */
+  --pane-fade: 28px;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--pane-fade)), transparent);
   scroll-padding-block-end: 44px;
 }
 
@@ -368,9 +372,22 @@
    drawing itself in, and one gloss passing over it. Reduced motion (tokens.css) leaves the two faces and drops
    the pop and the sweep, so the result is still instant and still visible. */
 .save-btn {
-  transition:
-    background-color var(--dur-press) var(--ease-out),
-    color var(--dur-press) var(--ease-out);
+  /* All four faces share one grid cell, so the button is always as wide as its longest label and the bar's
+     status and Discard never shift sideways as the face changes (SaveButton.tsx). */
+  display: inline-grid;
+  place-items: center;
+}
+
+.save-face {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A face that is not the current one keeps its room but not its ink. */
+.save-face.is-off {
+  visibility: hidden;
 }
 
 .save-btn.is-saved {
@@ -391,18 +408,30 @@
   color: var(--bg);
 }
 
+/* Held while the attempt or its success face plays: it keeps its own fill under the pointer and never reads as
+   pressable, but it is not disabled, so focus stays on it (SaveButton.tsx). The success face keeps its own fill
+   after it, which is the same specificity and later. */
+.save-btn[aria-disabled="true"] {
+  cursor: default;
+}
+.save-btn[aria-disabled="true"]:hover:not(:disabled) {
+  background: var(--text);
+  color: var(--bg);
+}
+.save-btn.is-saved:hover:not(:disabled) {
+  background: var(--ok);
+  color: var(--bg);
+}
 .save-btn.is-failed:hover:not(:disabled) {
   background: var(--danger-hover);
 }
 
+/* The spring alone overshoots; the keyframes only name the two ends, so the pop is not doubled. */
 @keyframes save-land {
-  0% {
+  from {
     transform: scale(0.96);
   }
-  60% {
-    transform: scale(1.02);
-  }
-  100% {
+  to {
     transform: scale(1);
   }
 }

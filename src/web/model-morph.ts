@@ -12,6 +12,23 @@ export const POPUP_LEAVE_MS = 140;
 export const MORPH_TRAVEL_PX = 8;
 export interface Box { top: number; left: number; right: number; bottom: number }
 
+/** The nearest ancestor between the chip and its owner whose box cuts its content off: a scrolling pane, a
+ *  clipping panel. Null when everything between them is visible, so the owner's own box is the edge. */
+function clipAbove(chip: HTMLElement, owner: HTMLElement | null): HTMLElement | null {
+  for (let el = chip.parentElement; el && el !== owner; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    if (style.overflowX !== "visible" || style.overflowY !== "visible") return el;
+  }
+  return null;
+}
+
+/** How far a clipping pane fades its content out at the far edge, read from the pane's own token (styles/settings.css):
+ *  the placement must end a menu above that fade, not inside it. Zero for a clip that does not fade. */
+function paneFade(clip: HTMLElement): number {
+  const fade = Number.parseFloat(getComputedStyle(clip).getPropertyValue("--pane-fade"));
+  return Number.isFinite(fade) ? fade : 0;
+}
+
 /** A short, measured travel in the trigger's direction. A panel anchored below
  * rises; one above settles down. A wholly side-adjacent trigger gives horizontal
  * travel. With an overlapping trigger there is no invented corner or direction. */
@@ -55,15 +72,21 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       if (local || !card || chip.closest(".dialog-body")) {
         const owner = chip.closest<HTMLElement>(".dialog-body, .composer-card");
         const dialog = owner?.classList.contains("dialog-body") === true;
-        // A native dialog is the visible owner here: the catalogue must never turn its
-        // settings sheet sideways to reach a still-viewport-contained outlying popup.
-        const maxWidth = dialog || !face.classList.contains("effort-pop")
-          ? `${Math.max(120, (owner?.clientWidth ?? window.innerWidth) - (dialog ? 36 : 24))}px`
-          : "";
-        face.style.maxWidth = maxWidth;
+        // What clips the menu is not always the box it sits in: Settings scrolls, and fades its last rows, inside
+        // .settings-pane, so a field low in a long section is cut there long before the dialog body ends. The
+        // dialog body (or the composer card) stays the visible owner: the catalogue must never turn a settings
+        // sheet sideways to reach a still-viewport-contained outlying popup.
+        const clip = clipAbove(chip, owner);
+        const bounds = (clip ?? owner)?.getBoundingClientRect() ?? null;
+        const inset = dialog ? 18 : 12;
+        // The stylesheet caps a form's menu at min(360px, 80vw); an inline width only ever fits it to less room
+        // than that, so the Selects in Dashboard, RoomEditor and BotEditor keep the cap they were drawn with.
+        const cap = Math.min(360, window.innerWidth * 0.8);
+        const room = bounds ? bounds.width - inset * 2 : cap;
+        face.style.maxWidth = room < cap ? `${Math.max(120, room)}px` : "";
         const width = face.getBoundingClientRect().width;
-        const first = owner ? owner.getBoundingClientRect().left + (dialog ? 18 : 12) : 8;
-        const last = owner ? owner.getBoundingClientRect().right - (dialog ? 18 : 12) : window.innerWidth - 8;
+        const first = bounds ? bounds.left + inset : 8;
+        const last = bounds ? bounds.right - inset : window.innerWidth - 8;
         const left = Math.max(first, Math.min(last - width, chipRect.left - 4));
         face.style.left = `${Math.round(left - chipRect.left)}px`;
         if (dialog) {
@@ -76,11 +99,13 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
           // The parent edge does not settle usability: a top-clamped menu must also leave
           // the dialog's title and Close glyph visibly and interactively available.
           const floor = headerBottom + 8;
+          // A scrolling pane fades its last rows, so the menu must end above that fade as well as the bar.
+          const ceiling = (bounds?.bottom ?? body.bottom) - inset - (clip ? paneFade(clip) : 0);
           const above = chipRect.top - height - 8;
           const below = chipRect.bottom + 8;
-          face.style.maxHeight = `${Math.max(120, body.bottom - 18 - floor)}px`;
+          face.style.maxHeight = `${Math.max(120, ceiling - floor)}px`;
           const availableHeight = face.offsetHeight;
-          const top = above < floor && below + availableHeight <= body.bottom - 18 ? below : Math.max(floor, above);
+          const top = above < floor && below + availableHeight <= ceiling ? below : Math.max(floor, above);
           face.style.bottom = "auto";
           face.style.top = `${Math.round(top - chipRect.top)}px`;
         }
