@@ -54,13 +54,14 @@ export function recapOf(turn: Turn, workspace: string): WorkRecap | null {
   const issues: WorkEvidence[] = [];
   for (const item of items) {
     const facts = toolFacts(item);
-    if (facts.failed) {
-      const detailed = facts.error ? firstLine(facts.error) : facts.facts.join(" · ");
-      if (!issues.some(issue => issue.itemId === item.id)) issues.push({ id: `failed-check:${item.id}`, kind: "error", label: detailed, itemId: item.id });
+    // The call's own check row, when it is one of the runs the recap counts (a test, build or typecheck).
+    const kind = facts.kind && OFFERS[facts.kind] ? facts.kind : undefined;
+    if (kind) {
+      tests.push({ id: `facts:${item.id}`, kind: "test", label: facts.facts.length ? facts.facts.join(" · ") : `${kind}${item.truncated ? " · output truncated" : ""}${item.exitCode !== undefined ? ` · exit ${item.exitCode}` : ""}`, itemId: item.id, ...(facts.failed ? { failed: true } : {}) });
     }
-    if (facts.kind && OFFERS[facts.kind]) {
-      tests.push({ id: `facts:${item.id}`, kind: "test", label: facts.facts.length ? facts.facts.join(" · ") : `${facts.kind}${item.truncated ? " · output truncated" : ""}${item.exitCode !== undefined ? ` · exit ${item.exitCode}` : ""}`, itemId: item.id, ...(facts.failed ? { failed: true } : {}) });
-    }
+    // A failed check states its own failure: its row is in the failure ink, and its words carry the totals ("1 passed
+    // · 1 failed"). An Issue row for the same call only repeated it — a failing test's name sat under both rows.
+    if (kind && facts.failed) continue;
     if (facts.error) issues.push({ id: `output-error:${item.id}`, kind: "error", label: firstLine(facts.error), itemId: item.id });
     // A call fails two ways: the harness reports an error, or a finished call left a nonzero exit. The row's own
     // error line (shared/tool-row) words it; without one, the outcome itself does.

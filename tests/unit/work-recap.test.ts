@@ -75,13 +75,21 @@ describe("recapOf", () => {
     expect(nothing?.tests ?? []).toEqual([]);
   });
 
-  it("keeps a failed typecheck's first error, worded as the row's own error line", () => {
+  it("lists a failed typecheck once, as the check it is, and keeps a separate issue beside it", () => {
     const recap = recapOfItems(
       "",
       tool("t1", { output: "src/app.ts(4,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\nFound 1 error in src/app.ts:4\n" }),
     );
-    expect(recap?.issues[0]?.itemId).toBe("t1");
-    expect(recap?.issues[0]?.label).toContain("TS2345");
+    // Its own row states the failure, totals and ink alike; an Issue row repeated it.
+    expect(recap?.tests[0]).toMatchObject({ itemId: "t1", failed: true, label: "1 error in 1 file" });
+    expect(recap?.issues).toEqual([]);
+    // A real separate failure in the same turn still gets its own Issue row.
+    const both = recapOfItems(
+      "",
+      tool("t1", { output: "src/app.ts(4,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\nFound 1 error in src/app.ts:4\n" }),
+      tool("t2", { status: "error", output: "" }),
+    );
+    expect(both?.issues).toEqual([{ id: "error:t2", kind: "error", label: "command", itemId: "t2" }]);
   });
 
   it("marks a declared failure even when the output parsed nothing, and words it with the exit code", () => {
@@ -162,8 +170,12 @@ describe("recapCounts", () => {
       tool("t2", { category: "edit", name: "edit", paths: ["/work/b.ts"], diffStat: { added: 1, removed: 0 } }),
       tool("t3", { category: "edit", name: "edit", paths: ["/work/c.ts"], diffStat: { added: 1, removed: 0 } }),
       tool("t4", { output: "Tests  1 failed | 25 passed (26)\n" }),
+      // A failed check counts once; the issue is the separate failure beside it, not that check's own words.
+      tool("t5", { status: "error", output: "" }),
     );
     expect(recap).not.toBeNull();
     expect(recapCounts(recap!)).toBe("3 files · 1 check · 1 issue");
+    expect(recap!.tests.map(t => t.failed ?? false)).toEqual([true]);
+    expect(recap!.issues.map(i => i.itemId)).toEqual(["t5"]);
   });
 });

@@ -136,6 +136,10 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
   const issue = recap.getByRole("button", { name: "Issue: Error: port 4791 is already in use" });
   await expect(issue).toBeVisible();
   await expect(passed).toHaveCount(1);
+  // The failed check states its own failure: its words are not listed again as an Issue row (the same sentence sat
+  // under both rows), and the separate failure keeps its Issue.
+  await expect(recap.getByRole("button", { name: /^Issue: keeps the order of two lists/ })).toHaveCount(0);
+  await expect(recap.locator(".work-evidence.is-error")).toHaveCount(1);
   // The kind is the row's own accessible word, not a column of labels repeated under the count.
   await expect(recap.locator(".stack-kind")).toHaveCount(0);
   // A row's name holds its kind word and the whole of the words it shows, counts included.
