@@ -92,7 +92,7 @@ test.describe("the separated rows", () => {
     expect(Math.round((box as { height: number }).height), "a one-line row is 36px").toBe(36);
   });
 
-  test("the rows sit on a 14px gutter and a one-harness list keeps one text edge with no mark column", async ({ page, request }) => {
+  test("the rows sit on a 12px gutter and a one-harness list keeps one text edge with no mark column", async ({ page, request }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     const root = process.env.AWUI_E2E_ROOT as string;
     const beta = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/beta` } })).json()) as { id: string };
@@ -123,7 +123,7 @@ test.describe("the separated rows", () => {
       } : null;
     });
     expect(flat, "a row and a date heading are drawn").not.toBeNull();
-    expect(flat?.rowGutter ?? 0, "the rows sit on the panel's 14px gutter").toBeCloseTo(14, 0);
+    expect(flat?.rowGutter ?? 0, "the rows sit on the panel's 12px gutter").toBeCloseTo(12, 0);
     // One harness: no identity to repeat down the list, so there is no mark column and the titles start on the
     // row's own 10px padding (16px further left than a column would leave them).
     expect(flat?.titleInset ?? 0, "the titles start on the row's own padding").toBeCloseTo(10, 0);
@@ -137,7 +137,7 @@ test.describe("the separated rows", () => {
       };
     });
     expect(marked, "no mark cell, and the one project badge on the subline").toEqual({ marks: 0, count: 1, font: "9px" });
-    expect(flat?.dateEdge ?? 0, "a date label starts on the titles' edge").toBeCloseTo(24, 0);
+    expect(flat?.dateEdge ?? 0, "a date label starts on the titles' edge").toBeCloseTo(22, 0);
 
     await useProjectsView(page);
     await page.reload();
@@ -148,7 +148,7 @@ test.describe("the separated rows", () => {
       const sidebar = document.querySelector(".sidebar")?.getBoundingClientRect();
       return sidebar ? el.getBoundingClientRect().left - sidebar.left : null;
     });
-    expect(folderEdge ?? 0, "a folder head's name shares the titles' 24px edge").toBeCloseTo(24, 0);
+    expect(folderEdge ?? 0, "a folder head's name shares the titles' 22px edge").toBeCloseTo(22, 0);
   });
 
   test("a folder head and its rows share the list's one edge", async ({ page, request }) => {
@@ -251,9 +251,18 @@ test.describe("the separated rows", () => {
           arrow: left(document.querySelector(".focus-head .focus-back-chevron")),
           // The button's own box: the target and its focus ring hang in the gutter, and the list's clip starts there.
           back: left(document.querySelector(".focus-head .focus-back")),
-          backSize: (() => {
-            const box = document.querySelector(".focus-head .focus-back")?.getBoundingClientRect();
-            return box ? { w: Math.round(box.width * 10) / 10, h: Math.round(box.height) } : null;
+          // The target the button offers, not the box it draws: what elementFromPoint answers 24px apart along its
+          // own line. A hit area wider than the box answers for the button too (its own ::after).
+          hit: (() => {
+            const button = document.querySelector<HTMLElement>(".focus-head .focus-back");
+            if (!button) return null;
+            const box = button.getBoundingClientRect();
+            const y = box.top + box.height / 2;
+            const answers = (x: number) => {
+              const at = document.elementFromPoint(x, y);
+              return at === button || (at !== null && button.contains(at));
+            };
+            return { left: answers(box.left + 0.5), right: answers(box.left + 23.5), width: Math.round(box.width * 10) / 10 };
           })(),
           more: more ? Math.round((more.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(more).paddingLeft)) * 10) / 10 : null,
           inset: row && title ? Math.round((title.left - row.left) * 10) / 10 : null,
@@ -272,8 +281,19 @@ test.describe("the separated rows", () => {
     // The whole target, not just its glyph: hung by the panel's gutter, so its left edge is the clip's own edge and
     // the focus ring drawn inside it is whole too.
     expect(roomy.back, "the back button's own box starts inside the clip").toBeGreaterThanOrEqual(0);
-    expect(roomy.backSize?.w ?? 0, "and the target it makes is at least a 24px box").toBeGreaterThanOrEqual(24);
+    // Its box is narrower than that on purpose (the switch's name, and so the titles' edge, starts at its right
+    // edge): the 24px is hit area, and it answers 24px apart while the box stays put.
+    expect(roomy.hit?.left && roomy.hit?.right, "the back target answers 24px apart, though its box is narrower").toBe(true);
     expect(Math.abs((roomy.more ?? 0) - (roomy.title ?? 0)), "'Show more' starts on the titles' edge").toBeLessThanOrEqual(2);
+
+    // The rail's own gutter is even on both sides at every pitch: only the marks' side needs room, and it takes
+    // it from the rows' text edge, never from the panel's other padding.
+    const padding = () =>
+      page.locator(".sidebar").evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { left: Math.round(Number.parseFloat(style.paddingLeft) * 10) / 10, right: Math.round(Number.parseFloat(style.paddingRight) * 10) / 10 };
+      });
+    expect(await padding(), "the panel's padding is 12px on both sides").toEqual({ left: 12, right: 12 });
 
     // Compact density takes 2px off the row's padding: the whole list moves with it, still one edge.
     await page.evaluate(() => document.documentElement.setAttribute("data-density", "compact"));
@@ -282,16 +302,27 @@ test.describe("the separated rows", () => {
     expect(Math.abs((tight.name ?? 0) - (tight.title ?? 0)), "the name keeps that edge at compact density").toBeLessThanOrEqual(2);
     expect(tight.arrow, "the arrow still hangs whole in the gutter there").toBeGreaterThanOrEqual(0);
     expect(tight.back, "and so does the whole target at compact density").toBeGreaterThanOrEqual(0);
-    expect(tight.backSize?.w ?? 0, "the compact pitch keeps the 24px target: its gutter grows with it").toBeGreaterThanOrEqual(24);
+    expect(tight.hit?.left && tight.hit?.right, "and at the compact pitch, where the box is narrower still").toBe(true);
+    expect(await padding(), "the compact pitch keeps the same even 10px gutter").toEqual({ left: 10, right: 10 });
     expect(Math.abs((tight.more ?? 0) - (tight.title ?? 0)), "'Show more' keeps that edge at compact density").toBeLessThanOrEqual(2);
     await page.evaluate(() => document.documentElement.removeAttribute("data-density"));
     // And under a thumb: a coarse pointer drops the comfortable gutter, so its own gutter is the 24px one.
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-    await expect.poll(async () => (await edges()).backSize?.w ?? 0, "a thumb's target is 24px too").toBeGreaterThanOrEqual(24);
+    await expect
+      .poll(async () => {
+        const hit = (await edges()).hit;
+        return Boolean(hit?.left && hit?.right);
+      }, "a thumb's target spans 24px too")
+      .toBe(true);
+    await expect.poll(padding, "a thumb's panel keeps the same even gutter").toEqual({ left: 10, right: 10 });
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(false);
+    // The compact style, too: it sets its own pitch, not its own gutter.
+    await page.evaluate(() => document.documentElement.setAttribute("data-sidebar", "compact"));
+    await expect.poll(padding, "the compact style keeps the same even gutter").toEqual({ left: 10, right: 10 });
+    await page.evaluate(() => document.documentElement.removeAttribute("data-sidebar"));
 
     // A question moves to the meta slot with its word: the ring and the amber dot never take the titles' edge.
     const asking = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: alpha.id } })).json()) as { chatId: string };
