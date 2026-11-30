@@ -395,6 +395,18 @@ if every test passes.
   transition it adds must have an inverse (snooze↔unsnooze, settle↔unsettle,
   pin↔unpin): if a new action can only go one way, flag it as a bug.
 
+### CSS, motion, and measurement
+- For each changed class, token, or selector, search TS, TSX, and CSS callers, and check whether a later or more specific rule overrides it, leaves a new token unused, or targets markup that no longer exists.
+- If a rule adds or changes `transform`, `scale`, or a transform `transition`, inspect callers that measure those elements with `getBoundingClientRect`, `getClientRects`, or `offsetWidth` / `offsetHeight`.
+- `getBoundingClientRect` includes CSS transforms, including a spring or transition that is still running after `:active` is cleared on mouseup. `ResizeObserver` does not see transform-only changes. Say whether a remasurement mid-release can leave `left` or `width` wrong.
+- When you add motion on a vendor pseudo-element such as `::-webkit-slider-thumb` or `::-moz-range-thumb`, extend the reduced-motion reset so those thumbs do not keep the animation.
+- Prefer a background-relative highlight for gloss. A mix of `--text` can read as a dark band on a light page.
+
+### Tests and docs for UI motion
+- Assert the user-visible result, not an implementation string, class name, or token.
+- In e2e tests, assert the visible layout or state (pill `left` / `width`, hover tint, reduced motion), and do not lock in a known bug.
+- When you add a token or a visible motion effect, name it in `docs/ui.md` in the same commit.
+
 ## Testing
 
 - **Fake harnesses are the main tool.** `FakeAdapter` (`src/server/harness/fake.ts`)
