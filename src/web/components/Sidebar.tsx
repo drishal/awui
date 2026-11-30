@@ -837,11 +837,10 @@ function ActiveWash() {
       glide(from.box, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
     } else {
       el.dataset.moved = "false";
-      // Nothing to follow: the first placement, or a jump from a row the viewport had left. The wash lands on its
-      // box at once (sidebar.css), instead of the CSS spring carrying it across the sections between the two rows.
-      // Every other render keeps the spring: a row inserted above the open one moves it with no new target, and
-      // that shift is exactly what the spring is for.
-      if (!from.row || (from.row !== row && from.box && !onscreen(from.box))) {
+      // A change of row that no glide carries lands on its box at once (sidebar.css): the first draw, and a jump
+      // too far to follow — its target out of view, or the row it left. The CSS spring only carries a move the wash
+      // did not choose, where the row above it was inserted or the rail remeasured.
+      if (!from.row || from.row !== row) {
         el.dataset.placing = "true";
         // One style read while the attribute is on: it is removed in the next frame, which runs before that frame's
         // own style pass, so a set-then-remove across one frame would never be seen and the spring would still play.

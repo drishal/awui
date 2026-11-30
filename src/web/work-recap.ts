@@ -57,7 +57,11 @@ export function recapOf(turn: Turn, workspace: string): WorkRecap | null {
     // The call's own check row, when it is one of the runs the recap counts (a test, build or typecheck).
     const kind = facts.kind && OFFERS[facts.kind] ? facts.kind : undefined;
     if (kind) {
-      tests.push({ id: `facts:${item.id}`, kind: "test", label: facts.facts.length ? facts.facts.join(" · ") : `${kind}${item.truncated ? " · output truncated" : ""}${item.exitCode !== undefined ? ` · exit ${item.exitCode}` : ""}`, itemId: item.id, ...(facts.failed ? { failed: true } : {}) });
+      // The totals first, then the failure's own first line: "1 passed · 1 failed" alone lost the failing test's
+      // name, which is what a red check is opened for.
+      const totals = facts.facts.join(" · ") || `${kind}${item.truncated ? " · output truncated" : ""}${item.exitCode !== undefined ? ` · exit ${item.exitCode}` : ""}`;
+      const label = [totals, ...(facts.failed && facts.error ? [firstLine(facts.error)] : [])].join(" · ");
+      tests.push({ id: `facts:${item.id}`, kind: "test", label, itemId: item.id, ...(facts.failed ? { failed: true } : {}) });
     }
     // A failed check states its own failure: its row is in the failure ink, and its words carry the totals ("1 passed
     // · 1 failed"). An Issue row for the same call only repeated it — a failing test's name sat under both rows.
@@ -78,7 +82,10 @@ export function recapOf(turn: Turn, workspace: string): WorkRecap | null {
     .map(item => ({ id: `ask:${item.id}`, kind: "waiting" as const, label: item.request.title.split("\n")[0]?.slice(0, 140) || "Needs your answer", itemId: item.request.id }));
   if (files.length === 0 && tests.length === 0 && issues.length === 0 && pending.length === 0) return null;
   if (tests.length === 0 && issues.length === 0 && pending.length === 0 && files.length < FILE_THRESHOLD) return null;
-  return { files: files.slice(0, MAX_FILES), tests: tests.slice(0, MAX_TESTS), issues: issues.slice(0, MAX_ISSUES), pending: pending.slice(0, MAX_PENDING) };
+  // A failed check outranks a long green run: the cap keeps the first six rows, so a red check late in a turn fell
+  // out of the recap that exists to show it. Failures lead, each group keeps the order it ran in.
+  const shownTests = [...tests.filter((t) => t.failed), ...tests.filter((t) => !t.failed)].slice(0, MAX_TESTS);
+  return { files: files.slice(0, MAX_FILES), tests: shownTests, issues: issues.slice(0, MAX_ISSUES), pending: pending.slice(0, MAX_PENDING) };
 }
 
 /** The composer only has room for the newest turn's evidence; its pill lives with the other status groups there. */

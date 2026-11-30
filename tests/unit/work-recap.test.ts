@@ -52,12 +52,14 @@ describe("recapOf", () => {
   it("reads measured test totals from the tools' own output (Vitest summary), marking failures", () => {
     const recap = recapOfItems(
       "",
-      tool("t1", { output: "Tests  1 failed | 25 passed (26)\n\nTest Files  1 failed | 2 passed (3)\n" }),
+      // The fake harness's own testrun output: a FAIL line names the failing test, the summary carries the totals.
+      tool("t1", { output: "FAIL tests/unit/sum.test.ts > keeps the order of two lists\nAssertionError: expected [ 1, 2 ] to deeply equal [ 2, 1 ]\n\n Test Files  1 failed (1)\n      Tests  1 failed | 1 passed (2)\n" }),
     );
     expect(recap?.tests).toHaveLength(1);
     expect(recap?.tests[0]).toMatchObject({ itemId: "t1", failed: true });
-    expect(recap?.tests[0]?.label).toContain("25 passed");
-    expect(recap?.tests[0]?.label).toContain("1 failed");
+    expect(recap?.tests[0]?.label).toContain("1 passed");
+    // The failing test's own name ends the row: "1 failed" alone is not what a red check is opened for.
+    expect(recap?.tests[0]?.label).toBe("1 passed · 1 failed · keeps the order of two lists");
   });
 
   it("never parses an optimistic pass out of a truncated output: it says so instead", () => {
@@ -81,7 +83,7 @@ describe("recapOf", () => {
       tool("t1", { output: "src/app.ts(4,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\nFound 1 error in src/app.ts:4\n" }),
     );
     // Its own row states the failure, totals and ink alike; an Issue row repeated it.
-    expect(recap?.tests[0]).toMatchObject({ itemId: "t1", failed: true, label: "1 error in 1 file" });
+    expect(recap?.tests[0]).toMatchObject({ itemId: "t1", failed: true, label: "1 error in 1 file · src/app.ts:4: TS2345: Argument of type 'string' is not assignable to parameter of type 'number'." });
     expect(recap?.issues).toEqual([]);
     // A real separate failure in the same turn still gets its own Issue row.
     const both = recapOfItems(
@@ -149,6 +151,19 @@ describe("recapOf", () => {
     expect(oneTest?.tests).toHaveLength(1);
     const oneFailure = recapOfItems("", tool("t1", { status: "error", output: "boom" }));
     expect(oneFailure?.issues).toHaveLength(1);
+  });
+
+  it("keeps a failed check past the six-row cap, and each group's own order inside it", () => {
+    // Seven green runs, then the red one: the cap keeps six rows, and the row the recap exists for was the seventh.
+    const many: ChatItem[] = [];
+    for (let i = 0; i < 7; i++) many.push(tool(`pass${i}`, { output: "Tests  25 passed (25)\n" }));
+    many.push(tool("c", { output: "FAIL tests/unit/sum.test.ts > keeps the order of two lists\n\n      Tests  1 failed | 1 passed (2)\n" }));
+    many.push(tool("d", { output: "Tests  30 passed (30)\n" }));
+    const recap = recapOfItems("", ...many);
+    expect(recap?.tests).toHaveLength(6);
+    expect(recap?.tests[0]).toMatchObject({ itemId: "c", failed: true, label: "1 passed · 1 failed · keeps the order of two lists" });
+    // The greens keep the order they ran in, and the newest of them is the one that loses its place.
+    expect(recap?.tests.slice(1).map(t => t.itemId)).toEqual(["pass0", "pass1", "pass2", "pass3", "pass4"]);
   });
 
   it("returns null for a turn with no evidence at all, and bounds each list", () => {

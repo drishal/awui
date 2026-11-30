@@ -24,14 +24,18 @@
   --sidebar-active-wash: color-mix(in oklab, var(--harness, var(--accent)) 12%, var(--surface-2));
   /* The panel's own gutter: the room a hanging mark may use — the focused head's back arrow, a folder's badge.
      The list bleeds out to this edge (below), so its clip never cuts one, and every density keeps the two in
-     step by moving this one value. */
-  --sid-pad: 10px;
+     step by moving this one value. It is 16px because the no-column back button is --sid-pad + --sid-edge wide
+     (24px with the rows' own 8px text edge): a thumb, or the compact pitch, must not shrink that target. */
+  --sid-pad: 16px;
+  /* The other side of the same padding. The mark gutter has to grow to keep that target, and the rows must not
+     lose the room for it, so the pair trades one for the other (16 + 4 is the compact pitch's old 10 + 10). */
+  --sid-pad-end: 10px;
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
-  padding: 10px var(--sid-pad) 6px;
+  padding: 10px var(--sid-pad-end) 6px var(--sid-pad);
 
   background: var(--surface);
   border-right: 1px solid var(--hairline);
@@ -773,9 +777,9 @@
   transition: none;
 }
 
-/* Placed with nothing to follow (the list's first draw, or a jump from a row the viewport had left): the wash
-   lands on its box at once, so it never sweeps across the sections between the two rows. A same-row move it did
-   not choose — a row inserted above the open one, the rail remeasured — keeps the spring above. */
+/* Placed with nothing to follow (the list's first draw, or a jump the glide cannot carry — either end out of
+   view): the wash lands on its box at once, so it never sweeps across the sections between the two rows. A
+   same-row move it did not choose — a row inserted above the open one, the rail remeasured — keeps the spring. */
 .session-active-bg[data-placing="true"] {
   transition: none;
 }
@@ -2181,24 +2185,27 @@ body.is-resizing {
 }
 
 /* On a mouse, the default rows take their room from the panel gutter and the wash, rather than more
-   text: 12px at the panel, 10px at the row's edge, and one 26px edge for titles, heads and dates — or 10px
-   where the list draws no mark column at all. Compact style, compact density and coarse pointers keep their
-   own pitches. */
+   text: 14px at the panel (the 24px back target of a list with no mark column), 10px at the row's edge, and
+   one 26px edge for titles, heads and dates — or 10px where the list draws no mark column at all. Compact
+   style, compact density and coarse pointers keep their own pitches. */
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar {
-    padding: 12px var(--sid-pad) 6px;
-    --sid-pad: 12px;
+    /* The comfortable gutter is 2px wider than the 12px it was, so the back button clears its 24px floor; the
+       other side comes in by the same 2px, so the rows keep every pixel they had. */
+    padding: 14px var(--sid-pad-end) 6px var(--sid-pad);
+    --sid-pad: 14px;
+    --sid-pad-end: 10px;
     --sid-row: 36px;
     --head-h: 30px;
   }
-  /* Give the wider panel gutter its two pixels per side back from the input's floor.
+  /* Give the wider panel gutter its four pixels back from the input's floor (12 → 14px a side).
      Otherwise "Recent" truncates at the narrowest supported width. */
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar .search-field > input {
-    min-width: 92px;
+    min-width: 88px;
   }
   /* Recent is shorter than Projects: the longer view label needs 4px of the search minimum back at the floor. */
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar[data-narrow-field] .search-field > input {
-    min-width: 86px;
+    min-width: 82px;
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .project-group {
     --sid-edge: 26px;
@@ -2256,7 +2263,7 @@ body.is-resizing {
     padding-inline: 10px;
   }
   /* The scope note is one more line of the panel's text, not an aside: its words start on the same edge as
-     the titles, the date labels and the folder heads (the panel's 12px gutter and the list's own 26px inset),
+     the titles, the date labels and the folder heads (the panel's 14px gutter and the list's own 26px inset),
      where 16px in it read as a remark hanging beside the list. Its 24px target (44px under a thumb) is taken
      from the note's own line, so the edge moves and the height does not. */
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .search-scope {
@@ -2293,7 +2300,12 @@ body.is-resizing {
     min-width: 88px;
   }
 }
+/* The compact pitch keeps the two-line look's 10 + 10 = 20px of padding, moved onto the mark gutter: 16px left
+   keeps the focused head's back button a 24px target, and 4px right gives the rows back the 6px the gutter took
+   (the 236px floor's status budget is measured on them). */
 :root[data-sidebar="compact"] .sidebar {
+  --sid-pad: 16px;
+  --sid-pad-end: 4px;
   --sid-row: 28px;
 }
 

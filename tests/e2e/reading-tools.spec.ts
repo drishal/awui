@@ -136,6 +136,8 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
   const issue = recap.getByRole("button", { name: "Issue: Error: port 4791 is already in use" });
   await expect(issue).toBeVisible();
   await expect(passed).toHaveCount(1);
+  // The failed check names the failing test after its totals, so the row says what broke and not only that something did.
+  await expect(failed.locator(".stack-text")).toContainText("1 passed · 1 failed · keeps the order of two lists");
   // The failed check states its own failure: its words are not listed again as an Issue row (the same sentence sat
   // under both rows), and the separate failure keeps its Issue.
   await expect(recap.getByRole("button", { name: /^Issue: keeps the order of two lists/ })).toHaveCount(0);
