@@ -254,15 +254,18 @@ export function TabStrip({
               }}
               onKeyDown={(e) => onKey(e, i)}
             >
-              {tab.roomId ? (
-                <IconRooms size={13} className="session-tab-room-icon" />
-              ) : asking ? (
-                <span className="session-asking-dot" role="img" aria-label="Needs you" />
-              ) : working ? (
-                <WorkingRing harnessId={tab.harnessId} colored />
-              ) : (
-                <span className="harness-dot" role="img" aria-label={harness} />
-              )}
+              {/* One fixed slot for the leading mark, whatever state it shows: the title never moves. */}
+              <span className="session-tab-mark">
+                {tab.roomId ? (
+                  <IconRooms size={13} className="session-tab-room-icon" />
+                ) : asking ? (
+                  <span className="session-asking-dot" role="img" aria-label="Needs you" />
+                ) : working ? (
+                  <WorkingRing harnessId={tab.harnessId} colored />
+                ) : (
+                  <span className="harness-dot" role="img" aria-label={harness} />
+                )}
+              </span>
               <span className="session-tab-title">{label}</span>
               {tab.unread ? <span className="session-tab-unread" role="img" aria-label="Finished while away" /> : null}
               {tab.pinned ? null : (

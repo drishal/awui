@@ -30,15 +30,23 @@
 
 .session-tab {
   position: relative;
-  /* How much room a shown ✕ takes from the title: the 20px control and its 7px gap, widened for a coarse
-     pointer's 28px target (phones.css). An unpinned tab reserves it only while the ✕ is shown. */
+  /* What the ✕ holds at the tab's right edge: the 20px control, its 6px inset and the 7px gap before it,
+     widened for a coarse pointer's 28px target (phones.css). Every unpinned tab reserves it in every state, so
+     a tab never changes width when the ✕ fades in, when a run starts, or when it becomes unread. */
   --tab-close-slot: 20px;
+  /* One width for the harness dot, the working ring, the asking dot and a room's glyph, so a tab that starts
+     or stops a run keeps its title's left edge. */
+  --tab-mark-slot: 13px;
   display: flex;
   align-items: center;
   gap: 7px;
   flex: 0 1 auto;
   width: max-content; min-width: 120px; max-width: min(420px, 46vw);
-  padding: 0 6px 0 var(--chrome-gutter);
+  /* A definite height, so no state's content can change it: the strip stretches the tabs to its own, and
+     nothing here adds a block padding or a border on hover or on the shown tab. */
+  height: var(--tab-h);
+  box-sizing: border-box;
+  padding: 0 calc(13px + var(--tab-close-slot)) 0 var(--chrome-gutter);
   border-right: 1px solid var(--hairline);
   color: var(--muted-text);
   font-size: 13px;
@@ -68,6 +76,16 @@
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
+/* The leading mark's own box: the dot, the ring, the asking dot and a room's glyph all sit centred in one
+   slot, so the title's left edge holds still while a run starts, ends, or asks. */
+.session-tab-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--tab-mark-slot);
+  height: var(--tab-mark-slot);
+}
+
 .session-tab .harness-dot {
   width: 7px;
   height: 7px;
@@ -91,17 +109,27 @@
   white-space: nowrap;
 }
 
+/* The finished-while-away dot takes the ✕'s own place, out of the row's flow, so a tab does not widen when
+   it becomes unread. Its slot is the one the tab already reserves; hovering swaps the dot for the ✕. */
 .session-tab-unread {
-  flex: none;
+  position: absolute;
+  top: 50%;
+  right: calc(3px + var(--tab-close-slot) / 2);
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.session-tab.is-unread:hover .session-tab-unread {
+  display: none;
 }
 
 .session-tab-close {
-  /* Over the tab's right edge rather than in its row: an inactive tab must not spend title width on a ✕ it
-     does not show. The states below that show it reserve its width and its 7px gap. */
+  /* Out of the row's flow: the tab's right padding holds its place in every state, so the title's truncation
+     never depends on whether the ✕ is painted. */
   position: absolute;
   top: 50%;
   right: 6px;
@@ -138,11 +166,6 @@
   display: none;
 }
 
-/* The ✕'s slot comes back to the title while the ✕ is hidden: only the states that show it reserve the control
-   and its gap. An unread tab hides it until hovered, so it keeps the whole width too. */
-.session-tab:is(:hover, .is-active, :focus-within):not(.is-pinned):not(.is-unread:not(:hover)) {
-  padding-right: calc(13px + var(--tab-close-slot));
-}
 
 /* The ✕ no longer takes layout width, so phones.css's negative margin (which kept its 28px touch target inside
    a 20px row) would only push it off centre. */
@@ -256,11 +279,8 @@
     pointer-events: auto;
   }
 
-  /* With no hover to reveal it, the ✕ is always shown, so every unpinned tab pays for its slot. An unread
-     tab keeps its dot in the ✕'s place until hover, which this pointer never has. */
-  .session-tab:not(.is-pinned):not(.is-unread) {
-    padding-right: calc(13px + var(--tab-close-slot));
-  }
+  /* With no hover to reveal it, the ✕ is always painted. An unread tab still keeps its dot in the ✕'s place:
+     this pointer never makes the swap. (Its slot is reserved here as on every other pointer.) */
 }
 
 /* The shown tab's accent underline is one element that glides to it (SlidingIndicator, and indicator.css

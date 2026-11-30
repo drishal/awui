@@ -128,6 +128,12 @@ a literal colour.
   `data-density="compact"` on `<html>`, and `tokens.css` overrides them there,
   for a fine pointer only (touch keeps the comfortable sizes). Use a token, not
   a literal, for a new row height or gap.
+- **Session tabs:** a tab's box answers to its title alone. Hover, focus, the shown tab, a running ring and
+  the unread dot only repaint it. Two slots are reserved in every state — the ✕'s (`--tab-close-slot`: 20 px
+  with its 6 px inset and 7 px gap, 28 px on a coarse pointer) and a 13 px leading mark slot
+  (`--tab-mark-slot`, one width for the harness dot, the working ring, the asking dot and a room's glyph) — so
+  no tab widens on hover, when a run starts, or when it becomes unread, and no neighbour moves. The unread dot
+  and the ✕ share the close slot, absolutely placed. `tabs.spec.ts` holds each of those states to a pixel.
 - **Scrollbars:** themed globally, once, in `tokens.css` (`*`): every scroller in the app takes an 8px thin bar, `--hairline-strong` on a transparent track, so a menu, a picker, a dialog, the composer or a code block never falls back to the platform's light bar; a container that hides its bar (`scrollbar-width: none` on the tab strips) or reserves a gutter (`scrollbar-gutter: stable` on the thread) says so itself.
 - **Sidebar rows:** each title is one 14px line with an ellipsis. A row is 36px tall,
   or 54px with its supporting subline (the project it is out of, the agent's status, how the

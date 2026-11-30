@@ -7,9 +7,33 @@ const prompts = (page: Page) => page.getByTestId("user-prompt");
 const tabs = (page: Page) => page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab");
 const tab = (page: Page, title: string) => page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: new RegExp(title) });
 
-/** The space between a tab's title box and its right edge: what an invisible ✕ would otherwise hold. */
+/** The space a tab's title leaves before its right edge: the ✕'s slot, reserved in every state. */
 const rightGap = (locator: Locator) =>
   locator.evaluate((el) => el.getBoundingClientRect().right - el.querySelector(".session-tab-title")!.getBoundingClientRect().right);
+/** How far a tab's title ends before its ✕'s box starts: the ✕ never lies over the text. */
+const closeClearance = (locator: Locator) =>
+  locator.evaluate((el) => {
+    const title = el.querySelector(".session-tab-title")!.getBoundingClientRect();
+    const close = el.querySelector(".session-tab-close")!.getBoundingClientRect();
+    return close.left - title.right;
+  });
+/** Where a tab's title starts inside it: the leading mark's slot must not move it. */
+const titleInset = (locator: Locator) =>
+  locator.evaluate((el) => el.querySelector(".session-tab-title")!.getBoundingClientRect().left - el.getBoundingClientRect().left);
+/** A tab's own box. Its width, height and left edge answer to nothing but its title and its place in the strip. */
+type TabBox = { x: number; width: number; height: number };
+const boxOfTab = async (locator: Locator): Promise<TabBox> => {
+  const box = (await locator.boundingBox())!;
+  return { x: box.x, width: box.width, height: box.height };
+};
+/** The same tab's box again, to a pixel: hover, focus, selection, a run and an unread dot all repaint only. */
+function expectSameBox(now: TabBox, was: TabBox): void {
+  expect(Math.abs(now.width - was.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(now.height - was.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(now.x - was.x)).toBeLessThanOrEqual(1);
+}
+/** Park the pointer away from the strip, so nothing is hovered while a box is read. */
+const rest = (page: Page) => page.mouse.move(4, 400);
 /** + on the strip: a tab at once, showing the start screen; the first send fills it in. */
 async function newTab(page: Page): Promise<void> {
   await page.getByRole("button", { name: "New chat in a new tab" }).click();
@@ -634,7 +658,7 @@ test("a tab is named by its title and live state, not by its harness or ✕", as
   await expect(asking.getByRole("button", { name: "Close please ask first" })).toHaveCount(1);
 });
 
-test("an inactive tab spends no width on its hidden ✕; the shown one keeps clear of the title", async ({ page }) => {
+test("every tab reserves the ✕'s slot; a hidden ✕ is not hittable and the drawn one stays clear of the title", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "first short tab");
@@ -645,27 +669,110 @@ test("an inactive tab spends no width on its hidden ✕; the shown one keeps cle
   const firstClose = first.getByRole("button", { name: /^Close / });
   // Two tabs fit: a hidden ✕ must not be mistaken for the strip cutting a tab off.
   await expect(page.getByRole("button", { name: "Open all tabs" })).toHaveCount(0);
+  await rest(page);
 
-  // Not shown means not laid out: the title reaches the tab's own 6px padding, and the ✕ cannot be hit.
+  // The inactive tab paints no ✕, yet holds its slot: the title stops where it does on the shown tab.
   await expect(firstClose).toHaveCSS("opacity", "0");
   await expect(firstClose).toHaveCSS("pointer-events", "none");
-  expect(await rightGap(first)).toBeLessThanOrEqual(8);
+  const idleGap = await rightGap(first);
+  expect(idleGap).toBeGreaterThanOrEqual(33);
 
-  // The shown tab always has its ✕: its title stops short of it, with the 7px gap.
-  const activeGap = await rightGap(second);
-  expect(activeGap).toBeGreaterThanOrEqual(33);
+  // The shown tab always paints its ✕, in the same slot and with the same gap before it.
   await expect(second.getByRole("button", { name: /^Close / })).toHaveCSS("opacity", "1");
-  // Hovering the shown tab changes nothing about that allocation.
-  await second.hover();
-  expect(await rightGap(second)).toBeCloseTo(activeGap, 0);
+  expect(await rightGap(second)).toBeCloseTo(idleGap, 0);
+  await expect.poll(() => closeClearance(second)).toBeGreaterThanOrEqual(6);
+  await expect.poll(() => closeClearance(first)).toBeGreaterThanOrEqual(6);
 
-  // Hovering an inactive tab shows the ✕ and reserves its slot without covering the text.
+  // Hovering an inactive tab paints the ✕ without reserving anything new: the slot was already there.
   await first.hover();
   await expect(firstClose).toHaveCSS("opacity", "1");
   await expect(firstClose).toHaveCSS("pointer-events", "auto");
-  await expect.poll(() => rightGap(first)).toBeGreaterThanOrEqual(33);
-  const [titleBox, closeBox] = await Promise.all([first.locator(".session-tab-title").boundingBox(), firstClose.boundingBox()]);
-  expect(closeBox!.x).toBeGreaterThanOrEqual(titleBox!.x + titleBox!.width + 6);
+  expect(await rightGap(first)).toBeCloseTo(idleGap, 0);
+  await expect.poll(() => closeClearance(first)).toBeGreaterThanOrEqual(6);
+  // Hovering the shown tab changes nothing about that allocation either.
+  await second.hover();
+  expect(await rightGap(second)).toBeCloseTo(idleGap, 0);
+
+  // The invisible ✕ is not the hit target for its own place: the tab is. (Pointing at it reveals it, so the
+  // pointer-free hit test is what counts.)
+  await rest(page);
+  const hitAtClose = await first.evaluate((el) => {
+    const box = el.querySelector(".session-tab-close")!.getBoundingClientRect();
+    const at = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return at !== null && at.closest(".session-tab-close") !== null;
+  });
+  expect(hitAtClose).toBe(false);
+});
+
+test("a tab keeps its own box through hover, focus and selection", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "stable alpha");
+  await newTab(page);
+  // Two tabs, so a neighbour's shift would be visible too; each is measured against its own earlier box.
+  await sendAndWait(page, "stable bravo");
+  const alpha = tab(page, "stable alpha");
+  const bravo = tab(page, "stable bravo");
+  await rest(page);
+  const alphaIdle = await boxOfTab(alpha);
+  const bravoIdle = await boxOfTab(bravo);
+
+  // Hovering a tab tints it; it does not widen it, and it moves no neighbour.
+  await alpha.hover();
+  expectSameBox(await boxOfTab(alpha), alphaIdle);
+  expectSameBox(await boxOfTab(bravo), bravoIdle);
+  await rest(page);
+  expectSameBox(await boxOfTab(alpha), alphaIdle);
+
+  // Focus brings the ✕ in as well (focus-within), with the same result.
+  await alpha.focus();
+  expectSameBox(await boxOfTab(alpha), alphaIdle);
+
+  // The shown tab is a different paint, not a different size: both tabs keep the box they had.
+  await alpha.click();
+  await expect(alpha).toHaveAttribute("aria-selected", "true");
+  await rest(page);
+  expectSameBox(await boxOfTab(alpha), alphaIdle);
+  expectSameBox(await boxOfTab(bravo), bravoIdle);
+
+  await bravo.click();
+  await expect(bravo).toHaveAttribute("aria-selected", "true");
+  await rest(page);
+  expectSameBox(await boxOfTab(alpha), alphaIdle);
+  expectSameBox(await boxOfTab(bravo), bravoIdle);
+  // Each tab's own box again, from the other's side of the comparison: neither moved for the other's gain.
+});
+
+test("a tab's box holds while it works, finishes out of sight, and swaps its dot for the ✕", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "slow please");
+  await newTab(page);
+  await sendAndWait(page, "meanwhile here");
+  const background = tab(page, "slow please");
+  await rest(page);
+
+  // Running: the ring takes the mark slot, and the title keeps its left edge.
+  await expect(background.getByRole("img", { name: "Working" })).toBeVisible();
+  const working = await boxOfTab(background);
+  const inset = await titleInset(background);
+
+  // Finished while away: the unread dot goes where the ✕ goes, out of the flow, so nothing widens.
+  await expect(background.getByRole("img", { name: "Finished while away" })).toBeVisible({ timeout: 20_000 });
+  expectSameBox(await boxOfTab(background), working);
+  expect(await titleInset(background)).toBeCloseTo(inset, 0);
+  // Its dot holds the ✕'s slot, so the title still stops before it.
+  await expect.poll(() => rightGap(background)).toBeGreaterThanOrEqual(33);
+
+  // Hovering swaps the dot for the ✕ in that same slot, and the box still answers to nothing.
+  await background.hover();
+  await expect(background.getByRole("button", { name: /^Close / })).toHaveCSS("opacity", "1");
+  await expect(background.getByRole("img", { name: "Finished while away" })).toHaveCount(0);
+  await expect.poll(() => closeClearance(background)).toBeGreaterThanOrEqual(6);
+  expectSameBox(await boxOfTab(background), working);
+  await rest(page);
+  expectSameBox(await boxOfTab(background), working);
+  expect(await titleInset(background)).toBeCloseTo(inset, 0);
 });
 
 test("a strip too narrow for every tab lists them all by full title", async ({ page }) => {
