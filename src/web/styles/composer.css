@@ -1284,16 +1284,16 @@
   background: var(--hover);
 }
 
-/* The ring sweeps as context grows instead of snapping between percent steps.
-   stroke-dasharray is animatable; the reduced-motion rule kills it. */
+/* The ring sweeps as context grows instead of snapping between percent steps, on the same spring as the
+   capacity bar's slices. stroke-dasharray is animatable; the reduced-motion rule kills it. */
 /* The pie's empty disc: dark needs more of it (--raise-mix is 0% light, 15% dark) or the track vanishes and a
    small share reads as a spinner. */
-.context-ring circle:first-child {
+.context-ring .context-disc {
   fill-opacity: calc(20% + var(--raise-mix) * 0.6);
 }
 
-.context-ring circle:last-child {
-  transition: stroke-dasharray 0.3s var(--ease-out);
+.context-ring .context-arc {
+  transition: stroke-dasharray var(--dur-spring) var(--spring), stroke-dashoffset var(--dur-spring) var(--spring);
 }
 
 .context-ring.tone-warn {

@@ -4,7 +4,7 @@
 // tests pin the rules the panels draw against; a fixed `now` keeps every figure exact.
 import { describe, expect, it } from "vitest";
 import type { LimitAccount, LimitWindow, UsageLimits, UsageReport, UsageTotals } from "../../src/shared/protocol.js";
-import { cacheExpiry, capacityMix } from "../../src/web/usage.js";
+import { cacheExpiry, capacityMix, visibleShare } from "../../src/web/usage.js";
 import { limitPace, limitWindowMs, limitsDetail, resetExact, runway, RUNWAY_HORIZON_DAYS } from "../../src/web/forecast.js";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
@@ -254,6 +254,15 @@ describe("capacityMix", () => {
     const m = capacityMix({ tokens: null, window: 0, percent: null });
     expect(m.filledShare).toBe(0);
     expect(m.freeTokens).toBeNull();
+  });
+});
+
+describe("visibleShare", () => {
+  it("keeps a slice's width in tenths of a percent, the smallest change the bar can show", () => {
+    expect(visibleShare(8.444)).toBe(8.4);
+    expect(visibleShare(8.46)).toBe(8.5);
+    expect(visibleShare(0.04)).toBe(0);
+    expect(visibleShare(100)).toBe(100);
   });
 });
 

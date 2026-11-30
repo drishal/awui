@@ -125,3 +125,49 @@ test("'Show more' opens the chip's full view: the sections wide, the space left,
   await expect(page.getByTestId("context-ring")).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+test("the capacity slices move with the mix, and the session tiles stay quiet surfaces", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first question");
+  const ring = page.getByTestId("context-ring");
+  await ring.click();
+  const slices = page.getByTestId("context-capacity").locator(".capacity-bar > span");
+  const widths = () => slices.evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().width)));
+  const before = await widths();
+  const grow = await slices.first().evaluate(el => {
+    const cs = getComputedStyle(el);
+    return { property: cs.transitionProperty, timing: cs.transitionTimingFunction };
+  });
+  expect(grow.property).toContain("width");
+  expect(grow.timing.startsWith("linear(")).toBe(true);
+  await page.keyboard.press("Escape");
+  // Another prompt grows the messages' share: the same slices, wider, on the same spring.
+  await sendAndWait(page, "second question");
+  await ring.click();
+  const after = await widths();
+  expect(after.length).toBe(before.length);
+  expect(after.some((w, at) => Math.abs(w - (before[at] ?? 0)) > 1)).toBe(true);
+  // The full view's session tiles are the quiet surface recipe: a hairline, a specular lip, never frost.
+  await page.getByTestId("usage-more").click();
+  const full = page.getByRole("dialog", { name: "Context, usage, and timing" });
+  const tile = full.locator(".usage-tile").first();
+  await expect(tile).toHaveClass(/is-surface/);
+  const quiet = await tile.evaluate(el => {
+    const cs = getComputedStyle(el);
+    return {
+      frost: cs.getPropertyValue("backdrop-filter"),
+      webkitFrost: cs.getPropertyValue("-webkit-backdrop-filter"),
+      border: cs.borderTopWidth,
+      lip: getComputedStyle(el, "::before").boxShadow,
+    };
+  });
+  for (const frost of [quiet.frost, quiet.webkitFrost]) expect(["", "none"]).toContain(frost);
+  expect(quiet.border).toBe("1px");
+  expect(quiet.lip).toContain("inset");
+  // Reduced motion snaps the slices to their new widths instead of gliding.
+  await page.keyboard.press("Escape");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await ring.click();
+  expect(await slices.first().evaluate(el => getComputedStyle(el).transitionDuration)).toBe("0s");
+});

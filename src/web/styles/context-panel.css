@@ -272,8 +272,8 @@
    the unfilled share visible without a ring. Warn and danger still take the whole pie. */
 .context-pie { display: grid; place-items: center; color: var(--accent); }
 /* The disc needs more of itself on a dark scheme (--raise-mix), or a small share reads as a spinner. */
-.context-pie circle:first-child { fill-opacity: calc(22% + var(--raise-mix) * 0.6); }
-.context-pie circle:last-child { transition: stroke-dasharray 0.3s var(--ease-out); }
+.context-pie .context-disc { fill-opacity: calc(22% + var(--raise-mix) * 0.6); }
+.context-pie .context-arc { transition: stroke-dasharray var(--dur-spring) var(--spring), stroke-dashoffset var(--dur-spring) var(--spring); }
 .context-pie.tone-warn { color: var(--warn); }
 .context-pie.tone-danger { color: var(--danger); }
 .context-usage-row .context-row-title { font-size: 12.5px; }
@@ -293,5 +293,5 @@
 @media (max-width: 819px) { .context-work > .chat-split { min-width: 0; }.chat-split { grid-template-columns: minmax(0, 1fr) !important; } }
 @media (prefers-reduced-motion: reduce) {
   .context-panel { transition: none; }
-  .context-pie circle:last-child { transition: none; }
+  .context-pie .context-arc { transition: none; }
 }

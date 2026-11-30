@@ -112,13 +112,15 @@
 }
 /* Full width, so each segment's percentage is of the whole window (an auto-width box would collapse them). */
 .usage-meter-fill { display: flex; flex: 1 1 100%; gap: 1px; height: 100%; }
+/* A changed mix moves each slice's edge on the shared spring (the capacity bar's rule); the dim on a looked-at
+   row stays the short hover fade. */
 .usage-details .usage-meter span {
   flex: none;
   width: var(--w);
   min-width: 2px;
   height: 100%;
   background: linear-gradient(180deg, var(--c), color-mix(in oklab, var(--c) 70%, var(--card)));
-  transition: opacity var(--dur-hover) var(--ease-out);
+  transition: width var(--dur-spring) var(--spring), opacity var(--dur-hover) var(--ease-out);
 }
 .usage-details .usage-meter span.is-dim { opacity: 0.22; }
 /* The 75 % and 90 % lines (context-tone.ts) under the meter: quiet, lit once the window passes them. */
@@ -272,13 +274,13 @@
 
 /* ---- 3. Session: four stat tiles ----------------------------------------------------- */
 .usage-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+/* The quiet surface recipe (.is-surface, glass.css): a hairline and one specular edge, never frost — these sit
+   in a dense, scrolling dashboard where a blur would repaint on every row. Typography still leads. */
 .usage-tile {
   display: grid; align-content: start; gap: 4px;
   min-width: 0;
   padding: 10px 12px 11px;
   border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-  box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .usage-tile dt { color: var(--muted-text); font-size: 11.5px; font-weight: 500; }
 .usage-tile dd { margin: 0; color: var(--text); font-size: 20px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }

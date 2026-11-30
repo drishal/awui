@@ -204,18 +204,18 @@
   gap: 10px;
 }
 
+/* The quiet surface recipe (.is-surface, glass.css): the usage tiles' face, hairline, and specular edge.
+   A limited account only changes the hairline's colour, so the card never reads as a second material. */
 .limits-account {
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 10px 12px 11px;
   border-radius: var(--r-md);
-  background: var(--surface);
-  box-shadow: 0 0 0 1px var(--hairline);
 }
 
 .limits-account.is-limited {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 45%, var(--hairline));
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--hairline));
 }
 
 .limits-name {
@@ -270,6 +270,7 @@
 }
 
 .limits-fill {
+  position: relative;
   display: block;
   height: 100%;
   border-radius: 4px;

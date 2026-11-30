@@ -14,7 +14,7 @@ export function LimitsPanel({ limits }: { limits: UsageLimits | null }) {
       <h3>Plan limits</h3>
       <div className="limits-grid">
         {limits.accounts.map((a) => (
-          <div key={a.id} className={`limits-account${a.limited ? " is-limited" : ""}`} title={`From ${a.source}, ${new Date(a.at).toLocaleString()}`}>
+          <div key={a.id} className={`limits-account is-surface${a.limited ? " is-limited" : ""}`} title={`From ${a.source}, ${new Date(a.at).toLocaleString()}`}>
             <div className="limits-name">
               {accountName(a)}
               {a.plan ? <span className="limits-plan">{a.plan}</span> : null}
@@ -25,7 +25,7 @@ export function LimitsPanel({ limits }: { limits: UsageLimits | null }) {
               <div key={`${w.label}:${i}`} className="limits-window">
                 <span className="limits-label">{w.label}</span>
                 <span className="limits-bar" role="meter" aria-label={`${accountName(a)} ${w.label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.used === null ? undefined : Math.round(w.used * 100)}>
-                  <span className={`limits-fill is-${level(w.used)}`} style={{ width: `${Math.round((w.used ?? 0) * 100)}%` }} />
+                  <span className={`limits-fill fluid-fill is-${level(w.used)}`} style={{ width: `${Math.round((w.used ?? 0) * 100)}%` }} />
                 </span>
                 <span className="limits-pct">{percent(w.used)}</span>
                 {w.resetsAt ? <span className="limits-reset" title={resetExact(w.resetsAt)}>resets {resetsIn(w.resetsAt)}</span> : null}

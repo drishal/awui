@@ -12,6 +12,7 @@
 }
 
 .capacity-bar {
+  position: relative;
   display: flex;
   gap: 1px;
   height: 6px;
@@ -21,13 +22,15 @@
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 
-/* Each part's measured fraction travels as --w, its colour as --c (CSSOM, so the strict CSP allows them). */
+/* Each part's measured fraction travels as --w, its colour as --c (CSSOM, so the strict CSP allows them).
+   A changed mix grows and shrinks the slices on the shared spring instead of jumping; reduced motion snaps. */
 .capacity-bar span {
   flex: none;
   min-width: 2px;
   width: var(--w);
   height: 100%;
   background: var(--c, var(--accent));
+  transition: width var(--dur-spring) var(--spring);
 }
 
 .capacity-bar .is-free {

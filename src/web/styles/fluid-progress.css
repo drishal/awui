@@ -1,12 +1,13 @@
 /* Consistent native fluid surfaces for the original semantic progress tracks.
-   Pseudo-elements decorate fill interiors and advancing edges only.
+   One class, `.fluid-fill`, paints a fill's advancing edge and a slow wash inside it: the token bar, the
+   limits, job, and test meters, and a running row of the turn waterfall all take it, so there is one
+   recipe and no SVG on a row that repeats. The hero context bar keeps its own SVG meniscus
+   (ContextCapacity draws it only in the chip's full view).
+   The decoration is off — not merely still — when Settings → Appearance → Motion is Simple
+   (`data-fluid-effects` absent) and under reduced motion; the fill, its width, and its numbers stay.
    Track sizes and progress roles/values remain owned by the semantic widget. */
 
-.capillary {
-  position: relative;
-  overflow: hidden;
-}
-:is(.test-meter-fill, .job-track-fill, .limits-fill)::after {
+.fluid-fill::before {
   content: "";
   position: absolute;
   inset: -2px -8px -2px -4px;
@@ -15,18 +16,31 @@
   animation: fluid-surface 11s ease-in-out infinite alternate;
   pointer-events: none;
 }
-:is(.test-meter-fill, .job-track-fill, .limits-fill)::before {
+
+/* The advancing edge, inside the fill so a clipping track keeps it: a soft cap that breathes in place. */
+.fluid-fill::after {
   content: "";
   position: absolute;
-  top: -1px;
-  bottom: -1px;
-  right: -5px;
-  width: 9px;
-  border-radius: 42% 48% 60% 45%;
-  background: color-mix(in srgb, var(--surface) 35%, transparent);
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: min(9px, 100%);
+  border-radius: 0 999px 999px 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--surface) 45%, transparent));
   animation: fluid-meniscus 6.5s ease-in-out infinite alternate;
   pointer-events: none;
 }
+
+/* The capacity bar is the whole window: its edge sits at the filled share, not at the track's end. */
+.capacity-bar.fluid-fill::before {
+  right: calc(100% - var(--filled, 100%));
+}
+
+.capacity-bar.fluid-fill::after {
+  left: var(--filled, 100%);
+  right: auto;
+}
+
 .capillary {
   height: 18px;
   width: 100%;
@@ -45,6 +59,20 @@
   position: relative;
 }
 .usage-details .capacity + .usage-meter-wrap > .context-capacity-meter { display: none; }
+
+/* The ring's leading edge: a slow swell where the used arc ends. `ringPercent` (context-tone.ts) already
+   stops the arc itself from moving below a tenth of a percent, so this only breathes between real steps. */
+.context-meniscus {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ring-swell 5.5s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+@keyframes ring-swell {
+  0% { transform: scale(0.78); opacity: 0.45; }
+  52% { transform: scale(1.18); opacity: 0.9; }
+  100% { transform: scale(0.94); opacity: 0.6; }
+}
 @keyframes liquid-meniscus {
   0% { transform: translate3d(-1px, -1px, 0); }
   47% { transform: translate3d(0.7px, 1px, 0); }
@@ -70,38 +98,33 @@
   animation: effort-water-tide 10s ease-in-out infinite;
   will-change: opacity;
 }
-@media (prefers-reduced-motion: reduce) {
-  .effort-wash,
-  :is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
-  :is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
-  .capillary-meniscus,
-  .capillary-depth-water { animation: none !important; }
-}
 @keyframes fluid-meniscus {
-  0% { transform: translate(0, 0) scaleX(0.65); }
-  35% { transform: translate(2px, 0.4px) scaleX(0.7); }
-  70% { transform: translate(-1px, -0.4px) scaleX(1); }
-  100% { transform: translate(3px, 0.2px) scaleX(0.75); }
+  0% { transform: translateX(0) scaleX(0.65); }
+  35% { transform: translateX(1px) scaleX(0.72); }
+  70% { transform: translateX(-1px) scaleX(1); }
+  100% { transform: translateX(2px) scaleX(0.8); }
 }
+/* Every decoratively fluid body obeys the one shared Appearance choice, independent of infrastructure
+   metrics: the edge, the wash, the ring's meniscus, and the effort slider's wash. */
+:root:not([data-fluid-effects]) .fluid-fill::before,
+:root:not([data-fluid-effects]) .fluid-fill::after,
+:root:not([data-fluid-effects]) .context-meniscus,
+:root:not([data-fluid-effects]) .effort-wash {
+  display: none;
+}
+/* Reduced motion draws the same static fills: the SVG hero keeps its water shape (it is the fill itself),
+   while the CSS decoration and the ring's meniscus are gone. */
 @media (prefers-reduced-motion: reduce) {
-  :is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
-  :is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
+  .fluid-fill::before,
+  .fluid-fill::after,
+  .context-meniscus,
+  .effort-wash {
+    display: none;
+  }
+
   .capillary-meniscus,
   .capillary-depth-water {
     animation: none !important;
     transform: none !important;
   }
-}
-/* Every decoratively fluid body obeys the one shared Appearance choice, independent of infrastructure metrics. */
-:is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
-:is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
-.capillary,
-.effort-wash {
-  display: initial;
-}
-:root:not([data-fluid-effects]) :is(.test-meter-fill, .job-track-fill, .limits-fill)::before,
-:root:not([data-fluid-effects]) :is(.test-meter-fill, .job-track-fill, .limits-fill)::after,
-:root:not([data-fluid-effects]) .effort-wash {
-  animation: none !important;
-  will-change: auto;
 }

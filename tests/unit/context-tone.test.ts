@@ -1,7 +1,7 @@
 // The context ring's two colour lines and when it is drawn at all (context-tone.ts).
 import { describe, expect, it } from "vitest";
 import type { ContextUsage } from "../../src/shared/protocol.js";
-import { CONTEXT_DANGER_PERCENT, CONTEXT_WARN_PERCENT, contextTone, hasContextFigure } from "../../src/web/context-tone.js";
+import { CONTEXT_DANGER_PERCENT, CONTEXT_WARN_PERCENT, contextTone, hasContextFigure, ringPercent } from "../../src/web/context-tone.js";
 
 const ctx = (percent: number | null, window = 200_000): ContextUsage => ({ tokens: percent === null ? null : (percent / 100) * window, window, percent });
 
@@ -49,5 +49,19 @@ describe("hasContextFigure", () => {
   it("is true from half a percent", () => {
     expect(hasContextFigure(ctx(0.5))).toBe(true);
     expect(hasContextFigure(ctx(61))).toBe(true);
+  });
+});
+
+describe("ringPercent", () => {
+  it("draws the ring in tenths of a percent, so a token tick leaves it alone", () => {
+    expect(ringPercent(8.44)).toBe(8.4);
+    expect(ringPercent(8.46)).toBe(8.5);
+    expect(ringPercent(23.701)).toBe(23.7);
+    expect(ringPercent(24)).toBe(24);
+  });
+
+  it("stays inside the disc", () => {
+    expect(ringPercent(-3)).toBe(0);
+    expect(ringPercent(140)).toBe(100);
   });
 });

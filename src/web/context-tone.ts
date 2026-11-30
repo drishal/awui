@@ -27,3 +27,11 @@ export function contextTone(percent: number): ContextTone {
 export function hasContextFigure(context: ContextUsage | null): context is ContextUsage & { percent: number } {
   return context !== null && context.percent !== null && context.percent >= 0.5;
 }
+/**
+ * The share the ring draws, in tenths of a percent — the same step as the capacity bar's slices. A token
+ * tick is a fraction of that (a hundredth of a percent on a 100k window), and repainting the arc, its
+ * meniscus, and the bar for it would be work nobody can see.
+ */
+export function ringPercent(percent: number): number {
+  return Math.max(0, Math.min(100, Math.round(percent * 10) / 10));
+}

@@ -54,7 +54,7 @@ export function TimingView({ turn, workspace }: { turn: Turn; workspace: string 
                 {ticks.map((t) => (
                   <span key={t.ms} className="timing-grid" style={{ left: `${(t.ms / total) * 100}%` }} />
                 ))}
-                <span className="timing-bar" style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`, "--i": i } as React.CSSProperties} />
+                <span className={`timing-bar${r.running ? " fluid-fill" : ""}`} style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`, "--i": i } as React.CSSProperties} />
               </span>
               <span className="timing-dur" aria-hidden="true">
                 {atLabel(r.end - r.start)}

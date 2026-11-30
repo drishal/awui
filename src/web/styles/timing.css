@@ -149,8 +149,11 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 30%, transparent);
 }
 
+/* A running row's fill grows on the spring as its bar advances; a settled row keeps the short hover ease,
+   and no settled bar carries a leading edge (TimingView gives `.fluid-fill` to running bars only). */
 .timing-row.is-running .timing-bar {
   opacity: 0.7;
+  transition: left var(--dur-lag) var(--spring), width var(--dur-lag) var(--spring);
 }
 
 .timing-dur {

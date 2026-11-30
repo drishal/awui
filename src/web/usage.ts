@@ -67,6 +67,13 @@ export interface CapacityMix {
 const clampShare = (n: number) => Math.max(0, Math.min(100, n));
 
 /**
+ * A slice's width in the bar, in tenths of a percent. Smaller changes are less than a pixel of a 320px bar,
+ * and a meter that keeps restyling itself for them is work nobody can see.
+ */
+export function visibleShare(share: number): number {
+  return Math.round(share * 10) / 10;
+}
+/**
  * The window split into filled, free, and the reported categories, from the measured inputs
  * alone. The categories are a per-window snapshot: their sum can sit below the harness's own
  * used figure (parts it does not name) — both figures are kept, never averaged into one, and

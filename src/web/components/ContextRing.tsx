@@ -10,11 +10,12 @@
 // is worth a mention (token-estimate.ts), which stays even where the ring is
 // hidden; the panel adds what sending it does to the context.
 import { type CSSProperties, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChatItem, ChatStatus, ContextCategory, ContextPoint, ContextUsage, DelegatedTaskView, SessionUsage } from "../../shared/protocol.js";
-import { cacheExpiry, capacityMix } from "../usage.js";
+import type { ChatItem, ChatStatus, ContextPoint, ContextUsage, DelegatedTaskView, SessionUsage } from "../../shared/protocol.js";
+import { cacheExpiry, capacityMix, visibleShare } from "../usage.js";
 import { delegatedUsage } from "../context-insight.js";
 import { ContextCapacity } from "./ContextCapacity.js";
-import { CONTEXT_DANGER_PERCENT, CONTEXT_WARN_PERCENT, contextTone, hasContextFigure } from "../context-tone.js";
+import { CONTEXT_DANGER_PERCENT, CONTEXT_WARN_PERCENT, contextTone, hasContextFigure, ringPercent } from "../context-tone.js";
+import { contextSwatch } from "../context-swatch.js";
 import { coarse } from "../gestures.js";
 import { useDismiss, useLeave, useNow } from "../hooks.js";
 import { sparkline, SPARK_H, SPARK_W } from "../sparkline.js";
@@ -40,24 +41,6 @@ function duration(ms: number): string {
   if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)}s`;
   return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
 }
-
-/**
- * Category colours, one meaning each: amber stays the "nearly full" tone, so system context is brown; messages
- * take the accent and instruction files the cool info colour (they were two near-identical blues). An id that
- * is not named (a harness's own kind) takes the next of the fallbacks.
- */
-const SWATCH: Record<string, string> = {
-  system: "var(--muted-text)",
-  "system-prompt": "var(--muted-text)",
-  tools: "var(--thinking)",
-  "system-tools": "var(--thinking)",
-  "system-context": "var(--brown)",
-  "instruction-files": "var(--info)",
-  skills: "var(--ok)",
-  messages: "var(--accent)",
-};
-const FALLBACK = ["var(--orange)", "var(--rare)", "var(--text-2)"];
-const swatch = (c: ContextCategory, i: number): string => SWATCH[c.id] ?? FALLBACK[i % FALLBACK.length] ?? "var(--text-2)";
 
 function Row({
   label,
@@ -160,12 +143,12 @@ function UsageBody({
             {spark.points.map((p, i) => (p.drop ? <circle key={i} className="usage-spark-drop" cx={p.x} cy={p.y} r="2.5" /> : null))}
           </svg>
         ) : null}
-        <ContextCapacity mix={cap} colorAt={i => swatch(categories[i] ?? { id: "remaining", label: "Remaining", tokens: 0 }, i) ?? "var(--accent)"} />
+        <ContextCapacity mix={cap} />
         <span className="context-expiry-label" title={expiry === "No live expiry" ? "No live provider expiry is reported here; this does not mean that the cache is expired." : undefined}>Cache: {expiry}</span>
         <div className="usage-bar" aria-hidden="true">
           {categories.length > 0 ? (
             categories.map((x, i) => (
-              <span key={x.id} className={look !== null && look !== x.id ? "is-dim" : undefined} style={{ width: `${(x.tokens / context.window) * 100}%`, background: swatch(x, i) }} />
+              <span key={x.id} className={look !== null && look !== x.id ? "is-dim" : undefined} style={{ width: `${(x.tokens / context.window) * 100}%`, background: contextSwatch(x, i) }} />
             ))
           ) : (
             <span style={{ width: `${pct}%`, background: "currentColor" }} />
@@ -176,7 +159,7 @@ function UsageBody({
             key={x.id}
             label={x.label}
             value={compact(x.tokens)}
-            color={swatch(x, i)}
+            color={contextSwatch(x, i)}
             title={`${full(x.tokens)} tokens (estimated)`}
             hover={(on) => setLook((cur) => (on ? x.id : cur === x.id ? null : cur))}
             state={compacting && x.id === "messages" ? "busy" : look !== null && look !== x.id ? "dim" : undefined}
@@ -367,12 +350,12 @@ function DetailsBody({
           ) : null}
         </div>
 
-        <ContextCapacity mix={capacityMix(context)} colorAt={(index) => swatch(categories[index] as ContextCategory, index) ?? FALLBACK[index % FALLBACK.length] as string} />
+        <ContextCapacity mix={capacityMix(context)} hero />
         <div className="usage-meter-wrap">
           <div className="usage-bar usage-meter" aria-hidden="true">
             <div className="usage-meter-fill">
               {categories.length > 0 ? (
-                categories.map((x, i) => <span key={x.id} className={look !== null && look !== x.id ? "is-dim" : undefined} style={vars({ "--w": `${(x.tokens / context.window) * 100}%`, "--c": swatch(x, i) as string })} />)
+                categories.map((x, i) => <span key={x.id} className={look !== null && look !== x.id ? "is-dim" : undefined} style={vars({ "--w": `${(x.tokens / context.window) * 100}%`, "--c": contextSwatch(x, i) as string })} />)
               ) : (
                 <span style={vars({ "--w": `${pct}%`, "--c": "var(--accent)" })} />
               )}
@@ -389,7 +372,7 @@ function DetailsBody({
               className="usage-row"
               title={`${full(x.tokens)} tokens (estimated)`}
               data-state={compacting && x.id === "messages" ? "busy" : look !== null && look !== x.id ? "dim" : undefined}
-              style={vars({ "--c": swatch(x, i) as string, "--share": `${(x.tokens / Math.max(1, inUse)) * 100}%`, "--i": i })}
+              style={vars({ "--c": contextSwatch(x, i) as string, "--share": `${(x.tokens / Math.max(1, inUse)) * 100}%`, "--i": i })}
               tabIndex={0}
               onMouseEnter={() => setLook(x.id)}
               onMouseLeave={() => setLook((cur) => (cur === x.id ? null : cur))}
@@ -472,7 +455,7 @@ function DetailsBody({
             <span className="usage-meta">{timed ? "Measured by this server" : "Timing is measured from runs this server watches"}</span>
           </div>
           <dl className="usage-tiles">
-            <div className="usage-tile">
+            <div className="usage-tile is-surface">
               <dt>{used.turns === 1 ? "Turn" : "Turns"}</dt>
               <dd>
                 {used.turns}
@@ -481,7 +464,7 @@ function DetailsBody({
                 </small>
               </dd>
             </div>
-            <div className="usage-tile">
+            <div className="usage-tile is-surface">
               <dt>LLM time</dt>
               <dd>
                 {llm.figure}
@@ -489,7 +472,7 @@ function DetailsBody({
                 <small>model working</small>
               </dd>
             </div>
-            <div className="usage-tile">
+            <div className="usage-tile is-surface">
               <dt>First token</dt>
               <dd>
                 {ttft.figure}
@@ -497,7 +480,7 @@ function DetailsBody({
                 <small>average</small>
               </dd>
             </div>
-            <div className="usage-tile">
+            <div className="usage-tile is-surface">
               <dt>Throughput</dt>
               <dd>
                 {used.tokensPerSecond !== null ? used.tokensPerSecond : "—"}
@@ -530,17 +513,57 @@ function DetailsBody({
 /**
  * The context pie as a drawing of its own: a faint disc, and the used share as a stroke as wide as
  * its own diameter (r 3.5, width 7), so it fills a sector out to the disc's edge and never reads as
- * a loader. The composer's chip draws it at 16px, the context rail's usage row at 24px, and the colour
- * comes from the caller: the chip's `tone-*` classes, or the rail's own quiet accent.
+ * a loader. Segments (the harness's categories, in the same swatch as the capacity bar's slices) split
+ * that share; the part the harness did not name keeps the track's quiet tone. Without segments the whole
+ * share is drawn in the caller's colour: the chip's `tone-*` classes, or the rail's own accent. The arc is
+ * drawn in tenths of a percent, so a token tick never repaints it, and its last point carries the liquid
+ * meniscus (fluid-progress.css hides it when the setting or motion is off).
  */
-export function ContextPie({ percent, size = 16 }: { percent: number; size?: number }) {
-  const pct = Math.max(0, Math.min(100, percent));
+export function ContextPie({ percent, size = 16, segments = [] }: { percent: number; size?: number; segments?: Array<{ share: number; color: string }> }) {
+  const pct = ringPercent(percent);
   const r = 3.5;
   const c = 2 * Math.PI * r;
+  // No segments means the whole share is one arc in the caller's tone, not a "rest" in the track's colour.
+  const named = segments.length > 0 ? segments.reduce((n, s) => n + s.share, 0) : 0;
+  const rest = Math.max(0, pct - named);
+  // The arc ends where its parts do (a rounded percent can sit a little short of their sum).
+  const drawn = segments.length > 0 ? Math.min(pct, named) : pct;
+  let start = 0;
+  const arcs = segments
+    .filter((s) => s.share > 0)
+    .map((s) => {
+      const arc = { ...s, start };
+      start += s.share;
+      return arc;
+    });
+  const arc = (share: number, at: number, color: string, key: string) => (
+    <circle
+      key={key}
+      className="context-arc"
+      cx="8"
+      cy="8"
+      r={r}
+      fill="none"
+      stroke={color}
+      strokeWidth={r * 2}
+      strokeDasharray={`${(share / 100) * c} ${c}`}
+      strokeDashoffset={`${-(at / 100) * c}`}
+      transform="rotate(-90 8 8)"
+    />
+  );
+  // The meniscus sits on the arc's end, at the angle the share has reached (0 at the top, clockwise), in the
+  // colour of the part it ends.
+  const angle = ((drawn / 100) * 360 - 90) * (Math.PI / 180);
+  const edge = drawn > 0 && drawn < 100 ? { x: 8 + r * Math.cos(angle), y: 8 + r * Math.sin(angle), color: rest > 0 ? "var(--muted-text)" : (arcs[arcs.length - 1]?.color ?? "currentColor") } : null;
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.2" />
-      <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeWidth={r * 2} strokeDasharray={`${(pct / 100) * c} ${c}`} transform="rotate(-90 8 8)" />
+      <circle className="context-disc" cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.2" />
+      <g className="context-slices">
+        {arcs.map((a) => arc(a.share, a.start, a.color, String(a.start)))}
+        {rest > 0 ? arc(rest, named, "var(--muted-text)", "rest") : null}
+        {arcs.length === 0 && rest === 0 ? arc(pct, 0, "currentColor", "share") : null}
+      </g>
+      {edge ? <circle className="context-meniscus" cx={edge.x} cy={edge.y} r={1.1} fill={edge.color} /> : null}
     </svg>
   );
 }
@@ -670,6 +693,13 @@ export function ContextRing({
     </span>
   ) : null;
 
+  // The ring's sectors are the capacity bar's slices: one share list, one swatch. Tenths of a percent are
+  // the smallest change the arc can show, so a token tick leaves it alone.
+  const slices = useMemo(
+    () => (context === null ? [] : capacityMix(context).categories.map((c, i) => ({ share: visibleShare(c.share), color: contextSwatch(c, i) }))),
+    [context],
+  );
+
   // Hidden until the harness itself knows how full the window is: an empty ring reads like a spinner.
   if (!hasContextFigure(context)) return figure ? <div className="context-ring-wrap">{figure}</div> : null;
   const pct = Math.max(0, Math.min(100, context.percent));
@@ -690,8 +720,10 @@ export function ContextRing({
         data-testid="context-ring"
         onClick={() => setOpen((v) => !v)}
       >
-        <ContextPie percent={pct} />
-        <span className="context-pct">{Math.round(pct)}%</span>
+        <ContextPie percent={pct} segments={slices} />
+        <span className="context-pct">
+          <Rolling text={`${Math.round(pct)}%`} />
+        </span>
       </button>
       {showPop && !coarse() ? (
         <div className={`usage-pop${leaving ? " is-leaving" : ""}`} ref={pop} role="dialog" aria-label="Context and usage" data-testid="usage-panel">

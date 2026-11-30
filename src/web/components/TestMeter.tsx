@@ -28,7 +28,7 @@ export function TestMeter({ progress, live = true }: { progress: TestProgress; l
         aria-valuetext={text}
         style={{ "--done": share, "--failed": failShare } as CSSProperties}
       >
-        <span className="test-meter-fill" />
+        <span className="test-meter-fill fluid-fill" />
         <span className="test-meter-fail" />
       </div>
       {current ? (

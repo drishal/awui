@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { newChat, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 // A turn's Timing view: its steps and calls as bars on a time axis, the slowest marked.
 
@@ -55,4 +55,40 @@ test.describe("on a phone", () => {
     });
     expect(fits).toEqual({ dialogX: true, rowsX: true, inside: true });
   });
+});
+
+test("a running row's fill moves on the spring, and a settled row carries no leading edge", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  // A call left open and a run the harness never settles: the row stays running, so nothing races the dialog.
+  await send(page, "stopstuck");
+  const openFull = async () => {
+    await page.getByTestId("context-ring").click();
+    await page.getByTestId("usage-more").click();
+    const dialog = page.getByRole("dialog", { name: "Context, usage, and timing" });
+    await expect(dialog).toBeVisible();
+    return dialog;
+  };
+  await expect(page.getByTestId("chat-status")).toHaveText("Working", { timeout: 15_000 });
+  const running = (await openFull()).locator(".timing-row.is-running").first();
+  await expect(running).toBeVisible();
+  const bar = running.locator(".timing-bar");
+  await expect(bar).toHaveClass(/fluid-fill/);
+  const moving = await bar.evaluate(el => {
+    const cs = getComputedStyle(el);
+    return { property: cs.transitionProperty, timing: cs.transitionTimingFunction, edge: getComputedStyle(el, "::after").content };
+  });
+  expect(moving.property).toContain("width");
+  expect(moving.timing.startsWith("linear(")).toBe(true);
+  expect(moving.edge).toBe("\"\"");
+  await page.keyboard.press("Escape");
+  // A settled turn's bar is simply filled: no leading edge, no spring.
+  await newChat(page);
+  await sendAndWait(page, "a settled answer");
+  const settled = (await openFull()).locator(".timing-row:not(.is-running) .timing-bar").first();
+  await expect(settled).toBeVisible();
+  await expect(settled).not.toHaveClass(/fluid-fill/);
+  const still = await settled.evaluate(el => ({ timing: getComputedStyle(el).transitionTimingFunction, edge: getComputedStyle(el, "::after").content }));
+  expect(still.timing).not.toContain("linear(");
+  expect(still.edge).toBe("none");
 });

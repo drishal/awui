@@ -95,3 +95,23 @@
     backdrop-filter: none;
   }
 }
+
+/* The same face, hairline, and specular without the frost: the one quiet surface recipe for dense read-only
+   cards (the usage panel's stat tiles and its plan-limit cards). Inside a scrolling dashboard a blur would
+   repaint on every row, so `.is-surface` never sets one. A card keeps its own radius and padding; the
+   specular follows whatever radius it has. `.usage-card` keeps its tone-tinted face and takes only the lip. */
+.is-surface {
+  position: relative;
+  border: 1px solid var(--hairline);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 100%, var(--text) 2%), var(--surface));
+}
+
+.is-surface::before,
+.usage-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+  pointer-events: none;
+}

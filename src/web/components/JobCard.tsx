@@ -54,7 +54,7 @@ function Meter({ block, failed, showTop }: { block: Extract<JobBlock, { kind: "m
         aria-valuenow={Math.round(block.value * 100)}
         style={{ "--share": block.value, "--failed": failed } as CSSProperties}
       >
-        <span className="job-track-fill" />
+        <span className="job-track-fill fluid-fill" />
         {failed > 0 ? <span className="job-track-fail" data-testid="job-track-fail" /> : null}
       </div>
     </div>
@@ -104,7 +104,7 @@ function Block({ block, failed, counted }: { block: JobBlock; failed: number; co
             <div key={i} className={`job-bar${toneClass(item.tone)}`}>
               <span className="job-bar-label">{item.label}</span>
               <span className="job-track">
-                <span className="job-track-fill" style={{ "--share": max > 0 ? item.value / max : 0 } as CSSProperties} />
+                <span className="job-track-fill fluid-fill" style={{ "--share": max > 0 ? item.value / max : 0 } as CSSProperties} />
               </span>
               <span className="job-block-value">{item.text ?? item.value}</span>
             </div>
