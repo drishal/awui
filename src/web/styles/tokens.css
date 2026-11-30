@@ -264,6 +264,15 @@
   --r-lg: 12px;
   --r-xl: 14px;
   --r-panel: 16px;
+  /* The pill family: the composer's pickers and buttons, and a caption filter chip. They share one radius
+     (--r-control), one hover fill, one press give and one type size; --pill-h is the composer's height, and
+     a chip in tight chrome (the sidebar's quick filters, a tool row's compact chip) keeps its own shorter one.
+     A picker rests on --hover and deepens to --active; a button keeps a transparent face and a hairline. */
+  --pill-h: 32px;
+  --pill-press: 0.96;
+  /* The one specular sweep a pressed or keyboard-focused control catches (motion.css): the scheme's own ink
+     at low alpha, so a dark page gets a light sweep and a light page a soft gloss, never a literal white. */
+  --sheen: color-mix(in srgb, var(--text) 16%, transparent);
   --col: 960px;
   /* The conversation's own width (Settings → Chat width); drawers keep --col. */
   --chat-col: var(--col);

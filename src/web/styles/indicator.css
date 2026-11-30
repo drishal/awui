@@ -9,12 +9,14 @@
 .sliding-indicator {
   transition:
     left var(--dur-lag) var(--spring-indicator),
-    width var(--dur-lead) var(--ease-out);
+    width var(--dur-lead) var(--ease-out),
+    transform var(--dur-press) var(--spring-press);
 }
 
 /* The edge toward the target leads: moving right, the left edge trails; moving left, the right one does. */
 .sliding-indicator[style*="--lead: left"] {
   transition:
     left var(--dur-lead) var(--ease-out),
-    width var(--dur-lag) var(--spring-indicator);
+    width var(--dur-lag) var(--spring-indicator),
+    transform var(--dur-press) var(--spring-press);
 }

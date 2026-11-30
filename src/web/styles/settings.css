@@ -244,7 +244,8 @@
 }
 
 /* A thumb you are meant to grab: 20px, with the accent as its inner ring rather than a wide border,
-   and the same soft shadow the raised faces use. It grows by a pixel while held. */
+   and the same soft shadow the raised faces use. It gives on the press spring while held, and its ring
+   widens so the grip reads even where a transform is hard to see. */
 .text-slider-input::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 20px;
@@ -255,11 +256,14 @@
   background: var(--bg);
   box-shadow: inset 0 0 0 2px var(--accent), var(--shadow-soft);
   cursor: grab;
-  transition: box-shadow var(--dur-hover) var(--ease-out);
+  transition:
+    box-shadow var(--dur-hover) var(--ease-out),
+    transform var(--dur-press) var(--spring-press);
 }
 
 .text-slider-input::-webkit-slider-thumb:active {
   cursor: grabbing;
+  transform: scale(0.9);
   box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), var(--shadow-soft);
 }
 
@@ -285,10 +289,14 @@
   background: var(--bg);
   box-shadow: inset 0 0 0 2px var(--accent), var(--shadow-soft);
   cursor: grab;
+  transition:
+    box-shadow var(--dur-hover) var(--ease-out),
+    transform var(--dur-press) var(--spring-press);
 }
 
 .text-slider-input::-moz-range-thumb:active {
   cursor: grabbing;
+  transform: scale(0.9);
 }
 
 .text-slider-input:focus-visible {

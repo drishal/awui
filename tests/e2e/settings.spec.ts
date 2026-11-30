@@ -491,4 +491,29 @@ test.describe("shared look in config.yml", () => {
     await page.keyboard.press("Escape");
     await expect(settings).toBeHidden();
   });
+  test("the switch fill follows its thumb and a segmented press squeezes its pill", async ({ page }) => {
+    const { base } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Layout");
+    const status = settings.getByRole("switch", { name: "Status bar" });
+    await expect(status).not.toBeChecked();
+    // Off has no accent fill; on fills the track and puts the knob at its mark.
+    expect(await status.evaluate((el) => getComputedStyle(el).backgroundSize)).toBe("0% 100%");
+    await status.click();
+    await expect.poll(() => status.evaluate((el) => getComputedStyle(el).backgroundSize)).toBe("100% 100%");
+    await expect.poll(() => status.evaluate((el) => getComputedStyle(el, "::before").transform)).toContain("14");
+    // The chosen button and the pill under it give together while pressed, without moving the pill's box.
+    await openSection(settings, "Appearance");
+    const density = settings.getByRole("group", { name: "Density" });
+    const compact = density.getByRole("button", { name: "Compact" });
+    await compact.scrollIntoViewIfNeeded();
+    await compact.hover();
+    await page.mouse.down();
+    await expect.poll(() => compact.evaluate((el) => getComputedStyle(el).transform)).toContain("0.97");
+    await expect.poll(() => density.locator(".segmented-pill").evaluate((el) => getComputedStyle(el).transform)).toContain("0.97");
+    await page.mouse.up();
+  });
 });

@@ -1071,11 +1071,18 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  height: 32px;
+  /* The pill family's height: a picker and a button share one row. */
+  height: var(--pill-h);
   max-width: 210px;
   border-radius: var(--r-control);
   background: var(--hover);
   color: var(--text-2);
+}
+
+/* A picker deepens under the pointer like its trigger: one hover language for the family. */
+.pill-select:hover:has(select:not(:disabled)) {
+  background: var(--active);
+  color: var(--text);
 }
 
 .pill-select select {
@@ -1124,7 +1131,8 @@
 }
 
 .pill-btn {
-  height: 32px;
+  /* The pill family's height: a picker and a button share one row. */
+  height: var(--pill-h);
   padding: 0 13px;
   border: 1px solid var(--hairline-strong);
   border-radius: var(--r-control);

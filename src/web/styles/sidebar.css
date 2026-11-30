@@ -478,10 +478,15 @@
 .search-field .filter-chip {
   width: 24px;
   height: 24px;
+  /* Centred as a glyph: chat-search.css's caption chip starts its words, but this one is an icon alone. */
+  justify-content: center;
   border: 0;
   border-radius: var(--r-sm);
   background: none;
-  transition: background 0.12s ease-out, color 0.12s ease-out;
+  transition:
+    background-color var(--dur-hover) ease-out,
+    color var(--dur-hover) ease-out,
+    transform var(--dur-spring) var(--spring);
 }
 
 .search-field .filter-chip:hover {
@@ -500,6 +505,8 @@
   overflow: hidden;
 }
 
+/* A caption filter chip: the pill family's radius, hover fill and press spring, at the sidebar's own 24px
+   height (a 32px pill would not fit the row, least of all under compact density). */
 .quick-chip {
   display: inline-flex;
   flex: 0 0 auto;
@@ -513,7 +520,11 @@
   background: none;
   color: var(--muted-text);
   font-size: 12px;
-  transition: background 0.12s ease-out, color 0.12s ease-out;
+  font-weight: 500;
+  transition:
+    background-color var(--dur-hover) ease-out,
+    color var(--dur-hover) ease-out,
+    transform var(--dur-spring) var(--spring);
 }
 
 .quick-chip:hover {

@@ -9,7 +9,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  /* One height with the composer's buttons (--pill-h): a picker is a pill, not a second control size. */
+  height: var(--pill-h);
   max-width: 230px;
   padding: 0 10px 0 12px;
   border: 0;

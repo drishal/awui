@@ -209,17 +209,25 @@
   white-space: nowrap;
 }
 
-/* Compact before send: amber when the next message compacts first, muted when it goes in full. */
+/* The compact chip is the pill family in tight chrome: a 26px caption chip in the composer's action row,
+   so it keeps its shorter height but takes the family's control radius and hover fill. Its on state stays
+   the warn tint (the context is being compacted), never a second selected language. */
 .compact-chip {
   height: 26px;
   padding: 0 9px;
   border: 1px solid var(--hairline-strong);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: transparent;
   color: var(--muted-text);
   font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.compact-chip:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .compact-chip.is-on {

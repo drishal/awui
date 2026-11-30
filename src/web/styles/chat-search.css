@@ -82,10 +82,17 @@
   margin-top: 10px;
 }
 
+/* The caption chip of the pill family: a bordered 12px filter in a sentence, not the sidebar field's 24px
+   glyph (sidebar.css keeps that one). Its press and hover ride the family's springs (motion.css). */
 .filter-chip {
+  /* sidebar.css's base .filter-chip is the field's 24px glyph (0 0 24px); a caption chip sizes to its words. */
   display: inline-flex;
+  flex: none;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
+  width: auto;
+  height: auto;
   padding: 3px 10px;
   border: 1px solid var(--hairline-strong);
   border-radius: var(--r-control);
@@ -93,8 +100,14 @@
   color: var(--text-2);
   font: inherit;
   font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background 0.12s ease-out, border-color 0.12s ease-out, color 0.12s ease-out;
+  transition:
+    background-color var(--dur-hover) ease-out,
+    border-color var(--dur-hover) ease-out,
+    color var(--dur-hover) ease-out,
+    transform var(--dur-spring) var(--spring);
 }
 
 .filter-chip:hover {

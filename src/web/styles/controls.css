@@ -344,8 +344,11 @@
   font: inherit;
   font-size: 13px;
   cursor: pointer;
-  /* Only the text colour shifts; the chosen face sits on the pill, which glides. */
-  transition: color var(--dur-hover) ease-out;
+  /* Only the text colour shifts; the chosen face sits on the pill, which glides. A press squeezes this
+     button's face on the press spring, and its release rides the longer one. */
+  transition:
+    color var(--dur-hover) ease-out,
+    transform var(--dur-spring) var(--spring);
 }
 
 .segmented button.is-on {
@@ -365,8 +368,16 @@
   pointer-events: none;
 }
 
-/* Pressing squeezes the pill's face a little; the pill itself does not move. */
+/* Pressing squeezes the button's face a little; the pill itself keeps its measured left and width and only
+   takes the same short squash (indicator.css owns its transform timing). */
 .segmented button:active {
+  transform: scale(0.97);
+  transition:
+    color var(--dur-hover) ease-out,
+    transform var(--dur-press) var(--spring-press);
+}
+
+.segmented:has(button:active) .segmented-pill {
   transform: scale(0.97);
 }
 
@@ -378,7 +389,10 @@
   cursor: default;
 }
 
-/* Switch.tsx: an on/off setting as a track and thumb (a native checkbox underneath, announced as a switch). */
+/* Switch.tsx: an on/off setting as a track and thumb (a native checkbox underneath, announced as a switch).
+   The track's accent fill is a gradient layer whose width rides the same spring as the thumb, so the colour
+   follows the knob instead of snapping ahead of it. The thumb gives a little while held and settles back on
+   the press spring. Reduced motion drops every transition, which leaves the knob and the fill at their mark. */
 .switch {
   position: relative;
   flex: none;
@@ -388,10 +402,15 @@
   appearance: none;
   -webkit-appearance: none;
   border-radius: 999px;
-  background: var(--active);
+  background-color: var(--active);
+  background-image: linear-gradient(var(--accent), var(--accent));
+  background-repeat: no-repeat;
+  background-position: left center;
+  background-size: 0% 100%;
   box-shadow: inset 0 0 0 1px var(--hairline-strong);
   cursor: pointer;
   transition:
+    background-size var(--dur-spring) var(--spring),
     background-color var(--dur-hover) ease-out,
     box-shadow var(--dur-hover) ease-out;
 }
@@ -413,13 +432,24 @@
 }
 
 .switch:checked {
-  background: var(--accent);
+  background-size: 100% 100%;
   box-shadow: none;
 }
 
 .switch:checked::before {
   transform: translateX(14px);
   background: var(--accent-fg);
+}
+
+.switch:active:not(:disabled)::before {
+  transform: scale(0.9);
+  transition:
+    transform var(--dur-press) var(--spring-press),
+    background-color var(--dur-hover) ease-out;
+}
+
+.switch:checked:active:not(:disabled)::before {
+  transform: translateX(14px) scale(0.9);
 }
 
 .switch:disabled {
