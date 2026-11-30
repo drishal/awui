@@ -24,7 +24,8 @@
 }
 
 /* Two faces draw their own move — the sidebar's active wash and the segmented/rail indicator glide from box
-   to box — so neither may join a snapshot: named nothing, they never animate a second time under one. */
+   to box — so neither may join a snapshot. `none` is the default name; this states the intent, so a later
+   named snapshot cannot quietly pick them up and animate them a second time under it. */
 .sliding-indicator,
 .session-active-bg {
   view-transition-name: none;

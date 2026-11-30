@@ -775,8 +775,9 @@ export function SettingsDialog({
   /**
    * Open a section. The rail's face glides to the row by itself, so the pane is the one thing that swaps: it
    * is named for the transition and comes back as a short crossfade while the rail and the dialog's chrome stay
-   * still. A phone's list-to-detail move is not a swap, and a stream behind the dialog or a reader who asked for
-   * no motion gets the plain cut (morph.ts's `viewTransition`, the app's one guard).
+   * still. In the list/detail layout (a narrow window, a phone) the two panes trade places instead, which is a
+   * reveal and not a swap — no transition there. A stream behind the dialog or a reader who asked for no motion
+   * gets the plain cut too (morph.ts's `viewTransition`, the app's one guard).
    */
   const choose = (id: SectionId) => {
     const open = () => {
@@ -785,7 +786,9 @@ export function SettingsDialog({
     };
     saveStored(LAST_SECTION, id);
     const paneEl = pane.current;
-    if (id === active || !paneEl) {
+    // The same query settings.css turns the two panes into a list and a detail (max-width: 640px).
+    const listDetail = window.matchMedia("(max-width: 640px)").matches;
+    if (id === active || !paneEl || listDetail) {
       open();
       return;
     }

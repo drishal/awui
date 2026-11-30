@@ -294,6 +294,18 @@
   transform: rotate(-90deg);
 }
 
+/* A group folded to its head is a row, not a card: a 26 px label wearing the dock's face read as a grey slab
+   standing on the page (dark, where --dock-face is lighter than --bg). The face is the content's, so it comes
+   with the body; the folded head keeps only its words and its count. */
+.stack-body > .stack-group:not(.is-open) {
+  border-color: transparent;
+  background: none;
+}
+
+.stack-body > .stack-group:not(.is-open)::before {
+  content: none;
+}
+
 /* The dock's two fixed lanes — the project's environment at the top of it and git at its base — are one
    family with every other card: the same width, height, padding, hairline, radius, and type, laid out by
    the card recipe above. A lone lane sits on the composer's own edge, since the stack around it is no

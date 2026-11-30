@@ -126,7 +126,7 @@ test("the dock's cards stack with one gap, each with its own radius and face", a
     const prompt = document.querySelector(".composer-card") as Element;
     const dock = document.querySelector(".status-stack") as Element;
     const wrap = direnv.parentElement as Element;
-    const card = (el: Element) => ({ ...box(el), corners: corners(el), edge: getComputedStyle(el).borderTopWidth });
+    const card = (el: Element) => ({ ...box(el), corners: corners(el), edge: getComputedStyle(el).borderTopWidth, face: getComputedStyle(el).backgroundColor });
     return {
       direnv: { ...card(direnv), face: getComputedStyle(direnv).backgroundColor, clip: getComputedStyle(direnv).backgroundClip },
       todos: card(todos),
@@ -137,11 +137,15 @@ test("the dock's cards stack with one gap, each with its own radius and face", a
     };
   });
 
-  // Each card is its own rounded surface with a hairline of its own.
-  for (const card of [facts.direnv, facts.todos, facts.lane]) {
+  // Each card is its own rounded surface with a hairline of its own. A group folded to its head is a row
+  // instead (status-stack.css): no face, no frame, only its words and its count.
+  for (const card of [facts.direnv, facts.lane]) {
     expect(card.edge).toBe("1px");
     for (const corner of card.corners) expect(corner).toBeGreaterThan(0);
   }
+  expect(facts.todos.edge).toBe("1px");
+  expect(facts.todos.face).toBe("rgba(0, 0, 0, 0)");
+  for (const corner of facts.todos.corners) expect(corner).toBeGreaterThan(0);
   // The stack, and the row's wrapper, are layout only: the frame and the face belong to the cards.
   expect(facts.dock.frame).toBe("0px");
   expect(facts.dock.face).toBe("rgba(0, 0, 0, 0)");

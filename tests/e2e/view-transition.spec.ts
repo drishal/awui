@@ -1,7 +1,7 @@
 // Whole-surface swaps: the one guard that starts a view transition, what it is allowed to photograph, and the
 // squircle chrome that is only an enhancement. Measured in the real browser, since both are platform features.
 import { expect, test, type Page } from "@playwright/test";
-import { openChat, send, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { openChat, send, showSidebar, signInAndOpen } from "./helpers.js";
 
 type VtWindow = { __vtPanes: string[] };
 
@@ -55,6 +55,10 @@ test("squircle corners reach the chrome, and only there", async ({ page }) => {
   const pill = await page.locator(".composer-pill").first().evaluate((el) => ({ shape: getComputedStyle(el).getPropertyValue("corner-shape").trim(), radius: getComputedStyle(el).borderRadius }));
   expect(pill.shape).toBe(corner.shape);
   expect(pill.radius).toBe(squircle ? "10px" : "8px");
+  // The pill's own sheen (motion.css's ::after) follows the same corner, or a pressed pill shows a round
+  // sweep inside a squircle one.
+  const trigger = page.locator(".pill-trigger").first();
+  expect(await trigger.evaluate((el) => getComputedStyle(el, "::after").getPropertyValue("corner-shape").trim())).toBe(await trigger.evaluate((el) => getComputedStyle(el).getPropertyValue("corner-shape").trim()));
   // A pill joined to its neighbours keeps its own squared-off edge: the retune never rounds a split control.
   expect(await page.locator(".composer-pill-settings .pill-trigger").first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("0px");
   const row = await page.locator(".session-sublist .session").first().evaluate((el) => getComputedStyle(el).getPropertyValue("corner-shape").trim());
@@ -71,14 +75,8 @@ test("squircle corners reach the chrome, and only there", async ({ page }) => {
 
 test("a Settings section change swaps only its detail pane, guarded like every other surface", async ({ page }) => {
   await spyOnViewTransitions(page);
-  // The grouped view: its focused project keeps one sublist open, so the active row's wash is always drawn.
-  await useProjectsView(page);
   await signInAndOpen(page);
   await openChat(page);
-  // The two faces that draw their own glide stay out of any snapshot.
-  const wash = page.locator(".session-active-bg");
-  await expect(wash).toHaveCount(1);
-  expect(await wash.first().evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
 
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   /** Open Settings and change section, from a clean record of what the platform was asked for. */
@@ -86,7 +84,6 @@ test("a Settings section change swaps only its detail pane, guarded like every o
     await showSidebar(page);
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(settings).toBeVisible();
-    expect(await settings.locator(".sliding-indicator.settings-rail-face").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
     await clearPaneNames(page);
     await settings.getByRole("tab", { name, exact: true }).click();
   };
@@ -115,6 +112,25 @@ test("a Settings section change swaps only its detail pane, guarded like every o
   expect(await paneNames(page)).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+});
+
+test("fast steps down the Settings rail leave no name on the pane", async ({ page }) => {
+  await spyOnViewTransitions(page);
+  await signInAndOpen(page);
+  await showSidebar(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
+  await expect.poll(() => page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
+  // Two steps inside 50 ms: the second swap skips the first, and the pane's name belongs to the newest one only.
+  await clearPaneNames(page);
+  await settings.getByRole("tab", { name: "Appearance", exact: true }).focus();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(40);
+  await page.keyboard.press("ArrowDown");
+  await expect(settings.getByRole("tab", { name: "Tool cards", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
 });
 
 
