@@ -219,13 +219,19 @@
   border-top: 1px solid var(--hairline);
 }
 
-/* A collapsed call already has its own bottom padding. Another card-sized gutter and fade below it read
-   as an empty row. Keep that room only when the final call's body is open (or the tail is a thought). */
-.process-card .process-body:has(> .tool-row:last-child:not(.is-open)) {
+/* A collapsed row already has its own bottom padding. Another card-sized gutter and fade below it read
+   as an empty row. Keep that room only when the final row's body is open. Every kind of row folds the
+   same way, so each names its own closed state: a tool row and a settled direct thought carry is-open,
+   a thought between calls sits in its process-step wrapper, and a notice or a request folds through the
+   drow inside it (a plain notice has none, and is closed by nature). */
+.process-card .process-body:has(> .tool-row:last-child:not(.is-open)),
+.process-card .process-body:has(> .drow:last-child:not(.is-open)),
+.process-card .process-body:has(> .process-step:last-child .drow:not(.is-open)),
+.process-card .process-body:has(> .notice-row:last-child:not(:has(> .drow.is-open))),
+.process-card .process-body:has(> .request-row:last-child:not(:has(> .drow.is-open))) {
   padding-bottom: 0;
   mask-image: none;
 }
-
 /* Everything in the card shares the header's gutter. A notice (a memory recall) and a request wrap their
    disclosure row in their own element, so they are named here too, or they sit at the card's edge. */
 .process-card .process-body > .drow,

@@ -415,7 +415,8 @@ if every test passes.
   errors), `longlog` (a command printing forty lines, past a framed call's cap), `imagecall` (a read of a picture, its result an image block), `manycalls`
   (twelve quick reads, a run long enough to fold),
   `widethought` (two calls with narrated thinking between, a code line in it
-  far wider than the column), `moaref` (a MoA turn's reference advice as
+  far wider than the column), `tailthought` (a call, then a thought as the run's
+  last word, so the card's tail is a collapsed thought row), `moaref` (a MoA turn's reference advice as
   Markdown folds, with the fan-out on the status line), `delegate` (delegate a
   task through the real orchestration endpoint, then wait for it: a child chat
   appears; with `slow`, the child runs on, so a panel's Cancel has a live row),

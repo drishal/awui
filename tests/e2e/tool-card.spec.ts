@@ -58,6 +58,41 @@ test("the last call has only its own padding, while opened output keeps room bel
   await expect(body).toHaveCSS("mask-image", "none");
 });
 
+test("a collapsed last thought sits flush with the card's foot, and opening it brings the gutter back", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "tailthought");
+  // Live, the card's tail is the thought between calls, already folded: no gutter, no fade under it.
+  const live = page.locator(".process-card.is-live");
+  const liveBody = live.locator(".process-body");
+  const liveTail = live.locator(".process-step").getByTestId("thought-row");
+  await expect(liveTail).toBeVisible();
+  await expect(liveTail.locator(".drow-head")).toHaveAttribute("aria-expanded", "false");
+  await expect(liveBody).toHaveCSS("padding-bottom", "0px");
+  await expect(liveBody).toHaveCSS("mask-image", "none");
+  expect(await liveBody.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
+
+  // Settled, the answer's own thought is the tail — a direct row now, folded as well.
+  await sendAndWait(page, "next turn");
+  const card = page.locator(".process-card").first();
+  const body = card.locator(".process-body");
+  const tail = body.locator(":scope > .drow").last();
+  await expect(tail).toBeVisible();
+  await expect(tail).not.toHaveClass(/is-open/);
+  await expect(body).toHaveCSS("padding-bottom", "0px");
+  await expect(body).toHaveCSS("mask-image", "none");
+  expect(await body.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
+
+  // Opening it restores the room: the fade sits in the padding, never on the row's glyphs.
+  await tail.locator(".drow-head").click();
+  await expect(body).toHaveCSS("padding-bottom", "12px");
+  expect(await body.evaluate((el) => getComputedStyle(el).maskImage)).toContain("16px");
+  // And folding it again zeroes the gutter once more.
+  await tail.locator(".drow-head").click();
+  await expect(body).toHaveCSS("padding-bottom", "0px");
+  await expect(body).toHaveCSS("mask-image", "none");
+});
+
 test("a streaming thought shares every row's icon column, live and folded", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
@@ -172,8 +207,14 @@ test("thinking shaped like narration folds as a Thought, and its wide line scrol
   await expect(card.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
   await expect(thought.locator(".collapse.is-settled")).toHaveCount(1);
   const mask = await card.locator(".process-body").evaluate((el) => ({ image: getComputedStyle(el).maskImage, padding: getComputedStyle(el).paddingBottom }));
-  expect(mask.image).toContain("16px");
-  expect(mask.padding).toBe("12px");
+  // The card's tail is the answer's own thought, still folded, so the body has no gutter under it.
+  expect(mask.image).toBe("none");
+  expect(mask.padding).toBe("0px");
+  // Open that tail thought: an open body gets the room again (the fade must sit in the padding, not the glyphs).
+  await card.locator(".process-body > .drow").last().locator(".drow-head").click();
+  const openMask = await card.locator(".process-body").evaluate((el) => ({ image: getComputedStyle(el).maskImage, padding: getComputedStyle(el).paddingBottom }));
+  expect(openMask.image).toContain("16px");
+  expect(openMask.padding).toBe("12px");
   const [cardWidth, bodyWidth] = await Promise.all([card.evaluate((el) => el.clientWidth), body.evaluate((el) => el.getBoundingClientRect().width)]);
   expect(bodyWidth).toBeLessThanOrEqual(cardWidth);
   // Bold technical words become text, identifiers get their own code styling, and numbered findings stay a real list.

@@ -31,6 +31,7 @@
 //   "todolist" a rpiv-todo `todo` call whose result carries the whole numbered list (the status stack's source)
 //   "alignexamples" repeated short/long/failed calls with interspersed thoughts, for row-geometry evidence
 //   "widethought" a call, thinking shaped like narration with a code line wider than the column, another call
+//   "tailthought" a call, then a thought as the run's last word (the card's tail is a collapsed thought row)
 //   "moaref" a MoA turn's reference advice as Markdown notice folds, and its status line
 //   "noticefold" a reply, an extension's notice, then a second reply (a tool-less stretch between replies)
 //   "delegate" delegate a task through the real orchestration endpoint, then wait for it (a child chat appears);
@@ -794,6 +795,15 @@ class FakeLiveChat implements LiveChat {
         // A bold word in it: the summary line previews the words, so the markers must not reach it (app.spec).
         await this.think("Looking for the card's **model**, then its driver, before running the command.", signal, 8);
         await this.call({ name: "bash", args: { command: "npm run check" }, output: "ok" }, signal);
+      }
+      if (/\btailthought\b/i.test(text)) {
+        // A call, then a thought as the run's last word: the card's tail is a collapsed thought row, so
+        // the "no gutter under a collapsed last row" rule has to reach a thought, not only a tool row.
+        await this.call({ name: "bash", args: { command: "git push" }, output: "To github.com:drishal/awui\n   a1b2c3..d4e5f6  test -> test" }, signal);
+        await this.think("Pushed successfully. Summarize briefly.", signal);
+        // The thought folds as the run moves on: hold the run here, so a test has the user's state —
+        // a live card whose tail is a collapsed thought — long enough to look at it.
+        await this.pause(signal, 100);
       }
       if (/\bworkreply\b/i.test(text)) {
         // Work, a reply to the user, then work again: the stretch above the reply folds away as the reply lands.
