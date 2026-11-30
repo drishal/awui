@@ -16,7 +16,7 @@ import {
   useBots,
   useRooms,
 } from "./rooms.js";
-import { oldestSeq } from "./room-state.js";
+import { isLiveTurn, liveInvocations, oldestSeq } from "./room-state.js";
 import { BotEditor } from "./components/BotEditor.js";
 import { RoomEditor } from "./components/RoomEditor.js";
 import { RoomHeadActions, RoomHeadSub } from "./components/RoomHeader.js";
@@ -675,14 +675,29 @@ export function App() {
   }, [chat?.chatId]);
 
   const [viewSwap, setViewSwap] = useState(false);
-  /** Swap a whole surface only when neither side streams. The marker class leaves when the transition ends. */
+  /** A live chat working anywhere: what the dashboard's own rows stream from. */
+  const anyWorking = useMemo(() => runningChats(overview.sessions).size > 0, [overview.sessions]);
+
+  /**
+   * Whether a surface on screen is streaming. A view transition photographs the page, so a run's rows would
+   * freeze under the photograph of themselves; every surface that can show one counts, not only the two chats
+   * beside the main pane: the Board room's live turn, and the dashboard's working rows while it is open.
+   */
+  const surfaceStreams = () =>
+    isBusy(chat?.status) ||
+    isBusy(side?.initial?.status ?? "idle") ||
+    isLiveTurn(room.state?.activeTurn ?? null) ||
+    (room.state !== null && liveInvocations(room.state).length > 0) ||
+    (dashboardOpen && anyWorking);
+
+  /** Swap a whole surface only while nothing on it streams. The marker class leaves when the transition ends. */
   const surfaceSwap = (action: () => void) => {
     const transition = viewTransition(() => {
       flushSync(() => {
         setViewSwap(true);
         action();
       });
-    }, { busy: isBusy(chat?.status) || isBusy(side?.initial?.status ?? "idle") });
+    }, { busy: surfaceStreams() });
     if (!transition) {
       setViewSwap(false);
       return;
@@ -2457,6 +2472,7 @@ export function App() {
           onToggleNotify={toggleNotify}
           onTestNotify={testNotify}
           onUiSaved={(ui) => setBoot((b) => (b ? { ...b, ui: { ...b.ui, ...ui } } : b))}
+          busy={surfaceStreams()}
           onClose={() => {
             surfaceSwap(() => {
               setSettingsOpen(false);

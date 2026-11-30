@@ -1,0 +1,144 @@
+// Whole-surface swaps: the one guard that starts a view transition, what it is allowed to photograph, and the
+// squircle chrome that is only an enhancement. Measured in the real browser, since both are platform features.
+import { expect, test, type Page } from "@playwright/test";
+import { openChat, send, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+
+type VtWindow = { __vtPanes: string[] };
+
+const paneNames = (page: Page) => page.evaluate(() => (window as unknown as VtWindow).__vtPanes.slice());
+const clearPaneNames = (page: Page) => page.evaluate(() => {
+  (window as unknown as VtWindow).__vtPanes.length = 0;
+});
+
+/** Record the detail pane's `view-transition-name` at the moment a transition starts, so a test can tell both
+ *  whether one started and what it was allowed to photograph. */
+const spyOnViewTransitions = async (page: Page) => {
+  await page.addInitScript(() => {
+    const names: string[] = [];
+    Object.defineProperty(window, "__vtPanes", { value: names, configurable: true });
+    const wrap = () => {
+      const start = document.startViewTransition;
+      if (typeof start !== "function") return;
+      document.startViewTransition = function (this: Document, update: () => void | Promise<void>) {
+        const pane = document.querySelector(".settings-pane");
+        names.push(pane instanceof HTMLElement ? getComputedStyle(pane).viewTransitionName : "");
+        return start.call(this, update);
+      } as typeof document.startViewTransition;
+    };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wrap, { once: true });
+    else wrap();
+  });
+};
+
+test("squircle corners reach the chrome, and only there", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  const squircle = await page.evaluate(() => CSS.supports("corner-shape", "squircle"));
+
+  await showSidebar(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(dialog).toBeVisible();
+  const corner = await dialog.evaluate((el) => ({ shape: getComputedStyle(el).getPropertyValue("corner-shape").trim(), radius: getComputedStyle(el).borderRadius }));
+  // The test browser (Chromium) draws it; a round corner is reported as superellipse(1), a squircle as a flatter one.
+  if (squircle) {
+    expect(corner.shape).not.toBe("superellipse(1)");
+    expect(corner.radius).toBe("18px");
+  } else {
+    expect(corner.shape).toBe("superellipse(1)");
+    expect(corner.radius).toBe("14px");
+  }
+
+  // A composer pill and a quiet surface tile take the same corner; a session row keeps its own plain radius.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  const pill = await page.locator(".composer-pill").first().evaluate((el) => ({ shape: getComputedStyle(el).getPropertyValue("corner-shape").trim(), radius: getComputedStyle(el).borderRadius }));
+  expect(pill.shape).toBe(corner.shape);
+  expect(pill.radius).toBe(squircle ? "10px" : "8px");
+  // A pill joined to its neighbours keeps its own squared-off edge: the retune never rounds a split control.
+  expect(await page.locator(".composer-pill-settings .pill-trigger").first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("0px");
+  const row = await page.locator(".session-sublist .session").first().evaluate((el) => getComputedStyle(el).getPropertyValue("corner-shape").trim());
+  expect(row).toBe("superellipse(1)");
+
+  // The quiet surface recipe (the context panel's tiles) is enhanced too.
+  await page.getByTestId("context-ring").click();
+  await page.getByTestId("usage-more").click();
+  const tile = page.locator(".usage-tile.is-surface").first();
+  await expect(tile).toBeVisible();
+  expect(await tile.evaluate((el) => getComputedStyle(el).getPropertyValue("corner-shape").trim())).toBe(corner.shape);
+  expect(await tile.evaluate((el) => getComputedStyle(el).borderRadius)).toBe(squircle ? "12px" : "10px");
+});
+
+test("a Settings section change swaps only its detail pane, guarded like every other surface", async ({ page }) => {
+  await spyOnViewTransitions(page);
+  // The grouped view: its focused project keeps one sublist open, so the active row's wash is always drawn.
+  await useProjectsView(page);
+  await signInAndOpen(page);
+  await openChat(page);
+  // The two faces that draw their own glide stay out of any snapshot.
+  const wash = page.locator(".session-active-bg");
+  await expect(wash).toHaveCount(1);
+  expect(await wash.first().evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
+
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  /** Open Settings and change section, from a clean record of what the platform was asked for. */
+  const openSection = async (name: string) => {
+    await showSidebar(page);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(settings).toBeVisible();
+    expect(await settings.locator(".sliding-indicator.settings-rail-face").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
+    await clearPaneNames(page);
+    await settings.getByRole("tab", { name, exact: true }).click();
+  };
+
+  // Motion on, nothing streaming: one transition, and the pane is the only thing it names.
+  await openSection("Layout");
+  await expect.poll(() => paneNames(page)).toEqual(["settings-detail"]);
+  // The name is the swap's, not the pane's: it leaves with the transition.
+  await expect.poll(() => page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+
+  // Reduced motion: the plain cut, and no name left behind.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openSection("Tool cards");
+  expect(await paneNames(page)).toEqual([]);
+  expect(await page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
+  await page.keyboard.press("Escape");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  // A run streaming behind the dialog: a transcript must never be photographed, so neither the section
+  // change nor the route into Settings starts one.
+  await send(page, "slow and long");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  await openSection("Agents");
+  expect(await paneNames(page)).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+});
+
+
+test("a touch device gets the plain cut: no snapshot is taken there", async ({ browser, baseURL }) => {
+  // The guard's handheld arm (morph.ts) is also a unit test; here a real coarse-pointer context is asked for
+  // the same swap a wide screen takes, and must get the instant cut instead.
+  const touch = await browser.newContext({ baseURL, hasTouch: true, viewport: { width: 1280, height: 800 } });
+  const page = await touch.newPage();
+  await spyOnViewTransitions(page);
+  try {
+    await page.goto("/");
+    expect(await page.evaluate(() => window.matchMedia("(pointer: coarse)").matches)).toBe(true);
+    // The palette, not the sidebar: this context never opened a chat, and the rail starts folded here.
+    await page.keyboard.press("Control+k");
+    await page.locator(".palette input").first().fill("Settings");
+    await page.keyboard.press("Enter");
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await expect(settings).toBeVisible();
+    await clearPaneNames(page);
+    await settings.getByRole("tab", { name: "Layout", exact: true }).click();
+    await expect(settings.locator('[data-settings-row="autocollapse"]')).toBeVisible();
+    expect(await paneNames(page)).toEqual([]);
+    expect(await page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
+  } finally {
+    await touch.close();
+  }
+});

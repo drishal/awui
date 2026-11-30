@@ -14,10 +14,20 @@
   /* Leaving is a blink, arriving settles. Both on --ease-out: a surface does not bounce into place. */
   --vt-out: 90ms;
   --vt-in: 150ms;
+  /* A detail pane inside one dialog: quicker than a whole surface, so it reads as one section replacing another. */
+  --vt-detail-out: 70ms;
+  --vt-detail-in: 120ms;
 }
 
 .is-swapping {
   view-transition-name: surface;
+}
+
+/* Two faces draw their own move — the sidebar's active wash and the segmented/rail indicator glide from box
+   to box — so neither may join a snapshot: named nothing, they never animate a second time under one. */
+.sliding-indicator,
+.session-active-bg {
+  view-transition-name: none;
 }
 
 /* Everything unnamed already swapped in the DOM; with no fade of its own it reads as the cut it was. */
@@ -43,6 +53,17 @@
 
   ::view-transition-new(surface) {
     animation: vt-in var(--vt-in) var(--ease-out) both;
+  }
+
+  /* Settings' detail pane: a section change names only the pane (SettingsDialog), so the rail keeps its own
+     glide and the dialog's chrome stays put while the new section fades in. One detail inside one dialog is
+     quicker than a whole surface arriving. */
+  ::view-transition-old(settings-detail) {
+    animation: vt-out var(--vt-detail-out) var(--ease-out) both;
+  }
+
+  ::view-transition-new(settings-detail) {
+    animation: vt-in var(--vt-detail-in) var(--ease-out) both;
   }
 }
 

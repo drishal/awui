@@ -71,3 +71,5 @@
 @import "./styles/document-reader.css";
 @import "./styles/fluid-progress.css";
 @import "./styles/pele.css";
+/* The squircle enhancement retunes a few radii, so it is read after every file that draws one of them. */
+@import "./styles/squircle.css";

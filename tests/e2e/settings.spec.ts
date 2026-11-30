@@ -393,7 +393,8 @@ test.describe("shared look in config.yml", () => {
     const picker = settings.getByRole("button", { name: "Tool-card backend" });
     await expect(picker).toContainText("Local Clef-flash");
     await expect(picker).toHaveAttribute("aria-haspopup", "listbox");
-    await expect(picker).toHaveCSS("border-radius", "8px");
+    // The pill family's radius: one step up where the browser draws squircle corners (styles/squircle.css).
+    await expect(picker).toHaveCSS("border-radius", (await page.evaluate(() => CSS.supports("corner-shape", "squircle"))) ? "10px" : "8px");
 
     const control = settings.locator('[data-settings-row="normalizer-backend"] > .form-control');
     await expect.poll(async () => (await control.boundingBox())?.width ?? 0).toBe(240);

@@ -12,6 +12,7 @@
 // phone the same two panes become a list and a detail: the rail, then the
 // section with a way back.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
 import { asHarnessId } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
@@ -29,6 +30,7 @@ import { PeersPanel } from "./PeersPanel.js";
 import type { NotifyState } from "../notify.js";
 import { chime, chimeOn, setChime } from "../attention.js";
 import { fluidEffectsOn, setFluidEffects } from "../capillary.js";
+import { viewTransition } from "../morph.js";
 import { matchSettings, type SettingsSectionText } from "../settings-search.js";
 import { load as loadStored, save as saveStored } from "../storage.js";
 import { HarnessMark } from "./HarnessMark.js";
@@ -410,6 +412,7 @@ export function SettingsDialog({
   onToggleNotify,
   onTestNotify,
   onUiSaved,
+  busy,
   onClose,
 }: {
   /** The theme library (theme.yml and ~/.config/awui/themes), shared with the theme menu so both stay current. */
@@ -431,6 +434,8 @@ export function SettingsDialog({
   onHarnessMark: (id: string, src: string | null) => void;
   /** The file's look settings changed: the open page follows without a reload. */
   onUiSaved: (ui: Partial<Bootstrap["ui"]>) => void;
+  /** A surface behind this dialog streams: a section change is a swap, and a run's rows must not be photographed. */
+  busy?: boolean;
   onClose: () => void;
 }) {
   const [server, setServer] = useState<ServerSettings | null>(null);
@@ -462,6 +467,8 @@ export function SettingsDialog({
   /** A phone shows the rail, then the section it was sent to; a wide screen shows both at once. */
   const [detail, setDetail] = useState(isSection(section));
   const pane = useRef<HTMLDivElement>(null);
+  /** Which section swap the pane's `view-transition-name` belongs to (see `choose`). */
+  const swapGeneration = useRef(0);
   const rail = useRef<HTMLDivElement>(null);
   // What each row says, read from the page itself (every row carries data-settings-row), so the
   // search cannot drift from the rows on screen. Rows a search hides stay in the page to be read.
@@ -765,10 +772,33 @@ export function SettingsDialog({
     if (isSection(first)) setActive(first);
   }, [matches, current]);
 
+  /**
+   * Open a section. The rail's face glides to the row by itself, so the pane is the one thing that swaps: it
+   * is named for the transition and comes back as a short crossfade while the rail and the dialog's chrome stay
+   * still. A phone's list-to-detail move is not a swap, and a stream behind the dialog or a reader who asked for
+   * no motion gets the plain cut (morph.ts's `viewTransition`, the app's one guard).
+   */
   const choose = (id: SectionId) => {
-    setActive(id);
-    setDetail(true);
+    const open = () => {
+      setActive(id);
+      setDetail(true);
+    };
     saveStored(LAST_SECTION, id);
+    const paneEl = pane.current;
+    if (id === active || !paneEl) {
+      open();
+      return;
+    }
+    // Fast arrow-key steps skip the running swap; the name belongs to the newest one, so only it clears it.
+    const generation = ++swapGeneration.current;
+    paneEl.style.viewTransitionName = "settings-detail";
+    const done = () => {
+      if (swapGeneration.current === generation) paneEl.style.viewTransitionName = "";
+    };
+    const transition = viewTransition(() => flushSync(open), { busy });
+    // A swap that did not start has already run its commit, so the name must not linger for a later one.
+    if (transition) void transition.finished.finally(done);
+    else done();
   };
 
   /** Arrow keys move through the rail, as a tab list's do (the chosen section opens as it is passed). */

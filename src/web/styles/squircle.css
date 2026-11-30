@@ -1,0 +1,72 @@
+/* ---- squircle chrome (an enhancement only) ---------------------------------- */
+
+/* Newer browsers can cut a corner as a superellipse rather than a quarter circle. Registered chrome takes
+   it — the shared quiet surface, the composer's glass, the pill family, dialogs and popovers — and every
+   other corner keeps its plain radius, so a browser without it draws exactly the picture it drew before.
+   It is a paint-only enhancement: the box, its hit area, and every measurement stay the ones the layout
+   makes, so nothing here is measured, clipped, or hit-tested differently.
+   The radius is retuned inside the block, off the same tokens: a superellipse cuts its corner less deeply
+   than a circle at the same radius, so the unchanged number would read as a slightly tighter corner.
+   Deliberately left plain, because neither a clip nor a pseudo-element's own stripe follows corner-shape:
+   a phone's bottom sheet (its own top-only radius, clipped to the screen edge), a toast's 3 px rule, the
+   scheme card's clipped face, and the focus ring drawn with clip-path. The outline a keyboard focus draws
+   does follow the corner, so a squircled control keeps one ring around one shape. */
+@supports (corner-shape: squircle) {
+  /* The specular lip inside those surfaces has to follow the same corner: corner-shape is not inherited,
+     so it is asked for by name. */
+  .is-surface::before,
+  .usage-card::before,
+  .is-glass::before,
+  .composer-card::before,
+  .command-menu::before {
+    corner-shape: inherit;
+  }
+
+  .is-surface {
+    corner-shape: squircle;
+    border-radius: calc(var(--r-md) + 2px);
+  }
+
+  /* The pill family: the composer's pickers and buttons. A joined pill keeps its own partial radius rules
+     (they are more specific), so a split button is never squared off by this one. */
+  .composer-pill,
+  .pill-trigger,
+  .pill-btn,
+  .pill-select {
+    corner-shape: squircle;
+    border-radius: calc(var(--r-control) + 2px);
+  }
+
+  /* Menus and the context/usage panel. */
+  .usage-pop,
+  .harness-menu,
+  .command-menu {
+    corner-shape: squircle;
+    border-radius: calc(var(--r-lg) + 3px);
+  }
+
+  /* Dialogs, but never the phone's sheet: the same element becomes a bottom sheet there, clipped to the
+     screen edge, and a clipped corner cannot follow a superellipse. */
+  @media (hover: hover), (min-width: 641px) {
+    .dialog {
+      corner-shape: squircle;
+      border-radius: calc(var(--r-xl) + 4px);
+    }
+  }
+
+  /* The composer card keeps its panel radius while it is folded (a phone), and the model sheet its own
+     radius as a fixed sheet below 820 px: each keeps the corner it was drawn with, unsquircled. */
+  @media (min-width: 601px) {
+    .composer-card {
+      corner-shape: squircle;
+      border-radius: calc(var(--r-panel) + 8px);
+    }
+  }
+
+  @media (min-width: 820px) {
+    .model-pop {
+      corner-shape: squircle;
+      border-radius: calc(var(--r-lg) + 3px);
+    }
+  }
+}

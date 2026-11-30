@@ -8,6 +8,20 @@
    (`data-fluid-effects` absent) and under reduced motion; the fill, its width, and its numbers stay.
    Track sizes and progress roles/values remain owned by the semantic widget. */
 
+/* The fill's share, registered so the number itself can be interpolated. Unregistered, a custom property is
+   only a token stream: a changed share snapped, and the edge followed on a transition of its own `right`.
+   Registered as a percentage, the share animates on the app's spring and the wash, the crest, and the fill's
+   own edge all read the moving number — one move instead of the pseudo-element chasing a value.
+   `inherits: true` is required: the wash and the crest are pseudo-elements, so they take the share from the
+   fill. No colour is registered here or anywhere else: a transition on a colour token would animate the whole
+   page on every theme swap, the theme menu's hover previews included. Where a browser has no @property the
+   share still lands on its new value; it only arrives without the spring. */
+@property --filled {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 100%;
+}
+
 /* The wash: a soft band inside the fill that drifts along it, so the fill reads as a surface rather than
    paint. Mixed from the text colour, so it lifts a dark fill and deepens a light one. */
 .fluid-fill::before {
@@ -17,7 +31,7 @@
   background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--text) 13%, transparent) 44%, transparent 66%);
   border-radius: 0 68% 64% 0 / 0 55% 82% 0;
   animation: fluid-surface 9s ease-in-out infinite alternate;
-  transition: right var(--dur-spring) var(--spring);
+  /* No transition of its own: it reads the fill's registered share (above), so it cannot arrive late. */
   pointer-events: none;
 }
 
@@ -38,8 +52,7 @@
   box-shadow: inset -1.5px 0 0 color-mix(in srgb, var(--text) 34%, transparent);
   transform-origin: right center;
   animation: fluid-meniscus 5.2s ease-in-out infinite alternate;
-  /* A changed share moves the edge on the shared spring, the recipe a slice's width already takes. */
-  transition: right var(--dur-spring) var(--spring);
+  /* The same: a changed share moves it because the share itself animates, not because `right` chases it. */
   pointer-events: none;
 }
 
@@ -49,6 +62,12 @@
 .fluid-fill.is-partial::after {
   right: calc(100% - var(--filled, 100%));
   left: auto;
+}
+
+/* A changed share travels on the shared spring: the registered number animates, and the wash and the crest
+   in the same commit follow it. Simple bars and reduced motion put the new share in place at once. */
+.fluid-fill.is-partial {
+  transition: --filled var(--dur-spring) var(--spring);
 }
 
 /* The ring's leading edge: a slow swell where the used arc ends. `ringPercent` (context-tone.ts) already
@@ -91,6 +110,10 @@
 :root:not([data-fluid-effects]) .context-meniscus,
 :root:not([data-fluid-effects]) .effort-wash {
   display: none;
+}
+/* A still fill does not ease: with the decoration gone, the share lands where the number says. */
+:root:not([data-fluid-effects]) .fluid-fill.is-partial {
+  transition: none;
 }
 /* Reduced motion draws the same static fills, while the decoration and the ring's meniscus are gone. */
 @media (prefers-reduced-motion: reduce) {

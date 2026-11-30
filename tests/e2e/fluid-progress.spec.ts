@@ -171,14 +171,15 @@ test("the Context window card draws one segmented meter, with the shared fluid e
   // It is the segmented track: the window's slices, and the 75 % / 90 % marks under it.
   expect(await meter.locator(".usage-meter-fill > span").count()).toBeGreaterThan(1);
   await expect(hero.locator(".usage-mark")).toHaveCount(2);
-  // The shared edge is drawn, animated, and settles on the spring when the share changes.
+  // The shared edge is drawn and animated, and settles on the spring because the share it reads is the
+  // registered number (the edge itself carries no transition, so it cannot arrive late).
   const edge = await meter.evaluate((el) => {
     const after = getComputedStyle(el, "::after");
-    return { display: after.display, animation: after.animationName, property: after.transitionProperty, duration: after.transitionDuration, right: Number.parseFloat(after.right) };
+    return { display: after.display, animation: after.animationName, property: getComputedStyle(el).transitionProperty, duration: getComputedStyle(el).transitionDuration, right: Number.parseFloat(after.right) };
   });
   expect(edge.display).not.toBe("none");
   expect(edge.animation).toBe("fluid-meniscus");
-  expect(edge.property).toContain("right");
+  expect(edge.property).toBe("--filled");
   expect(edge.duration).toBe("0.38s");
   // It ends at the used share, not at the track's end.
   const widths = await meter.evaluate((el) => ({
@@ -208,4 +209,68 @@ test("the Context window card draws one segmented meter, with the shared fluid e
   expect(await simple.evaluate(el => getComputedStyle(el, "::after").display)).toBe("none");
   expect(await simple.locator(".usage-meter-fill > span").count()).toBeGreaterThan(1);
   await expect(page.locator(".usage-details .usage-hero .usage-mark")).toHaveCount(2);
+});
+
+test("the fill share is one registered number: it eases, and it lands at once with motion off", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByTestId("context-ring").click();
+  const bar = page.getByTestId("context-capacity").locator(".capacity-bar");
+  await expect(bar).toBeVisible();
+
+  // The share is a real <percentage>, so a change can be interpolated rather than snapped.
+  expect(await bar.evaluate((el) => getComputedStyle(el).getPropertyValue("--filled").trim())).toMatch(/%$/);
+  expect(await bar.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("--filled");
+  const eased = await bar.evaluate(async (el) => {
+    const before = parseFloat(getComputedStyle(el).getPropertyValue("--filled"));
+    el.style.setProperty("--filled", "64%");
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const mid = parseFloat(getComputedStyle(el).getPropertyValue("--filled"));
+    await new Promise((r) => setTimeout(r, 600));
+    return { before, mid, after: parseFloat(getComputedStyle(el).getPropertyValue("--filled")) };
+  });
+  expect(eased.mid).toBeGreaterThan(eased.before);
+  expect(eased.mid).toBeLessThan(64);
+  expect(eased.after).toBeCloseTo(64, 1);
+  // The wash and the crest read the same number: their edge is at the share, with no transition of their own.
+  expect(await bar.evaluate((el) => getComputedStyle(el, "::after").transitionProperty)).not.toBe("right");
+
+  // Reduced motion puts the new share in place at once.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await bar.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  // So does Simple bars.
+  await page.keyboard.press("Escape");
+  await showSidebar(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("tab", { name: "Appearance", exact: true }).click();
+  await page.locator('[data-settings-row="motion"]').getByRole("button", { name: "Simple bars", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("context-ring").click();
+  await expect(bar).toBeVisible();
+  expect(await bar.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("none");
+});
+
+test("only a number is registered, never a colour: a theme swap starts no transition", async ({ page }) => {
+  await signInAndOpen(page);
+  // Every @property rule in the cascade, through the media/supports blocks that hold some of them.
+  const registered = await page.evaluate(() => {
+    const out: Array<{ name: string; syntax: string }> = [];
+    const walk = (rules: CSSRuleList) => {
+      for (const rule of Array.from(rules)) {
+        const any = rule as unknown as { name?: string; syntax?: string; cssRules?: CSSRuleList };
+        if (typeof any.name === "string" && typeof any.syntax === "string") out.push({ name: any.name, syntax: any.syntax });
+        else if (any.cssRules) walk(any.cssRules);
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets)) walk(sheet.cssRules);
+    return out;
+  });
+  expect(registered.map((r) => r.name)).toContain("--filled");
+  expect(registered.filter((r) => /color/i.test(r.syntax))).toEqual([]);
+  // The page's own colours carry no transition, so a scheme swap cuts over at once.
+  for (const token of ["--bg", "--accent", "--text"]) {
+    expect(await page.evaluate((name) => getComputedStyle(document.documentElement).transitionProperty.includes(name), token)).toBe(false);
+  }
 });
