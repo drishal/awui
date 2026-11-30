@@ -1160,6 +1160,9 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   // user's own call from there.
   await expect(stack.getByRole("button", { name: /^Todos/ })).toHaveAttribute("aria-expanded", "false");
   await expect(stack).toContainText("1/3");
+  // One group's invisible grip overlays the start of the first head instead of reserving a 14px row on a mouse.
+  await expect(stack.locator(".stack-ridge")).toHaveCSS("position", "absolute");
+  expect(await stack.locator(".stack-body").evaluate((el) => getComputedStyle(el).paddingTop)).toBe("0px");
   await stack.getByRole("button", { name: /^Todos/ }).click();
   await expect(stack.locator(".stack-row")).toHaveCount(3);
   // The harness's phases are a tree: a numbered row with its count, the tasks under it.

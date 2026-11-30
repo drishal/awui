@@ -2928,6 +2928,7 @@ export function App() {
                   onDefaultChat={(quiet) => newDefaultChat(quiet)}
                   onOpenTask={(task) => void openDelegated(task)}
                   onCancelTask={(task) => void cancelDelegated(task)}
+                  onReview={() => setReviewOpen(true)}
                   limits={limits}
                 />
               </>

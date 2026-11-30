@@ -10,10 +10,14 @@
 // Under the queue, the chain: what the server runs after this run (a message,
 // a handoff), each step removable, with Resume and Clear when it is paused.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChainStep, QueueState, TodoItem } from "../../shared/protocol.js";
+
 import { addToDraft } from "../draft-bus.js";
+import { openFile } from "../file-bus.js";
+import type { ComposeRecap, WorkEvidence } from "../work-recap.js";
+import type { ChainStep, QueueState, TodoItem } from "../../shared/protocol.js";
+import { recapCounts } from "../work-recap.js";
 import { useMediaQuery } from "../hooks.js";
-import { IconAgents, IconChevronDown, IconClock, IconEdit, IconQueue, IconSteer, IconSwap, IconWarning, IconX, Spinner } from "../icons.js";
+import { IconAgents, IconChevronDown, IconChevronRight, IconClock, IconEdit, IconQueue, IconSteer, IconSwap, IconTool, IconWarning, IconX, Spinner } from "../icons.js";
 import { jobLine, type JobProgress } from "../job-progress.js";
 import { announceLanding, ranFromQueue, type Spot } from "../queue-glide.js";
 import { load, save } from "../storage.js";
@@ -29,18 +33,21 @@ function Group({
   title,
   meta,
   open: follows,
+  className,
   children,
 }: {
   title: string;
   meta?: string;
   /** The state the group takes until the user picks one: an idle chat leaves its todos to the head's count. */
   open: boolean;
+  /** One extra mark for the group's own look (the recap's evidence rows). */
+  className?: string;
   children: React.ReactNode;
 }) {
   const [picked, setPicked] = useState<boolean | null>(null);
   const open = picked ?? follows;
   return (
-    <div className={`stack-group${open ? " is-open" : ""}`}>
+    <div className={`stack-group${className ? ` ${className}` : ""}${open ? " is-open" : ""}`}>
       <button type="button" className="stack-group-head" aria-expanded={open} onClick={() => setPicked(!open)}>
         <IconChevronDown size={12} className="stack-chevron" />
         <span>{title}</span>
@@ -69,6 +76,8 @@ export function StatusStack({
   working = false,
   jobs = null,
   background = [],
+  recap,
+  onReview,
   allJobs = [],
   tasks = [],
   onOpenTask,
@@ -100,6 +109,10 @@ export function StatusStack({
   background?: ChatJob[];
   /** Every job the chat knows, so a todo that names one can show its state. */
   allJobs?: ChatJob[];
+  /** The newest turn's evidence, shown as one of the composer's status groups. */
+  recap?: ComposeRecap | null;
+  /** Open the review panel from the recap's changed-files evidence. */
+  onReview?: (() => void) | undefined;
   /** The tasks this chat delegated to other agents (snapshot.delegated, kept current by `task` events). */
   tasks?: DelegatedTaskView[];
   /** Open a task's child chat; Cancel stops it. Both absent where there is no room for a third chat. */
@@ -173,7 +186,7 @@ export function StatusStack({
   // A chat with no room for its tasks' rows (a pane beside the main one) still counts them, so the
   // ridge does not hide what is running.
   const showTasks = tasks.length > 0 && onOpenTask !== undefined && onCancelTask !== undefined;
-  const count = (background.length > 0 ? 1 : 0) + (jobs ? 1 : 0) + (notice ? 1 : 0) + queued.length + (todos.length > 0 ? 1 : 0) + (lost ? 1 : 0) + chain.length + (tasks.length > 0 ? 1 : 0);
+  const count = (background.length > 0 ? 1 : 0) + (jobs ? 1 : 0) + (notice ? 1 : 0) + queued.length + (todos.length > 0 ? 1 : 0) + (lost ? 1 : 0) + chain.length + (tasks.length > 0 ? 1 : 0) + (recap ? 1 : 0);
   const empty = count === 0;
   // The card grows in when something first arrives and shrinks away when the last thing goes, showing what it
   // last held while it shrinks. One already there when the chat opens is simply there.
@@ -192,6 +205,24 @@ export function StatusStack({
     return () => window.clearTimeout(t);
   }, [empty]);
   const done = todos.filter((t) => /done|complete/.test(t.status)).length;
+  // An evidence row opens its tool row or file in the transcript: a file path goes to the
+  // viewer, anything else expands the turn's folds and scrolls to the row (the old recap's
+  // behavior, kept). The turn may not be drawn yet — a long session draws its last 6 — so a
+  // missing target just leaves the row where it is.
+  const recallEvidence = (evidence: WorkEvidence) => {
+    if (evidence.kind === "edit" && evidence.path) { openFile({ path: evidence.path }); return; }
+    const target = document.getElementById(`turn-${recap?.turnId}`);
+    if (target) {
+      const head = Array.from(target.querySelectorAll<HTMLButtonElement>('.process-head[aria-expanded="false"]'));
+      head.forEach(button => button.click());
+      window.requestAnimationFrame(() => {
+        const node = evidence.kind === "waiting" ? target.querySelector<HTMLElement>(`[data-request-id="${CSS.escape(evidence.itemId ?? "")}"]`) : Array.from(target.querySelectorAll<HTMLElement>("[data-tool-id]")).find(row => row.dataset.toolId === evidence.itemId);
+        if (!node) { target.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+        node.scrollIntoView({ block: "center", behavior: "smooth" });
+        node.querySelector<HTMLElement>('button, input, select, textarea')?.focus({ preventScroll: true });
+      });
+    }
+  };
 
   const card = empty ? null : (
     <>
@@ -322,6 +353,29 @@ export function StatusStack({
                 ))}
               </ol>
             </div>
+          ) : null}
+          {recap ? (
+            <Group title="Work recap" meta={recapCounts(recap.recap)} open={!phone && working} className="work-recap">
+              <div className="stack-list" aria-label="Work recap">
+                {[
+                  ...recap.recap.files,
+                  ...recap.recap.tests,
+                  ...recap.recap.issues,
+                  ...recap.recap.pending,
+                ].map(evidence => (
+                  <button
+                    type="button"
+                    className={`stack-row work-evidence is-${evidence.kind}`}
+                    key={evidence.id}
+                    onClick={() => recallEvidence(evidence)}
+                  >
+                    <span className="stack-icon">{evidence.kind === "test" ? <IconTool size={13} /> : <IconChevronRight size={13} />}</span>
+                    <span className="stack-kind">{evidence.kind === "edit" ? "File" : evidence.kind === "test" ? "Check" : evidence.kind === "waiting" ? "Needs you" : "Issue"}</span>
+                    <span className="stack-text" title={evidence.path ?? evidence.label}>{evidence.label}{evidence.added !== undefined ? <small> +{evidence.added} −{evidence.removed ?? 0}</small> : null}</span>
+                  </button>
+                ))}
+              </div>
+            </Group>
           ) : null}
           {showTasks ? (
             <Group title="Delegated" meta={tasksMeta(tasks) ?? undefined} open={!phone}>

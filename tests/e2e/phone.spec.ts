@@ -327,6 +327,17 @@ test("the review pill names what it opens, and fits beside the title at 320px", 
   await expect(pill.locator(".review-count")).toHaveText("1");
 });
 
+test("a status group keeps its touch grip row", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "make a todo list");
+  const stack = page.getByTestId("status-stack");
+  await expect(stack.getByRole("button", { name: /^Todos/, exact: false })).toHaveAttribute("aria-expanded", "false");
+  // Unlike a mouse's overlaid grip, a finger cannot discover an invisible edge: it keeps its row.
+  await expect(stack.locator(".stack-ridge")).toHaveCSS("position", "static");
+  expect(await stack.locator(".stack-body").evaluate((el) => el.getBoundingClientRect().top - el.closest(".status-stack")!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(14);
+});
+
 test("a lone branch lane's grip sits on the lane's top edge, not above it", async ({ page, request }) => {
   const root = process.env.AWUI_E2E_ROOT as string;
   const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/gamma` } })).json()) as { id: string };

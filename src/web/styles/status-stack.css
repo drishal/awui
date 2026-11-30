@@ -66,12 +66,11 @@
     opacity: 1;
   }
 
-  /* A lone lane gets the dock's top edge instead of an empty 14px ridge row above it (round 7's dead band over
-     "master not pushed"): the grip comes out of flow, its bar still straddling that edge, and its own target is
-     the lane's top band. The composer's resize strip runs along the same edge, so the grip starts at the edge
-     rather than 7px above it, and it lets the strip keep any press that lands on the strip: the strip is the
-     gesture people reach for there. A full dock keeps the row (inside the card it reads as the card's top
-     padding), and so does a hidden one, whose count sits in the ridge. */
+  /* The grip is decoration at rest, so it takes no row of its own on a mouse. On a lone lane or a full card,
+     its target overlays the dock's top edge; its bar straddles the border. A base-only grip starts on the edge,
+     leaving the composer's resize strip along that same edge free. On a full card it extends below the border into
+     the otherwise empty centre of the first group head. A hidden card keeps the whole ridge row for its count;
+     a finger keeps the row too, since it has no hover to reveal an overlaid grip. */
   .status-stack.is-base-only:not(.is-hidden) {
     position: relative;
   }
@@ -85,6 +84,23 @@
 
   /* The bar keeps the place it had when its row was in flow: centred on the dock's top edge. */
   .status-stack.is-base-only:not(.is-hidden) .ridge-bar {
+    position: absolute;
+    top: -2px;
+    left: calc(50% - 17px);
+  }
+  .status-stack:not(.is-base-only):not(.is-hidden) {
+    position: relative;
+  }
+
+  .status-stack:not(.is-base-only):not(.is-hidden) .stack-ridge {
+    position: absolute;
+    /* Below the border: the first head's blank centre carries the target, not the group's text or chevron. */
+    inset: 0 8px auto;
+    width: auto;
+    z-index: 1;
+  }
+
+  .status-stack:not(.is-base-only):not(.is-hidden) .ridge-bar {
     position: absolute;
     top: -2px;
     left: calc(50% - 17px);

@@ -24,6 +24,11 @@ export interface WorkRecap {
   issues: WorkEvidence[];
   pending: WorkEvidence[];
 }
+export interface ComposeRecap {
+  /** The turn this evidence belongs to, so links still land on its own rows. */
+  turnId: string;
+  recap: WorkRecap;
+}
 
 /** Changed files are the quietest evidence: under three of them (with no check, failure, or waiting question) the
  *  changed-files card already tells the story, and a recap panel would repeat it. */
@@ -73,6 +78,14 @@ export function recapOf(turn: Turn, workspace: string): WorkRecap | null {
   if (files.length === 0 && tests.length === 0 && issues.length === 0 && pending.length === 0) return null;
   if (tests.length === 0 && issues.length === 0 && pending.length === 0 && files.length < FILE_THRESHOLD) return null;
   return { files: files.slice(0, MAX_FILES), tests: tests.slice(0, MAX_TESTS), issues: issues.slice(0, MAX_ISSUES), pending: pending.slice(0, MAX_PENDING) };
+}
+
+/** The composer only has room for the newest turn's evidence; its pill lives with the other status groups there. */
+export function buildComposerRecap(turns: readonly Turn[], workspace: string): ComposeRecap | null {
+  const turn = turns.at(-1);
+  if (!turn) return null;
+  const recap = recapOf(turn, workspace);
+  return recap ? { turnId: turn.id, recap } : null;
 }
 
 export function recapCounts(recap: WorkRecap): string {

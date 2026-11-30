@@ -9,7 +9,28 @@ import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp
 import { promptLink } from "../prompt-link.js";
 import { findOffsets, foldsToOpen, stepMatch } from "../find.js";
 import { useToolStyle } from "../tool-style.js";
-import { buildTurns, changeStatLabel, countParts, countSummary, formatDuration, isEmojiOnly, latestThought, modelName, modelSwitches, relativePath, sameChangeStat, saysSomething, segmentStartsOpen, toolLabel, type ChangeStat, type Turn, workAfterSegment, workSegments, type WorkSegment } from "../turns.js";
+import {
+  buildTurns,
+  changeStatLabel,
+  countParts,
+  countSummary,
+  formatDuration,
+  isEmojiOnly,
+  latestThought,
+  modelName,
+  modelSwitches,
+  relativePath,
+  sameChangeStat,
+  saysSomething,
+  segmentStartsOpen,
+  toolLabel,
+  type ChangeStat,
+  type Turn,
+  workAfterSegment,
+  workSegments,
+  type WorkSegment,
+} from "../turns.js";
+import { Dot } from "./Dot.js";
 import { useNow } from "../hooks.js";
 import { callDuration, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
 import { testProgress } from "../../shared/output-facts.js";
@@ -19,7 +40,6 @@ import { chatJobs } from "../jobs.js";
 import { phaseDelay, waitingOnYou, workingPhase } from "../working-phase.js";
 import { retryLabel, retryPrompt, type RetryMode } from "../tool-retry.js";
 import { iconStack, monogram, rowMark, serverHue, toolKind, toolKinds, usedLabel, type ToolKindChip } from "../tool-kinds.js";
-import { Dot } from "./Dot.js";
 import { SecondOpinionCard } from "./SecondOpinionCard.js";
 import { Rolling } from "./Rolling.js";
 import { Arrivals, ArrivalsContext, useArrival } from "../arrivals.js";
@@ -36,7 +56,6 @@ import { turnMarkdown as turnMarkdownOf } from "../turn-markdown.js";
 import { DiffBadge, ToolBody } from "./ToolBody.js";
 import { OutputPanel } from "./OutputPanel.js";
 import { FileLink } from "./FileLink.js";
-import { openFile } from "../file-bus.js";
 import { HtmlRenderFrame } from "./HtmlRenderFrame.js";
 import { Collapse } from "./Collapse.js";
 import { CopyButton } from "./CopyButton.js";
@@ -49,7 +68,6 @@ import { IMPLEMENT_TEXT, PlanCard } from "./PlanCard.js";
 import { TurnTiming } from "./TurnTiming.js";
 import { ChapterOutline } from "./ChapterOutline.js";
 import { chapters } from "../chapters.js";
-import { recapOf, recapCounts, type WorkEvidence } from "../work-recap.js";
 import { shouldReduceResponse } from "../reading-limits.js";
 
 const PIN_DISTANCE_PX = 96;
@@ -1398,9 +1416,9 @@ function turnUnchanged(a: Turn, b: Turn): boolean {
 }
 
 /** A turn after its prompt: the work folded into "Worked for …" lines, the pages and plans it made, the answer, any
-    work after the answer, its errors and changed files. Chats draw it under the prompt; a Board room draws each bot's
-    run with it alone (RunTranscript), so a room reads like a chat. */
-function TurnBody({
+    work after the answer, its errors and changed files. The latest turn's evidence recap draws in the composer's
+    status stack instead; a Board room draws each bot's run with it alone (RunTranscript). */
+const TurnBody = function TurnBody({
   turn,
   open,
   onToggle,
@@ -1448,21 +1466,6 @@ function TurnBody({
   const hasProcess = turn.process.length > 0 || Boolean(turn.answer?.thinking);
   const chatId = useContext(ChatIdContext);
   const segments = hasProcess ? workSegments(turn) : [];
-  const recap = useMemo(() => recapOf(turn, workspace), [turn, workspace]);
-  const recallEvidence = (evidence: WorkEvidence) => {
-    if (evidence.kind === "edit" && evidence.path) { openFile({ path: evidence.path }); return; }
-    const target = document.getElementById(`turn-${turn.id}`);
-    if (target) {
-      const head = Array.from(target.querySelectorAll<HTMLButtonElement>('.process-head[aria-expanded="false"]'));
-      head.forEach(button => button.click());
-      window.requestAnimationFrame(() => {
-        const node = evidence.kind === "waiting" ? target.querySelector<HTMLElement>(`[data-request-id="${CSS.escape(evidence.itemId ?? "")}"]`) : Array.from(target.querySelectorAll<HTMLElement>("[data-tool-id]")).find(row => row.dataset.toolId === evidence.itemId);
-        if (!node) { target.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
-        node.scrollIntoView({ block: "center", behavior: "smooth" });
-        node.querySelector<HTMLElement>('button, input, select, textarea')?.focus({ preventScroll: true });
-      });
-    }
-  };
   const split = segments.some((segment) => segment.reply !== null);
   // Work the agent did after writing its reply draws below it, as its own fold.
   const afterWork = workAfterSegment(turn);
@@ -1513,18 +1516,6 @@ function TurnBody({
       {turn.errors.map((item) => (
         <NoticeRow key={item.id} item={item} />
       ))}
-      {recap ? <section className="work-recap" aria-label="Work recap">
-        <details>
-          <summary><IconTool size={13} /><span><strong>Work recap</strong><span className="work-recap-count">{recapCounts(recap)}</span></span><IconChevronDown size={13} className="work-recap-chevron" /></summary>
-          <p className="work-recap-note">Recorded from this turn’s actual tools and results. A finding links back to its container, not a generated summary.</p>
-          {[...recap.files, ...recap.tests, ...recap.issues, ...recap.pending].map(evidence => <button type="button" className={`work-evidence is-${evidence.kind}`} key={evidence.id} onClick={() => recallEvidence(evidence)}>
-            <span className="work-evidence-kind">{evidence.kind === "edit" ? "File" : evidence.kind === "test" ? "Check" : evidence.kind === "waiting" ? "Needs you" : "Issue"}</span>
-            <span className="work-evidence-label" title={evidence.path ?? evidence.label}>{evidence.label}{evidence.added !== undefined ? <small> +{evidence.added} −{evidence.removed ?? 0}</small> : null}</span>
-            <IconChevronRight size={13} />
-          </button>)}
-          {onReview && recap.files.length > 0 ? <button type="button" className="link-btn work-recap-review" onClick={onReview}>Review changed files</button> : null}
-        </details>
-      </section> : null}
       {turn.changedFiles.length > 0 && !turn.live ? <ChangedFiles id={`changed-${turn.id}`} files={turn.changedFiles} workspace={workspace} stat={turn.changeStat} lines={turn.changedLines} {...(onReview ? { onReview } : {})} /> : null}
       {turn.after.length > 0 ? (
         <div className="turn-after">

@@ -47,6 +47,8 @@ import { DirenvRow, GitPanel, GitRow } from "./GitStatusView.js";
 import { useGitStatus } from "../git.js";
 import { jobProgress } from "../job-progress.js";
 import { chatJobs, FINISHED_SHOWN_MS, shownJobs } from "../jobs.js";
+import { buildTurns } from "../turns.js";
+import { buildComposerRecap, type ComposeRecap } from "../work-recap.js";
 import { Dot, dotted } from "./Dot.js";
 
 /** What glides when the phone's card folds or opens: the box, the + and the right-hand buttons. */
@@ -105,6 +107,7 @@ export function Composer({
   side = false,
   onOpenTask,
   onCancelTask,
+  onReview,
 }: {
   chat: ChatState;
   harnesses: HarnessStatus[];
@@ -134,6 +137,8 @@ export function Composer({
   /** A delegated task's row: Open shows its child chat, Cancel stops it. The caller binds this chat's id. */
   onOpenTask?: (task: DelegatedTaskView) => void;
   onCancelTask?: (task: DelegatedTaskView) => void;
+  /** Open the review panel from the work recap's changed files; absent where there is none (a side pane). */
+  onReview?: () => void;
 }) {
   const draftKey = `draft.${chat.chatId}`;
   const [text, setText] = useState(() => load<string>(draftKey, ""));
@@ -772,6 +777,10 @@ export function Composer({
   const jobsTicking = allJobs.some((j) => j.status === "running" || (j.endedAt !== undefined && Date.now() - j.endedAt < FINISHED_SHOWN_MS));
   const jobsNow = useNow(jobsTicking, 2000);
   const background = useMemo(() => shownJobs(allJobs, jobsNow), [allJobs, jobsNow]);
+  const recap = useMemo<ComposeRecap | null>(() => {
+    const turns = buildTurns(chat.items, chat.status, chat.runStartedAt);
+    return buildComposerRecap(turns, chat.workspace.path);
+  }, [chat.items, chat.status, chat.runStartedAt, chat.workspace.path]);
 
   return (
     <div className={`composer${hero ? " is-hero" : ""}`}>
@@ -826,6 +835,8 @@ export function Composer({
         background={background}
         allJobs={allJobs}
         tasks={chat.delegated ?? []}
+        recap={recap}
+        {...(onReview ? { onReview } : {})}
         {...(onOpenTask ? { onOpenTask } : {})}
         {...(onCancelTask ? { onCancelTask } : {})}
       />
