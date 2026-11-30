@@ -1,30 +1,46 @@
 // A genuine end-to-end check of the new reading controls and model picker.
 // Browser selects the existing fake harness's real emitted tool/Markdown frames.
 import { expect, test } from "@playwright/test";
-import { openChat, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, sendAndWait, showSidebar, signInAndOpen } from "./helpers.js";
 
-test("chapters, folds and evidence navigate to actual turn/work results", async ({ page }) => {
+test("a long reply, its code block, and a long prompt render in full, with no reading fold", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
   await sendAndWait(page, "longcode");
   const answer = page.getByTestId("answer").last();
-  await expect(answer.locator(".reading-limit-toggle")).toHaveText("Show full response");
-  await expect(answer.locator(".code-fold-button")).toHaveText("Show all 72 lines");
-  await expect(answer.locator(".code-block")).not.toContainText("fact72");
-  await answer.locator(".code-fold-button").click();
+  // Every paragraph of a long answer is laid out, the last one on screen: no clamped panel and no toggle.
+  const last = answer.getByText("Explanation 34: this paragraph is deliberately long enough to need a reader-directed fold.");
+  await expect(last).toBeInViewport();
+  await expect(answer.getByRole("button", { name: "Show full response" })).toHaveCount(0);
+  await expect(answer.getByRole("button", { name: "Show less" })).toHaveCount(0);
+  // All 72 lines are drawn, not the first 18 behind a "Show all 72 lines" button.
+  await expect(answer.locator(".code-block .cl")).toHaveCount(72);
   await expect(answer.locator(".code-block")).toContainText("const fact72 = 72;");
-  await expect(answer.locator(".code-fold-button")).toHaveText("Show less");
-  await answer.locator(".code-fold-button").click();
-  await expect(answer.locator(".code-block")).not.toContainText("fact72");
-  await answer.locator(".reading-limit-toggle").click();
-  await expect(answer.locator(".reading-limit-toggle")).toHaveText("Show less");
+  await expect(page.getByRole("button", { name: "Show all 72 lines" })).toHaveCount(0);
+  await expect(answer.locator(".code-fold-button")).toHaveCount(0);
+  // A long prompt keeps every line of its bubble, with no link under it.
+  await newChat(page);
+  const long = Array.from({ length: 10 }, (_, i) => `prompt line ${i + 1} of a message long enough to wrap twice over`).join("\n");
+  await sendAndWait(page, long);
+  const promptTurn = page.locator(".turn-prompt").last();
+  const bubble = promptTurn.getByTestId("user-prompt");
+  await expect(bubble).toContainText("prompt line 10");
+  await expect(bubble).not.toHaveClass(/is-clamped/);
+  await expect(promptTurn.getByRole("button", { name: "Show more" })).toHaveCount(0);
+  const grown = await bubble.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  expect(grown.client).toBe(grown.scroll);
+});
+
+test("chapters and evidence navigate to actual turn/work results", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
   await sendAndWait(page, "first chapter");
   await sendAndWait(page, "second chapter");
   await page.getByRole("button", { name: "Conversation chapters", exact: true }).click();
   const nav = page.getByRole("complementary", { name: "Chapters in this conversation" });
   await expect(nav).toBeVisible();
-  await expect(nav).toBeVisible();
-  await expect(nav.locator(".chapter-entry")).toHaveCount(4);
+  // The chat's first prompt ("hello"), then the two chapters.
+  await expect(nav.locator(".chapter-entry")).toHaveCount(3);
   await sendAndWait(page, "testrun");
   const recap = page.locator(".work-recap").last();
   await expect(recap).toContainText("1 failed");

@@ -135,9 +135,10 @@ test("a proposed plan shows as a card whose Implement sends it on", async ({ pag
   await newChat(page);
   await sendAndWait(page, "planned work please");
   const card = page.getByTestId("plan-card");
+  // The whole plan, all ten steps, is on the card: nothing waits behind a show-more link.
   await expect(card).toContainText("Split the handler");
-  await card.getByRole("button", { name: "Show the whole plan" }).click();
   await expect(card).toContainText("Tell the user");
+  await expect(card.getByRole("button", { name: "Show the whole plan" })).toHaveCount(0);
   await card.getByRole("button", { name: "Implement" }).click();
   await expect(page.getByTestId("user-prompt").last()).toHaveText("Implement the plan.");
 });

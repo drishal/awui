@@ -68,7 +68,6 @@ import { IMPLEMENT_TEXT, PlanCard } from "./PlanCard.js";
 import { TurnTiming } from "./TurnTiming.js";
 import { ChapterOutline } from "./ChapterOutline.js";
 import { chapters } from "../chapters.js";
-import { shouldReduceResponse } from "../reading-limits.js";
 import { isModKey } from "../shortcuts.js";
 
 const PIN_DISTANCE_PX = 96;
@@ -80,8 +79,6 @@ const PIN_DISTANCE_PX = 96;
  */
 const FIRST_TURNS = 6;
 const MORE_TURNS = 12;
-const LONG_PROMPT_CHARS = 600;
-const LONG_PROMPT_LINES = 8;
 
 /** One quiet line that expands: stable category glyph, title · summary, then one end chevron. */
 function DisclosureRow({
@@ -676,9 +673,7 @@ function UserPrompt({
   hasCheckpoint: boolean;
   actions: PromptActions;
 }) {
-  const long = item.text.length > LONG_PROMPT_CHARS || item.text.split("\n").length > LONG_PROMPT_LINES;
   const reaction = isEmojiOnly(item.text);
-  const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [retried, setRetried] = useState(0);
   const [sheet, setSheet] = useState(false);
@@ -748,7 +743,7 @@ function UserPrompt({
           />
         ) : (
           // An emoji-only prompt is a reaction: small and round, still an ordinary message.
-          <div ref={bubble} className={reaction ? "reaction" : `bubble${long && !expanded ? " is-clamped" : ""}`} data-testid={reaction ? "reaction" : "user-prompt"} {...press}>
+          <div ref={bubble} className={reaction ? "reaction" : "bubble"} data-testid={reaction ? "reaction" : "user-prompt"} {...press}>
             {reaction ? (
               <span className="reaction-emoji">{item.text.trim()}</span>
             ) : (
@@ -770,11 +765,6 @@ function UserPrompt({
           <span className="bubble-meta bubble-images">
             <IconImage size={13} /> {item.images?.length ? `+${item.imageCount - item.images.length} more` : `${item.imageCount} ${item.imageCount === 1 ? "image" : "images"}`}
           </span>
-        ) : null}
-        {long && !editing ? (
-          <button type="button" className="link-btn" onClick={() => setExpanded((v) => !v)}>
-            {expanded ? "Show less" : "Show more"}
-          </button>
         ) : null}
         {!editing ? (
           <div className="prompt-actions" data-testid="prompt-actions">
@@ -887,31 +877,11 @@ function Answer({
   // that is often at the bottom of the conversation.
   const moreButton = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<DOMRect | null>(null);
-  const [reduced, setReduced] = useState(() => !item.streaming && shouldReduceResponse(item.text));
-  const settled = useRef(false);
-  if (!item.streaming && !settled.current) {
-    settled.current = true;
-    if (shouldReduceResponse(item.text)) setReduced(true);
-  }
-  const prose = useRef<HTMLDivElement>(null);
-  const reduce = () => {
-    const before = prose.current?.getBoundingClientRect().top ?? 0;
-    setReduced(value => !value);
-    window.requestAnimationFrame(() => {
-      const currentViewport = prose.current?.getBoundingClientRect().top;
-      if (currentViewport !== undefined) {
-        const delta = currentViewport - before;
-        const scroller = prose.current?.closest<HTMLElement>(".conversation, .side-body");
-        if (scroller) scroller.scrollTop += delta;
-      }
-    });
-  }
   return (
     <div className={`answer${arrival}${item.streaming ? " is-streaming" : ""}`} data-testid="answer" {...press}>
       {sheet ? <ActionSheet title={timing ? `Reply · ${timing}` : "Reply"} actions={sheetActions} onClose={() => setSheet(false)} /> : null}
 
-      {item.text ? <div ref={prose} className={`answer-prose${reduced ? " is-reduced" : ""}`}><Markdown text={item.text} allowRun={!item.streaming} streaming={item.streaming} /></div> : null}
-      {item.text && shouldReduceResponse(item.text) && !item.streaming ? <button type="button" className="reading-limit-toggle" aria-expanded={!reduced} onClick={reduce}>{reduced ? "Show full response" : "Show less"}</button> : null}
+      {item.text ? <div className="answer-prose"><Markdown text={item.text} allowRun={!item.streaming} streaming={item.streaming} /></div> : null}
       {item.streaming && !item.text ? <span className="typing" aria-label="Writing">…</span> : null}
       {stopped ? <span className="stopped-pill">Stopped</span> : null}
       {item.error && !stopped ? <p className="answer-error">{item.error}</p> : null}
@@ -1968,7 +1938,7 @@ export function Conversation({
       if (!(event.target instanceof Element)) return;
       if (event.type === "keydown" && !(event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " "))) return;
       const control = event.target.closest("button");
-      if (!control?.matches(".process-head, .drow-head, .tool-head, .reading-limit-toggle, .code-fold-button")) return;
+      if (!control?.matches(".process-head, .drow-head, .tool-head")) return;
       if (control.closest(".process.is-live, .process-card.is-live, .answer.is-streaming") && control.matches(".process-head, .drow-head, .tool-head")) return;
       pinned.current = false;
       // The same leaveEnd as turn-rail navigation: a bottom scroll event on the next layout

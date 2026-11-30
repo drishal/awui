@@ -239,14 +239,15 @@ test("a phone keeps prompts and tool rows compact", async ({ page }) => {
   const body = page.locator(".process-card").last().locator(".process-body");
   const heads = body.locator(".process-row-head");
   for (const head of await heads.all()) await expect(head).toHaveCSS("min-height", "44px");
-  // A long prompt clamps at four lines on a phone (six on a wide screen).
+  // A long prompt keeps every line on a phone too: no clamp, no "Show more" under it.
   await newChat(page);
   const long = Array.from({ length: 10 }, (_, i) => `line ${i + 1} of a prompt long enough to wrap twice over on a phone screen`).join("\n");
   await sendAndWait(page, long);
   const bubble = page.getByTestId("user-prompt").last();
-  await expect(bubble).toHaveClass(/is-clamped/);
+  await expect(bubble).not.toHaveClass(/is-clamped/);
+  await expect(bubble).toContainText("line 10 of a prompt");
   const box = await bubble.evaluate((el) => ({ height: el.getBoundingClientRect().height, line: Number.parseFloat(getComputedStyle(el).lineHeight) }));
-  expect(box.height).toBeLessThanOrEqual(4 * box.line + 16.5);
+  expect(box.height).toBeGreaterThan(6 * box.line);
   // A tool call is a line and, when it has facts, a muted second line under it: ten of them must not be a screen and a half.
   await newChat(page);
   // One call is its own card, its row in view.

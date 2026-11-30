@@ -27,13 +27,6 @@
   line-height: 1.6;
 }
 
-/* Folded: its first lines, fading out. */
-.plan-card:not(.is-open) .plan-card-body {
-  max-height: 13.5em;
-  overflow: hidden;
-  mask-image: linear-gradient(to bottom, #000 70%, transparent);
-}
-
 .plan-card-foot {
   display: flex;
   align-items: center;

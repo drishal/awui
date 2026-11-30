@@ -349,18 +349,9 @@ body {
     display: flex;
     visibility: visible;
   }
-  /* Prompts on a phone: four lines of a long one before Show more (six filled
-     half the screen), and less padding inside the bubble. */
+  /* Prompts on a phone: less padding inside the bubble. */
   .bubble {
     padding: 8px 14px;
-  }
-
-  .bubble.is-clamped {
-    /* Exactly four lines of the bubble's 1.5 line-height, so no sliver of the
-       fifth shows under the fade. */
-    max-height: calc(1.5em * 4 + 16px);
-    /* Fade only the padding at the bottom: the 4th line must stay readable. */
-    mask-image: linear-gradient(black 90%, transparent);
   }
 
   /* Dialogs as bottom sheets. */

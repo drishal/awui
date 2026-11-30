@@ -1,50 +1,18 @@
-/* ---- reading tools: chapter outline, evidence recap, reading limits ----
+/* ---- reading tools: chapter outline, evidence recap ----
    Mounted by the integrator (styles.css cascade order). Every rule fits the
    theme tokens (tokens.css): no literal colour, no inline sizes the density
    tokens do not already carry. The chapter opener stays off the find bar's
    corner (top 8/right 28, z 6), the jump pill's (right 56-ish, bottom 12, z 5),
    and the turn rail's (right 8, z 4); it hangs below the header's own controls. */
 
-/* A settled long code block folds to its first 18 lines; the sticky header keeps
-   Wrap/Copy/Fold reachable while the revealed block scrolls under it. The sticky
-   face is the block's own code background, so the folded edge reads as one card. */
+/* A code block's sticky header keeps Wrap/Copy/Run reachable while a long block
+   scrolls under it. The sticky face is the block's own code background, so it
+   reads as one card. */
 .code-block .code-head {
   position: sticky;
   top: 0;
   z-index: 2;
   background: var(--code-bg);
-}
-
-.code-fold-button {
-  max-width: min(100%, 24ch);
-  white-space: nowrap;
-}
-
-/* A long answer folds to a reader-controlled panel: scrolling inside, a hairline
-   at the fold, and "Show full response" below it. The full copy and the Markdown
-   source are untouched — this clamps the rendered box only. */
-.answer-prose.is-reduced {
-  max-height: min(68dvh, 780px);
-  overflow: auto;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.reading-limit-toggle {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  margin: 5px 0 4px;
-  padding: 5px 10px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-control);
-  color: var(--muted-text);
-  background: var(--surface-2);
-  font-size: 12px;
-}
-
-.reading-limit-toggle:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 
 /* ---- chapter outline ---- */
@@ -263,7 +231,6 @@
     min-height: 44px;
   }
 
-  .reading-limit-toggle,
   .work-evidence {
     min-height: 44px;
   }

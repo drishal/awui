@@ -4,7 +4,6 @@ import type { ChatItem } from "../../src/shared/protocol.js";
 import { buildTurns } from "../../src/web/turns.js";
 import { chapters } from "../../src/web/chapters.js";
 import { recapOf } from "../../src/web/work-recap.js";
-import { codeFold, shouldReduceResponse } from "../../src/web/reading-limits.js";
 
 const prompt = (id: string, text: string): ChatItem => ({ kind: "user", id, text });
 const tool = (id: string, over: Record<string, unknown>): ChatItem => ({ kind: "tool", id, name: "bash", args: "{}", status: "done", output: "", truncated: false, category: "command", summary: "", paths: [], ...over });
@@ -66,20 +65,5 @@ describe("evidence recap", () => {
     const recap = recapOf(t[0]!, "/work")!;
     expect(recap.pending[0]?.label).toBe("Allow network access?");
     expect(recap.issues).toHaveLength(0);
-  });
-});
-
-describe("reading only fold boundaries", () => {
-  it("keeps a line-limited code preview and full source untouched", () => {
-    const code = Array.from({ length: 92 }, (_, i) => `const number${i} = ${i};`).join("\n");
-    const preview = codeFold(code);
-    expect(preview.available).toBe(true);
-    expect(preview.folded).toHaveLength(code.split("\n").slice(0, 18).join("\n").length);
-    expect(preview.folded).toContain("const number17 = 17;");
-    expect(code).toContain("const number91 = 91;");
-  });
-  it("never truncates streamed answers and doesn't reduce coherent short replies", () => {
-    expect(shouldReduceResponse("One concise explanation.")).toBe(false);
-    expect(shouldReduceResponse(Array.from({ length: 32 }, (_, i) => `line ${i}`).join("\n"))).toBe(true);
   });
 });

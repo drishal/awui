@@ -563,7 +563,7 @@ export function foldHeadNode(turn: Turn, segment: WorkSegment, place: "first" | 
   );
 }
 
-/** How many lines of a long plan show before its fade, as the web's plan card (its PREVIEW_LINES). */
+/** How many lines of a long plan show before its fade; the chevron opens the rest. */
 const PLAN_PREVIEW_LINES = 8;
 /** The preview's height in Tern's lines: seven, because that is the height six whole steps fill once look.ts sets their row (a cut step reads as a glitch). */
 const PLAN_PREVIEW_HEIGHT = 7;
@@ -736,7 +736,7 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
 
   for (const plan of turn.plans) {
     // The web UI's plan card: the plan glyph and a "Plan" eyebrow in the accent over the plan, its own title the plan's heading.
-    // A plan past eight lines opens as a preview behind a fade, as the web's plan card does (PREVIEW_LINES), the chevron opening the rest.
+    // A plan past eight lines opens as a preview behind a fade, the chevron opening the rest (the web's plan card shows all of it).
     const body = planBody(plan.plan);
     const long = body.split("\n").filter((l) => l.trim() !== "").length > PLAN_PREVIEW_LINES;
     parts.push(ui.card({ key: `plan-${plan.id}`, role: "awui.plan", icon: "plan", head: [span("Plan")], collapsible: true, collapsed: long, ...(long ? { preview: { lines: PLAN_PREVIEW_HEIGHT } } : {}) }, ui.md({ key: "m" }, body)));
