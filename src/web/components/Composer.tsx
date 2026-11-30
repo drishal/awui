@@ -40,8 +40,11 @@ import { ColdResumeHint } from "./ColdResumeHint.js";
 import { RotationHint } from "./RotationHint.js";
 import { COLD_RESUME_OFF_KEY, coldResumeHint, lastActivity } from "../cold-resume.js";
 import { ROTATION_OFF_KEY, chatRotation } from "../rotation.js";
+import { fluidEffectsOn } from "../capillary.js";
+import { boxOf } from "../measure.js";
+import { takeStartRemainder } from "../start-screen.js";
 import { useDismiss, useLeave, useMediaQuery, useMorph, useNow } from "../hooks.js";
-import { handheld, land } from "../morph.js";
+import { durationMs, glide, handheld, land, motionOff, pending as pendingHandoff, takeBox } from "../morph.js";
 import { composerFolded } from "../composer-fold.js";
 import { DirenvRow, GitPanel, GitRow } from "./GitStatusView.js";
 import { useGitStatus } from "../git.js";
@@ -142,7 +145,8 @@ export function Composer({
   onReview?: () => void;
 }) {
   const draftKey = `draft.${chat.chatId}`;
-  const [text, setText] = useState(() => load<string>(draftKey, ""));
+  // A chat a start screen just made opens with its own draft, else with the words typed there after Send.
+  const [text, setText] = useState(() => load<string>(draftKey, "") || (pendingHandoff("start-card") ? takeStartRemainder() : ""));
   const [sending, setSending] = useState(false);
   // One idempotency key per send attempt: the same prompt sent again after a failure reuses it
   // (so a lost answer cannot send twice), while any edit is a new message with a new key.
@@ -763,8 +767,89 @@ export function Composer({
   useMorph(cardRef, pillRow, MORPH_PARTS);
   // A chat that a start screen just made: the box glides down from where the start screen's was (morph.ts) on an
   // ease, not the spring, since a large surface that bounces looks cheap. Nothing waits for it, so nothing is left to do.
+  const landing = useRef<{ run: Animation; bottom: number; width: number; endAt: number } | null>(null);
+  /** Where the card lays out, with its own flight taken back out: the height it animates and the move it paints. */
+  const baseBottomOf = (el: HTMLElement): number => {
+    const rect = el.getBoundingClientRect();
+    const move = /matrix\(([^)]+)\)/.exec(getComputedStyle(el).transform);
+    const dy = move?.[1]?.split(",")[5];
+    return rect.bottom - (dy === undefined ? 0 : Number.parseFloat(dy) || 0);
+  };
+  /** The field is the reader's from the frame the dock exists: focused, caret after the draft it opened with. */
+  const focusLanded = () => {
+    const editor = area.current;
+    if (!editor) return;
+    editor.focus();
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+  };
   useLayoutEffect(() => {
-    if (!hero && !handheld()) land("start-card", cardRef.current, { height: true, while: "is-landing" });
+    const el = cardRef.current;
+    if (hero || handheld() || !el || !pendingHandoff("start-card")) return;
+    // The dock's first placement is committed with the card's own transitions off (its face, its ring): a write,
+    // a forced style read, then motion — the lesson the sidebar's wash learned. Without this the card would ease
+    // from the start screen's face to its own while it is already flying.
+    el.dataset.placing = "true";
+    void el.offsetWidth;
+    delete el.dataset.placing;
+    // No glide on Simple bars or under reduced motion: the share is spent, so no later mount can claim it.
+    if (motionOff() || !fluidEffectsOn()) {
+      takeBox("start-card");
+      focusLanded();
+      return;
+    }
+    const ms = durationMs(el, "--dur-spring", 420);
+    const run = land("start-card", el, { height: true, while: "is-landing", duration: ms });
+    if (!run) {
+      focusLanded();
+      return;
+    }
+    landing.current = { run, bottom: baseBottomOf(el), width: el.getBoundingClientRect().width, endAt: performance.now() + ms };
+    // The field is the reader's from the frame the dock exists, not from the end of the glide: focus it at once,
+    // with the caret after whatever draft it opened with.
+    focusLanded();
+  }, []);
+  // A glide whose destination moves underneath it (a send's queue row, the first stream events growing the status
+  // stack, the transcript drawing its first turn) would jump: the flight is a transform against a base box, so any
+  // shift of that box moves the card with it mid-air. Watched where a layout shift shows and the card's own height
+  // animation does not — its base bottom and width — the flight is retargeted from where the card is painted to the
+  // box it now lays out in, over what is left of its time. A keyboard that resizes the viewport ends it outright
+  // (a phone tablet): the dock is simply placed.
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!landing.current || !el) return;
+    let frame = 0;
+    const watch = () => {
+      const flight = landing.current;
+      if (!flight) return;
+      const shift = Math.abs(baseBottomOf(el) - flight.bottom);
+      const width = el.getBoundingClientRect().width;
+      if (shift > 0.5 || Math.abs(width - flight.width) > 0.5) {
+        const painted = el.getBoundingClientRect();
+        const left = Math.max(80, flight.endAt - performance.now());
+        // The old flight is dropped by hand: its cancel handler would otherwise strip the marker the new one needs,
+        // one task after the new run put it back.
+        flight.run.oncancel = flight.run.onfinish = null;
+        flight.run.cancel();
+        const again = glide({ left: painted.left, top: painted.top, width: painted.width, height: painted.height }, el, { height: true, while: "is-landing", duration: left, id: "morph:start-card" });
+        if (!again) {
+          landing.current = null;
+          return;
+        }
+        landing.current = { run: again, bottom: baseBottomOf(el), width: el.getBoundingClientRect().width, endAt: performance.now() + left };
+      }
+      frame = requestAnimationFrame(watch);
+    };
+    frame = requestAnimationFrame(watch);
+    const keyboard = () => {
+      landing.current = null;
+      el.getAnimations().find((run) => run.id === "morph:start-card")?.cancel();
+    };
+    window.visualViewport?.addEventListener("resize", keyboard);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.visualViewport?.removeEventListener("resize", keyboard);
+      landing.current = null;
+    };
   }, []);
   const model = chat.config.models.find((m) => m.key === chat.config.model);
   const blind = images.length > 0 && model?.vision === false;

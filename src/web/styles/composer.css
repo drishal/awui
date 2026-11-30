@@ -13,6 +13,12 @@
   padding: 4px 28px calc(14px + env(safe-area-inset-bottom)) 20px;
 }
 
+/* The dock's first placement (Composer's landing): committed with the card's own transitions off, so its face or
+   its ring cannot ease from one place to another while the card is already flying. */
+.composer-card[data-placing] {
+  transition: none;
+}
+
 .composer-card {
   position: relative;
   display: flex;

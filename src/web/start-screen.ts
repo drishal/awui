@@ -3,6 +3,7 @@
 // wait on), and the words on it. Keep them here (with a unit test) and the
 // component that draws the screen stays thin.
 import { projectScoped } from "./harness-policy.js";
+import { load, save } from "./storage.js";
 
 export interface HarnessOf {
   id: string;
@@ -73,6 +74,23 @@ export function startAction(s: StartSetup): StartAction {
 /** Recent folders for the chip's menu, newest first, without the one already chosen. */
 export function recentForChip(recent: ReadonlyArray<string>, currentPath: string | null, limit = 6): string[] {
   return recent.filter((p) => p !== currentPath).slice(0, limit);
+}
+
+/**
+ * Words typed after Send, before the dock exists: one start screen at a time, so one slot. The screen keeps them
+ * when the send lands, and the chat's dock opens with them as its draft, so nothing a reader typed is lost in
+ * the swap. A send that fails never deposits anything, and the slot is emptied when it is read.
+ */
+const REMAINDER = "startRemainder";
+
+export function keepStartRemainder(text: string): void {
+  save(REMAINDER, text.trim() ? text : "");
+}
+
+export function takeStartRemainder(): string {
+  const held = load<string>(REMAINDER, "");
+  if (held) save(REMAINDER, "");
+  return held;
 }
 
 /** The setup for the decisions above, as the screen holds it. */

@@ -10,6 +10,8 @@ import type { AgentInfo } from "../../shared/protocol.js";
 import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { handoff, type Box } from "../morph.js";
+import { boxOf } from "../measure.js";
+import { keepStartRemainder } from "../start-screen.js";
 import { IconArrowUp, IconChevronDown, IconFolder, IconImage, IconLink, IconPlus, IconX, Spinner } from "../icons.js";
 import { dataUrl, imageFiles, prepareImage, type PendingImage } from "../images.js";
 import { projectScoped } from "../harness-policy.js";
@@ -132,7 +134,15 @@ export function StartScreen({
   // Measured on each render, not in the cleanup: by then the swap has already moved things.
   const left = useRef<{ card: Box | null; words: Box | null; text: string } | null>(null);
   useLayoutEffect(() => {
-    left.current = landing ? { card: card.current?.getBoundingClientRect() ?? null, words: area.current?.getBoundingClientRect() ?? null, text: landing.text } : null;
+    if (!landing) {
+      left.current = null;
+      return;
+    }
+    // `boxOf` takes a press give back out (measure.ts): the card can still be easing from the click that sent it,
+    // and the dock must start where the box lays out, not where it happens to be painted.
+    const cardBox = card.current ? boxOf(card.current) : null;
+    const wordBox = area.current ? boxOf(area.current) : null;
+    left.current = { card: cardBox ? { left: cardBox.left, top: cardBox.top, width: cardBox.width, height: cardBox.height } : null, words: wordBox ? { left: wordBox.left, top: wordBox.top, width: wordBox.width, height: wordBox.height } : null, text: landing.text };
   });
   useLayoutEffect(
     () => () => {
@@ -173,6 +183,15 @@ export function StartScreen({
   useAddImagesToDraft((files) => void addImages(files));
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
 
+  /** Leave this screen's places behind for the chat (morph.ts): its dock and its first bubble claim them. */
+  const leaveFor = (sent: string) => {
+    const cardBox = card.current ? boxOf(card.current) : null;
+    const wordBox = area.current ? boxOf(area.current) : null;
+    const box = (rect: DOMRect | null) => (rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null);
+    handoff("start-card", box(cardBox));
+    handoff(`start-prompt:${sent.trim()}`, box(wordBox));
+  };
+
   const submit = async () => {
     if (busy) return;
     const action = startAction(setup());
@@ -182,12 +201,30 @@ export function StartScreen({
     }
     if (action.kind === "blocked") return;
     // Images go with the first message; the chat keeps them as its attachments.
+    // The words this send carries: anything typed while it was in flight stays, and the chat's dock opens with it.
+    const sent = text;
+    // A chip's open menu (the model, the agent) closes before the swap, not with it: it would otherwise hang over
+    // the glide as a fading list. A click already dismisses one; a keyboard send is this.
+    if (card.current?.querySelector('[aria-expanded="true"]')) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
+    // The box and the words are handed over now, not only when this screen goes: a harness that echoes the prompt
+    // before the first paint after it never shows the held screen, and the dock still has to fly from here.
+    leaveFor(sent);
     const ok = await onSend(text.trim(), images);
     if (ok) {
-      setText("");
+      setText((current) => {
+        if (current === sent) return "";
+        keepStartRemainder(current);
+        return current;
+      });
       setImages([]);
       setImageError(null);
       setLinkedHidden(null);
+    } else {
+      // The send was refused: nothing claims these, so they are dropped rather than left for a later mount.
+      handoff("start-card", null);
+      handoff(`start-prompt:${sent.trim()}`, null);
     }
   };
 

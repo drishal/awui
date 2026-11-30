@@ -372,3 +372,165 @@ test("with reduced motion the swap is still one step, and nothing glides", async
   expect(await flightsAfterSend(page, "hold still")).toEqual([]);
   await expect(page.getByTestId("user-prompt")).toHaveText(["hold still"]);
 });
+
+/** One frame of the swap: the composer card's painted box, whether it is flying, and whether the start screen is up. */
+interface FlightFrame {
+  t: number;
+  top: number | null;
+  height: number | null;
+  transform: string;
+  landing: boolean;
+  start: boolean;
+}
+
+/**
+ * Sample the composer card every frame, without waiting: the caller starts a send while this runs, then awaits.
+ * The card is the start screen's before the swap and the chat's after it, and `landing` says which phase it is in.
+ */
+const sampleFlight = (page: import("@playwright/test").Page, frames = 120) =>
+  page.evaluate((n) => new Promise<FlightFrame[]>((resolve) => {
+    const out: FlightFrame[] = [];
+    const tick = () => {
+      const card = document.querySelector(".composer-card") as HTMLElement | null;
+      const rect = card?.getBoundingClientRect();
+      out.push({
+        t: performance.now(),
+        top: rect ? rect.top : null,
+        height: rect ? rect.height : null,
+        transform: card ? getComputedStyle(card).transform : "",
+        landing: card ? card.classList.contains("is-landing") : false,
+        start: document.querySelector(".start-screen") !== null,
+      });
+      if (out.length >= n) resolve(out);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), frames);
+
+test("the dock flies from the start screen's card to its own place", async ({ page }) => {
+  await signInAndOpen(page);
+  const input = page.getByRole("textbox", { name: box });
+  await input.fill("carry this down");
+  // Measured after the draft grew the box: the card is taller than the empty one, and this is where it sends from.
+  const from = await page.locator(".start-screen .composer-card").boundingBox();
+  expect(from).not.toBeNull();
+  const flight = sampleFlight(page);
+  await input.press("Enter");
+  const frames = await flight;
+
+  const flying = frames.filter((f) => f.landing && f.top !== null && f.height !== null);
+  expect(flying.length).toBeGreaterThan(3);
+  // The dock's landing is the box the held screen left, taken with its press give out (measure.ts): the first
+  // flying frame is already there, not a few pixels inside it. The held screen's card drifts as the hero leaves,
+  // so the place to compare with is the last frame before the swap — which is the box the screen handed over.
+  const held = frames.filter((f) => f.start && !f.landing && f.top !== null).pop();
+  expect(held).toBeDefined();
+  // One frame of the settle around the swap is missed when a frame runs long (the tab strip and the held screen are
+  // both moving then), so a dropped frame's drift is allowed; a handoff that was not used starts at the dock's own box,
+  // hundreds of pixels away.
+  const gap = flying[0]!.t - held!.t;
+  expect(gap).toBeLessThan(90);
+  expect(Math.abs(flying[0]!.top! - held!.top!)).toBeLessThanOrEqual(gap > 24 ? 30 : 3);
+  expect(Math.abs(flying[0]!.height! - held!.height!)).toBeLessThanOrEqual(3);
+  // ... and it is close to where the box was drawn before the send, so the flight starts where the reader saw it
+  // (the page settles a little around a new chat: a tab appears, the held screen's bar loses its Send).
+  expect(Math.abs(held!.top! - from!.y)).toBeLessThanOrEqual(80);
+  // Its own rest is further down the page; at about half way the card is between the two, and never behind.
+  const resting = frames.filter((f) => !f.landing && !f.start && f.top !== null && f.transform === "none");
+  expect(resting.length).toBeGreaterThan(3);
+  const rest = resting[resting.length - 1]!.top!;
+  expect(rest).toBeGreaterThan(from!.y + 8);
+  const mid = flying[Math.floor(flying.length / 2)]!;
+  expect(mid.top!).toBeGreaterThan(from!.y + 2);
+  expect(mid.top!).toBeLessThan(rest - 2);
+  // At rest the card is on its own layout box: no transform left over from the flight.
+  expect(resting[resting.length - 1]!.transform).toBe("none");
+});
+
+test("the field is the reader's from the first frame: focus and typing survive the glide", async ({ page }) => {
+  await signInAndOpen(page);
+  const input = page.getByRole("textbox", { name: box });
+  await input.fill("first words");
+  await input.press("Enter");
+  // The dock's box has focus at once, while the card is still flying; what is typed now stays.
+  const dock = page.getByRole("textbox", { name: box });
+  await expect(dock).toBeFocused();
+  await expect(page.locator(".composer-card.is-landing")).toHaveCount(1);
+  await page.keyboard.type("typed mid-flight");
+  await expect(dock).toHaveText(/typed mid-flight/);
+  // The words that were sent are the transcript's; the field holds only what came after them.
+  await expect(page.getByTestId("user-prompt")).toHaveCount(1);
+  await page.waitForTimeout(700);
+  await expect(page.locator(".composer-card.is-landing")).toHaveCount(0);
+  expect((await dock.textContent()) ?? "").toContain("typed mid-flight");
+});
+
+test("a run that streams from the first frame does not move the dock while it lands", async ({ page }) => {
+  await signInAndOpen(page);
+  const input = page.getByRole("textbox", { name: box });
+  await input.fill("slow stream please");
+  const flight = sampleFlight(page, 150);
+  await input.press("Enter");
+  const frames = await flight;
+  const flying = frames.filter((f) => f.landing && f.top !== null);
+  expect(flying.length).toBeGreaterThan(3);
+  // One move, downward, with no jump: a layout that shifted under the glide would show as a step far larger than
+  // the flight's own frames, or as a reversal. The ease-out is quickest at the start, so the cap is a share of the
+  // distance travelled, not a pixel count.
+  const travel = Math.abs(flying[flying.length - 1]!.top! - flying[0]!.top!);
+  for (let at = 1; at < flying.length; at++) {
+    const step = flying[at]!.top! - flying[at - 1]!.top!;
+    expect(step).toBeGreaterThanOrEqual(-1);
+    expect(step).toBeLessThanOrEqual(Math.max(40, travel * 0.45));
+  }
+  // Landed, it stays put for the rest of the run: the stream would otherwise drag it frame by frame.
+  const settled = frames.filter((f) => !f.landing && !f.start && f.top !== null);
+  const tops = settled.map((f) => f.top!);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+});
+
+test("reduced motion and Simple bars place the dock at once", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await signInAndOpen(page);
+  const input = page.getByRole("textbox", { name: box });
+  await input.fill("no glide please");
+  const reduced = sampleFlight(page, 60);
+  await input.press("Enter");
+  expect((await reduced).some((f) => f.landing)).toBe(false);
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => window.localStorage.setItem("awui.liquidEffects", "false"));
+  await page.reload();
+  await signInAndOpen(page);
+  const again = page.getByRole("textbox", { name: box });
+  await again.fill("simple bars please");
+  const simple = sampleFlight(page, 60);
+  await again.press("Enter");
+  expect((await simple).some((f) => f.landing)).toBe(false);
+});
+
+test("a phone places the dock at once", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signInAndOpen(page);
+  const input = page.getByRole("textbox", { name: box });
+  await input.fill("phone send");
+  const flight = sampleFlight(page, 60);
+  await input.press("Enter");
+  expect((await flight).some((f) => f.landing)).toBe(false);
+});
+
+test("a send the server refuses leaves the start screen and its draft as they were", async ({ page }) => {
+  await page.route("**/api/chats", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 500, json: { error: "nope" } }) : route.continue()));
+  await signInAndOpen(page);
+  const input = page.getByRole("textbox", { name: box });
+  await input.fill("this one fails");
+  const flight = sampleFlight(page, 60);
+  await input.press("Enter");
+  const frames = await flight;
+  // The screen stays up, the words stay in its box, and nothing left a handoff behind for a later mount.
+  await expect(page.locator(".start-screen")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: box })).toHaveText(/this one fails/);
+  expect(frames.some((f) => f.landing)).toBe(false);
+  await expect(page.getByTestId("user-prompt")).toHaveCount(0);
+});

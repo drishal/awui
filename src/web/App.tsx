@@ -1007,6 +1007,8 @@ export function App() {
       return false;
     }
     const token = beginOpen(null);
+    // A picker left open over the start screen closes before the swap: the glide is the only motion it should show.
+    setPickerOpen(false);
     // What the chat's first prompt will read, and which start screen sent it (for the hold above).
     const sent = text || (images.length > 0 ? "Look at the attached image." : " ");
     const startKey = startSeed ? "seeded" : "plain";

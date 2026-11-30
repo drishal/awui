@@ -184,6 +184,18 @@ function settle(el: HTMLElement | null, opts: { id: string; duration: number; li
   return el.animate([{ opacity: 0.35, transform: `translateY(${opts.lift}px)` }, { opacity: 1, transform: "none" }], { id: opts.id, duration: opts.duration, easing, fill: "backwards" });
 }
 
+/**
+ * A motion token as milliseconds ("0.38s" and "380ms" both read as 380), for a caller that has to tell an
+ * animation how long to run and must agree with the stylesheet. The fallback covers a sheet that has not
+ * loaded or a token that is not a time.
+ */
+export function durationMs(el: Element | null, token: string, fallback: number): number {
+  const raw = el ? getComputedStyle(el).getPropertyValue(token).trim() : "";
+  const value = Number.parseFloat(raw);
+  if (!raw || !Number.isFinite(value) || value <= 0) return fallback;
+  return raw.endsWith("ms") ? value : value * 1000;
+}
+
 /** The pair a shared-element swap runs at: leaving is quick, arriving settles. Callers keep them equal so two
  *  swaps in one screen cannot disagree about tempo. */
 export const MORPH_OUT_MS = 90;

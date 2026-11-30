@@ -716,13 +716,14 @@
   animation: word-in var(--dur-enter) var(--ease-out);
 }
 
-/* Start screen -> chat (morph.ts). Once a send has its chat, the heading, mark and examples leave first and quickly
-   (140 ms, up and out); the box itself stays, held, until the chat's dock takes over its place. */
+/* Start screen -> chat (morph.ts). Once a send has its chat, the heading, mark and examples leave while the box
+   itself stays, held, until the chat's dock takes over its place. The fade runs on the same token as the glide
+   (Composer reads --dur-spring for it), so the two ends of the swap finish on the same frame. */
 .start-screen.is-leaving .hero-mark,
 .start-screen.is-leaving .hero-title,
 .start-screen.is-leaving .hero-sub,
 .start-screen.is-leaving .hero-examples {
-  animation: hero-leave 0.14s var(--ease-out) forwards;
+  animation: hero-leave var(--dur-spring) var(--ease-out) forwards;
 }
 
 @keyframes hero-leave {
@@ -738,9 +739,10 @@
   overflow: hidden;
 }
 
-/* The dock's own contents (its hint, its chips) come in once the card has set off, so they do not sit under the words
-   that are lifting out of the box. */
-.composer-card.is-landing > * {
+/* The dock's own chrome (its chips, its row of controls) comes in once the card has set off, so it does not sit under
+   the words that are lifting out of the box. The field is never one of them: it is the reader's from the first frame
+   of the glide, and anything typed into it must be readable through the whole flight. */
+.composer-card.is-landing > :not(.composer-input) {
   animation: landing-content 0.4s var(--ease-out) both;
 }
 
