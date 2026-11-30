@@ -1752,7 +1752,7 @@ body.is-resizing .session-active-bg {
    list that draws no column, in the panel's own gutter: the target hangs in that gutter instead of on the
    words, so the switch's name lands on --sid-edge with the titles. */
 .focus-head .focus-back {
-  /* Positioned for the z-index that lets it answer over the strip it lends itself below. */
+  /* Positioned so the face below (::before) can be drawn against it. */
   position: relative;
   flex: none;
   width: 24px;
@@ -1763,26 +1763,59 @@ body.is-resizing .session-active-bg {
 [data-marks="none"] .focus-head .focus-back {
   /* Hung by exactly the panel's gutter, so its box starts on the list's clip edge rather than 4px outside
      it (it was clipped there, target and focus ring alike). The glyph then starts 2px in from the panel's
-     edge whatever --sid-pad is, and the pull plus the width add up to --sid-edge: the switch's name keeps
-     the titles' edge at both densities. */
+     edge whatever --sid-pad is, and the pull plus --sid-edge is where the switch's name begins. */
   margin-left: calc(-1 * var(--sid-pad));
   justify-content: flex-start;
   padding-left: 2px;
-  /* Inside the box: a ring drawn outside it would still be cut by the list's overflow-x: clip. */
-  outline-offset: -2px;
   /* The gutter plus the rows' text edge is 22px on a mouse and 18px at the compact pitch — under the 24px target
      floor, and a hit area cannot reach past a box's own right edge in this browser without one. The missing
      pixels come from the switch's side of the edge (below), never from the panel's other padding, so the rail
      stays even and nothing moves but this box's right edge. */
   width: max(24px, calc(var(--sid-pad) + var(--sid-edge)));
-  /* It answers for the strip it borrows, where the switch's own box now starts too. */
-  z-index: 1;
+  /* Its face and its ring are ::before's, which stop at the name's edge: the box reaches into the name's first
+     pixels for the target, and nothing the button paints may cross that edge. */
+  background: none;
+  outline: none;
+  box-shadow: none;
+}
+
+/* The face the button is seen by — its hover wash and its focus ring — drawn over the part left of the folder's
+   name. A ring drawn on the box itself crossed the name's first letter, and the wash covered it. */
+[data-marks="none"] .focus-head .focus-back::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: calc(var(--sid-pad) + var(--sid-edge));
+  border-radius: var(--r-sm);
+}
+
+[data-marks="none"] .focus-head .focus-back:hover,
+[data-marks="none"] .focus-head .focus-back:hover:focus-visible {
+  /* The face moved to ::before with the ring; the icon's own hover rule would otherwise paint the whole box. */
+  background: none;
+  box-shadow: none;
+}
+
+[data-marks="none"] .focus-head .focus-back:hover::before {
+  background: var(--hover);
+}
+
+[data-marks="none"] .focus-head .focus-back:focus-visible::before {
+  /* The one focus ring, on the face: its outer edge sits on the name's edge, never across it (the -2px offset
+     keeps it inside the face, as the box's own ring did while it was drawn there). */
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: 0 0 0 1px var(--bg);
 }
 
 [data-marks="none"] .focus-head .focus-switch {
-  /* Lends the back button the pixels its target needs: this box starts where that button's used to end, so the
-     name still lands on the titles' edge, and the pointer on the borrowed strip (2px on a mouse, 6px at the
-     compact pitch) counts as the back button, which paints and hits above it. */
+  /* Lends the back button the pixels its target needs, and wins there: this box starts where the back button's
+     used to end (so the name still lands on the titles' edge), and being positioned and later in the head, it
+     paints and hits above the strip the button borrows — a click on the name's first pixels opens this switch,
+     never the button behind them. */
+  position: relative;
   margin-left: calc(var(--sid-pad) + var(--sid-edge) - 24px);
 }
 

@@ -251,18 +251,33 @@ test.describe("the separated rows", () => {
           arrow: left(document.querySelector(".focus-head .focus-back-chevron")),
           // The button's own box: the target and its focus ring hang in the gutter, and the list's clip starts there.
           back: left(document.querySelector(".focus-head .focus-back")),
-          // The target the button offers, not the box it draws: what elementFromPoint answers 24px apart along its
-          // own line. A hit area wider than the box answers for the button too (its own ::after).
-          hit: (() => {
+          // The strip the button borrows from the switch, and the face it paints: who owns the name's first pixels,
+          // and where the wash and the ring stop.
+          borrow: (() => {
             const button = document.querySelector<HTMLElement>(".focus-head .focus-back");
-            if (!button) return null;
+            const label = document.querySelector<HTMLElement>(".focus-head .project-name");
+            const sw = document.querySelector<HTMLElement>(".focus-head .focus-switch");
+            if (!button || !label || !sw) return null;
             const box = button.getBoundingClientRect();
+            const nameLeft = label.getBoundingClientRect().left;
             const y = box.top + box.height / 2;
-            const answers = (x: number) => {
+            const who = (x: number) => {
               const at = document.elementFromPoint(x, y);
-              return at === button || (at !== null && button.contains(at));
+              if (at === null) return "none";
+              if (at === button || button.contains(at)) return "back";
+              if (at === sw || sw.contains(at)) return "switch";
+              return at.tagName.toLowerCase();
             };
-            return { left: answers(box.left + 0.5), right: answers(box.left + 23.5), width: Math.round(box.width * 10) / 10 };
+            const face = getComputedStyle(button, "::before");
+            return {
+              boxWidth: Math.round(box.width * 10) / 10,
+              nameLeft,
+              atEdge: who(box.left + 0.5),
+              twoLeft: who(nameLeft - 2),
+              onName: who(nameLeft + 1),
+              faceRight: box.left + Number.parseFloat(face.width),
+              faceOutline: `${face.outlineStyle} ${face.outlineWidth}`,
+            };
           })(),
           more: more ? Math.round((more.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(more).paddingLeft)) * 10) / 10 : null,
           inset: row && title ? Math.round((title.left - row.left) * 10) / 10 : null,
@@ -281,9 +296,15 @@ test.describe("the separated rows", () => {
     // The whole target, not just its glyph: hung by the panel's gutter, so its left edge is the clip's own edge and
     // the focus ring drawn inside it is whole too.
     expect(roomy.back, "the back button's own box starts inside the clip").toBeGreaterThanOrEqual(0);
-    // Its box is narrower than that on purpose (the switch's name, and so the titles' edge, starts at its right
-    // edge): the 24px is hit area, and it answers 24px apart while the box stays put.
-    expect(roomy.hit?.left && roomy.hit?.right, "the back target answers 24px apart, though its box is narrower").toBe(true);
+    // The target is the button's own 24px box; the pixels past the name's edge in it belong to the switch, so a
+    // click on the name opens the folder and a click 2px left of it goes back.
+    expect(roomy.borrow?.boxWidth ?? 0, "the back button's box is a 24px target").toBeGreaterThanOrEqual(24);
+    expect(roomy.borrow?.atEdge, "its left end is the button's").toBe("back");
+    expect(roomy.borrow?.twoLeft, "2px left of the name's edge is still the back button").toBe("back");
+    expect(roomy.borrow?.onName, "the name's own first pixels open the switch").toBe("switch");
+    // Nothing the button paints may cross that edge: its face (the hover wash and the focus ring) is a ::before
+    // that stops on it.
+    expect(roomy.borrow!.faceRight, "the button's face stops at the name's edge").toBeLessThanOrEqual(roomy.borrow!.nameLeft + 0.5);
     expect(Math.abs((roomy.more ?? 0) - (roomy.title ?? 0)), "'Show more' starts on the titles' edge").toBeLessThanOrEqual(2);
 
     // The rail's own gutter is even on both sides at every pitch: only the marks' side needs room, and it takes
@@ -295,6 +316,36 @@ test.describe("the separated rows", () => {
       });
     expect(await padding(), "the panel's padding is 12px on both sides").toEqual({ left: 12, right: 12 });
 
+    // The ring is drawn on the face, not on the box: it stops at the name's edge and the box keeps its target.
+    const focusRing = async (label: string) => {
+      await page.keyboard.press("Tab");
+      await sidebar(page).locator(".focus-head .focus-back").focus();
+      await expect
+        .poll(() => page.evaluate(() => document.querySelector(".focus-head .focus-back")?.matches(":focus-visible") ?? false), `${label}: the back button takes the keyboard ring`)
+        .toBe(true);
+      const paint = await page.evaluate(() => {
+        const back = document.querySelector<HTMLElement>(".focus-head .focus-back");
+        const name = document.querySelector<HTMLElement>(".focus-head .project-name");
+        if (!back || !name) return null;
+        const own = getComputedStyle(back);
+        const face = getComputedStyle(back, "::before");
+        const box = back.getBoundingClientRect();
+        return {
+          ownOutline: `${own.outlineStyle} ${own.outlineWidth}`,
+          ownShadow: own.boxShadow,
+          faceOutline: `${face.outlineStyle} ${face.outlineWidth}`,
+          faceRight: box.left + Number.parseFloat(face.width),
+          nameLeft: name.getBoundingClientRect().left,
+        };
+      });
+      expect(paint, `${label}: the head is on screen`).not.toBeNull();
+      expect(paint!.ownOutline, `${label}: the 24px box draws no ring of its own`).toMatch(/^none /);
+      expect(paint!.ownShadow, `${label}: and no page-gap shadow either`).toBe("none");
+      expect(paint!.faceOutline, `${label}: the ring is the face's`).toBe("solid 2px");
+      expect(paint!.faceRight, `${label}: its right edge sits at or before the name's`).toBeLessThanOrEqual(paint!.nameLeft + 0.5);
+    };
+    await focusRing("comfortable");
+
     // Compact density takes 2px off the row's padding: the whole list moves with it, still one edge.
     await page.evaluate(() => document.documentElement.setAttribute("data-density", "compact"));
     await expect.poll(async () => (await edges()).inset ?? 0, "the compact row's padding is 8px").toBeCloseTo(8, 0);
@@ -302,8 +353,12 @@ test.describe("the separated rows", () => {
     expect(Math.abs((tight.name ?? 0) - (tight.title ?? 0)), "the name keeps that edge at compact density").toBeLessThanOrEqual(2);
     expect(tight.arrow, "the arrow still hangs whole in the gutter there").toBeGreaterThanOrEqual(0);
     expect(tight.back, "and so does the whole target at compact density").toBeGreaterThanOrEqual(0);
-    expect(tight.hit?.left && tight.hit?.right, "and at the compact pitch, where the box is narrower still").toBe(true);
+    expect(tight.borrow?.boxWidth ?? 0, "and at the compact pitch the box is still a 24px target").toBeGreaterThanOrEqual(24);
+    expect(tight.borrow?.twoLeft, "the compact pitch keeps 2px of back before the name").toBe("back");
+    expect(tight.borrow?.onName, "and hands the name's own pixels to the switch").toBe("switch");
+    expect(tight.borrow!.faceRight, "the face stops at the name's edge there too").toBeLessThanOrEqual(tight.borrow!.nameLeft + 0.5);
     expect(await padding(), "the compact pitch keeps the same even 10px gutter").toEqual({ left: 10, right: 10 });
+    await focusRing("compact density");
     expect(Math.abs((tight.more ?? 0) - (tight.title ?? 0)), "'Show more' keeps that edge at compact density").toBeLessThanOrEqual(2);
     await page.evaluate(() => document.documentElement.removeAttribute("data-density"));
     // And under a thumb: a coarse pointer drops the comfortable gutter, so its own gutter is the 24px one.
@@ -312,10 +367,13 @@ test.describe("the separated rows", () => {
     await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
     await expect
       .poll(async () => {
-        const hit = (await edges()).hit;
-        return Boolean(hit?.left && hit?.right);
-      }, "a thumb's target spans 24px too")
-      .toBe(true);
+        const borrow = (await edges()).borrow;
+        return borrow ? `${borrow.boxWidth}|${borrow.twoLeft}|${borrow.onName}` : "none";
+      }, "a thumb's target is a 24px box, with the name's first pixels still the switch's")
+      .toBe("24|back|switch");
+    const thumb = (await edges()).borrow;
+    expect(thumb!.faceRight, "a thumb's face stops at the name's edge").toBeLessThanOrEqual(thumb!.nameLeft + 0.5);
+    await focusRing("coarse pointer");
     await expect.poll(padding, "a thumb's panel keeps the same even gutter").toEqual({ left: 10, right: 10 });
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(false);

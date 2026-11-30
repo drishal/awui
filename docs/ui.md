@@ -145,8 +145,11 @@ a literal colour.
   The rows sit on a 12px panel gutter with 10px of row padding and a `--r-md` wash (the gutter is the same
   on both sides; what a hanging mark needs comes out of the rows' own text edge, never the panel's other
   padding). Titles start 26px into the row, and folder groups sit 16px apart. A focused folder's back
-  button, in a list that draws no mark column, is `--sid-pad + --sid-edge` wide (22px on a mouse, 18px at
-  the compact pitch) and takes the rest of its 24px target as a hit area over the switch's first pixels.
+  button, in a list that draws no mark column, is a 24px box that begins on the panel's edge and reaches
+  into the switch's first pixels (2px on a mouse, 6px at the compact pitch, where the name begins); its
+  face — the hover wash and the focus ring — is a `::before` as wide as `--sid-pad + --sid-edge`, so neither
+  ever crosses the name, and the switch, painting above it there, keeps those pixels for itself: a click on
+  the name's first pixel opens the folder, a click 2px left of it goes back.
   In Recent the tag is the project's badge, then — in the branch's place, and so before the project's
   name — the line the agent set for itself, then the project's name after a `·` (`ready to merge ·
   awui-wt`): a row states one fact beyond where it lives, and the fact that changed comes first. A
