@@ -22,8 +22,10 @@ describe("indicatorRect", () => {
     expect(indicatorRect([], 0, 100)).toBeNull();
   });
 
-  it("keeps a negative offset: a partially scrolled tab keeps its underline", () => {
-    // The face sits inside the strip's scrolling box, so it moves with the item.
+  it("keeps an item measured past the strip's visible length", () => {
+    // Offsets come in the strip's content coordinates (SlidingIndicator adds the strip's scroll back), so a tab
+    // beyond the strip's width keeps a real offset and a real length instead of collapsing to nothing.
+    expect(indicatorRect([{ offset: 900, size: 50 }], 0, 100)).toEqual({ offset: 800, size: 50 });
     expect(indicatorRect([{ offset: 90, size: 50 }], 0, 100)).toEqual({ offset: -10, size: 50 });
   });
 
@@ -68,9 +70,10 @@ describe("edgeInsets", () => {
     expect(edgeInsets({ offset: 86, size: 32 }, 195)).toEqual({ start: 86, end: 77 });
   });
 
-  it("never leaves negative room at the end, and rounds whole pixels", () => {
-    // A face measured past its strip's end (a tab half scrolled out) gets no inset, not a negative one.
-    expect(edgeInsets({ offset: 280, size: 50 }, 300)).toEqual({ start: 280, end: 0 });
+  it("gives a negative far inset when the item runs past the strip's end, and rounds whole pixels", () => {
+    // The end inset is measured from the strip's own right edge, which may lie inside the item: a negative `right`
+    // is legal and is what keeps the face the item's own width while the strip scrolls.
+    expect(edgeInsets({ offset: 280, size: 50 }, 300)).toEqual({ start: 280, end: -30 });
     expect(edgeInsets({ offset: 10, size: 40 }, 300.6)).toEqual({ start: 10, end: 251 });
   });
 });

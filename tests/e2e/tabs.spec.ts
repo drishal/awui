@@ -32,6 +32,16 @@ function expectSameBox(now: TabBox, was: TabBox): void {
   expect(Math.abs(now.height - was.height)).toBeLessThanOrEqual(1);
   expect(Math.abs(now.x - was.x)).toBeLessThanOrEqual(1);
 }
+/** The underline's box against a tab's: its width, how far its two side edges are from the tab's, and how far its
+ *  bottom is from the strip's own (the face is pinned to the strip's edge, not to the tab's shorter box). */
+const underlineOf = (locator: Locator) =>
+  locator.evaluate((el) => {
+    const strip = el.parentElement!;
+    const face = strip.querySelector<HTMLElement>(".tab-active-line");
+    const t = el.getBoundingClientRect();
+    const u = face?.getBoundingClientRect();
+    return u ? { width: u.width, dx: Math.max(Math.abs(u.left - t.left), Math.abs(u.width - t.width)), dy: Math.abs(u.bottom - strip.getBoundingClientRect().bottom) } : null;
+  });
 /** Park the pointer away from the strip, so nothing is hovered while a box is read. */
 const rest = (page: Page) => page.mouse.move(4, 400);
 /** + on the strip: a tab at once, showing the start screen; the first send fills it in. */
@@ -797,6 +807,11 @@ test("a strip too narrow for every tab lists them all by full title", async ({ p
   await expect(openAll).toBeVisible();
   await expect(openAll).toHaveAttribute("aria-haspopup", "menu");
   await expect(openAll).toHaveAttribute("aria-expanded", "false");
+  // A tab that starts past the strip's visible width still has its underline, as wide as the tab: the face is
+  // placed in the strip's content coordinates, so the far inset never collapses it to nothing.
+  const lastTab = tab(page, "overflow six");
+  await expect.poll(async () => (await underlineOf(lastTab))?.width ?? 0).toBeGreaterThan(1);
+  expect((await underlineOf(lastTab))?.dy).toBeLessThanOrEqual(1);
 
   await openAll.click();
   await expect(openAll).toHaveAttribute("aria-expanded", "true");
@@ -817,6 +832,11 @@ test("a strip too narrow for every tab lists them all by full title", async ({ p
   await expect(prompts(page)).toHaveText(["overflow one: the first tab with a long title"]);
   await expect(menu).toHaveCount(0);
   await expect(openAll).toBeFocused();
+  // And the underline follows it there: the same width as that tab, on its two edges, with the strip scrolled
+  // the other way.
+  const firstTab = tab(page, "overflow one");
+  await expect.poll(async () => (await underlineOf(firstTab))?.dx ?? 99).toBeLessThanOrEqual(1);
+  expect((await underlineOf(firstTab))?.width).toBeGreaterThan(1);
 
   // Escape closes it too.
   await openAll.click();

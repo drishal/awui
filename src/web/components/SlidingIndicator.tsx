@@ -44,6 +44,10 @@ export function SlidingIndicator<T extends Element = Element>({
     const el = bar.current;
     if (!el) return;
     el.classList.add("is-placing");
+    // One style read while the class is on: a requestAnimationFrame callback runs before that frame's own style
+    // pass, so a class added and removed across one frame would never be seen and the transition would still
+    // play. The read commits the flush, so the placement below lands with no glide.
+    void el.offsetWidth;
     requestAnimationFrame(() => el.classList.remove("is-placing"));
   };
   /** Put the face over the active child; false when there is nothing to measure (the caller hides it). */
@@ -57,8 +61,15 @@ export function SlidingIndicator<T extends Element = Element>({
       const box = boxOf(c);
       return vertical ? { offset: box.top, size: box.height } : { offset: box.left, size: box.width };
     });
+    // The strip's visible length, and where its content starts: a scrolling strip moves its children but not the
+    // face's containing block, so the scroll comes back out of the offsets. Measuring from the visible edge
+    // instead put an item past the strip's width at `right: 0`, and its width resolved to nothing.
+    const along = vertical ? strip.clientHeight : strip.clientWidth;
     const stripBox = boxOf(strip);
-    const rect = indicatorRect(boxes, active, vertical ? stripBox.top : stripBox.left);
+    const origin = vertical
+      ? stripBox.top + strip.clientTop - strip.scrollTop
+      : stripBox.left + strip.clientLeft - strip.scrollLeft;
+    const rect = indicatorRect(boxes, active, origin);
     if (!rect) return false;
     const lead = leadingEdge(prev.current, rect);
     // The near edge leads a move back, the far one a move on (indicator.css reads `--lead` for both axes).
@@ -67,16 +78,16 @@ export function SlidingIndicator<T extends Element = Element>({
     el.style.setProperty("--lead", lead === "start" ? near : far);
     // Both edges are written, not an offset and a length: a stretch then happens on every move, whatever the two
     // boxes' sizes are (equal rail rows never changed a length), and the two tempos still differ.
-    const along = vertical ? stripBox.height : stripBox.width;
+    const edges = edgeInsets(rect, along);
+    el.style[vertical ? "top" : "left"] = `${edges.start}px`;
+    el.style[vertical ? "bottom" : "right"] = `${edges.end}px`;
     // The trailing edge is pinned to the strip's own end, so a strip that is still being laid out (a dialog
-    // opening, a font arriving) drags it along. That is layout, not a move the eye should follow.
+    // opening, a font arriving) drags it along. That is layout, not a move the eye should follow, and it is
+    // written after the insets so the flush in `snap` sees them.
     if (placedAlong.current !== along) {
       placedAlong.current = along;
       snap();
     }
-    const edges = edgeInsets(rect, along);
-    el.style[vertical ? "top" : "left"] = `${edges.start}px`;
-    el.style[vertical ? "bottom" : "right"] = `${edges.end}px`;
     prev.current = rect;
     return true;
   };
@@ -97,6 +108,21 @@ export function SlidingIndicator<T extends Element = Element>({
     if (!bar.current || !strip || !enabled || active < 0 || !place()) return hide();
     bar.current.removeAttribute("hidden");
   });
+
+  // A strip that scrolls carries its children under the face. Place again after the scroll, which TabStrip runs
+  // after this component's own layout effect (it scrolls the active tab into view): the face lands where the item
+  // now is, and re-writing the same two insets starts no glide, because a scroll is not a move to follow.
+  useLayoutEffect(() => {
+    const strip = target.current;
+    if (!strip) return;
+    const onScroll = () => {
+      const el = bar.current;
+      if (!el || !enabled || active < 0 || !place()) return;
+      el.removeAttribute("hidden");
+    };
+    strip.addEventListener("scroll", onScroll, { passive: true });
+    return () => strip.removeEventListener("scroll", onScroll);
+  }, [target, of, active, enabled, attached]);
 
   // Measure again when the strip's size changes (fonts, density, the sidebar).
   useLayoutEffect(() => {

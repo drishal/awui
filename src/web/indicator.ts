@@ -31,7 +31,12 @@ export function leadingEdge(from: IndicatorBox | null, to: IndicatorBox): "start
  * The face's two insets along the strip: the room it leaves at the start edge and at the end edge. A face placed
  * by both edges stretches through any move, however the old and new boxes are sized — placing it by an offset and
  * a length only stretches when those two lengths differ, which equal rows never do.
+ *
+ * `stripSize` is the strip's visible length (clientWidth/clientHeight), and the rect is measured in content
+ * coordinates. The end inset may be negative: an item past the visible end of a scrolling strip insets the face
+ * from the strip's own right edge by a negative amount, and that is what keeps the face its item's width instead
+ * of collapsing it to zero.
  */
 export function edgeInsets(rect: IndicatorBox, stripSize: number): { start: number; end: number } {
-  return { start: rect.offset, end: Math.round(Math.max(0, stripSize - rect.offset - rect.size)) };
+  return { start: rect.offset, end: Math.round(stripSize - rect.offset - rect.size) };
 }
