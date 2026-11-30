@@ -357,39 +357,6 @@
   animation: turn-in var(--dur-enter) var(--ease-out);
 }
 
-/* A soft caret after the last streamed text, on the last block's own line so
-   Markdown layout is untouched (a list's caret sits on its last item, a quote's
-   on its last paragraph); code blocks and tables get none. It goes the moment
-   the answer stops streaming (Conversation drops .is-streaming). A hairline of
-   light travels down it instead of the bar blinking: a 1s strobe beside the
-   clock's shimmer made the two the app's only motions, and one of them a blink. */
-.answer.is-streaming .md > p:last-child::after,
-.answer.is-streaming .md > h1:last-child::after,
-.answer.is-streaming .md > h2:last-child::after,
-.answer.is-streaming .md > h3:last-child::after,
-.answer.is-streaming .md > h4:last-child::after,
-.answer.is-streaming .md > blockquote:last-child > p:last-child::after,
-.answer.is-streaming .md > :is(ul, ol):last-child > li:last-child:not(:has(ul, ol))::after {
-  content: "";
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  margin-left: 3px;
-  vertical-align: text-bottom;
-  border-radius: 1px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--accent) 55%, var(--text)), var(--accent) 45%, var(--accent) 55%, color-mix(in srgb, var(--accent) 55%, var(--text))) 0 0 / 100% 300%;
-  animation: stream-caret 2s linear infinite;
-}
-
-@keyframes stream-caret {
-  from {
-    background-position: 0 -100%;
-  }
-  to {
-    background-position: 0 100%;
-  }
-}
 
 /* The start screen's mark breathes: a slow, barely-there swell, so the empty state feels alive and calm. */
 .hero-mark svg {
