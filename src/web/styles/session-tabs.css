@@ -166,7 +166,6 @@
   display: none;
 }
 
-
 /* The ✕ no longer takes layout width, so phones.css's negative margin (which kept its 28px touch target inside
    a 20px row) would only push it off centre. */
 .session-tab > .session-tab-close {

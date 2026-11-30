@@ -50,7 +50,9 @@ export function SaveButton({ face, disabled, form, onClick }: {
       {label("idle", "Save")}
       {label("saving", "Saving…")}
       {label("saved", <>
-        <IconCheck size={13} draw /> Saved
+        {/* The draw is keyed to the face: the label is always mounted, so a check drawn at open would have finished
+            before "Saved" showed. Same size either way, so the shared grid cell holds the button's width. */}
+        {saved ? <IconCheck size={13} draw /> : <IconCheck size={13} />} Saved
       </>)}
       {label("failed", "Couldn't save")}
     </button>

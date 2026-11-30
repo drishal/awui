@@ -837,6 +837,10 @@ function ActiveWash() {
       glide(from.box, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
     } else {
       el.dataset.moved = "false";
+      // Nothing to follow: the first placement, or a jump from a row the viewport had left. The wash lands on its
+      // box at once (sidebar.css), instead of the CSS spring carrying it across the sections between the two rows.
+      el.dataset.placing = "true";
+      requestAnimationFrame(() => delete el.dataset.placing);
     }
     previous.current = { row, box };
   });

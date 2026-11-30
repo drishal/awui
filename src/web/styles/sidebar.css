@@ -22,12 +22,16 @@
      own var() is resolved on the element it is declared on, so a mix frozen at the root would lose the
      harness colour and fall back to the accent. */
   --sidebar-active-wash: color-mix(in oklab, var(--harness, var(--accent)) 12%, var(--surface-2));
+  /* The panel's own gutter: the room a hanging mark may use — the focused head's back arrow, a folder's badge.
+     The list bleeds out to this edge (below), so its clip never cuts one, and every density keeps the two in
+     step by moving this one value. */
+  --sid-pad: 10px;
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
-  padding: 10px 10px 6px;
+  padding: 10px var(--sid-pad) 6px;
 
   background: var(--surface);
   border-right: 1px solid var(--hairline);
@@ -769,6 +773,17 @@
   transition: none;
 }
 
+/* Placed with nothing to follow (the list's first draw, or a jump from a row the viewport had left): the wash
+   lands on its box at once, so it never sweeps across the sections between the two rows. */
+.session-active-bg[data-placing="true"] {
+  transition: none;
+}
+
+/* A sidebar resize re-places the wash every frame; the 0.38 s spring would trail the rows it marks. */
+body.is-resizing .session-active-bg {
+  transition: none;
+}
+
 .session-sublist:has(.session-active-bg) .session.is-active {
   background: transparent;
   box-shadow: none;
@@ -784,11 +799,14 @@
   overflow-x: clip;
   overflow-y: auto;
   overscroll-behavior: contain;
-  margin: 0 -4px;
+  /* The rows keep their 4px of overhang on the right; on the left the clip goes out to the panel's own gutter,
+     so a mark that hangs there (the focused head's back arrow, a folder's badge) is drawn whole. The words'
+     edge does not move: the padding grows with the negative margin. */
+  margin: 0 -4px 0 calc(-1 * var(--sid-pad));
   /* No bottom padding: the list's tray is its in-flow last child (as tall as the footer), so at the end of
      the list it covers only its own empty box, and mid-list it sticks to the scroller's real bottom edge.
      A tail of the same height pushed the sticky box 36px up and greyed a row in the middle of the list. */
-  padding: 0 4px;
+  padding: 0 4px 0 var(--sid-pad);
 }
 
 /* Its bar is the app-wide one (tokens.css), with no stable gutter: the list hugs the panel edge, and
@@ -1641,18 +1659,17 @@
 @media (pointer: fine), (hover: hover) {
   /* The age (or state word, or wake time) fades under the ⋯ on either line, and the box keeps its width,
      so nothing beside it shifts. */
-  .session-title-line > .session-slot > .session-meta,
-  .session-body.has-sub > .session-sub > .session-slot > .session-meta {
+  .session-meta > :not(.working-ring, .session-asking-dot) {
     transition: opacity var(--dur-hover) var(--ease-out);
   }
-
 }
 
-/* A hovered or keyboard-owned row hides the age under its ⋯: owning the action, not being
-   toggle-active, is what decides this. A real mouse still matches :hover while touch media says
-   hover:none — so a pointer/hover feature query alone would leave the age overprinted. */
-.session-item:is(:hover, .is-menu-open, :has(:focus-visible)) .session-title-line > .session-slot > .session-meta,
-.session-item:is(:hover, .is-menu-open, :has(:focus-visible)) .session-body.has-sub > .session-sub > .session-slot > .session-meta {
+/* A hovered or keyboard-owned row hides the age under its ⋯: owning the action, not being toggle-active, is what
+   decides this. A real mouse still matches :hover while touch media says hover:none — so a pointer/hover feature
+   query alone would leave the age overprinted. The row's own state mark stays (a run's ring, a question's amber
+   dot): with no leading column that mark lives here, so hiding the whole slot left the row saying nothing. The
+   hidden words keep their box, so the mark does not slide under the ⋯. */
+.session-item:is(:hover, .is-menu-open, :has(:focus-visible)) .session-meta > :not(.working-ring, .session-asking-dot) {
   opacity: 0;
 }
 
@@ -1672,14 +1689,10 @@
     pointer-events: auto;
   }
 
-  /* The ⋯ stands over the subline's age on the active row, so that is what it takes: the title keeps its
-     whole width on touch too. */
-  .session-item:has(> .session.is-active) .session-body.has-sub > .session-sub > .session-slot > .session-meta {
-    visibility: hidden;
-  }
-
-  /* One line on touch has no spare width: the ⋯ takes the active row's age, as before. */
-  .session-item:has(> .session.is-active) .session-title-line > .session-slot > .session-meta {
+  /* The ⋯ stands over the subline's age on the active row, so that is what it takes (and the title's own age on
+     a one-line row): the title keeps its whole width on touch too, the hidden words keep their box, and the
+     row's state mark stays where the ⋯ does not reach. */
+  .session-item:has(> .session.is-active) .session-meta > :not(.working-ring, .session-asking-dot) {
     visibility: hidden;
   }
 }
@@ -1734,7 +1747,9 @@
 }
 
 /* Back is a separate small muted button before the switch, its glyph on the rows' mark column — and, in a
-   list that draws no column, on the words' own edge: the target keeps its width and its glyph moves right. */
+   list that draws no column, in the panel's own gutter: the target moves the 16px it does not need out of the
+   words' way, so the switch's name lands on --sid-edge with the titles (the list's clip goes out to that same
+   gutter, which is what leaves the glyph room). */
 .focus-head .focus-back {
   flex: none;
   width: 24px;
@@ -1743,9 +1758,13 @@
 }
 
 [data-marks="none"] .focus-head .focus-back {
-  width: calc(var(--sid-edge) + 16px);
+  /* Its own width is --sid-edge + 16px (below, and wider at the comfortable density), so this pull always leaves
+     exactly those 16px hanging left of the words. The glyph starts on the panel's gutter instead of staying
+     centred, which is what keeps it whole at every density: 2px in from the panel's edge, whatever
+     --sid-pad is. */
+  margin-left: -16px;
   justify-content: flex-start;
-  padding-left: var(--sid-edge);
+  padding-left: calc(18px - var(--sid-pad));
 }
 
 .focus-switch .focus-back-chevron {
@@ -2164,7 +2183,8 @@ body.is-resizing {
    own pitches. */
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .sidebar {
-    padding: 12px 12px 6px;
+    padding: 12px var(--sid-pad) 6px;
+    --sid-pad: 12px;
     --sid-row: 36px;
     --head-h: 30px;
   }

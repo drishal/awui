@@ -41,6 +41,12 @@ test("a row waiting in Needs you wears the amber mark, and its age stays muted",
   await expect(waiting.locator(".session-meta > .session-asking-dot")).toBeVisible();
   await expect(waiting.locator(".session > .session-asking-dot")).toHaveCount(0);
   await expect(waiting.locator(".session-state")).toHaveCount(0);
+  // Hovering hands the row's age to the ⋯, never its state: with no leading column the dot is the only mark the
+  // row has, so hiding the whole meta slot left the row saying nothing about why it needs you.
+  await waiting.hover();
+  await expect(waiting.locator(".session-meta > .session-asking-dot")).toBeVisible();
+  await expect(waiting.locator(".session-meta > .session-time")).toHaveCSS("opacity", "0");
+  await page.mouse.move(900, 600);
   // The section's head and the row's dot are the state's cues, so the age keeps the muted ink (the amber
   // age beside the amber dot and the amber heading said one fact three times).
   const rowMuted = await page.evaluate(() => {

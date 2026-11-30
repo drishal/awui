@@ -247,6 +247,7 @@ test.describe("the separated rows", () => {
         return {
           row: left(list?.querySelector(".session")),
           title: left(list?.querySelector(".session-title")),
+          name: left(document.querySelector(".focus-head .project-name")),
           arrow: left(document.querySelector(".focus-head .focus-back-chevron")),
           more: more ? Math.round((more.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(more).paddingLeft)) * 10) / 10 : null,
           inset: row && title ? Math.round((title.left - row.left) * 10) / 10 : null,
@@ -254,18 +255,22 @@ test.describe("the separated rows", () => {
         };
       });
 
-    // The list is one harness: no column, no blank cell, and the back arrow's glyph starts on the titles' edge.
+    // The list is one harness: no column, no blank cell. The folder's name starts on the titles' edge, and the
+    // back arrow hangs in the panel's own gutter left of it — whole, since the list's clip goes out to that gutter.
     const roomy = await edges();
     expect(roomy.marks, "no row holds a leading mark of its own").toBe(0);
     expect(roomy.inset, "the titles start on the row's own 10px padding").toBeCloseTo(10, 0);
-    expect(Math.abs((roomy.arrow ?? 0) - (roomy.title ?? 0)), "the back arrow starts on the titles' edge").toBeLessThanOrEqual(2);
+    expect(Math.abs((roomy.name ?? 0) - (roomy.title ?? 0)), "the folder's name starts on the titles' edge").toBeLessThanOrEqual(2);
+    expect(roomy.arrow, "the back arrow hangs in the gutter, off the words").toBeLessThan((roomy.title ?? 0) - 2);
+    expect(roomy.arrow, "and the panel's clip never cuts it").toBeGreaterThanOrEqual(0);
     expect(Math.abs((roomy.more ?? 0) - (roomy.title ?? 0)), "'Show more' starts on the titles' edge").toBeLessThanOrEqual(2);
 
     // Compact density takes 2px off the row's padding: the whole list moves with it, still one edge.
     await page.evaluate(() => document.documentElement.setAttribute("data-density", "compact"));
     await expect.poll(async () => (await edges()).inset ?? 0, "the compact row's padding is 8px").toBeCloseTo(8, 0);
     const tight = await edges();
-    expect(Math.abs((tight.arrow ?? 0) - (tight.title ?? 0)), "the arrow keeps that edge at compact density").toBeLessThanOrEqual(2);
+    expect(Math.abs((tight.name ?? 0) - (tight.title ?? 0)), "the name keeps that edge at compact density").toBeLessThanOrEqual(2);
+    expect(tight.arrow, "the arrow still hangs whole in the gutter there").toBeGreaterThanOrEqual(0);
     expect(Math.abs((tight.more ?? 0) - (tight.title ?? 0)), "'Show more' keeps that edge at compact density").toBeLessThanOrEqual(2);
     await page.evaluate(() => document.documentElement.removeAttribute("data-density"));
 
@@ -305,7 +310,7 @@ test.describe("the separated rows", () => {
     // width it had, so its own ellipsis does not move and no glyph is cut under the control.
     await item.locator(".session").hover();
     await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
-    await expect(item.locator(".session-sub .session-meta")).toHaveCSS("opacity", "0", { timeout: 2000 });
+    await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
     const after = await title.evaluate((el) => {
       const s = getComputedStyle(el);
       return { width: el.clientWidth, scroll: el.scrollWidth, padding: s.paddingRight, overflow: s.textOverflow };
@@ -332,11 +337,11 @@ test.describe("the separated rows", () => {
     expect(before).not.toBeNull();
     await item.locator(".session").hover();
     await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
-    await expect(item.locator(".session-sub .session-meta")).toHaveCSS("opacity", "0", { timeout: 2000 });
+    await expect(item.locator(".session-sub .session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
     const now = await item.evaluate((el) => {
       const button = el.querySelector(".session-more")?.getBoundingClientRect();
       const title = el.querySelector(".session-title") as HTMLElement | null;
-      const metaEl = el.querySelector(".session-sub .session-meta");
+      const metaEl = el.querySelector(".session-sub .session-meta > .session-time");
       const sessionEl = el.querySelector(".session");
       return button && title && metaEl && sessionEl ? { left: button.left, right: button.right, centre: button.top + button.height / 2, bottom: button.bottom, metaOpacity: getComputedStyle(metaEl).opacity, mask: getComputedStyle(title).maskImage, titlePadding: getComputedStyle(title).paddingRight, titleWidth: title.getBoundingClientRect().width, padding: getComputedStyle(sessionEl).paddingRight } : null;
     });
@@ -364,7 +369,7 @@ test.describe("the separated rows", () => {
     const item = row(page, "one line hover row").first();
     await expect(item.locator(".session-body")).not.toHaveClass(/has-sub/);
     const titleBefore = await item.locator(".session-title").boundingBox();
-    const age = item.locator(".session-meta");
+    const age = item.locator(".session-meta > .session-time");
     await item.locator(".session").hover();
     await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
     await expect(age).toHaveCSS("opacity", "0", { timeout: 2000 });
@@ -458,7 +463,7 @@ test.describe("the compact rows", () => {
     expect(await long.locator(".session-title").evaluate((el) => el.clientHeight), "one line").toBeLessThanOrEqual(19);
     // The age at the line's end gets the same slot as ⋯ on hover, not a third column.
     await item.locator(".session").hover();
-    await expect(item.locator(".session-meta")).toHaveCSS("opacity", "0", { timeout: 2000 });
+    await expect(item.locator(".session-meta > .session-time")).toHaveCSS("opacity", "0", { timeout: 2000 });
     await expect(item.locator(".session-more")).toHaveCSS("opacity", "1");
     // Off again is the separated look, whole: the setting only swaps rows.
     await page.evaluate(() => document.documentElement.removeAttribute("data-sidebar"));

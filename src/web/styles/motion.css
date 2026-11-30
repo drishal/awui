@@ -123,9 +123,18 @@
 }
 
 /* Simple bars: no liquid on this device, so no swell either — the mark stays in its own ink, still. The
-   list's ring, a card's rays, a spinner, a run's dot in the header (and the composer's) are one mark. */
-:root:not([data-fluid-effects]) :is(.working-ring, .spinner, .rays, .typing, .round-btn.is-stop, .context-ring.is-compacting svg) {
+   list's ring, a card's rays, a run's dot in the header (and the composer's) are one mark. A loading spinner is
+   not one of them: it keeps its turn, since a progress arc held still reads as frozen. */
+:root:not([data-fluid-effects]) :is(.working-ring, .rays, .rays path, .typing, .round-btn.is-stop, .context-ring.is-compacting svg) {
   animation: none;
+}
+
+/* Held still, a working ring draws whole. The bright quarter over its faint track is what says "moving", so a
+   still arc reads as the letter C (sidebar.css's own note); these are the still states — Simple bars here, and
+   reduced motion in tokens.css. */
+:root:not([data-fluid-effects]) .working-ring,
+.working-ring.is-still {
+  border-color: currentColor;
 }
 
 :root:not([data-fluid-effects]) :is(.status-running, .status-compacting)::before {

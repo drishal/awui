@@ -78,7 +78,6 @@ export function Dialog({ title, onClose, children, className, closeLocked = fals
       const reveal = Math.round(chipBox.top - cardBox.top);
       // A chip above the sheet's own top has nothing to uncover: the sheet's ordinary rise plays instead.
       if (chipBox.width <= 0 || chipBox.height <= 0 || reveal <= 0) {
-        // A chip above the sheet's own top has nothing to uncover: the sheet's ordinary rise plays instead.
         delete sheet.dataset.morph;
       } else {
         const radius = getComputedStyle(card).borderTopLeftRadius || "0";
@@ -88,7 +87,7 @@ export function Dialog({ title, onClose, children, className, closeLocked = fals
             { clipPath: `inset(${reveal}px 0 0 0 round ${radius} ${radius} 0 0)` },
             { clipPath: `inset(0 0 0 0 round ${radius} ${radius} 0 0)` },
           ],
-          { id: "morph:sheet", duration: SHEET_GROW_MS, easing, fill: "backwards" },
+          { id: "morph:sheet", duration: SHEET_GROW_MS, easing },
         );
         // The marker tells the stylesheet the measured move owns the entrance (no second rise) and tells a test the
         // sheet arrived this way; it goes when the move ends, so nothing keeps treating a settled sheet as mid-morph.

@@ -107,8 +107,11 @@ test("context detail and usage projector state what was measured and what is a p
   await page.getByTestId("context-ring").click();
   await page.getByTestId("usage-more").click();
   const detail = page.getByRole("dialog", { name: "Context, usage, and timing" });
-  await expect(detail.locator(".context-insight-facts")).toContainText("Cache: No live expiry");
-  await expect(detail.locator(".context-insight-facts")).toContainText("not parent-versus-agent session totals");
+  // The facts are a <dl>: the term and the definition are two nodes, so check each rather than inventing a colon.
+  const facts = detail.locator(".context-insight-facts");
+  await expect(facts.locator("dt", { hasText: "Cache" })).toHaveText("Cache");
+  await expect(facts.locator("dd").first()).toHaveText("No live expiry");
+  await expect(facts).toContainText("not parent-versus-agent session totals");
   await page.keyboard.press("Escape");
   await showSidebar(page);
   await page.getByRole("button", { name: "Usage", exact: true }).click();
@@ -135,7 +138,12 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
   await expect(passed).toHaveCount(1);
   // The kind is the row's own accessible word, not a column of labels repeated under the count.
   await expect(recap.locator(".stack-kind")).toHaveCount(0);
-  await expect(rows.first()).toHaveAccessibleName("File: src/app.ts");
+  // A row's name holds its kind word and the whole of the words it shows, counts included.
+  await expect(rows.first()).toHaveAccessibleName(`File: ${(await rows.first().locator(".stack-text").innerText()).trim()}`);
+  // A failed check differs from a passed one by its mark's colour alone (WCAG 1.4.1), so its name says so, and
+  // both names keep the `+N −M` / "passed · failed" totals the visible text shows.
+  await expect(failed).toHaveAccessibleName(`Check failed: ${(await failed.locator(".stack-text").innerText()).trim()}`);
+  await expect(passed).toHaveAccessibleName(`Check: ${(await passed.locator(".stack-text").innerText()).trim()}`);
   const inset = await rows.first().evaluate((el) => {
     const text = el.querySelector(".stack-text");
     return text ? text.getBoundingClientRect().left - el.getBoundingClientRect().left : -1;

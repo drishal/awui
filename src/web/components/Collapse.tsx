@@ -13,6 +13,7 @@
 // lands, then still. Nothing travels under reduced motion: the body is there at its
 // final height.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { motionOff } from "../morph.js";
 
 /** How long a small disclosure's grow takes (motion.css's .collapse), and how long a closed body stays mounted. */
 const COLLAPSE_MS = 290;
@@ -29,11 +30,6 @@ function timeOf(el: Element, name: string, fallback: number): number {
   const value = Number.parseFloat(text);
   if (!Number.isFinite(value) || value <= 0) return fallback;
   return text.endsWith("ms") ? value : value * 1000;
-}
-
-/** The reader asked for no motion. One check, so a grow, a settle and a shut agree. */
-function still(): boolean {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
 /** `unfurl`: a tool card's body, which unfurls on the spring instead of growing on grid rows (motion.css). */
@@ -56,7 +52,7 @@ export function Collapse({ open, unfurl = false, children }: { open: boolean; un
     wasExpanded.current = expanded;
     const el = root.current;
     if (!unfurl || !opening || !el || typeof el.animate !== "function") return;
-    if (still()) return;
+    if (motionOff()) return;
     // The rows are already 1fr (motion.css), so this is the body's whole height, read before the frame paints.
     const height = el.getBoundingClientRect().height;
     if (height < 1) return;
@@ -80,7 +76,7 @@ export function Collapse({ open, unfurl = false, children }: { open: boolean; un
       const frame = requestAnimationFrame(() => setExpanded(true));
       // Done growing: an unfurl rides the open token, a small disclosure the rows' own transition; still, at once.
       const grown = unfurl ? timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS) : COLLAPSE_MS;
-      const done = window.setTimeout(() => setSettled(true), still() ? 0 : grown + 40);
+      const done = window.setTimeout(() => setSettled(true), motionOff() ? 0 : grown + 40);
       return () => {
         cancelAnimationFrame(frame);
         window.clearTimeout(done);
@@ -90,7 +86,7 @@ export function Collapse({ open, unfurl = false, children }: { open: boolean; un
     setSettled(false);
     const el = root.current;
     const wasOpen = wasExpanded.current;
-    if (unfurl && wasOpen && el && typeof el.animate === "function" && !still()) {
+    if (unfurl && wasOpen && el && typeof el.animate === "function" && !motionOff()) {
       const height = el.getBoundingClientRect().height;
       if (height >= 1) {
         setShutting(true);

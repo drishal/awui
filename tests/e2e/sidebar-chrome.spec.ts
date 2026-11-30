@@ -494,7 +494,8 @@ test.describe("phone drawer", () => {
     await sendAndWait(page, "make the first chat nonactive");
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
     const item = page.locator(".sidebar .session-item", { hasText: "hover ownership" }).first();
-    const meta = item.locator(".session-meta");
+    // The ⋯ takes the words, not the row's state mark: a row with no leading column keeps its ring or amber dot here.
+    const meta = item.locator(".session-meta > .session-time");
     const more = item.locator(".session-more");
     await expect.poll(async () => page.evaluate(() => matchMedia("(pointer: coarse)").matches), "the test has a coarse pointer area").toBe(true);
     await item.hover();
@@ -1007,10 +1008,37 @@ test("a run's mark holds still and swells on the one working clock", async ({ pa
   expect(marks.stop, "and the composer's stop ring breathes on it too").not.toBeNull();
   expect(marks.stop!.duration).toBe(marks.pulse);
 
+  // A card's rays are the same mark in eight paths, spread over the whole cycle: each starts a different eighth in
+  // (a negative delay), so the swell travels round the ring and no ray jumps when the animation loops.
+  const rays = await page.locator(".rays path").evaluateAll((paths) =>
+    paths.map((path) => ({
+      name: getComputedStyle(path).animationName,
+      delay: Number.parseFloat(getComputedStyle(path).animationDelay),
+      duration: Number.parseFloat(getComputedStyle(path).animationDuration),
+    })),
+  );
+  expect(rays, "the live card wears eight rays").toHaveLength(8);
+  expect([...new Set(rays.map((ray) => ray.name))]).toEqual(["ray-fade"]);
+  expect(new Set(rays.map((ray) => ray.delay)).size).toBe(8);
+  for (const ray of rays) expect(Math.abs(ray.delay)).toBeLessThanOrEqual(ray.duration);
+
   // Simple bars: the same mark, still. (Reduced motion is the same rule, tested above for the wash.)
   await page.evaluate(() => document.documentElement.removeAttribute("data-fluid-effects"));
   await expect(ring).toHaveCSS("animation-name", "none");
   expect(await page.locator(".status.status-running").evaluate((el) => getComputedStyle(el, "::before").animationName)).toBe("none");
+  // The rays animate on their paths, not on their svg: a rule that named the svg alone left them turning.
+  expect(await page.locator(".rays path").evaluateAll((paths) => [...new Set(paths.map((path) => getComputedStyle(path).animationName))])).toEqual(["none"]);
+  // A loading spinner is progress, not a working mark: an arc held still only dips its opacity, which reads as
+  // frozen, so the rule that stills the marks leaves it turning.
+  const spinner = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.className = "spinner";
+    document.body.append(probe);
+    const name = getComputedStyle(probe).animationName;
+    probe.remove();
+    return name;
+  });
+  expect(spinner).toBe("spin");
 });
 
 test("the open row's wash wears the indicator's radius and spring", async ({ page }) => {
@@ -1050,4 +1078,10 @@ test("the open row's wash wears the indicator's radius and spring", async ({ pag
   expect(read.timing).toMatch(/^linear\(/);
   expect(read.timing).toContain("1.055 45.2%");
   expect(read.spring).toContain("1.055 45.2%");
+  // Dragging the panel's edge re-places the wash every frame: no spring while that drag is live, or it trails the
+  // rows it marks. (A jump from a row the viewport had left snaps too — Sidebar.tsx's data-placing.)
+  await page.evaluate(() => document.body.classList.add("is-resizing"));
+  expect(await wash.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+  await page.evaluate(() => document.body.classList.remove("is-resizing"));
+  expect(await wash.evaluate((el) => getComputedStyle(el).transitionDuration)).not.toBe("0s");
 });

@@ -861,20 +861,24 @@
   animation: ray-fade var(--dur-pulse) ease-in-out infinite;
 }
 
-.rays path:nth-child(2) { animation-delay: 0.12s; }
-.rays path:nth-child(3) { animation-delay: 0.24s; }
-.rays path:nth-child(4) { animation-delay: 0.36s; }
-.rays path:nth-child(5) { animation-delay: 0.48s; }
-.rays path:nth-child(6) { animation-delay: 0.6s; }
-.rays path:nth-child(7) { animation-delay: 0.72s; }
-.rays path:nth-child(8) { animation-delay: 0.84s; }
+/* The eight rays share the whole cycle, so they swell in a ring that travels round the circle instead of one
+   short burst followed by a still spell. Negative delays start each ray part-way through its own cycle. */
+.rays path:nth-child(2) { animation-delay: calc(var(--dur-pulse) * -1 / 8); }
+.rays path:nth-child(3) { animation-delay: calc(var(--dur-pulse) * -2 / 8); }
+.rays path:nth-child(4) { animation-delay: calc(var(--dur-pulse) * -3 / 8); }
+.rays path:nth-child(5) { animation-delay: calc(var(--dur-pulse) * -4 / 8); }
+.rays path:nth-child(6) { animation-delay: calc(var(--dur-pulse) * -5 / 8); }
+.rays path:nth-child(7) { animation-delay: calc(var(--dur-pulse) * -6 / 8); }
+.rays path:nth-child(8) { animation-delay: calc(var(--dur-pulse) * -7 / 8); }
 
-/* It never goes dark: a run reads as alive, not as an alarm blinking. */
+/* It never goes dark, and it swells both ways: a rise to 1 and back to 0.4 inside one cycle, so no ray jumps
+   when the animation loops. */
 @keyframes ray-fade {
-  0% {
+  0%,
+  100% {
     opacity: 1;
   }
-  100% {
+  50% {
     opacity: 0.4;
   }
 }

@@ -458,7 +458,7 @@ test.describe("shared look in config.yml", () => {
     // Only the section holding a matching row is left in the rail, and it opens by itself.
     await expect(settings.getByRole("tab")).toHaveCount(1);
     await expect(settings.getByRole("tab", { name: "Network and sign-in" })).toHaveAttribute("aria-selected", "true");
-    await expect(settings.getByLabel("Port")).toBeVisible();
+    await expect(settings.getByRole("textbox", { name: "Port" })).toBeVisible();
     // The rows it filtered out are still there for the next search, but take no room.
     await expect(settings.getByLabel("Username")).toBeHidden();
     // A word from a section's own name keeps the whole section.
@@ -558,7 +558,7 @@ test.describe("shared look in config.yml", () => {
     const settings = page.getByRole("dialog", { name: "Settings" });
     await expect(settings).toBeVisible();
     await expect(settings.getByRole("tab", { name: "Network and sign-in" })).toHaveAttribute("aria-selected", "true");
-    await expect(settings.getByLabel("Port")).toBeVisible();
+    await expect(settings.getByRole("textbox", { name: "Port" })).toBeVisible();
     // Read once: the query is gone, so a reload does not open it again.
     expect(page.url()).toBe(`${base}/`);
     await settings.getByRole("button", { name: "Close" }).click();
@@ -604,8 +604,11 @@ test.describe("shared look in config.yml", () => {
     await expect(settings.getByRole("tab", { name: "Appearance", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(settings.getByRole("heading", { name: "Appearance" })).toBeVisible();
     await page.keyboard.press("End");
-    await expect(settings.getByRole("tab", { name: "Invitations", exact: true })).toHaveAttribute("aria-selected", "true");
-    await expect(settings.getByRole("heading", { name: "Invitations" })).toBeVisible();
+    // End reaches the rail's last section, whatever it is (the list depends on this server's sections).
+    const last = settings.getByRole("tab").last();
+    await expect(last).toBeFocused();
+    await expect(last).toHaveAttribute("aria-selected", "true");
+    await expect(settings.getByRole("heading", { name: (await last.innerText()).trim() })).toBeVisible();
     await page.keyboard.press("ArrowDown");
     await expect(settings.getByRole("tab", { name: "This device", exact: true })).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Escape");

@@ -443,12 +443,13 @@ samp {
   transform: scaleX(-1);
 }
 
-/* A running mark holds still and swells on the working clock (motion.css's --dur-pulse and
-   working-pulse): one brand of "working" motion, never a second spinner beside it. Simple bars and reduced
+/* A loading spinner keeps its turn: it is a progress mark, and a quarter arc held still only dips its opacity,
+   which reads as frozen. The working clock (motion.css's --dur-pulse) is for "an agent is running" marks — the
+   sidebar's ring, a card's rays, a header dot, the composer's Stop — not for loading. Simple bars and reduced
    motion leave it lit (motion.css, and the rule at the end of this file). */
 .spinner {
   flex: none;
-  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
+  animation: spin 0.8s linear infinite;
 }
 
 /* One full turn: a control's own one-shot (a retry arrow, conversation.css), never a working mark. */
@@ -527,5 +528,9 @@ h3,
   *::backdrop {
     animation: none !important;
     transition: none !important;
+  }
+  /* A working ring held still draws whole, so its bright quarter does not read as the letter C (motion.css). */
+  .working-ring {
+    border-color: currentColor;
   }
 }

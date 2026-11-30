@@ -33,6 +33,14 @@ import type { DelegatedTaskView } from "../../shared/protocol.js";
  *  the rows never repeat a column of labels ("Issue" four times under "4 issues"). */
 const EVIDENCE_WORD: Record<WorkEvidence["kind"], string> = { edit: "File", test: "Check", waiting: "Needs you", error: "Issue" };
 
+/** A recap row's accessible name: its kind word, its words, and the numbers the row shows — a mark's colour is the
+ *  only visible cue that a check failed (WCAG 1.4.1), and a file's `+N −M` is text a name must not drop. */
+function evidenceName(evidence: WorkEvidence): string {
+  const kind = evidence.kind === "test" && evidence.failed ? "Check failed" : EVIDENCE_WORD[evidence.kind];
+  const counts = evidence.added !== undefined ? ` +${evidence.added} −${evidence.removed ?? 0}` : "";
+  return `${kind}: ${evidence.label}${counts}`;
+}
+
 /** A recap row's leading mark, and the only place the row carries severity: the message stays --text-2 so both
  *  schemes keep it legible (amber text on a light surface fails contrast). */
 function evidenceMark(evidence: WorkEvidence) {
@@ -380,7 +388,7 @@ export function StatusStack({
                     type="button"
                     className={`stack-row work-evidence is-${evidence.kind}${evidence.failed ? " is-failed" : ""}`}
                     key={evidence.id}
-                    aria-label={`${EVIDENCE_WORD[evidence.kind]}: ${evidence.label}`}
+                    aria-label={evidenceName(evidence)}
                     onClick={() => recallEvidence(evidence)}
                   >
                     <span className="stack-icon">{evidenceMark(evidence)}</span>

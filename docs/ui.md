@@ -73,7 +73,7 @@ banners-dialogs.css), so search rather than guess.
 | Heavy auxiliary dialogs | `SettingsDialog.tsx`, `UsageDialog.tsx`, `TimelineDialog.tsx`, `RoutinesDialog.tsx`, board and project tools loaded through App.tsx's lazy boundaries | their area stylesheets; desktop chunks load only on open | build + relevant feature specs |
 | Phones: drawer, sheets, long press, row swipe actions | `ActionSheet.tsx`, `gestures.ts` (`useRowSwipe` in `Sidebar.tsx`'s rows) | `phones.css`, `responsive.css`, `sidebar.css` | `phone.spec.ts`, `toasts-and-swipes.spec.ts` |
 | Current-chat context rail and details | `ContextPanel.tsx` (a summary card whose last row opens review, then one card per group) over the shared rows and cards in `ContextRows.tsx`; derived facts, status words, and project summary in `context-panel.ts`; `App.tsx`'s outer context-work slot outside the original split; `styles/context-panel.css`; native `tool-row`/`request-row` ids attach directly to original tools and permission form, and race/comments/second-opinion interactions keep their existing owning views | 40px collapsed rail with count badges that opens its 240–280px detail (20vw, so the transcript keeps its measure) only while it has a row to show or the chevron asks for it, the usage group open by default around one 44px row with the context pie with its percentage-bearing accessible name and no extra bar or rail percentage, gives its detail back to native side/work panels, phone shows same details in `Dialog`; a group with nothing to say is left out rather than drawn as an empty "0", and a rail with nothing at all says so in one muted line; every fold saved through browser preference `context.folds` | `tests/e2e/context-panel.spec.ts`, `tests/unit/context-panel.test.ts` |
-| Motion and the ripple (turn entrance, start-screen mark; a fold's open spring — `--dur-open`/`--spring` for a card's unfurl, kept inside `Collapse.tsx`'s timers; one working clock, `--dur-pulse`/`working-pulse`, for a run's marks) | `ripple.ts`, `arrivals.ts`, `morph.ts` (a box handed from one mount to the next: start screen → chat, a sidebar title → the header; `glide()` for the sidebar's active wash; `viewTransition()` for a tab, settings, dashboard or work-panel swap) | `motion.css`, `ripple.css`, `view-transition.css`, `glass.css` (the frosted composer, the status dock's two fixed cards and the command menu; the sticky prompt stays opaque) | `app.spec.ts`, `motion.spec.ts`, `start-screen.spec.ts`, `shell-motion.spec.ts` |
+| Motion and the ripple (turn entrance, start-screen mark; a fold's open spring — `--dur-open`/`--spring` for a card's unfurl, kept inside `Collapse.tsx`'s timers; one working clock, `--dur-pulse`/`working-pulse`, for a run's marks — a loading `<Spinner>` keeps its 0.8 s turn, since a still progress arc reads as frozen) | `ripple.ts`, `arrivals.ts`, `morph.ts` (a box handed from one mount to the next: start screen → chat, a sidebar title → the header; `glide()` for the sidebar's active wash; `viewTransition()` for a tab, settings, dashboard or work-panel swap) | `motion.css`, `ripple.css`, `view-transition.css`, `glass.css` (the frosted composer, the status dock's two fixed cards and the command menu; the sticky prompt stays opaque) | `app.spec.ts`, `motion.spec.ts`, `start-screen.spec.ts`, `shell-motion.spec.ts` |
 
 Every component opens with a comment saying what it draws and why it is
 shaped that way; read it before changing the file.
@@ -225,13 +225,17 @@ a literal colour.
   headings until the folder is opened: the age on each row already says when. Every list
   has one text edge: a date heading's text, "Show more" and the focused head's back arrow
   start on the rows' titles' edge (38px into a 292px panel where the list keeps its mark
-  column, 22px where it draws none), and every count ends on the age column. That edge follows the list's own mark rule, set as `data-marks` on the group:
+  column, 22px where it draws none — the head's back arrow hangs 16px into the panel's own
+  gutter there, so its glyph stays whole and the switch's name lands on that edge), and every
+  count ends on the age column. That edge follows the list's own mark rule, set as `data-marks` on the group:
   a list that shows harness identity (`harness`, a panel mixing harnesses) keeps a 10px
   mark column, so its words start 26px in and only marks hang in that column (18px); a list
   of one harness has no identity to show and draws **no** column (`none`), so its words
   start on the row's own padding — 10px, or 8px at compact density and in the compact style
-  — and a folder badge or section icon hangs in the panel's gutter to keep its head's name
-  on that same edge. A run's ring and a question's amber dot then state themselves in the
+  — and a folder badge or section icon hangs in the panel's gutter (16px left of the head's
+  words) to keep its head's name on that same edge. The list bleeds out to that gutter
+  (`--sid-pad`, the panel's own padding), so its clip never cuts a mark that hangs there; the
+  rows' words do not move, because the padding grows with the negative margin. A run's ring and a question's amber dot then state themselves in the
   meta slot, before "Working"/"Needs you" or the age, so no run moves a title. A date heading carries its bucket's
   size there — or, where the page stopped inside that bucket, how much of it the page drew
   (`12 of 15`, 11px, the rest in its `title`) — and a section head outranks it: the state a
@@ -304,9 +308,10 @@ a literal colour.
   hides completely and the chat header's expand button returns it. The project switch menu
   orders itself as places then actions: All projects, every folder with the one you are in
   checked (`role="menuitemradio"`), a rule, then "Set an icon…". The focus head is a separate
-  24 px muted **All projects** back button (its glyph in the mark column, or on the words'
-  edge where the list draws no column, and never the current project's accent — the
-  `is-current` accent rule excludes `.focus-back-chevron`), then the
+  24 px muted **All projects** back button (its glyph in the mark column, or in the panel's
+  gutter where the list draws no column — the button hangs 16px left, centred on its own box,
+  and never takes the current project's accent, since the `is-current` accent rule excludes
+  `.focus-back-chevron`), then the
   switch (name at the rows' title edge, branch after its `·` only off the trunk, ⌄), then **+**; the
   Every menu row reserves a 13px check slot, so all counts share one right edge.
   focused rows sit at the list's own edge (`.focus-group .session-sublist{padding-left:0}`),
@@ -420,7 +425,7 @@ a literal colour.
 - **Where the effort slider sits:** `EffortSlider.tsx` is the slider alone; `ThinkingPicker.tsx` wraps it in the composer's pill and popover (the chat's own level), and `ModelPicker.tsx` draws it inline as the footer of the model list (the level a new chat starts on, on the start screen and in Board rooms), where its first stop is "Model default" and a model with other levels is a new slider. A change still settling is sent when its surface closes, never on a model switch (the stops it belonged to are gone).
 - **Thinking defaults as actual choices:** `supportsThinkingDefault` is declared only by a harness that can clear its override. It gives the slider a separate **Default** stop rather than renaming the weakest real level. Each real or previewed stop keeps its own name and `aria-valuetext`; Escape refocuses the thinking trigger. `Chat.setConfig` rejects an empty clear on every other harness, so reset semantics cannot be fabricated by the picker. On an OpenCode session, that reset omits the variant override, preserving model identity and the selected primary agent.
 - **The effort slider's liquid:** the bead and its shadow share a transform. An analytic SVG neck must taper into the bead, not become a thin stick between two circles; its gap stays at most 22 px. The violet wash follows the bead by a bounded lag and reaches a stop before that stop turns violet. Ring only an actual bead-centre crossing, with at most two live animations per dot. `effort-spring.ts` and `effort-slider.spec.ts` own the geometry, containment, crossing, focus and fallback checks. Reduced motion and low-end coarse pointers use the static slider, including its selected-stop coloring. Test forced-colors strokes against the computed system `Highlight`, not a hard-coded RGB value.
-- **Work recap evidence rows:** each row is a `<button>` in the status dock, so it sets `appearance: none` and a transparent `background`: otherwise Chromium paints its own `ButtonFace` (a grey slab in dark mode, near-invisible in light), and a `background-image` wash only tints that slab. Hover replaces the face with `--hover`. The kind is the row's accessible word ("Issue: …", "Check: …"), never a repeated column of labels, and severity lives on the leading 14 px mark alone: `--danger` alert for a failure, `--danger` flask for a failed check, `--ok` flask for a pass, the amber asking dot for a waiting question, and a `--muted-text` file glyph for an edit. The message stays `--text-2` (12.5 px sans; 12 px mono for a path), so amber text never lands on a light surface.
+- **Work recap evidence rows:** each row is a `<button>` in the status dock, so it sets `appearance: none` and a transparent `background`: otherwise Chromium paints its own `ButtonFace` (a grey slab in dark mode, near-invisible in light), and a `background-image` wash only tints that slab. Hover replaces the face with `--hover`. The kind is the row's accessible word ("Issue: …", "Check: …"), never a repeated column of labels, and the name carries everything the row shows — a file's `+N −M`, and "Check failed" for a failed check, whose only visible difference from a pass is its mark's colour (WCAG 1.4.1) — with severity living on the leading 14 px mark alone: `--danger` alert for a failure, `--danger` flask for a failed check, `--ok` flask for a pass, the amber asking dot for a waiting question, and a `--muted-text` file glyph for an edit. The message stays `--text-2` (12.5 px sans; 12 px mono for a path), so amber text never lands on a light surface.
 
 ## 4. See it without touching real chats
 
