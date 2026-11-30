@@ -129,14 +129,6 @@
   animation: none;
 }
 
-/* Held still, a working ring draws whole. The bright quarter over its faint track is what says "moving", so a
-   still arc reads as the letter C (sidebar.css's own note); these are the still states — Simple bars here, and
-   reduced motion in tokens.css. */
-:root:not([data-fluid-effects]) .working-ring,
-.working-ring.is-still {
-  border-color: currentColor;
-}
-
 :root:not([data-fluid-effects]) :is(.status-running, .status-compacting)::before {
   animation: none;
 }

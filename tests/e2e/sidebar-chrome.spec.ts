@@ -3,6 +3,18 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { newChat, send, sendAndWait, showAllProjects, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
+
+/**
+ * Set the rail's width and wait for the width itself *and* the narrow field's own mode. A ResizeObserver sets
+ * `data-narrow-field` a frame behind the box, and the attribute changes the input's floor and the view switch's
+ * chevron: measuring at the box's width alone read 1–2px off at the 236px floor in whole-file runs.
+ */
+async function railWidth(page: import("@playwright/test").Page, sidebar: Locator, width: number): Promise<void> {
+  await page.locator(".app").evaluate((el, next) => (el as HTMLElement).style.setProperty("--sidebar-w", `${next}px`), width);
+  await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(width);
+  // 256px is the field's own floor (Sidebar.tsx's TIGHT_FIELD): below it the field asks in one word.
+  await expect.poll(() => sidebar.evaluate((el) => el.hasAttribute("data-narrow-field"))).toBe(width < 256);
+}
 async function painted(page: import("@playwright/test").Page, token: string): Promise<string> {
   return page.evaluate((name) => {
     const canvas = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
@@ -124,8 +136,7 @@ test("search chrome fits every supported width in either view, with or without a
     return filter.x;
   };
   for (const width of [236, 240, 292, 560]) {
-    await page.locator(".app").evaluate((el, next) => (el as HTMLElement).style.setProperty("--sidebar-w", `${next}px`), width);
-    await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(width);
+    await railWidth(page, sidebar, width);
     const recent = await measure();
     await sidebar.getByRole("searchbox", { name: "Search sessions" }).fill("needle");
     expect(await measure(), "a query does not move the filter").toBe(recent);
@@ -142,9 +153,8 @@ test("search chrome fits every supported width in either view, with or without a
 test("the view control keeps its name and target at the narrowest supported width", async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await signInAndOpen(page);
-  await page.locator(".app").evaluate((el) => (el as HTMLElement).style.setProperty("--sidebar-w", "236px"));
   const sidebar = page.locator(".sidebar");
-  await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(236);
+  await railWidth(page, sidebar, 236);
   const view = sidebar.getByRole("button", { name: "Sidebar view: Recent" });
   const box = (await view.boundingBox())!;
   expect(box.width, "the control keeps a real target").toBeGreaterThanOrEqual(44);
@@ -195,10 +205,7 @@ test("under a 256px rail the field asks for a search in one word, and keeps its 
   await signInAndOpen(page);
   const sidebar = page.locator(".sidebar");
   const input = sidebar.getByRole("searchbox", { name: "Search sessions" });
-  const rail = async (width: number) => {
-    await page.locator(".app").evaluate((el, next) => (el as HTMLElement).style.setProperty("--sidebar-w", `${next}px`), width);
-    await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(width);
-  };
+  const rail = (width: number) => railWidth(page, sidebar, width);
   // "Search sessions" measures 96.0px at the field's own font against a 96–97px field, which is why Chromium
   // drew it clipped; "Search" is 41.2px. The placeholder is the contract, not a fit sum: an input cannot
   // ellipsise one, so a width where the whole string no longer fits is the bug this threshold answers.
@@ -1002,6 +1009,14 @@ test("a run's mark holds still and swells on the one working clock", async ({ pa
   // One language: a still mark swelling on the app's working clock, never a spinner beside it.
   expect(marks.ring!.name).toBe("working-pulse");
   expect(marks.ring!.duration).toBe(marks.pulse);
+  // The whole ring pulses: a bright quarter over a faint track only said "moving" while the quarter moved, and this
+  // swell never turns it, so a still arc read as the letter C.
+  const drawn = await ring.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor];
+  });
+  expect(new Set(drawn).size, "every side of the ring takes the same ink").toBe(1);
+  expect(drawn[0], "and that ink is the mark's own colour").not.toBe("rgba(0, 0, 0, 0)");
   expect(marks.dot, "the header's running dot").not.toBeNull();
   expect(marks.dot!.name, "the header's running dot takes the same clock").toBe("working-pulse");
   expect(marks.dot!.duration).toBe(marks.pulse);
@@ -1084,4 +1099,97 @@ test("the open row's wash wears the indicator's radius and spring", async ({ pag
   expect(await wash.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
   await page.evaluate(() => document.body.classList.remove("is-resizing"));
   expect(await wash.evaluate((el) => getComputedStyle(el).transitionDuration)).not.toBe("0s");
+});
+
+test("the wash lands at once where it has no move to follow, and glides when a row above it moves the open one", async ({ page, request }) => {
+  // The wash's own frames, recorded from the app's boot: a first placement wears data-placing and lands with no
+  // spring. (Set on every render, it switched the spring off for the case it exists for — a row inserted above the
+  // open one, which moves the wash with no new target.)
+  await page.addInitScript(() => {
+    const seen = new WeakSet<Element>();
+    const found: Array<{ placing: string | null; duration: string }> = [];
+    (window as unknown as { __washPlacements: typeof found }).__washPlacements = found;
+    const record = () => {
+      for (const el of document.querySelectorAll<HTMLElement>(".session-active-bg")) {
+        if (seen.has(el) || el.hasAttribute("hidden")) continue;
+        seen.add(el);
+        found.push({ placing: el.getAttribute("data-placing"), duration: getComputedStyle(el).transitionDuration });
+      }
+    };
+    new MutationObserver(record).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "data-placing"] });
+  });
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "the wash's first placement");
+  // A second chat, so the open row can be the older one of the two: a chat started later then lands above it.
+  await newChat(page);
+  await sendAndWait(page, "the row the wash follows");
+  await showSidebar(page);
+  const wash = page.locator(".session-active-bg:visible").first();
+  await expect(wash).toBeVisible();
+  const first = await page.evaluate(() => (window as unknown as { __washPlacements: Array<{ placing: string | null; duration: string }> }).__washPlacements[0] ?? null);
+  expect(first, "the wash's first placement was recorded").not.toBeNull();
+  expect(first!.placing, "the first placement wears data-placing").toBe("true");
+  expect(first!.duration, "so it lands at once, with no spring").toBe("0s");
+  const older = page.getByRole("complementary", { name: "Sessions" }).locator(".session-item", { hasText: "the wash's first placement" }).first();
+  await older.locator(".session").click();
+  await expect(page.getByTestId("user-prompt").filter({ hasText: "the wash's first placement" })).toBeVisible();
+  await showSidebar(page);
+
+  // A chat started through the app's own API in this folder: its row is newer, so it lands above the open one and the
+  // wash moves without changing rows. Each frame of that window is sampled: a re-place (data-placing) lands the box at
+  // once, so a glide is what proves the spring was left on.
+  const root = process.env.AWUI_E2E_ROOT as string;
+  const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/alpha` } })).json()) as { id: string };
+  const made = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
+  const frames = page.evaluate(
+    () =>
+      new Promise<{ tops: number[]; placed: number }>((resolve, reject) => {
+        const el = document.querySelector<HTMLElement>(".session-active-bg:not([hidden])");
+        if (!el) return reject(new Error("no visible wash"));
+        const tops: number[] = [];
+        let placed = 0;
+        const tick = () => {
+          if (el.getAttribute("data-placing")) placed += 1;
+          tops.push(Math.round(el.getBoundingClientRect().top));
+          const still = tops.length > 40 && tops.slice(-20).every((top) => top === tops[tops.length - 1]) && new Set(tops).size > 1;
+          if (still || tops.length >= 600) return resolve({ tops, placed });
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+  await request.post(`/api/chats/${made.chatId}/messages`, { data: { text: "a row above the open one", mode: "normal" } });
+  // A running chat's row lives in the Working section, which is a list of its own: once the run settles, its row lands
+  // in this one, above the open row.
+  await expect
+    .poll(async () => ((await (await request.get(`/api/chats/${made.chatId}`)).json()) as { status: string }).status, { timeout: 25_000 })
+    .toBe("idle");
+  const { tops, placed } = await frames;
+  const order = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll(".session-item")].map((el) => ({ title: el.querySelector(".session-title")?.textContent ?? "", top: Math.round(el.getBoundingClientRect().top) }));
+    const active = document.querySelector<HTMLElement>(".session.is-active");
+    const wash = document.querySelector(".session-active-bg:not([hidden])");
+    return {
+      inserted: rows.find((r) => r.title === "a row above the open one")?.top ?? null,
+      open: active ? Math.round(active.getBoundingClientRect().top) : null,
+      moved: wash?.getAttribute("data-moved") ?? null,
+    };
+  });
+  expect(order.inserted, "the new row is in this list").not.toBeNull();
+  expect(order.inserted!, "and it sits above the open row").toBeLessThan(order.open!);
+  expect(placed, "the wash was never re-placed for it").toBe(0);
+  expect(new Set(tops).size, "the spring glided it to the moved row, frame by frame").toBeGreaterThan(2);
+  // It ends on the row's own box: the spring's last frames settle there (the row's entrance and the sub-pixel
+  // spring leave a px or two of travel, so the poll waits for the rest).
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const active = document.querySelector<HTMLElement>(".session.is-active");
+        const wash = document.querySelector<HTMLElement>(".session-active-bg:not([hidden])");
+        return active && wash ? Math.round(wash.getBoundingClientRect().top - active.getBoundingClientRect().top) : 99;
+      }),
+    )
+    .toBe(0);
+  expect(order.moved, "no row changed: the CSS spring carried it").toBe("false");
 });

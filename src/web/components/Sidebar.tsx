@@ -839,8 +839,16 @@ function ActiveWash() {
       el.dataset.moved = "false";
       // Nothing to follow: the first placement, or a jump from a row the viewport had left. The wash lands on its
       // box at once (sidebar.css), instead of the CSS spring carrying it across the sections between the two rows.
-      el.dataset.placing = "true";
-      requestAnimationFrame(() => delete el.dataset.placing);
+      // Every other render keeps the spring: a row inserted above the open one moves it with no new target, and
+      // that shift is exactly what the spring is for.
+      if (!from.row || (from.row !== row && from.box && !onscreen(from.box))) {
+        el.dataset.placing = "true";
+        // One style read while the attribute is on: it is removed in the next frame, which runs before that frame's
+        // own style pass, so a set-then-remove across one frame would never be seen and the spring would still play.
+        // The read commits the placement above with no glide.
+        void el.offsetWidth;
+        requestAnimationFrame(() => delete el.dataset.placing);
+      }
     }
     previous.current = { row, box };
   });

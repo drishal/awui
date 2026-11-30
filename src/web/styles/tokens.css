@@ -529,8 +529,4 @@ h3,
     animation: none !important;
     transition: none !important;
   }
-  /* A working ring held still draws whole, so its bright quarter does not read as the letter C (motion.css). */
-  .working-ring {
-    border-color: currentColor;
-  }
 }

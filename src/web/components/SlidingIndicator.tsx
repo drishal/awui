@@ -109,20 +109,9 @@ export function SlidingIndicator<T extends Element = Element>({
     bar.current.removeAttribute("hidden");
   });
 
-  // A strip that scrolls carries its children under the face. Place again after the scroll, which TabStrip runs
-  // after this component's own layout effect (it scrolls the active tab into view): the face lands where the item
-  // now is, and re-writing the same two insets starts no glide, because a scroll is not a move to follow.
-  useLayoutEffect(() => {
-    const strip = target.current;
-    if (!strip) return;
-    const onScroll = () => {
-      const el = bar.current;
-      if (!el || !enabled || active < 0 || !place()) return;
-      el.removeAttribute("hidden");
-    };
-    strip.addEventListener("scroll", onScroll, { passive: true });
-    return () => strip.removeEventListener("scroll", onScroll);
-  }, [target, of, active, enabled, attached]);
+  // A strip that scrolls needs no listener: both edges are measured in the strip's content coordinates (the scroll
+  // comes back out of the offsets), so a scroll writes the same two insets and there is nothing to follow. TabStrip
+  // scrolls the active tab into view after this component's layout effect, and that is not a move of the face.
 
   // Measure again when the strip's size changes (fonts, density, the sidebar).
   useLayoutEffect(() => {

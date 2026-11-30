@@ -249,6 +249,8 @@ test.describe("the separated rows", () => {
           title: left(list?.querySelector(".session-title")),
           name: left(document.querySelector(".focus-head .project-name")),
           arrow: left(document.querySelector(".focus-head .focus-back-chevron")),
+          // The button's own box: the target and its focus ring hang in the gutter, and the list's clip starts there.
+          back: left(document.querySelector(".focus-head .focus-back")),
           more: more ? Math.round((more.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(more).paddingLeft)) * 10) / 10 : null,
           inset: row && title ? Math.round((title.left - row.left) * 10) / 10 : null,
           marks: list ? list.querySelectorAll(".session > .harness-dot, .session > .working-ring, .session > .session-asking-dot").length : -1,
@@ -263,6 +265,9 @@ test.describe("the separated rows", () => {
     expect(Math.abs((roomy.name ?? 0) - (roomy.title ?? 0)), "the folder's name starts on the titles' edge").toBeLessThanOrEqual(2);
     expect(roomy.arrow, "the back arrow hangs in the gutter, off the words").toBeLessThan((roomy.title ?? 0) - 2);
     expect(roomy.arrow, "and the panel's clip never cuts it").toBeGreaterThanOrEqual(0);
+    // The whole target, not just its glyph: hung by the panel's gutter, so its left edge is the clip's own edge and
+    // the focus ring drawn inside it is whole too.
+    expect(roomy.back, "the back button's own box starts inside the clip").toBeGreaterThanOrEqual(0);
     expect(Math.abs((roomy.more ?? 0) - (roomy.title ?? 0)), "'Show more' starts on the titles' edge").toBeLessThanOrEqual(2);
 
     // Compact density takes 2px off the row's padding: the whole list moves with it, still one edge.
@@ -271,6 +276,7 @@ test.describe("the separated rows", () => {
     const tight = await edges();
     expect(Math.abs((tight.name ?? 0) - (tight.title ?? 0)), "the name keeps that edge at compact density").toBeLessThanOrEqual(2);
     expect(tight.arrow, "the arrow still hangs whole in the gutter there").toBeGreaterThanOrEqual(0);
+    expect(tight.back, "and so does the whole target at compact density").toBeGreaterThanOrEqual(0);
     expect(Math.abs((tight.more ?? 0) - (tight.title ?? 0)), "'Show more' keeps that edge at compact density").toBeLessThanOrEqual(2);
     await page.evaluate(() => document.documentElement.removeAttribute("data-density"));
 
@@ -280,6 +286,24 @@ test.describe("the separated rows", () => {
     const waiting = sidebar(page).locator(".session-item").filter({ has: page.locator(".session-meta > .session-asking-dot") }).first();
     await expect(waiting, "the amber dot sits in the meta slot").toHaveCount(1);
     await expect(sidebar(page).locator(".session > .session-asking-dot"), "no leading column holds it").toHaveCount(0);
+
+    // A run's ring in the same slot keeps its room under the pointer: with a short age beside it ("0s") the ⋯ that
+    // replaces the age is its neighbour, and its glyph must never land on the ring.
+    const running = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: alpha.id } })).json()) as { chatId: string };
+    await request.post(`/api/chats/${running.chatId}/messages`, { data: { text: "slow ring beside the more control", mode: "normal" } });
+    const runRow = sidebar(page).locator(".session-item").filter({ has: page.locator(".session-meta > .working-ring") }).first();
+    await expect(runRow, "the run's ring sits in the meta slot").toHaveCount(1);
+    await runRow.hover();
+    const boxes = await runRow.evaluate((el) => {
+      const box = (node: Element | null) => {
+        const r = node?.getBoundingClientRect();
+        return r ? { left: r.left, right: r.right } : null;
+      };
+      return { ring: box(el.querySelector(".session-meta > .working-ring")), glyph: box(el.querySelector(":scope > .session-more > svg")) };
+    });
+    expect(boxes.ring, "the row draws its ring").not.toBeNull();
+    expect(boxes.glyph, "and its ⋯ takes the age's place").not.toBeNull();
+    expect(boxes.glyph!.left, "the ⋯ never reaches the ring").toBeGreaterThanOrEqual(boxes.ring!.right);
   });
 
   test("a long title stops at one line with an ellipsis, and hover never moves it", async ({ page }) => {

@@ -774,7 +774,8 @@
 }
 
 /* Placed with nothing to follow (the list's first draw, or a jump from a row the viewport had left): the wash
-   lands on its box at once, so it never sweeps across the sections between the two rows. */
+   lands on its box at once, so it never sweeps across the sections between the two rows. A same-row move it did
+   not choose — a row inserted above the open one, the rail remeasured — keeps the spring above. */
 .session-active-bg[data-placing="true"] {
   transition: none;
 }
@@ -1254,10 +1255,10 @@ body.is-resizing .session-active-bg {
   box-sizing: border-box;
   width: 10px;
   height: 10px;
-  /* An arc over a faint track: a bare three-quarter ring reads as the letter C when still
-     (a screenshot, reduced motion). */
-  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);
-  border-top-color: currentColor;
+  /* Drawn whole, and the whole ring pulses: a quarter arc over a faint track only said "moving" while the arc
+     moved, and this swell never turns it, so it read as the letter C. A loading spinner keeps its turn
+     (tokens.css): that one is progress, not a run. */
+  border: 1.5px solid currentColor;
   border-radius: 50%;
   color: var(--accent);
   animation: working-pulse var(--dur-pulse) ease-in-out infinite;
@@ -1747,9 +1748,8 @@ body.is-resizing .session-active-bg {
 }
 
 /* Back is a separate small muted button before the switch, its glyph on the rows' mark column — and, in a
-   list that draws no column, in the panel's own gutter: the target moves the 16px it does not need out of the
-   words' way, so the switch's name lands on --sid-edge with the titles (the list's clip goes out to that same
-   gutter, which is what leaves the glyph room). */
+   list that draws no column, in the panel's own gutter: the target hangs in that gutter instead of on the
+   words, so the switch's name lands on --sid-edge with the titles. */
 .focus-head .focus-back {
   flex: none;
   width: 24px;
@@ -1758,13 +1758,16 @@ body.is-resizing .session-active-bg {
 }
 
 [data-marks="none"] .focus-head .focus-back {
-  /* Its own width is --sid-edge + 16px (below, and wider at the comfortable density), so this pull always leaves
-     exactly those 16px hanging left of the words. The glyph starts on the panel's gutter instead of staying
-     centred, which is what keeps it whole at every density: 2px in from the panel's edge, whatever
-     --sid-pad is. */
-  margin-left: -16px;
+  /* Hung by exactly the panel's gutter, so its box starts on the list's clip edge rather than 4px outside
+     it (it was clipped there, target and focus ring alike). The glyph then starts 2px in from the panel's
+     edge whatever --sid-pad is, and the pull plus the width add up to --sid-edge: the switch's name keeps
+     the titles' edge at both densities. */
+  margin-left: calc(-1 * var(--sid-pad));
   justify-content: flex-start;
-  padding-left: calc(18px - var(--sid-pad));
+  padding-left: 2px;
+  /* Inside the box: a ring drawn outside it would still be cut by the list's overflow-x: clip. */
+  outline-offset: -2px;
+  width: calc(var(--sid-pad) + var(--sid-edge));
 }
 
 .focus-switch .focus-back-chevron {
@@ -2244,8 +2247,9 @@ body.is-resizing {
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .project-group:not(.section-group):not(.focus-group) > .project-head > .project-toggle {
     padding: 0 10px;
   }
-  /* These controls own their insets, but share the rows' text edge too. */
-  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .focus-head .focus-back {
+  /* These controls own their insets, but share the rows' text edge too. The focused head's back button takes
+     the column's own width here (a list that draws no column sets its own, from --sid-pad and --sid-edge). */
+  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .focus-group[data-marks="harness"] .focus-head .focus-back {
     width: 26px;
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .search-all {
