@@ -306,6 +306,16 @@
   content: none;
 }
 
+/* A folded head is still a control: it takes the family's hover fill, drawn on the card's own radius so the wash
+   reads as the row the head is, not as a highlight squeezed inside a frame. */
+.stack-body > .stack-group:not(.is-open) .stack-group-head {
+  border-radius: var(--r-lg);
+}
+
+.stack-body > .stack-group:not(.is-open) .stack-group-head:hover {
+  background: var(--hover);
+}
+
 /* The dock's two fixed lanes — the project's environment at the top of it and git at its base — are one
    family with every other card: the same width, height, padding, hairline, radius, and type, laid out by
    the card recipe above. A lone lane sits on the composer's own edge, since the stack around it is no

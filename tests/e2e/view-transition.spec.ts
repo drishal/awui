@@ -22,6 +22,9 @@ const spyOnViewTransitions = async (page: Page) => {
       document.startViewTransition = function (this: Document, update: () => void | Promise<void>) {
         const pane = document.querySelector(".settings-pane");
         names.push(pane instanceof HTMLElement ? getComputedStyle(pane).viewTransitionName : "");
+        // A test can hold the update back (window.__vtHold), so it reads the pane while the swap is still running.
+        const held = (window as unknown as { __vtHold?: { promise: Promise<void> } }).__vtHold;
+        if (held) return start.call(this, async () => { await held.promise; await update(); });
         return start.call(this, update);
       } as typeof document.startViewTransition;
     };
@@ -123,13 +126,30 @@ test("fast steps down the Settings rail leave no name on the pane", async ({ pag
   await expect(settings).toBeVisible();
   await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
   await expect.poll(() => page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
-  // Two steps inside 50 ms: the second swap skips the first, and the pane's name belongs to the newest one only.
+  // Two steps inside 50 ms: the second swap skips the first, and each asks for the pane's name. The second is
+  // held before it commits, so the pane is read while its swap is still running.
   await clearPaneNames(page);
+  const hold = await page.evaluate(() => {
+    const w = window as unknown as { __vtHold: { promise: Promise<void>; resolve: () => void } | null };
+    let release = () => {};
+    const promise = new Promise<void>((resolve) => { release = resolve; });
+    w.__vtHold = { promise, resolve: () => release() };
+    return true;
+  });
+  expect(hold).toBe(true);
   await settings.getByRole("tab", { name: "Appearance", exact: true }).focus();
   await page.keyboard.press("ArrowDown");
   await page.waitForTimeout(40);
   await page.keyboard.press("ArrowDown");
-  await expect(settings.getByRole("tab", { name: "Tool cards", exact: true })).toHaveAttribute("aria-selected", "true");
+  expect((await paneNames(page)).filter((name) => name === "settings-detail")).toHaveLength(2);
+  // Still named while the held swap runs: the name belongs to the swap, and only its end clears it.
+  expect(await page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("settings-detail");
+  await page.evaluate(() => {
+    const w = window as unknown as { __vtHold: { resolve: () => void } | null };
+    w.__vtHold?.resolve();
+    w.__vtHold = null;
+  });
+  // Released, the held swap commits and clears the name it set.
   await expect.poll(() => page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
 });
 
