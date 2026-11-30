@@ -219,6 +219,13 @@
   border-top: 1px solid var(--hairline);
 }
 
+/* A collapsed call already has its own bottom padding. Another card-sized gutter and fade below it read
+   as an empty row. Keep that room only when the final call's body is open (or the tail is a thought). */
+.process-card .process-body:has(> .tool-row:last-child:not(.is-open)) {
+  padding-bottom: 0;
+  mask-image: none;
+}
+
 /* Everything in the card shares the header's gutter. A notice (a memory recall) and a request wrap their
    disclosure row in their own element, so they are named here too, or they sit at the card's edge. */
 .process-card .process-body > .drow,
@@ -227,6 +234,12 @@
 .process-card .process-body > .request-row {
   padding-inline: 10px 12px;
 }
+
+/* A thought between calls arrives in a process-step wrapper, unlike a direct row with its own gutter. Both
+   carry the same 10px/12px padding, so the icon and sentence share one column in either state. Cancelling the
+   wrapper's box instead (the old full-bleed rule) slid the wrapped row's whole column 10px left of every tool
+   row beside it — the misaligned icon between a call and its thought. The wrapper is an ordinary block: it
+   spans the card's box with or without the cancel, so no margin rule is wanted here at all. */
 
 /* A request row waiting on a person: a still amber dot in the lead's 20px slot. The card below is the
    thing that pulses, so a second motion here would compete with it, and a spinner would say a run is going. */
@@ -1080,15 +1093,17 @@
   padding-inline: 0;
 }
 
-/* Each skin sets its gutter and text flow; only the shared family below owns the first-line row pitch. */
+/* Each skin sets its gutter and text flow; only the shared family below owns the first-line row pitch. The
+   block padding is the seam between neighbouring rows: 2px of it plus the min-height's centring keeps a
+   hairline from touching ink, without the airy 3px+34px seam that read as an empty row of its own. */
 .process-row-head {
   height: auto;
-  min-height: calc((var(--drow-h) + 8px) * var(--chat-scale));
+  min-height: calc((var(--drow-h) + 6px) * var(--chat-scale));
 }
 
 :root:not([data-density="compact"]) .process-row-head {
-  min-height: calc((var(--drow-h) + 8px) * var(--chat-scale));
-  padding-block: 3px;
+  min-height: calc((var(--drow-h) + 6px) * var(--chat-scale));
+  padding-block: 2px;
 }
 
 @media (pointer: coarse), (max-width: 640px) {

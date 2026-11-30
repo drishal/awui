@@ -859,6 +859,13 @@ class FakeLiveChat implements LiveChat {
         const updates = lines.map((_, i) => lines.slice(0, i + 1).join("\n"));
         await this.call({ name: "bash", args: { command: "npm test" }, output: `${updates[updates.length - 1]}\n\n Tests  6 passed (6)`, updates }, signal);
       }
+      if (/\btoolchain\b/i.test(text)) {
+        // Three calls followed by a pause, not a thought, so the card's last direct child stays a tool row.
+        await this.call({ name: "web_fetch", args: { url: "https://example.com/docs" }, output: "Documentation" }, signal);
+        await this.call({ name: "grep", args: { pattern: "toolStyle", path: "src/web" }, output: "src/web/styles/tool-card.css" }, signal);
+        await this.call({ name: "read", args: { path: "src/web/styles/tool-card.css" }, output: "Cards finish on their rows." }, signal);
+        await this.pause(signal, 100);
+      }
       if (/\bmanycalls\b/i.test(text)) {
         for (let n = 1; n <= 12; n++) await this.call({ name: "read", args: { path: `src/part-${n}.ts` }, output: `// part ${n}` }, signal);
       }

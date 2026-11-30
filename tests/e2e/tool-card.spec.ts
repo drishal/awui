@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 // The tool card: a run of calls as one card with a header, sentence rows, facts, and a status column.
@@ -31,6 +31,75 @@ test("a run of calls is one card: a header that counts and stacks the kinds, a s
   await expect(rows.locator(".tool-status svg")).toHaveCount(0);
   await expect(rows.locator(".tool-chevron")).toHaveCount(8);
   await expect(page.locator('[data-tool="grep"] .tool-head')).toHaveAccessibleName("Searched for listen\\( in src, 2 results in 2 files, done");
+});
+
+test("the last call has only its own padding, while opened output keeps room below", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await page.getByTestId("model-picker").click();
+  await page.getByRole("combobox", { name: "Search models" }).fill("slow");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("model-picker")).toHaveAccessibleName("Model: Fake Slow");
+  await send(page, "toolchain");
+  await expect(page.locator(".process-card.is-live .tool-row")).toHaveCount(3);
+  const card = page.locator(".process-card.is-live");
+  await expect(card.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
+  await expect(card.locator(":scope > .collapse.is-settled")).toBeVisible();
+  const body = card.locator(".process-body");
+  const last = body.locator(":scope > .tool-row").last();
+  await expect(last).toBeVisible();
+  await expect(body).toHaveCSS("padding-bottom", "0px");
+  await expect(body).toHaveCSS("mask-image", "none");
+  expect(await body.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
+  await last.locator(".tool-head").click();
+  await expect(body).toHaveCSS("padding-bottom", "12px");
+  await last.locator(".tool-head").click();
+  await expect(body).toHaveCSS("padding-bottom", "0px");
+  await expect(body).toHaveCSS("mask-image", "none");
+});
+
+test("a streaming thought shares every row's icon column, live and folded", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await page.getByTestId("model-picker").click();
+  await page.getByRole("combobox", { name: "Search models" }).fill("slow");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("model-picker")).toHaveAccessibleName("Model: Fake Slow");
+  await send(page, "slowthought");
+  const thought = page.getByTestId("thought-row").filter({ hasText: "Thinking" });
+  await expect(thought).toBeVisible();
+  await expect(thought.locator(".collapse.is-settled")).toBeVisible();
+  const card = page.locator(".process-card.is-live");
+  // The live thought sits in a process-step wrapper; its icon must share the column the settled
+  // direct row and every tool row use (13px into the card), not ride a full-bleed box of its own.
+  // The tool's kind-chip is centred in its 20px slot, so the glyph columns are compared by centre, not left edge.
+  const iconCentres = () => Promise.all([
+    card.getByTestId("thought-row").locator(".drow-icon").first().evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return box.left - el.closest(".process-card")!.getBoundingClientRect().left + box.width / 2;
+    }),
+    card.getByTestId("tool-row").first().locator(".kind-chip, .drow-icon").first().evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return box.left - el.closest(".process-card")!.getBoundingClientRect().left + box.width / 2;
+    }),
+  ]).then(([thought, tool]) => ({ thought: thought!, tool: tool! }));
+  await expect.poll(async () => {
+    const centres = await iconCentres();
+    return Math.abs(centres.thought - centres.tool);
+  }).toBeLessThan(1);
+  const liveThoughtCentre = (await iconCentres()).thought;
+  await sendAndWait(page, "next turn");
+  // Settled, the thought is a direct row in the folded card: its glyph must sit in the same column it
+  // streamed in (and the same column every tool row uses), wrapper or no wrapper.
+  const centreOf = (row: Locator) =>
+    row.locator(".drow-icon, .kind-chip").first().evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return box.left - el.closest(".process-card")!.getBoundingClientRect().left + box.width / 2;
+    });
+  const finalThoughtCentre = await centreOf(page.getByTestId("thought-row").filter({ has: page.getByText("Looking for the card's", { exact: false }) }).last());
+  const finalToolCentre = await centreOf(page.getByTestId("tool-row").last());
+  expect(Math.abs(finalThoughtCentre - finalToolCentre)).toBeLessThan(1);
+  expect(Math.abs(finalThoughtCentre - liveThoughtCentre)).toBeLessThan(1);
 });
 
 test("a test run's summary is read from its output: the counts and the failing test", async ({ page }) => {

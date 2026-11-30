@@ -406,8 +406,8 @@ if every test passes.
   usage limit), `silent` (an empty answer, for a quiet routine run) and `quietrun`
   (an answer that begins QUIET), `wait` (a provider wait on the harness's status line),
   `interleaved` (a reply, a command, then the answer), `ticking` (a command
-  whose output arrives a line at a time), `afterreply` (the answer, then a tool
-  call after it), `unfinished` (a call whose result never comes: the run
+  whose output arrives a line at a time), `toolchain` (three calls in one live card, with the last one at its tail),
+  `afterreply` (the answer, then a tool call after it), `unfinished` (a call whose result never comes: the run
   settles with it open), `stopstuck` (a call left open and a stop the harness
   takes but never settles), `midcompact` (compact inside a run, then carry on),
   `contended` (refuse a prompt while a run is going), `testrun` (a command
