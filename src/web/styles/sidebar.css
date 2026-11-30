@@ -1047,6 +1047,12 @@ body.is-resizing .session-active-bg {
   background: var(--hover);
 }
 
+/* The focused head draws that face itself, from the panel's edge (below), so its own background stays off and
+   nothing is painted twice. */
+[data-marks="none"] .focus-head:hover {
+  background: none;
+}
+
 .project-toggle {
   display: flex;
   align-items: center;
@@ -1808,8 +1814,16 @@ body.is-resizing .session-active-bg {
   box-shadow: 0 0 0 1px var(--bg);
 }
 
-/* The focused head's hover face starts on the panel's edge, where its back button hangs: the button's own wash
-   sits inside it, so a hovered head is one face rather than a bubble poking out of the row's left end. */
+/* The focused head's hover face starts on the panel's edge, where its back button hangs, and it is the head's
+   only face: the head's own background is off (below) and the button paints none while the head is hovered, so a
+   hovered head is one rectangle rather than stacked washes. It paints under the head's content — the first of the
+   head's positioned children, so the back button, the switch and its own "+" (below, all positioned) come after
+   it — which is the words' own layer. The head itself stays out of the stacking business: an isolated head would
+   trap the switch's menu under the rows' hover layer, and its clicks would no longer land. */
+[data-marks="none"] .focus-head > :is(.focus-back, .focus-switch, .project-new) {
+  position: relative;
+}
+
 [data-marks="none"] .focus-head::before {
   content: "";
   position: absolute;
@@ -1825,6 +1839,11 @@ body.is-resizing .session-active-bg {
 
 [data-marks="none"] .focus-head:hover::before {
   background: var(--hover);
+}
+
+/* One face: the head's, not the head's plus the button's. The ring below is still the button's own. */
+[data-marks="none"] .focus-head:hover .focus-back::before {
+  background: none;
 }
 
 .focus-switch .focus-back-chevron {

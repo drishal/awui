@@ -355,24 +355,61 @@ test.describe("the separated rows", () => {
     };
     await focusRing("comfortable");
 
-    // One face on hover: the head's wash starts on the panel's edge, where the back button hangs, so the two are
-    // the same rectangle rather than a bubble poking out of the head's left end.
+    // One face on hover, and drawn under the words: the head paints no background of its own, its ::before is the
+    // only ink (from the panel's edge, where the back button hangs, to the row's end) and it is the head's first
+    // positioned child, so the words paint over it. The frame is read back from the browser: 5px in and 40px in
+    // are the same pixel, where the button's bubble used to darken the first 18px, and the name's own box spans a
+    // wide range of luminance because its letters are drawn over that face. The switch's menu has its own check
+    // above: it still opens and takes clicks, which an isolated head would have broken.
     const oneFace = async (label: string) => {
+      // Hover alone: the keyboard focus (and so the ring) is given back first, so the frame is the face and nothing
+      // else. The ring has its own check above.
+      await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
       await page.locator(".focus-head .focus-back").hover();
-      const face = await page.evaluate(() => {
-        const head = document.querySelector<HTMLElement>(".focus-head");
-        const back = document.querySelector<HTMLElement>(".focus-head .focus-back");
-        if (!head || !back) return null;
-        const pseudo = getComputedStyle(head, "::before");
-        return {
-          headFaceLeft: Math.round(head.getBoundingClientRect().left + Number.parseFloat(pseudo.left || "0")),
-          headFaceBackground: pseudo.backgroundColor,
-          backBoxLeft: Math.round(back.getBoundingClientRect().left),
-        };
-      });
-      expect(face, `${label}: the head is on screen`).not.toBeNull();
-      expect(face!.headFaceLeft, `${label}: the head's hover face starts on the panel's edge, at the button's`).toBe(face!.backBoxLeft);
-      expect(face!.headFaceBackground, `${label}: and it is drawn under the pointer`).not.toBe("rgba(0, 0, 0, 0)");
+      const head = page.locator(".focus-head");
+      expect(await head.evaluate((el) => getComputedStyle(el).backgroundColor), `${label}: the head paints no background of its own`).toBe("rgba(0, 0, 0, 0)");
+      expect(await head.evaluate((el) => getComputedStyle(el).isolation), `${label}: and it stays out of the stacking business, so the switch's menu is not trapped under the rows`).toBe("auto");
+      const box = await head.boundingBox();
+      expect(box, `${label}: the head's own box`).not.toBeNull();
+      // From page x=0 — the panel's edge, where the back button hangs — so the strip its own bubble used to darken
+      // is in the frame, and two points on the head's line are the same face.
+      const clip = { x: 0, y: Math.round(box!.y), width: Math.ceil(box!.x + box!.width), height: Math.ceil(box!.height) };
+      const shot = (await page.screenshot({ clip })).toString("base64");
+      const pixels = await page.evaluate(
+        async ({ b64, width }) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${b64}`;
+          await img.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const ctx = canvas.getContext("2d");
+          const name = document.querySelector<HTMLElement>(".focus-head .project-name");
+          if (!ctx || !name) return null;
+          ctx.drawImage(img, 0, 0);
+          const nameBox = name.getBoundingClientRect();
+          const dpr = img.naturalWidth / width;
+          const at = (x: number, y: number) => Array.from(ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data).slice(0, 3) as number[];
+          const luminance = ([r, g, b]: number[]) => 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+          // The name's own column, top to bottom: its letters are drawn over the face, so its range is wide.
+          const strip = ctx.getImageData(Math.round(nameBox.left * dpr), 0, Math.max(1, Math.round(nameBox.width * dpr)), img.naturalHeight);
+          let min = Infinity;
+          let max = -Infinity;
+          for (let i = 0; i < strip.data.length; i += 4) {
+            const value = luminance([strip.data[i] ?? 0, strip.data[i + 1] ?? 0, strip.data[i + 2] ?? 0]);
+            min = Math.min(min, value);
+            max = Math.max(max, value);
+          }
+          // Two pixels on the face's top edge, above the name's line box: one at the panel's edge, one 40px in.
+          return { edge: at(5, 2), inside: at(40, 2), spread: max - min };
+        },
+        { b64: shot, width: clip.width },
+      );
+      expect(pixels, `${label}: the head's own frame`).not.toBeNull();
+      for (const channel of [0, 1, 2]) {
+        expect(Math.abs((pixels!.edge[channel] ?? 0) - (pixels!.inside[channel] ?? 0)), `${label}: one face across the head's left end (channel ${channel})`).toBeLessThanOrEqual(3);
+      }
+      expect(pixels!.spread, `${label}: and the folder's letters are drawn over that face`).toBeGreaterThanOrEqual(60);
     };
     await oneFace("comfortable");
 

@@ -149,8 +149,10 @@ a literal colour.
   wide (22px on a mouse, 18px at the compact pitch, where the switch's name begins): under the target-size
   floor, with the switch's menu holding the full-size equivalent — its first item, "All projects", is the
   same action at a menu row's size. Its face (the hover wash and the focus ring) is a `::before` of that
-  width, so neither ever crosses the name; the ring is inset a further pixel, and the head's own hover face
-  starts on the panel's edge too, so a hovered head is one rectangle rather than a second bubble.
+  width, so neither ever crosses the name; the ring is inset a further pixel. The head's own hover face starts
+  on the panel's edge and is the only one — the head paints no background of its own, the button paints no wash
+  while the head is hovered (its ring still shows on keyboard focus), and that face is the head's first
+  positioned child, so a hovered head is one rectangle with the words drawn over it.
   In Recent the tag is the project's badge, then — in the branch's place, and so before the project's
   name — the line the agent set for itself, then the project's name after a `·` (`ready to merge ·
   awui-wt`): a row states one fact beyond where it lives, and the fact that changed comes first. A
