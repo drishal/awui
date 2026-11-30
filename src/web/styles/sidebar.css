@@ -1767,13 +1767,11 @@ body.is-resizing .session-active-bg {
   margin-left: calc(-1 * var(--sid-pad));
   justify-content: flex-start;
   padding-left: 2px;
-  /* The gutter plus the rows' text edge is 22px on a mouse and 18px at the compact pitch — under the 24px target
-     floor, and a hit area cannot reach past a box's own right edge in this browser without one. The missing
-     pixels come from the switch's side of the edge (below), never from the panel's other padding, so the rail
-     stays even and nothing moves but this box's right edge. */
-  width: max(24px, calc(var(--sid-pad) + var(--sid-edge)));
-  /* Its face and its ring are ::before's, which stop at the name's edge: the box reaches into the name's first
-     pixels for the target, and nothing the button paints may cross that edge. */
+  /* The gutter plus the rows' text edge: 22px on a mouse, 18px at the compact pitch. That is under the 24px
+     target floor, and the switch's menu is where the full-size equivalent lives — its first item, "All projects",
+     is this same action at the menu row's own size. The rail's padding stays even either way. */
+  width: calc(var(--sid-pad) + var(--sid-edge));
+  /* Its face and its ring are ::before's, which stop at the name's edge. */
   background: none;
   outline: none;
   box-shadow: none;
@@ -1803,20 +1801,30 @@ body.is-resizing .session-active-bg {
 }
 
 [data-marks="none"] .focus-head .focus-back:focus-visible::before {
-  /* The one focus ring, on the face: its outer edge sits on the name's edge, never across it (the -2px offset
-     keeps it inside the face, as the box's own ring did while it was drawn there). */
+  /* The one focus ring, on the face: -3px keeps its outer edge a pixel inside the name's edge, so the ring never
+     touches the first letter. */
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline-offset: -3px;
   box-shadow: 0 0 0 1px var(--bg);
 }
 
-[data-marks="none"] .focus-head .focus-switch {
-  /* Lends the back button the pixels its target needs, and wins there: this box starts where the back button's
-     used to end (so the name still lands on the titles' edge), and being positioned and later in the head, it
-     paints and hits above the strip the button borrows — a click on the name's first pixels opens this switch,
-     never the button behind them. */
-  position: relative;
-  margin-left: calc(var(--sid-pad) + var(--sid-edge) - 24px);
+/* The focused head's hover face starts on the panel's edge, where its back button hangs: the button's own wash
+   sits inside it, so a hovered head is one face rather than a bubble poking out of the row's left end. */
+[data-marks="none"] .focus-head::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--sid-pad));
+  right: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  /* The head's own hover shows it; nothing is clicked through it. */
+  pointer-events: none;
+}
+
+[data-marks="none"] .focus-head:hover::before {
+  background: var(--hover);
 }
 
 .focus-switch .focus-back-chevron {
