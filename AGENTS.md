@@ -391,6 +391,8 @@ if every test passes.
 
 ## Review guidance
 
+- **Code graph:** `graphify-out/graph.json`. For callers, dependencies, or the impact of a change, run `graphify query` / `graphify path` before grepping. Rebuild with `graphify extract . --code-only` (local AST, no model) if it is stale. CSS is not in the graph; still search TS, TSX, and CSS callers by hand.
+
 - **Reverse every one-way door.** When reviewing a change, every state
   transition it adds must have an inverse (snooze↔unsnooze, settle↔unsettle,
   pin↔unpin): if a new action can only go one way, flag it as a bug.

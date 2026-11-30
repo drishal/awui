@@ -21,3 +21,6 @@ dist-bin/
 .tmp/
 *.tsbuildinfo
 tests/fixtures/normalizer/report.json
+
+# local Graphify AST graph (rebuild with: graphify extract . --code-only)
+graphify-out/
