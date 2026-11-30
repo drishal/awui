@@ -398,7 +398,7 @@ export function StatusStack({
     <div className={`status-stack${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}`} data-testid={empty ? undefined : "status-stack"}>
       {!empty || lingering ? (
         <Collapse open={!empty && (shownAtMount || entered)}>
-          <div className="stack-card">{card ?? lastCard.current}</div>
+          <div className="stack-panel">{card ?? lastCard.current}</div>
         </Collapse>
       ) : base || top ? (
         /* The git row alone (base-only): the ridge hides it too. */
@@ -418,7 +418,7 @@ export function StatusStack({
       {/* The git row folds with the rest on the ridge. */}
       {base || (empty && top) ? (
         <Collapse open={!hidden}>
-          {empty ? top : null}
+          {empty && top ? <div className="stack-top">{top}</div> : null}
           {base}
         </Collapse>
       ) : null}

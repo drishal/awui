@@ -85,10 +85,11 @@ test("the dock keeps its own frost, so its face does not pick up the hue of what
   await page.goto(`/#chat=${chat.chatId}`);
   await expect(page.getByTestId("git-row")).toBeVisible();
   // The shared glass (glass.css) gives 76% of the face behind a saturate(1.6), which turned the dock navy while an
-  // approval card sat under it (round 7: the same dock grey in one frame, blue in the next). The dock keeps 92%
-  // of its face and boosts nothing, so its colour is the surface's in every state.
-  const frost = await page.locator(".status-stack").evaluate((stack) => {
-    const cs = getComputedStyle(stack);
+  // approval card sat under it (round 7: the same dock grey in one frame, blue in the next). The dock's cards keep
+  // 92% of its face and boost nothing, so their colour is the surface's in every state. The cards are the frosted
+  // surfaces now; the stack around them is frameless.
+  const frost = await page.getByTestId("git-row").evaluate((card) => {
+    const cs = getComputedStyle(card);
     return { tint: cs.getPropertyValue("--glass-tint").trim(), saturate: cs.getPropertyValue("--glass-saturate").trim(), filter: cs.backdropFilter };
   });
   expect(frost.tint).toBe("92%");
@@ -106,26 +107,32 @@ test("a lone branch lane wears the composer's face, with no frame of its own", a
     const scheme = "default";
     await page.goto(`/#chat=${chat.chatId}`);
     await expect(page.getByTestId("git-row")).toBeVisible();
-    // Computed colours, not pixels: the lane and the composer resolve the same --dock-face (the lane opaque, the
-    // composer's frost at 92%), so their channels agree to rounding. Before, the lane painted --surface-2: 0.008 off
-    // here, and above the composer in one scheme and below the page in the other.
+    // Computed colours, not pixels: the lane and the composer resolve the same --dock-face mix (each at 92% of
+    // it), so their channels agree to rounding. Before, the lane painted --surface-2: 0.008 off here, and above
+    // the composer in one scheme and below the page in the other.
     const faces = await page.evaluate(() => {
       const channels = (el: Element) => {
         const nums = (getComputedStyle(el).backgroundColor.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
         return nums.map((n) => (n > 1 ? n / 255 : n));
       };
       const stack = document.querySelector(".status-stack.is-base-only") as HTMLElement;
+      const lane = document.querySelector('[data-testid="git-row"]') as Element;
       return {
-        lane: channels(document.querySelector('[data-testid="git-row"]') as Element),
+        lane: channels(lane),
         composer: channels(document.querySelector(".composer-card") as Element),
         frame: getComputedStyle(stack).borderTopWidth,
         stackFace: getComputedStyle(stack).backgroundColor,
+        // The lane is a card of its own now: its own hairline and radius, not a foot of the stack's frame.
+        laneEdge: getComputedStyle(lane).borderTopWidth,
+        laneRadius: getComputedStyle(lane).borderRadius,
       };
     });
     faces.lane.forEach((c, i) => expect(Math.abs(c - (faces.composer[i] as number)), `${scheme}: channel ${i}`).toBeLessThan(0.002));
     // One outline, not a frame around a pill: the stack itself has neither a border nor a face.
     expect(faces.frame, `${scheme}: no frame`).toBe("0px");
     expect(faces.stackFace, `${scheme}: no surface`).toBe("rgba(0, 0, 0, 0)");
+    expect(faces.laneEdge, `${scheme}: the lane's own hairline`).toBe("1px");
+    expect(faces.laneRadius, `${scheme}: the lane's own radius`).toBe("12px");
   }
 });
 

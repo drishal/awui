@@ -73,7 +73,7 @@ banners-dialogs.css), so search rather than guess.
 | Heavy auxiliary dialogs | `SettingsDialog.tsx`, `UsageDialog.tsx`, `TimelineDialog.tsx`, `RoutinesDialog.tsx`, board and project tools loaded through App.tsx's lazy boundaries | their area stylesheets; desktop chunks load only on open | build + relevant feature specs |
 | Phones: drawer, sheets, long press, row swipe actions | `ActionSheet.tsx`, `gestures.ts` (`useRowSwipe` in `Sidebar.tsx`'s rows) | `phones.css`, `responsive.css`, `sidebar.css` | `phone.spec.ts`, `toasts-and-swipes.spec.ts` |
 | Current-chat context rail and details | `ContextPanel.tsx` (a summary card whose last row opens review, then one card per group) over the shared rows and cards in `ContextRows.tsx`; derived facts, status words, and project summary in `context-panel.ts`; `App.tsx`'s outer context-work slot outside the original split; `styles/context-panel.css`; native `tool-row`/`request-row` ids attach directly to original tools and permission form, and race/comments/second-opinion interactions keep their existing owning views | 40px collapsed rail with count badges that opens its 240–280px detail (20vw, so the transcript keeps its measure) only while it has a row to show or the chevron asks for it, the usage group open by default around one 44px row with the context pie with its percentage-bearing accessible name and no extra bar or rail percentage, gives its detail back to native side/work panels, phone shows same details in `Dialog`; a group with nothing to say is left out rather than drawn as an empty "0", and a rail with nothing at all says so in one muted line; every fold saved through browser preference `context.folds` | `tests/e2e/context-panel.spec.ts`, `tests/unit/context-panel.test.ts` |
-| Motion and the ripple (turn entrance, start-screen mark) | `ripple.ts`, `arrivals.ts`, `morph.ts` (a box handed from one mount to the next: start screen → chat, a sidebar title → the header; `glide()` for the sidebar's active wash; `viewTransition()` for a tab, settings, dashboard or work-panel swap) | `motion.css`, `ripple.css`, `view-transition.css`, `glass.css` (the frosted composer, status stack and command menu; the sticky prompt stays opaque) | `app.spec.ts`, `motion.spec.ts`, `start-screen.spec.ts`, `shell-motion.spec.ts` |
+| Motion and the ripple (turn entrance, start-screen mark) | `ripple.ts`, `arrivals.ts`, `morph.ts` (a box handed from one mount to the next: start screen → chat, a sidebar title → the header; `glide()` for the sidebar's active wash; `viewTransition()` for a tab, settings, dashboard or work-panel swap) | `motion.css`, `ripple.css`, `view-transition.css`, `glass.css` (the frosted composer, the status dock's two fixed cards and the command menu; the sticky prompt stays opaque) | `app.spec.ts`, `motion.spec.ts`, `start-screen.spec.ts`, `shell-motion.spec.ts` |
 
 Every component opens with a comment saying what it draws and why it is
 shaped that way; read it before changing the file.
@@ -95,14 +95,14 @@ a literal colour.
   `--hairline`, `--hairline-strong`, `--hover`, `--active`, and `--raised` (a
   face that sits above its track, like a segmented control's chosen pill: the
   surface on a light page, lightened on a dark one); `--dock-face` (glass.css) is
-  the composer's own face, shared by the status stack and a lone branch lane so the
-  dock stands at one height in every scheme. A harness's colour
+  the composer's own face, shared by every card in the status dock (the environment,
+  a group, the branch lane) so the dock stands at one height in every scheme. A harness's colour
   is `--harness`, set per element by `harnessColor()` from its `accent`.
 - **Radii:** `--r-xs` 4, `--r-sm` 8, `--r-control` 8, `--r-md` 10, `--r-lg` 12,
   `--r-xl` 14, `--r-panel` 16 (px). A radius says what a thing is: controls
   (buttons, chips, segmented choices, pickers) take `--r-control`, in-page tiles
   `--r-md`, menus `--r-lg`, dialogs and the prompt bubble `--r-xl`, the
-  status dock over it (at its width) and the approval card `--r-panel`, and the
+  status dock's cards `--r-lg` and the approval card `--r-panel`, and the
   composer one step rounder still (`--r-panel` + 4 px): it is the page's
   softest object, and the difference is what separates it from the cards above
   it. `999px` / `50%` is only for a dot or a single glyph (send, switches,

@@ -33,10 +33,6 @@
   font-size: 12px;
 }
 
-.stack-chain {
-  border-top: 1px solid var(--hairline);
-}
-
 .stack-chain .chain-row .stack-kind {
   color: var(--accent);
 }

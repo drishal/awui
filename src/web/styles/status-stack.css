@@ -1,27 +1,36 @@
 /* ---- status stack (Hermes Desktop) ---------------------------------------------- */
 
-/* The card grows open when something arrives and shrinks away when the last thing goes (Collapse.tsx, on
-   the spring), its surface fading in and out with it; hiding it with the ridge folds its body the same way. */
-/* The composer's width and radius, so the two stack as one column with one edge rather than a narrower
-   card perched on a wider one. */
+/* The dock grows open when something arrives and shrinks away when the last thing goes (Collapse.tsx, on
+   the spring), its cards fading in and out with it; hiding it with the ridge folds its body the same way. */
+/* The dock is a column of cards, not one card: each top-level unit in it (the environment, a group, the
+   branch lane) wears its own face, hairline, and radius, with one small gap between them. The column keeps
+   the composer's width and edges, so the two still read as one dock rather than a narrower card perched on
+   a wider one. */
 .status-stack {
   /* The dock shares the composer's opaque face. More of that face and no saturation keep the approval card's
      amber out of the blur. The custom properties override glass.css's :root regardless of import order. */
   --glass-tint: 92%;
   --glass-saturate: 1;
-  margin: 0 0 6px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-panel);
-  background: var(--surface);
-  transition:
-    background-color 0.29s var(--ease-out),
-    border-color 0.29s var(--ease-out);
+  /* The gap between the cards, and between the last card and the prompt. */
+  --stack-gap: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--stack-gap);
+  margin: 0 0 var(--stack-gap);
+  /* The ridge is placed against the dock's own edge. */
+  position: relative;
 }
 
+/* Folded away, the stack is its ridge row alone: no gap where the cards were. */
 .status-stack.is-hidden {
-  border-color: transparent;
-  /* A hidden stack is not a second card either: its transparent frame leaves only the fold's quiet placeholder. */
-  background: none;
+  --stack-gap: 0px;
+}
+
+/* The panel holds the ridge and the body's cards, laid out as the same column. */
+.stack-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--stack-gap);
 }
 
 .stack-ridge {
@@ -80,6 +89,8 @@
     top: 0;
     right: 0;
     left: 0;
+    /* Above the lane's own card: the card is positioned (its specular), so tree order alone would put it on top. */
+    z-index: 1;
   }
 
   /* The bar keeps the place it had when its row was in flow: centred on the dock's top edge. */
@@ -87,9 +98,6 @@
     position: absolute;
     top: -2px;
     left: calc(50% - 17px);
-  }
-  .status-stack:not(.is-base-only):not(.is-hidden) {
-    position: relative;
   }
 
   .status-stack:not(.is-base-only):not(.is-hidden) .stack-ridge {
@@ -120,17 +128,17 @@
     top: -7px;
     right: 0;
     left: 0;
+    z-index: 1;
   }
 }
 
 .stack-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--stack-gap);
   max-height: 32vh;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 0 6px 6px;
 }
 
 /* A phone keeps the conversation the larger part of the screen: the dock shows about three rows and scrolls the rest,
@@ -148,7 +156,7 @@
      the card ends on its last head instead of leaving an empty band under a list that is not there. Any row of its
      own (a job, a notice, the queue, the chain) keeps the fade, since those can still scroll past the cap. */
   .stack-body:not(:has(.stack-group.is-open)):not(:has(> .stack-row, > .stack-queue, > .stack-chain)) {
-    padding-bottom: 6px;
+    padding-bottom: 0;
     mask-image: none;
   }
 
@@ -175,8 +183,10 @@
   font-size: 13px;
 }
 
+/* A wash over whatever the row sits on, never a replacement: a row that is itself a card (a job, a notice)
+   keeps its face while the pointer is on it. */
 .stack-row:hover {
-  background: var(--hover);
+  background-image: linear-gradient(var(--hover), var(--hover));
 }
 
 .stack-icon {
@@ -248,73 +258,89 @@
   transition: transform 0.12s ease;
 }
 
-/* The card is the one surface: its sections sit flat on it, split by a hairline,
-   rather than each being a bordered bubble inside a bordered card. */
-.stack-body > .stack-queue + *,
-.stack-body > .stack-list + *,
-.stack-body > .stack-group + * {
-  padding-top: 6px;
-  border-top: 1px solid var(--hairline);
+/* Every top-level unit is a card of its own, a mini composer: the same face, hairline, radius, and specular,
+   with --stack-gap between them. A unit's own fill is its face, so nothing paints into a shared frame or
+   leaves a square corner. The body's cards take the face and no blur: a blur in a list that can scroll would
+   repaint on every frame. */
+.git-row,
+.direnv-row,
+.stack-body > * {
+  position: relative;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
 }
 
+/* The specular lip on each card, following its own radius (glass.css's recipe, now on the cards). */
+.git-row::before,
+.direnv-row::before,
+.stack-body > *::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+  pointer-events: none;
+}
+
+/* A card that holds rows of its own (the queue, the chain) clips them to its radius, so a hovered row's
+   fill does not square off a corner. */
 .stack-body > .stack-queue,
-.stack-body > .stack-list {
-  padding: 2px;
+.stack-body > .stack-chain {
+  overflow: hidden;
 }
 
 .stack-group:not(.is-open) .stack-chevron {
   transform: rotate(-90deg);
 }
 
-/* Git row: its own bubble, detached from the card above it. */
-/* Alone, the stack is no card at all: no frame, no surface. With the frame gone its pills' edges are the composer
-   card's own (a 1px transparent border was still holding them a pixel in on each side). The pill itself wears the
-   composer's face (--dock-face, glass.css), so a lone lane sits at the composer's height instead of at --surface-2's,
-   which is lighter than the page in one scheme and darker in another; a frame around it would be a second outline. */
-.status-stack.is-base-only {
-  border: 0;
-  background: none;
-}
-
-.status-stack.is-base-only .git-row,
-.status-stack.is-base-only .direnv-row {
-  width: 100%;
-  border-radius: var(--r-lg);
-  background: var(--dock-face);
-}
-
-.status-stack.is-base-only .git-row:hover {
-  background: color-mix(in srgb, var(--dock-face), var(--text) 6%);
-}
-
-/* The stack's two pills — the project's environment at the top of it and git at its base — are one family: the same
-   width and edges, height, padding, radius, hairline and type. Drawn apart they read as two different things: the
-   direnv pill sat 4px inside the git pill on each side, 2px shorter, at a smaller radius, so the pair looked like
-   one row with something inset over it rather than two rows of a list. */
+/* The dock's two fixed lanes — the project's environment at the top of it and git at its base — are one
+   family with every other card: the same width, height, padding, hairline, radius, and type, laid out by
+   the card recipe above. A lone lane sits on the composer's own edge, since the stack around it is no
+   frame of its own. */
 .git-row,
 .direnv-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: calc(100% - 8px);
+  width: 100%;
   min-height: 32px;
-  margin: 0 4px 4px;
+  margin: 0;
   padding: 0 8px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
   color: var(--text-2);
   font-size: 13px;
   text-align: left;
+  /* The two static dock cards keep the dock's frost: 92% of its face and no saturation boost, so an
+     approval card's amber does not stain them. The body's cards take no blur (they can sit in a list that
+     scrolls, where a blur would repaint on every frame). */
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
-
-.status-stack.is-base-only .git-row {
-  margin: 0;
+/* No blur to draw: the lane keeps its face, nearly opaque, and the hairline carries the shape. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .git-row {
+    background: color-mix(in srgb, var(--dock-face) 98%, transparent);
+  }
 }
 
-.status-stack.is-base-only .direnv-row {
-  margin: 0 0 4px;
+/* A reader who asked for no transparency: the face goes nearly opaque and the blur is dropped, as glass.css
+   does for the composer. */
+@media (prefers-reduced-transparency: reduce) {
+  .git-row,
+  .direnv-row {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .git-row {
+    background: color-mix(in srgb, var(--dock-face) 98%, transparent);
+  }
+}
+
+/* A hovered lane keeps its face: the wash sits over it instead of replacing it. */
+.git-row:hover {
+  background: color-mix(in srgb, var(--dock-face), var(--text) 6%);
 }
 
 /* While an approval waits the lane has no box to be the edge of (below), so its grip would hang over nothing: the bar
@@ -332,40 +358,31 @@
   border: 0;
   background: none;
   border-radius: var(--r-control);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
-
-/* Under the card's sections the row is the card's foot: flat, full width, a hairline above,
-   its hover reaching the card's rounded bottom edge. */
-.status-stack:not(.is-base-only) .git-row {
-  width: 100%;
-  min-height: 32px;
-  margin: 0;
-  /* The sections' rows sit 14px in (the body's 6 plus a row's 8); the foot's icon and count line up with theirs. */
-  padding: 0 14px;
-  border: 0;
-  border-top: 1px solid var(--hairline);
-  border-radius: 0 0 calc(var(--r-panel) - 1px) calc(var(--r-panel) - 1px);
-  background: none;
+/* The card's specular would be a stray line on the approval card's caption. */
+.composer:has(.approval-card) .status-stack.is-base-only .git-row::before {
+  content: none;
 }
 
-.git-row:hover {
-  background: var(--hover);
+/* Direnv row (at the top of the dock): the ok colour says the agent starts on the environment the UI shows.
+   The shape is the shared card's above; this is only what the row itself adds: its tint is its own face, so
+   it fills the card completely instead of sitting inset in a frame. */
+
+/* Led first in the dock, under the ridge and above the body. The wrapper is here for the gap, so a row that
+   draws nothing (direnv absent, or an .envrc not allowed yet) must not leave the gap behind. */
+.stack-top:not(:last-child) {
+  margin-bottom: var(--stack-gap);
 }
 
-/* Direnv row (at the top of the stack): its own quiet pill, the ok colour saying the agent starts on the environment
-   the UI shows. The shape is the shared one above; this is only what the row itself adds. */
-
-/* Led first in the card, under the ridge and above the body: the card's own width. */
-.stack-top {
-  padding: 0 6px 6px;
+.stack-top:empty {
+  display: none;
 }
 
 .stack-top > .direnv-row {
-  width: 100%;
-  margin: 0;
-  border-color: transparent;
-  background: color-mix(in srgb, var(--ok) 8%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, var(--dock-face));
 }
 
 

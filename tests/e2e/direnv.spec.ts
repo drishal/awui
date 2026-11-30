@@ -85,6 +85,80 @@ test("the direnv pill and the git pill are one family", async ({ page }) => {
   expect(Math.abs(env.width - card.width)).toBeLessThanOrEqual(1);
 });
 
+test("the dock's cards stack with one gap, each with its own radius and face", async ({ page }) => {
+  // The dock with all three units showing: the environment, a run's Todos, and git. Each is its own card, so
+  // nothing is inset in a shared frame and no corner is squared off.
+  const project = path.join(process.env.AWUI_E2E_ROOT as string, "direnvtodos");
+  mkdirSync(project, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: project, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "E2E");
+  git("config", "user.email", "e2e@example.com");
+  writeFileSync(path.join(project, "readme.md"), "# Stacked cards\n");
+  git("add", "-A");
+  git("commit", "-qm", "first");
+  writeFileSync(path.join(project, ".envrc"), "export AWUI_E2E_ENVRC=on\n");
+  // Allowed up front, so the row is in the dock on its first reading (this test is about the cards' geometry).
+  execFileSync("direnv", ["allow"], { cwd: project });
+  await signInAndOpen(page, "direnvtodos");
+  await newChat(page);
+  await sendAndWait(page, "make a todo list");
+  const stack = page.getByTestId("status-stack");
+  await expect(page.getByTestId("direnv-row")).toBeVisible();
+  await expect(stack.getByRole("button", { name: /^Todos/ })).toBeVisible();
+  await expect(page.getByTestId("git-row")).toBeVisible();
+  // The dock grows in on the Collapse: measure its resting layout, not a frame of that grow.
+  await expect(stack.locator(".collapse").first()).toHaveClass(/is-settled/);
+
+  const facts = await page.evaluate(() => {
+    const corners = (el: Element) => {
+      const parts = getComputedStyle(el).borderRadius.split("/")[0]!.trim().split(/\s+/).map(parseFloat);
+      const [a, b = a, c = a, d = b] = parts;
+      return [a, b, c, d];
+    };
+    const box = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, height: r.height, left: r.left, width: r.width };
+    };
+    const direnv = document.querySelector('[data-testid="direnv-row"]') as Element;
+    const todos = [...document.querySelectorAll(".status-stack .stack-group")].find((el) => el.querySelector(".stack-group-head")?.textContent?.startsWith("Todos")) as Element;
+    const lane = document.querySelector('[data-testid="git-row"]') as Element;
+    const prompt = document.querySelector(".composer-card") as Element;
+    const dock = document.querySelector(".status-stack") as Element;
+    const wrap = direnv.parentElement as Element;
+    const card = (el: Element) => ({ ...box(el), corners: corners(el), edge: getComputedStyle(el).borderTopWidth });
+    return {
+      direnv: { ...card(direnv), face: getComputedStyle(direnv).backgroundColor, clip: getComputedStyle(direnv).backgroundClip },
+      todos: card(todos),
+      lane: card(lane),
+      prompt: box(prompt),
+      dock: { frame: getComputedStyle(dock).borderTopWidth, face: getComputedStyle(dock).backgroundColor },
+      wrap: { frame: getComputedStyle(wrap).borderTopWidth, face: getComputedStyle(wrap).backgroundColor },
+    };
+  });
+
+  // Each card is its own rounded surface with a hairline of its own.
+  for (const card of [facts.direnv, facts.todos, facts.lane]) {
+    expect(card.edge).toBe("1px");
+    for (const corner of card.corners) expect(corner).toBeGreaterThan(0);
+  }
+  // The stack, and the row's wrapper, are layout only: the frame and the face belong to the cards.
+  expect(facts.dock.frame).toBe("0px");
+  expect(facts.dock.face).toBe("rgba(0, 0, 0, 0)");
+  expect(facts.wrap.frame).toBe("0px");
+  expect(facts.wrap.face).toBe("rgba(0, 0, 0, 0)");
+  // The environment's tint is its own face, drawn to its own radius rather than inset in a parent frame.
+  expect(facts.direnv.face).not.toBe("rgba(0, 0, 0, 0)");
+  expect(facts.direnv.clip).toBe("border-box");
+  // One gap between the cards and one between the last card and the prompt (a pixel of rounding allowed).
+  const gaps = [
+    ["direnv to Todos", facts.todos.top - facts.direnv.bottom],
+    ["Todos to git", facts.lane.top - facts.todos.bottom],
+    ["git to the prompt", facts.prompt.top - facts.lane.bottom],
+  ] as const;
+  for (const [what, gap] of gaps) expect(Math.abs(gap - 6), what).toBeLessThanOrEqual(1);
+});
+
 test("a project without an .envrc shows no direnv row", async ({ page }) => {
   const project = path.join(process.env.AWUI_E2E_ROOT as string, "noenvrc");
   mkdirSync(project, { recursive: true });

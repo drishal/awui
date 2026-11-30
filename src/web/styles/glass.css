@@ -1,10 +1,11 @@
 /* ---- glass: the surfaces that sit over moving content ---------------------- */
 
 /* Frost, not opacity. A surface gets a translucent face and a backdrop blur, so what passes under it
-   reads as light through wet glass rather than as ghosts of the rows behind. Only three static surfaces
-   take it, and none of them is inside a scrolling list (a blur there would repaint on every frame of a
-   streaming run): the composer card, the status stack, and the command menu. The sticky prompt is an
-   opaque page-coloured label: it covers otherwise empty page space, so it takes no frost at all.
+   reads as light through wet glass rather than as ghosts of the rows behind. Only the composer card, the
+   status stack's two fixed dock cards (the environment and git), and the command menu take it, and none of
+   them is inside a scrolling list (a blur there would repaint on every frame of a streaming run): the
+   stack's other cards take the same face and specular without the blur. The sticky prompt is an opaque
+   page-coloured label: it covers otherwise empty page space, so it takes no frost at all.
    `.is-glass` is the same recipe for a surface that wants it (the notice stack) without a second copy.
 
    Three edges make it read as glass rather than as a faded card: the frost, one specular hairline inside
@@ -33,7 +34,6 @@
 }
 
 .composer-card,
-.status-stack,
 .command-menu,
 .is-glass {
   background: color-mix(in srgb, var(--glass-face, var(--dock-face)) var(--glass-tint), transparent);
@@ -48,16 +48,9 @@
   --glass-saturate: 1;
 }
 
-
-/* The status stack has no card to sit on: its specular pseudo needs a positioned containing block. */
-.status-stack {
-  position: relative;
-}
-
 /* The specular: one bright pixel inside the top edge, following the surface's own radius. Positioned rather
    than a second box-shadow, because these surfaces already use box-shadow for state (focus, float, drag). */
 .composer-card::before,
-.status-stack::before,
 .command-menu::before,
 .is-glass::before {
   content: "";
@@ -68,16 +61,9 @@
   pointer-events: none;
 }
 
-/* No specular lip above a base-only lane: on a coarse pointer the grip is a strip on that pill, not a second
-   outlined row. The layout change below puts the strip's finger target inside the lane. */
-.status-stack.is-base-only::before {
-  content: none;
-}
-
 /* No blur to draw: keep the face (its own shadow and border still separate it) and drop the work. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .composer-card,
-  .status-stack,
   .command-menu,
   .is-glass {
     background: color-mix(in srgb, var(--glass-face, var(--card)) 98%, transparent);
@@ -88,7 +74,6 @@
    and the hairline edges carry the shape. */
 @media (prefers-reduced-transparency: reduce) {
   .composer-card,
-  .status-stack,
   .command-menu,
   .is-glass {
     background: color-mix(in srgb, var(--glass-face, var(--card)) 98%, transparent);
