@@ -3,6 +3,7 @@
 // so "theme dark" or "model opus" find their entries.
 import type { ReactNode } from "react";
 import { normalize } from "./model-search.js";
+import { isModKey, onMac } from "./shortcuts.js";
 
 export interface PaletteItem {
   id: string;
@@ -57,7 +58,7 @@ export function rankItems(items: PaletteItem[], query: string, limit = 60): Pale
     .map((x) => x.item);
 }
 
-/** Ctrl+K, or ⌘K on a Mac. */
-export function isPaletteKey(e: KeyboardEvent): boolean {
-  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
+/** Mod+K: Ctrl+K, or ⌘K on a Mac (Super+K is the compositor's). */
+export function isPaletteKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">, mac = onMac()): boolean {
+  return isModKey(e, mac) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
 }

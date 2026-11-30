@@ -69,6 +69,7 @@ import { TurnTiming } from "./TurnTiming.js";
 import { ChapterOutline } from "./ChapterOutline.js";
 import { chapters } from "../chapters.js";
 import { shouldReduceResponse } from "../reading-limits.js";
+import { isModKey } from "../shortcuts.js";
 
 const PIN_DISTANCE_PX = 96;
 /**
@@ -635,7 +636,7 @@ function PromptEditor({
           if (e.key === "Escape") {
             e.preventDefault();
             onCancel();
-          } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          } else if (e.key === "Enter" && isModKey(e)) {
             e.preventDefault();
             void send();
           }
@@ -2010,7 +2011,7 @@ export function Conversation({
   }, [paint]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.code !== "KeyF") return;
+      if (!isModKey(e) || e.altKey || e.shiftKey || e.code !== "KeyF") return;
       if (document.activeElement === findInput.current || (e.target as HTMLElement | null)?.closest("dialog")) return;
       const focused = (document.activeElement as HTMLElement | null)?.closest("[data-pane]")?.getAttribute("data-pane") ?? "main";
       if (focused !== pane) return;

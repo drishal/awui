@@ -49,6 +49,7 @@ import { jobProgress } from "../job-progress.js";
 import { chatJobs, FINISHED_SHOWN_MS, shownJobs } from "../jobs.js";
 import { buildTurns } from "../turns.js";
 import { buildComposerRecap, type ComposeRecap } from "../work-recap.js";
+import { isModKey } from "../shortcuts.js";
 import { Dot, dotted } from "./Dot.js";
 
 /** What glides when the phone's card folds or opens: the box, the + and the right-hand buttons. */
@@ -730,7 +731,7 @@ export function Composer({
       return;
     }
     // While a run goes: the draft as the chain's next step, sent once the run is over.
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && busy) {
+    if (e.key === "Enter" && isModKey(e) && e.shiftKey && !e.altKey && busy) {
       e.preventDefault();
       void addThen();
       return;
@@ -746,7 +747,7 @@ export function Composer({
     }
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || coarsePointer()) return;
     e.preventDefault();
-    if ((e.ctrlKey || e.metaKey) && e.altKey) {
+    if (isModKey(e) && e.altKey) {
       if (!busy) void submit("normal").then((ok) => ok && onNewChat?.());
       return;
     }

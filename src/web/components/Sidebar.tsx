@@ -14,7 +14,7 @@ import { menuStep, useMenuKeys } from "../menu-focus.js";
 import { useFocusTrap } from "../focus-trap.js";
 import { shortPath } from "../project-path.js";
 import { IconArchive, IconArrowLeft, IconCheck, IconCheckSquare, IconChevronDown, IconChevronLeft, IconChevronUp, IconClock, IconDot, IconImage, IconMore, IconNewTab, IconPin, IconPlus, IconSearch, IconSettings, IconSidebar, IconTerminal, IconWarning, IconSplit, IconX } from "../icons.js";
-import { shortcutHint } from "../shortcuts.js";
+import { isModKey, shortcutHint } from "../shortcuts.js";
 import { copyResumeCommand, useResumeCommand } from "../resume-command.js";
 import type { UsageLimits } from "../../shared/protocol.js";
 import { limitResetAt } from "../../shared/limit-stop.js";
@@ -547,7 +547,7 @@ function SessionRow({
             return;
           }
           handoff("sidebar-title", firstLineBox(titleRef.current));
-          onOpen(e.ctrlKey || e.metaKey);
+          onOpen(isModKey(e));
         }}
         onMouseDown={(e) => {
           if (e.button === 1) e.preventDefault();

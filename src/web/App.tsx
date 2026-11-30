@@ -82,7 +82,7 @@ import { SidePane } from "./components/SidePane.js";
 import { LineageChip } from "./components/LineageChip.js";
 import { useManagePrompts } from "./saved-prompts.js";
 import { setPreviewWorkspace, useFileRequests, type FileRequest } from "./file-bus.js";
-import { isShortcutsKey, shortcutHint } from "./shortcuts.js";
+import { isModKey, isNewChatKey, isShortcutsKey, shortcutHint, tabStep } from "./shortcuts.js";
 import { attentionCount, badgedIcon, chime, primeAudio, titleWith } from "./attention.js";
 import { useEdgeSwipe } from "./gestures.js";
 import { useLaunchActions } from "./launch.js";
@@ -403,24 +403,24 @@ export function App() {
         setShortcutsOpen((open) => !open);
         return;
       }
-      const mod = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
-      if (mod && e.code === "KeyN" && !(e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable='true']")) {
+      if (isNewChatKey(e)) {
         e.preventDefault();
         newChatAction.current();
       }
-      if (mod && (e.code === "BracketLeft" || e.code === "BracketRight")) {
+      const step = tabStep(e);
+      if (step !== 0) {
         e.preventDefault();
-        keysRef.current.step(e.code === "BracketLeft" ? -1 : 1);
+        keysRef.current.step(step);
       } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyT") {
         e.preventDefault();
         keysRef.current.reopen();
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyF") {
+      } else if (isModKey(e) && e.shiftKey && !e.altKey && e.code === "KeyF") {
         e.preventDefault();
         keysRef.current.search();
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyH") {
+      } else if (isModKey(e) && e.shiftKey && !e.altKey && e.code === "KeyH") {
         e.preventDefault();
         keysRef.current.searchAll();
-      } else if (mod && e.code === "KeyZ" && keysRef.current.undo) {
+      } else if (isModKey(e) && !e.altKey && !e.shiftKey && e.code === "KeyZ" && keysRef.current.undo) {
         const target = e.target as HTMLElement | null;
         if (target?.closest("input, textarea, [contenteditable='true']")) return;
         e.preventDefault();

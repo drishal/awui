@@ -13,6 +13,7 @@ import { load, save } from "../storage.js";
 import { FileLink } from "./FileLink.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
 import { Dot } from "./Dot.js";
+import { isModKey } from "../shortcuts.js";
 
 /** The line an editor is open on: a new comment, or a reply in an existing thread. */
 interface Composing {
@@ -38,7 +39,7 @@ function NoteEditor({ initial, label, onSubmit, onCancel }: { initial: string; l
             e.preventDefault();
             e.stopPropagation();
             onCancel();
-          } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && text.trim()) {
+          } else if (e.key === "Enter" && isModKey(e) && text.trim()) {
             e.preventDefault();
             onSubmit(text);
           }

@@ -12,6 +12,7 @@ import { blanks, matchPrompts, promptGist } from "../prompt-blanks.js";
 import { removePrompt, savePrompt, useSavedPrompts } from "../saved-prompts.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { Dialog } from "./Dialog.js";
+import { isModKey } from "../shortcuts.js";
 
 type Editing = { id: string | null; name: string; text: string };
 
@@ -138,7 +139,7 @@ export function SavedPromptsDialog({ draft, onClose }: { draft?: string; onClose
                 value={editing.text}
                 onChange={(e) => setEditing({ ...editing, text: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  if (e.key === "Enter" && isModKey(e)) {
                     e.preventDefault();
                     void save();
                   }

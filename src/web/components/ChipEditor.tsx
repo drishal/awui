@@ -18,6 +18,7 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } fr
 import { DraftHistory, type DraftSnap } from "../draft-history.js";
 import { chipLabel, draftPieces, imageRef, withoutPiece, type DraftPiece, type ImageRefRange } from "../draft-chips.js";
 import { addRange, isLongPaste, shiftRanges, shiftRangesDiff, usableRanges, type PasteRange } from "../paste-ranges.js";
+import { isModKey } from "../shortcuts.js";
 
 /** What the composer reads and moves, as it did on its textarea. */
 export interface ChipEditorHandle {
@@ -426,7 +427,7 @@ export const ChipEditor = forwardRef<ChipEditorHandle, Props>(function ChipEdito
         }
         onKeyDown?.(e);
         if (e.defaultPrevented || e.nativeEvent.isComposing) return;
-        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === "z" || (e.key.toLowerCase() === "y" && e.ctrlKey && !e.shiftKey))) {
+        if (isModKey(e) && !e.altKey && (e.key.toLowerCase() === "z" || (e.key.toLowerCase() === "y" && e.ctrlKey && !e.shiftKey))) {
           e.preventDefault();
           travel(e.key.toLowerCase() === "z" && !e.shiftKey);
           return;

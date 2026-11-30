@@ -1,7 +1,8 @@
 // Every key the web UI answers, in one table: the shortcut sheet (? or
 // Ctrl+/) lists it, and the palette's hints read their keys from it, so the
-// two cannot drift apart. Keys are written as "Mod+Shift+F" (Mod is Ctrl, or
-// ⌘ on a Mac); several ways to press one thing are separate entries in `keys`.
+// two cannot drift apart. Keys are written as "Mod+Shift+F" (Mod is Ctrl, or ⌘ on a
+// Mac; Super/Meta alone is never Mod, since Linux compositors claim it); several ways
+// to press one thing are separate entries in `keys`.
 // Pure, apart from asking the browser whether it runs on a Mac.
 
 export interface Shortcut {
@@ -79,6 +80,17 @@ export function onMac(): boolean {
   return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 }
 
+/**
+ * Whether a press carries Mod: Ctrl on Linux and Windows, ⌘ on a Mac (Ctrl too, so a
+ * terminal habit still lands). Meta alone is never Mod off a Mac: on Linux Super/Meta
+ * is the compositor's key — Hyprland's Super+N switches workspace and the press reaches
+ * the page as well, so reading it as Mod also started a new chat and focused its
+ * composer — and on Windows the Windows key is the shell's.
+ */
+export function isModKey(e: Pick<KeyboardEvent, "ctrlKey" | "metaKey">, mac = onMac()): boolean {
+  return e.ctrlKey || (mac && e.metaKey);
+}
+
 const MAC: Record<string, string> = { Mod: "⌘", Alt: "⌥", Shift: "⇧", Enter: "↩", Esc: "esc" };
 const PC: Record<string, string> = { Mod: "Ctrl" };
 
@@ -129,9 +141,24 @@ export function balanceColumns(groups: ShortcutGroup[]): [ShortcutGroup[], Short
 }
 
 /** Whether a key press is the sheet's: "?" outside a text box, or Mod+/ anywhere. */
-export function isShortcutsKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "target">): boolean {
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "/") return true;
+export function isShortcutsKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "target">, mac = onMac()): boolean {
+  if (isModKey(e, mac) && !e.altKey && e.key === "/") return true;
   if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey) return false;
   const target = e.target as HTMLElement | null;
   return !target?.closest?.("input, textarea, select, [contenteditable='true'], dialog");
+}
+
+/** Whether a press is the new-chat chord: Mod+N outside a text box, where N is a letter to type. */
+export function isNewChatKey(e: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "target">, mac = onMac()): boolean {
+  if (!isModKey(e, mac) || e.altKey || e.shiftKey || e.code !== "KeyN") return false;
+  const target = e.target as HTMLElement | null;
+  return !target?.closest?.("input, textarea, [contenteditable='true']");
+}
+
+/** The chat a Mod+[ or Mod+] steps to: -1 back, 1 forward, 0 for any other press. */
+export function tabStep(e: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">, mac = onMac()): -1 | 0 | 1 {
+  if (!isModKey(e, mac) || e.altKey || e.shiftKey) return 0;
+  if (e.code === "BracketLeft") return -1;
+  if (e.code === "BracketRight") return 1;
+  return 0;
 }
