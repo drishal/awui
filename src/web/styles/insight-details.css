@@ -1,6 +1,7 @@
-/* Independent capillary-channel and native progress-fill controls. The global
-   Appearance preference owns this local-only presentation; reduced-motion sets
-   the motion to still even if Fluid/Liquid is selected. No external shaders or runtime dependencies. */
+/* The usage panel's detail blocks: the capacity gauge, the runway, and the plan windows. The gauge's own
+   decoration (the shared fluid edge) belongs to fluid-progress.css and follows the one Appearance → Motion
+   preference; reduced motion keeps these still even when Liquid is selected. No external shaders or runtime
+   dependencies. */
 
 
 /* ---- Context capacity: filled / free / reported, a thin gauge inside the existing section - */

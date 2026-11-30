@@ -154,11 +154,11 @@
 
   .pill-select {
     max-width: 44vw;
-    height: 32px;
+    height: var(--pill-h);
   }
 
   .pill-btn {
-    height: 32px;
+    height: var(--pill-h);
   }
 
   .round-btn {

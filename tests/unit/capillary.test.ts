@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { capillaryAmp, capillaryMotionEnabled, capillaryWave, fluidEffectsOn } from "../../src/web/capillary.js";
+import { applyFluidEffects, fluidEffectsOn, setFluidEffects } from "../../src/web/capillary.js";
 
 const saved = new Map<string, string>();
+const attributes = new Set<string>();
 beforeEach(() => {
   saved.clear();
+  attributes.clear();
   vi.stubGlobal("window", {
     localStorage: {
       getItem: (key: string) => saved.get(key) ?? null,
@@ -11,39 +13,35 @@ beforeEach(() => {
       removeItem: (key: string) => void saved.delete(key),
     },
   });
+  vi.stubGlobal("document", {
+    documentElement: {
+      toggleAttribute: (name: string, on: boolean) => (on ? attributes.add(name) : attributes.delete(name)),
+    },
+  });
 });
 
-
-describe("native capillary motion controls", () => {
-  it("is on by default while accessible motion is enabled and paused for hidden windows", () => {
-    expect(capillaryMotionEnabled("ambient", false, false)).toBe(true);
-    expect(capillaryMotionEnabled("ambient", false, true)).toBe(false);
-    expect(capillaryMotionEnabled("ambient", true, false)).toBe(false);
-    expect(capillaryMotionEnabled("simple", false, false)).toBe(false);
-  });
+describe("the one local motion preference", () => {
   it("reads the previous meter choice as one browser defaults migration, with safe local fallback", () => {
     expect(fluidEffectsOn()).toBe(true);
     saved.set("awui.capacity.liquid", "false");
     expect(fluidEffectsOn()).toBe(false);
-    expect(capillaryMotionEnabled("ambient", true, false)).toBe(false);
     saved.set("awui.liquidEffects", "true");
     expect(fluidEffectsOn()).toBe(true);
     saved.set("awui.liquidEffects", "false");
     expect(fluidEffectsOn()).toBe(false);
   });
 
-  it("never invents a different underlying data window to simulate liquid strength", () => {
-    const depth = 0.08;
-    expect(capillaryAmp(depth)).toBeLessThan(capillaryAmp(1));
-    expect(capillaryAmp(depth)).toBeGreaterThan(0);
-    expect(capillaryAmp(0)).toBe(0.12);
-    expect(capillaryAmp(0.08)).toBeCloseTo(0.2473, 4);
-    expect(capillaryAmp(1)).toBeCloseTo(0.57);
-    expect(capillaryAmp(500)).toBe(1.1);
-  });
-
-  it("is a bounded analytic ripple with no source-independent geometry", () => {
-    for (let i = 0; i < 50; i++) expect(Math.abs(capillaryWave(i * 31, i))).toBeLessThanOrEqual(1);
-    expect(capillaryWave(50, 10)).not.toBe(capillaryWave(50, 11));
+  it("keeps the document's one attribute in step with the switch and its stored value", () => {
+    applyFluidEffects(true);
+    expect(attributes.has("data-fluid-effects")).toBe(true);
+    applyFluidEffects(false);
+    expect(attributes.has("data-fluid-effects")).toBe(false);
+    // Saving the choice and painting it are the same act: the stylesheets read this one attribute.
+    setFluidEffects(true);
+    expect(attributes.has("data-fluid-effects")).toBe(true);
+    expect(saved.get("awui.liquidEffects")).toBe("true");
+    setFluidEffects(false);
+    expect(attributes.has("data-fluid-effects")).toBe(false);
+    expect(saved.get("awui.liquidEffects")).toBe("false");
   });
 });

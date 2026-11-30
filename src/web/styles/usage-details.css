@@ -98,7 +98,13 @@
 
 /* The window meter: the whole window, each category in its colour, the free part hatched. */
 .usage-meter-wrap { position: relative; padding-bottom: 18px; }
+/* The legend above it: air between the figures and the bar, so the bar is not read as an underline. */
+.usage-details .capacity + .usage-meter-wrap { margin-top: 6px; }
+/* The one bar of the Context window card. It is the whole window (each category in its colour, the free
+   part hatched), and it takes the shared fluid edge (.fluid-fill, fluid-progress.css) at the used share,
+   which is why its own box is the edge's containing block. */
 .usage-details .usage-meter {
+  position: relative;
   display: flex;
   gap: 1px;
   height: 12px;

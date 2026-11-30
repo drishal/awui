@@ -27,8 +27,8 @@
 /* The header's controls are one dense row beside the title: 32px squares, so four of them weigh less than the
    words they sit next to. A touch screen keeps the 44px squares phones.css gives every icon button. */
 .chat-header .icon-btn {
-  width: 32px;
-  height: 32px;
+  width: var(--pill-h);
+  height: var(--pill-h);
 }
 
 @media (pointer: coarse) {
@@ -264,7 +264,7 @@
    beside it, at 13px 500 — a pill, not a second heading. The room's Members is its twin. */
 .chat-header .review-open,
 .chat-header .room-members-open {
-  height: 32px;
+  height: var(--pill-h);
   margin-right: 0;
   font-size: 13px;
   font-weight: 500;

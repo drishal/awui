@@ -374,8 +374,8 @@
 }
 
 .composer-bar .composer-attach {
-  width: 32px;
-  height: 32px;
+  width: var(--pill-h);
+  height: var(--pill-h);
   margin-left: -6px;
   border-radius: var(--r-control);
 }
@@ -387,8 +387,8 @@
 }
 
 .composer-bar .composer-capture {
-  width: 32px;
-  height: 32px;
+  width: var(--pill-h);
+  height: var(--pill-h);
   border-radius: var(--r-control);
 }
 
@@ -898,7 +898,7 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  height: 32px;
+  height: var(--pill-h);
   border-radius: 0 var(--r-control) var(--r-control) 0;
   background: var(--hover);
 }
@@ -906,7 +906,7 @@
 /* One height, one ink, no fill of their own: the group is the fill. */
 .composer-pill-settings .pill-trigger,
 .composer-pill-settings .pill-trigger[data-level] {
-  height: 32px;
+  height: var(--pill-h);
   max-width: 200px;
   padding: 0 8px;
   border-radius: 0;
@@ -1193,8 +1193,8 @@
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: var(--pill-h);
+  height: var(--pill-h);
   border: 0;
   border-radius: 50%;
   background: var(--text);
@@ -1270,7 +1270,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 32px;
+  height: var(--pill-h);
   padding: 0 6px;
   border: 0;
   border-radius: 999px;

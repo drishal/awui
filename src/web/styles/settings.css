@@ -294,9 +294,13 @@
     transform var(--dur-press) var(--spring-press);
 }
 
+/* Firefox matches WebKit's press: the thumb shrinks the same way and widens the same 3 px ring. (0.9 is the
+   thumb's own give, not the pill family's --pill-press: a round grab handle that shrank 4 % would read as a
+   glitch.) */
 .text-slider-input::-moz-range-thumb:active {
   cursor: grabbing;
   transform: scale(0.9);
+  box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), var(--shadow-soft);
 }
 
 .text-slider-input:focus-visible {

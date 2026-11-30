@@ -4,6 +4,7 @@
 // (menus keep full legibility over the hero; the ramp only marks the change).
 import { useLayoutEffect, type RefObject } from "react";
 import { motionOff } from "./morph.js";
+import { boxOf } from "./measure.js";
 
 /** A choice surface opens quickly and closes a little more quickly; neither springs the labels. */
 export const POPUP_ENTER_MS = 190;
@@ -49,7 +50,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     // the composer card's coordinates as their catalogue or slider changes size.
     const measure = () => {
       if (getComputedStyle(face).position === "fixed") return;
-      const chipRect = chip.getBoundingClientRect();
+      const chipRect = boxOf(chip);
       const card = chip.closest<HTMLElement>(".composer");
       if (local || !card || chip.closest(".dialog-body")) {
         const owner = chip.closest<HTMLElement>(".dialog-body, .composer-card");
@@ -119,7 +120,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     const openingRun = face.getAnimations().find(animation => animation.id === "morph:popup");
     openingRun?.pause();
     const a = face.getBoundingClientRect();
-    const b = chip.getBoundingClientRect();
+    const b = boxOf(chip);
     const shift = morphShift({ top: b.top - a.top, left: b.left - a.left, right: b.right - a.left, bottom: b.bottom - a.top }, { top: 0, left: 0, right: a.width, bottom: a.height });
     const facing = `translate(${shift.x}px, ${shift.y}px)`;
     const currentTransform = getComputedStyle(face).transform;

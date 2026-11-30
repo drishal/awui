@@ -72,6 +72,12 @@ test("Search every chat finds what a chat said, and opens it with the word found
   await page.getByRole("searchbox", { name: "Search sessions" }).fill("quokka");
   await page.getByRole("button", { name: /Search every chat for/ }).click();
   const dialog = page.getByRole("dialog", { name: "Search every chat" });
+  // The harness chips are captions: they size to their words, not to the sidebar's 24 px glyph box.
+  const caption = dialog.getByRole("group", { name: "Harness" }).getByRole("button").first();
+  const captionBox = (await caption.boundingBox())!;
+  expect(captionBox.width).toBeGreaterThan(24);
+  expect(captionBox.width).toBeGreaterThan(captionBox.height);
+  expect(await caption.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const found = dialog.getByRole("listbox", { name: "Chats found" }).getByRole("option");
   await expect(found).toHaveCount(1);
   await expect(found.first()).toContainText("the quokka migration plan");

@@ -10,6 +10,7 @@ import { IconChevronDown } from "../icons.js";
 import { clipBand } from "./ModelPicker.js";
 import { EffortSlider } from "./EffortSlider.js";
 import { usePopupMorph } from "../model-morph.js";
+import { boxOf } from "../measure.js";
 
 export function ThinkingPicker({
   levels,
@@ -46,7 +47,7 @@ export function ThinkingPicker({
   // root rather than the viewport alone.
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
-    const rect = trigger.current.getBoundingClientRect();
+    const rect = boxOf(trigger.current);
     const band = clipBand(trigger.current);
     const room = rect.top - band.top - 16;
     setBelow(room < 150 && band.bottom - rect.bottom > room);

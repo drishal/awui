@@ -225,7 +225,7 @@ button.folder-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  height: var(--pill-h);
   max-width: 240px;
   padding: 0 12px;
   border: 0;

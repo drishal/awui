@@ -89,8 +89,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--pill-h);
+  height: var(--pill-h);
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
@@ -368,17 +368,14 @@
   pointer-events: none;
 }
 
-/* Pressing squeezes the button's face a little; the pill itself keeps its measured left and width and only
-   takes the same short squash (indicator.css owns its transform timing). */
+/* Pressing squeezes the pressed button's own face on the family's press give. The chosen pill is a separate
+   element behind the row: it keeps the chosen button's measured left and width and is never squashed, so the
+   selection does not appear to shrink away from the pointer. */
 .segmented button:active {
-  transform: scale(0.97);
+  transform: scale(var(--pill-press));
   transition:
     color var(--dur-hover) ease-out,
     transform var(--dur-press) var(--spring-press);
-}
-
-.segmented:has(button:active) .segmented-pill {
-  transform: scale(0.97);
 }
 
 .segmented.is-disabled {

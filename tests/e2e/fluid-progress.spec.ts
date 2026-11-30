@@ -29,7 +29,11 @@ test("context and effort water are present then stop when reduced motion wins", 
   expect(await cap.locator(".capacity-bar").evaluate(el => getComputedStyle(el, "::after").display)).not.toBe("none");
   await page.screenshot({ path: "/tmp/awui-context-liquid-desktop.png"});
   await page.getByTestId("usage-more").click();
-  await expect(page.locator(".usage-details .capillary-depth-water")).toHaveCSS("animation-name", "liquid-depth");
+  // The full view draws one bar: the segmented window meter, with the same shared edge at its used share.
+  const meter = page.locator(".usage-details .usage-hero .usage-meter");
+  await expect(meter).toHaveCount(1);
+  await expect(meter).toHaveClass(/fluid-fill/);
+  expect(await meter.evaluate(el => getComputedStyle(el, "::after").animationName)).toBe("fluid-meniscus");
   await page.locator(".usage-details .usage-hero").screenshot({ path: "/tmp/awui-context-liquid-full.png"});
   await page.getByRole("button", { name: "Close", exact: true }).first().click();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -49,8 +53,11 @@ test("context and effort water are present then stop when reduced motion wins", 
   const motionRow = page.locator('[data-settings-row="motion"]');
   await motionRow.getByRole("button", { name: "Simple bars", exact: true }).click();
   await page.keyboard.press("Escape");
-  await expect(cap.locator(".capillary")).toHaveCount(0);
-  await expect(cap.locator(".capacity-bar.is-liquid-bar")).toHaveCount(0);
+  // Simple bars: the shared edge is gone from the narrow bar, and its measured slices stay.
+  await page.getByTestId("context-ring").click();
+  expect(await cap.locator(".capacity-bar").evaluate(el => getComputedStyle(el, "::after").display)).toBe("none");
+  await expect(cap.locator(".capacity-bar > span").first()).toBeVisible();
+  await page.keyboard.press("Escape");
   expect(await page.locator(".capacity-switch").count()).toBe(0);
   expect(await page.evaluate(() => document.documentElement.hasAttribute("data-fluid-effects"))).toBe(false);
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -65,20 +72,22 @@ test("context and effort water are present then stop when reduced motion wins", 
   expect(await page.evaluate(() => document.documentElement.hasAttribute("data-fluid-effects"))).toBe(true);
 });
 
-test("meter supplies fraction-based real values independent of the kinetic skin", async ({ page }) => {
+test("the full view's one meter carries the window's real share, skin or no skin", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signInAndOpen(page);
   await openChat(page);
-  // The SVG hero is the chip's full view; the popover's narrow bar takes the CSS edge.
+  // Under reduced motion the decoration is off; the meter still measures the real share of the window.
   await page.getByTestId("context-ring").click();
   await page.getByTestId("usage-more").click();
-  const track = page.locator(".usage-details .capillary");
+  const track = page.locator(".usage-details .usage-hero .usage-meter");
   await expect(track).toBeVisible();
-  const clip = await track.locator('clipPath[id*="-channel"] rect').boundingBox();
-  const root = await track.boundingBox();
-  expect(clip && root ? clip.width / root.width : 0).toBeGreaterThan(0.06);
-  expect(clip && root ? clip.width / root.width : 0).toBeLessThan(0.12);
-  expect(await track.evaluate(el => getComputedStyle(el).pointerEvents)).toBe("auto");
+  const share = await track.evaluate((el) => {
+    const used = Array.from(el.querySelectorAll(".usage-meter-fill > span"), (slice) => slice.getBoundingClientRect().width).reduce((sum, w) => sum + w, 0);
+    return used / el.getBoundingClientRect().width;
+  });
+  expect(share).toBeGreaterThan(0.06);
+  expect(share).toBeLessThan(0.12);
+  expect(await track.evaluate(el => getComputedStyle(el, "::after").display)).toBe("none");
 });
 
 test("the ring and the capacity bar read one palette, and the liquid edges obey the one switch", async ({ page }) => {
@@ -123,7 +132,7 @@ test("the ring and the capacity bar read one palette, and the liquid edges obey 
   expect(await meniscus.evaluate(el => getComputedStyle(el).display)).toBe("none");
 });
 
-test("narrow meters take the one shared fill class, and only the hero draws an SVG", async ({ page }) => {
+test("narrow meters take the one shared fill class, and no meter draws an SVG", async ({ page }) => {
   await page.route("**/api/limits**", route => route.fulfill({
     json: {
       accounts: [{ id: "claude", source: "claude", provider: "anthropic", plan: "max", limited: false, at: Date.now(), windows: [{ label: "5 hours", used: 0.42, resetsAt: Date.now() + 3_600_000 }] }],
@@ -146,4 +155,57 @@ test("narrow meters take the one shared fill class, and only the hero draws an S
   // Let the run settle before the test ends, so its row is not left live for the next one.
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+});
+
+test("the Context window card draws one segmented meter, with the shared fluid edge at the used share", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByTestId("context-ring").click();
+  await page.getByTestId("usage-more").click();
+  const hero = page.locator(".usage-details .usage-hero");
+  await expect(hero).toBeVisible();
+  // One horizontal track in the card, not the short duplicate the details hero used to draw above it.
+  await expect(hero.locator(".capacity-bar, .usage-meter, .capillary")).toHaveCount(1);
+  const meter = hero.locator(".usage-meter");
+  await expect(meter).toHaveClass(/fluid-fill/);
+  // It is the segmented track: the window's slices, and the 75 % / 90 % marks under it.
+  expect(await meter.locator(".usage-meter-fill > span").count()).toBeGreaterThan(1);
+  await expect(hero.locator(".usage-mark")).toHaveCount(2);
+  // The shared edge is drawn, animated, and settles on the spring when the share changes.
+  const edge = await meter.evaluate((el) => {
+    const after = getComputedStyle(el, "::after");
+    return { display: after.display, animation: after.animationName, property: after.transitionProperty, duration: after.transitionDuration, right: Number.parseFloat(after.right) };
+  });
+  expect(edge.display).not.toBe("none");
+  expect(edge.animation).toBe("fluid-meniscus");
+  expect(edge.property).toContain("right");
+  expect(edge.duration).toBe("0.38s");
+  // It ends at the used share, not at the track's end.
+  const widths = await meter.evaluate((el) => ({
+    track: el.getBoundingClientRect().width,
+    filled: Array.from(el.querySelectorAll(".usage-meter-fill > span"), (slice) => slice.getBoundingClientRect().width).reduce((sum, w) => sum + w, 0),
+  }));
+  expect(Math.abs(edge.right - (widths.track - widths.filled))).toBeLessThan(3);
+  // Filled / Free / Reported still say the figures, and bring no second bar with them.
+  await expect(hero.getByText(/^Filled /)).toBeVisible();
+  await expect(hero.getByText(/^Reported /)).toBeVisible();
+  // Reduced motion removes the decoration; the slices, the marks, and the numbers stay.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await meter.evaluate(el => getComputedStyle(el, "::after").display)).toBe("none");
+  expect(await meter.locator(".usage-meter-fill > span").first().evaluate(el => getComputedStyle(el).transitionDuration)).toBe("0s");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  // Simple bars removes it too, and the segmented meter stays with its numbers.
+  await page.keyboard.press("Escape");
+  await showSidebar(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("tab", { name: "Appearance", exact: true }).click();
+  await page.locator('[data-settings-row="motion"]').getByRole("button", { name: "Simple bars", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("context-ring").click();
+  await page.getByTestId("usage-more").click();
+  const simple = page.locator(".usage-details .usage-hero .usage-meter");
+  await expect(simple).toBeVisible();
+  expect(await simple.evaluate(el => getComputedStyle(el, "::after").display)).toBe("none");
+  expect(await simple.locator(".usage-meter-fill > span").count()).toBeGreaterThan(1);
+  await expect(page.locator(".usage-details .usage-hero .usage-mark")).toHaveCount(2);
 });

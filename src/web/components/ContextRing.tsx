@@ -273,6 +273,7 @@ function DetailsBody({
   workspace: string;
 }) {
   const pct = Math.max(0, Math.min(100, context.percent ?? 0));
+  const capacity = capacityMix(context);
   const categories = context.categories?.filter((x) => x.tokens > 0) ?? [];
   const [look, setLook] = useState<string | null>(null);
   const looked = categories.find((x) => x.id === look) ?? null;
@@ -350,9 +351,11 @@ function DetailsBody({
           ) : null}
         </div>
 
-        <ContextCapacity mix={capacityMix(context)} hero />
+        {/* The legend only: the segmented window meter under it is this card's one bar. */}
+        <ContextCapacity mix={capacity} bar={false} />
         <div className="usage-meter-wrap">
-          <div className="usage-bar usage-meter" aria-hidden="true">
+          {/* The one bar: the harness's slices, with the shared fluid edge at the used share (fluid-progress.css). */}
+          <div className="usage-bar usage-meter fluid-fill is-partial" aria-hidden="true" style={vars({ "--filled": `${visibleShare(capacity.filledShare)}%` })}>
             <div className="usage-meter-fill">
               {categories.length > 0 ? (
                 categories.map((x, i) => <span key={x.id} className={look !== null && look !== x.id ? "is-dim" : undefined} style={vars({ "--w": `${(x.tokens / context.window) * 100}%`, "--c": contextSwatch(x, i) as string })} />)

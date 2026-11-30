@@ -41,6 +41,7 @@ import { plainTitle } from "../plain-title.js";
 import { rowState, rowSubline, rowTitle, runElapsed, type TagFact } from "../session-state.js";
 import { matchSpan } from "../sidebar-filter.js";
 import { type Box, firstLineBox, glide, handoff, MORPH_IN_MS } from "../morph.js";
+import { boxOf } from "../measure.js";
 
 /** A folder's first page: the current one gets a fuller preview than the others (each adds SHOW_MORE). */
 const VISIBLE_CURRENT = 8;
@@ -597,7 +598,7 @@ function SessionRow({
             e.preventDefault();
             holdCard();
             menuFrom.current = rowRef.current;
-            setMenuAt(moreRef.current?.getBoundingClientRect() ?? null);
+            setMenuAt(moreRef.current ? boxOf(moreRef.current) : null);
             return;
           }
           if (!move || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
@@ -656,7 +657,7 @@ function SessionRow({
         aria-expanded={menuAt !== null}
         onClick={() => {
           menuFrom.current = moreRef.current;
-          setMenuAt(moreRef.current?.getBoundingClientRect() ?? null);
+          setMenuAt(moreRef.current ? boxOf(moreRef.current) : null);
         }}
       >
         <IconMore size={14} />

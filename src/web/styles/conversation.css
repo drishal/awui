@@ -235,6 +235,13 @@
   background: color-mix(in srgb, var(--warn) 14%, transparent);
   color: var(--warn);
 }
+/* The on-state is the state, not a wash the pointer wipes: hovering keeps the warn tint (and deepens it a
+   little), so the hover rule above cannot outrank it. */
+.compact-chip.is-on:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--warn) 70%, transparent);
+  background: color-mix(in srgb, var(--warn) 20%, transparent);
+  color: var(--warn);
+}
 
 /* Quoting a passage of an answer: the button over the selection, and quotes in sent prompts. */
 .quote-btn {

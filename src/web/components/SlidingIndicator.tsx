@@ -5,6 +5,16 @@
 // edge lag a beat. Decorative only: the tabs themselves keep aria-selected.
 import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { indicatorRect, leadingEdge, type IndicatorRect } from "../indicator.js";
+import { boxOf } from "../measure.js";
+
+/** The children's boxes in the page's coordinates, each with its own press give undone: a face that ends a
+ *  press mid-release must still land on the button's real box (measure.ts). */
+function boxesOf(strip: Element, of: string): IndicatorRect[] {
+  return Array.from(strip.querySelectorAll<HTMLElement>(of), (child) => {
+    const box = boxOf(child);
+    return { left: box.left, width: box.width };
+  });
+}
 
 export function SlidingIndicator<T extends Element = Element>({
   target,
@@ -45,11 +55,7 @@ export function SlidingIndicator<T extends Element = Element>({
     };
     if (strip && !attached) setAttached(true);
     if (!el || !strip || !enabled || active < 0) return hide();
-    const boxes = Array.from(strip.querySelectorAll<HTMLElement>(of), (c) => {
-      const r = c.getBoundingClientRect();
-      return { left: r.left, width: r.width } satisfies IndicatorRect;
-    });
-    const rect = indicatorRect(boxes, active, strip.getBoundingClientRect().left);
+    const rect = indicatorRect(boxesOf(strip, of), active, boxOf(strip).left);
     if (!rect) return hide();
     el.removeAttribute("hidden");
     el.style.setProperty("--lead", leadingEdge(prev.current, rect));
@@ -69,11 +75,7 @@ export function SlidingIndicator<T extends Element = Element>({
       t = setTimeout(() => {
         const el = bar.current;
         if (!el || !enabled || active < 0) return;
-        const boxes = Array.from(strip.querySelectorAll<HTMLElement>(of), (c) => {
-          const r = c.getBoundingClientRect();
-          return { left: r.left, width: r.width } satisfies IndicatorRect;
-        });
-        const rect = indicatorRect(boxes, active, strip.getBoundingClientRect().left);
+        const rect = indicatorRect(boxesOf(strip, of), active, boxOf(strip).left);
         if (!rect) return;
         // A strip first measured before it had a size (inside a dialog still being laid out) was hidden then: show it now.
         el.removeAttribute("hidden");

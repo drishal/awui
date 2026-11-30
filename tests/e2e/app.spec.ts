@@ -742,6 +742,30 @@ test("a chip offers to compact a full context before the next message", async ({
   await chip.click();
   await expect(chip).toHaveText(/^Compact \d+k$/);
   await expect(chip).toHaveAttribute("aria-pressed", "true");
+  // The on-state is the warn tint, not a hover wash: pointing at it must not wipe the colour that says it.
+  // The rule's own values come from a static probe (a fresh element is not mid-fade), the live chip from its
+  // computed style once the pointer has rested on it past the hover fade.
+  const styleOf = () => page.evaluate(() => {
+    const probe = document.createElement("button");
+    probe.className = "compact-chip is-on";
+    const wash = document.createElement("div");
+    wash.style.background = "var(--hover)";
+    document.body.append(probe, wash);
+    const on = { color: getComputedStyle(probe).color, background: getComputedStyle(probe).backgroundColor };
+    const hoverWash = getComputedStyle(wash).backgroundColor;
+    probe.remove();
+    wash.remove();
+    return { on, hoverWash };
+  });
+  const { on, hoverWash } = await styleOf();
+  expect(hoverWash).not.toBe(on.background);
+  await page.mouse.move(0, 0);
+  await expect.poll(() => chip.evaluate((el) => getComputedStyle(el).color)).toBe(on.color);
+  await chip.hover();
+  await page.waitForTimeout(250);
+  await expect.poll(() => chip.evaluate((el) => getComputedStyle(el).color)).toBe(on.color);
+  expect(await chip.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(hoverWash);
+  await page.mouse.move(0, 0);
   await send(page, "now compact first");
   await expect(page.getByTestId("chat-status")).toHaveText("Compacting");
   await expect(page.getByTestId("answer").last()).toContainText("Echo: now compact first", { timeout: 20_000 });

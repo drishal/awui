@@ -270,9 +270,11 @@
      A picker rests on --hover and deepens to --active; a button keeps a transparent face and a hairline. */
   --pill-h: 32px;
   --pill-press: 0.96;
-  /* The one specular sweep a pressed or keyboard-focused control catches (motion.css): the scheme's own ink
-     at low alpha, so a dark page gets a light sweep and a light page a soft gloss, never a literal white. */
-  --sheen: color-mix(in srgb, var(--text) 16%, transparent);
+  /* The one specular sweep a pressed or keyboard-focused control catches (motion.css): white at low alpha,
+     so the band is a light gloss on either page — a scheme's ink would sweep a dark band across a light one.
+     A filled control takes the fainter --sheen-filled, so its label keeps its contrast through the sweep. */
+  --sheen: rgb(255 255 255 / 0.34);
+  --sheen-filled: rgb(255 255 255 / 0.16);
   --col: 960px;
   /* The conversation's own width (Settings → Chat width); drawers keep --col. */
   --chat-col: var(--col);

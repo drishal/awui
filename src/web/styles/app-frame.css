@@ -124,8 +124,8 @@
 
 .sidebar-rail .icon-btn {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: var(--pill-h);
+  height: var(--pill-h);
 }
 
 /* The rail's expand button is the chat header's, so collapseSidebar() focuses it without knowing where it is. */
@@ -146,8 +146,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--pill-h);
+  height: var(--pill-h);
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;

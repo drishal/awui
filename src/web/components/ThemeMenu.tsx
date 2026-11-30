@@ -10,6 +10,7 @@ import { IconCheck, IconPalette } from "../icons.js";
 import { endPreview, previewTheme } from "../theme.js";
 import { optionLook, type ThemeOption } from "../themes.js";
 import { ThemeSwatch } from "./ThemeSwatch.js";
+import { boxOf } from "../measure.js";
 
 export function ThemeMenu({
   options,
@@ -48,7 +49,7 @@ export function ThemeMenu({
 
   useLayoutEffect(() => {
     if (!open) return;
-    const rect = trigger.current?.getBoundingClientRect();
+    const rect = trigger.current ? boxOf(trigger.current) : null;
     const sheet = window.matchMedia("(max-width: 819px)").matches;
     const width = Math.min(300, window.innerWidth - 24);
     // The trigger lives in the footer: the menu rises through the session panel rather than off-screen.

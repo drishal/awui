@@ -91,6 +91,39 @@ test.describe("shared look in config.yml", () => {
     expect(scale).toBe("1.22");
   });
 
+  test("Save persists a changed row, confirms it, and the value is still there when Settings reopens", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const save = settings.getByRole("button", { name: "Save", exact: true });
+    const state = settings.locator(".settings-foot-state");
+    await openSection(settings, "Appearance");
+    const width = settings.getByRole("group", { name: "Chat width" });
+    // A clean form has nothing to save: the button is disabled and the bar says nothing.
+    await expect(save).toBeDisabled();
+    await expect(state).toHaveText("");
+    await width.getByRole("button", { name: "Wide", exact: true }).click();
+    await expect(state).toHaveText("Unsaved changes");
+    await expect(save).toBeEnabled();
+    await save.click();
+    // The one click writes config.yml and says so; the form now holds what the server has.
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    await expect(save).toBeDisabled();
+    expect(readFileSync(configFile, "utf8")).toContain("chat_width: wide");
+    await settings.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openSection(settings, "Appearance");
+    await expect(width.getByRole("button", { name: "Wide", exact: true })).toHaveAttribute("aria-pressed", "true");
+    // Back to the default, which is saved as no setting at all, so this row leaves nothing behind.
+    await width.getByRole("button", { name: "Comfortable", exact: true }).click();
+    await save.click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).not.toContain("chat_width");
+    await settings.getByRole("button", { name: "Close" }).click();
+  });
+
   test("the desktop app's background switch saves desktop_background to config.yml", async ({ page }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/`);
@@ -491,7 +524,7 @@ test.describe("shared look in config.yml", () => {
     await page.keyboard.press("Escape");
     await expect(settings).toBeHidden();
   });
-  test("the switch fill follows its thumb and a segmented press squeezes its pill", async ({ page }) => {
+  test("the switch fill follows its thumb, and a segmented press keeps the pill on the chosen box", async ({ page }) => {
     const { base } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/`);
     await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
@@ -505,15 +538,45 @@ test.describe("shared look in config.yml", () => {
     await status.click();
     await expect.poll(() => status.evaluate((el) => getComputedStyle(el).backgroundSize)).toBe("100% 100%");
     await expect.poll(() => status.evaluate((el) => getComputedStyle(el, "::before").transform)).toContain("14");
-    // The chosen button and the pill under it give together while pressed, without moving the pill's box.
     await openSection(settings, "Appearance");
     const density = settings.getByRole("group", { name: "Density" });
+    const pill = density.locator(".segmented-pill");
+    const comfortable = density.getByRole("button", { name: "Comfortable" });
     const compact = density.getByRole("button", { name: "Compact" });
     await compact.scrollIntoViewIfNeeded();
+    /** What the indicator measured: the pill's inline left/width (layout pixels, in the strip's box). */
+    const measured = () => pill.evaluate((el) => ({ left: Number.parseFloat(el.style.left), width: Number.parseFloat(el.style.width) }));
+    /** The button's own layout box, which no press transform touches. */
+    const layout = (locator: Locator) => locator.evaluate((el) => ({ left: (el as HTMLElement).offsetLeft, width: (el as HTMLElement).offsetWidth }));
+    /** The worst gap between the face's measured box and a button's layout box. */
+    const gap = async (locator: Locator) => {
+      const m = await measured();
+      const l = await layout(locator);
+      return Math.max(Math.abs(m.left - l.left), Math.abs(m.width - l.width));
+    };
+    // The pill sits on the chosen button's own box, in left and in width.
+    await expect.poll(() => gap(comfortable)).toBeLessThanOrEqual(1);
+    // Pressing the other segment squeezes that button's face only; the pill is not squashed with it.
     await compact.hover();
     await page.mouse.down();
-    await expect.poll(() => compact.evaluate((el) => getComputedStyle(el).transform)).toContain("0.97");
-    await expect.poll(() => density.locator(".segmented-pill").evaluate((el) => getComputedStyle(el).transform)).toContain("0.97");
+    await expect.poll(() => compact.evaluate((el) => getComputedStyle(el).transform)).not.toBe("none");
+    expect(await pill.evaluate((el) => getComputedStyle(el).transform)).toBe("none");
+    await page.waitForTimeout(200);
+    await expect.poll(() => gap(comfortable)).toBeLessThanOrEqual(1);
+    // The click lands while the pressed button is still springing back: the pill must land on Compact's real
+    // box, not on a box measured mid-release (that read used to be about 3 % narrow).
     await page.mouse.up();
+    await expect(compact).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => gap(compact)).toBeLessThanOrEqual(1);
+    // Reduced motion snaps the pill to the chosen box: no glide to watch, the same geometry at once.
+    await page.keyboard.press("Escape");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openSection(settings, "Appearance");
+    expect(await pill.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+    await comfortable.click();
+    await expect(comfortable).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => gap(comfortable)).toBeLessThanOrEqual(1);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
   });
 });

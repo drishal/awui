@@ -550,7 +550,7 @@
   }
 
   .pill-trigger {
-    height: 32px;
+    height: var(--pill-h);
     max-width: 44vw;
   }
 }
@@ -663,8 +663,8 @@
 button.harness-chip {
   justify-content: center;
   gap: 7px;
-  min-width: 32px;
-  height: 32px;
+  min-width: var(--pill-h);
+  height: var(--pill-h);
   padding: 0 12px 0 11px;
   border: 0;
   border-radius: var(--r-control);
