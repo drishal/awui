@@ -13,6 +13,12 @@ afterEach(async () => {
 });
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(check: () => boolean, ms = 10_000) {
+  for (const start = Date.now(); !check(); ) {
+    if (Date.now() - start > ms) throw new Error("timed out");
+    await wait(25);
+  }
+}
 
 /** A chat that has had one turn (`text` is what was said: the words that steer the fake writer ride in it). */
 async function sourceChat(options: Parameters<typeof makeTestApp>[0] = {}, text = "first tool question", harnessId = "fake") {
@@ -174,9 +180,20 @@ describe("a handoff with a model-written briefing", () => {
   });
 
   it("starts no writer for a chain step, or for a summary nobody asked a writer for", async () => {
-    const { app, agent, chat, sse } = await sourceChat();
+    const { app, agent, chat, fakeB } = await sourceChat();
     await agent.put(`/api/chats/${chat.chatId}/chain`).send({ steps: [{ kind: "handoff", harness: "fake-b", prompt: "carry on" }] });
-    await sse.waitFor(() => app.manager.list().some((c) => c.harnessId === "fake-b"), 10_000).catch(() => undefined);
+    // The step ran: a chat exists in the target harness, and it holds the step's text. Nothing is swallowed here.
+    const moved = async () => app.manager.list().find((c) => c.harnessId === "fake-b");
+    for (const start = Date.now(); !(await moved()); ) {
+      if (Date.now() - start > 10_000) throw new Error("the chain's handoff never ran");
+      await wait(25);
+    }
+    const target = (await moved()) as NonNullable<Awaited<ReturnType<typeof moved>>>;
+    await until(() => target.snapshot().items.some((i) => i.kind === "user" && i.text === "carry on"));
+    // No writer harness was opened for it (the source's one open is the source), and no hidden chat exists.
+    expect(app.fake.opened).toHaveLength(1);
+    expect(fakeB.opened).toHaveLength(0);
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
     const plain = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "summary" });
     expect(plain.status).toBe(201);
     expect((plain.body as HandoffResult).how).toBe("summary");
