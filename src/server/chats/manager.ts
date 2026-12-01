@@ -226,7 +226,7 @@ export class ChatManager {
     // Board-owned chats take no ordinary per-prompt checkpoints (a room-level design comes later),
     // and neither does a side thread: it is a look at one block, not a run whose files go back.
     if (this.normalizer) chat.normalizer = this.normalizer;
-    if (this.checkpoints && !chat.owner && !chat.side) {
+    if (this.checkpoints && !chat.owner && !chat.side && !chat.purpose) {
       chat.checkpoints = new ChatCheckpoints(this.checkpoints.service, chat, this.checkpoints.sessionsDir);
       void chat.checkpoints.start();
     }
@@ -255,11 +255,12 @@ export class ChatManager {
     for (const [k, id] of this.bySession) if (id === chat.chatId) this.bySession.delete(k);
   }
 
-  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean }): Promise<Chat> {
+  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer" }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
-    // A board-owned chat gets neither token: a room's scope for these tools is its own question.
-    const tools = owner ? undefined : this.toolsFor(adapter);
+    // A board-owned chat gets neither token: a room's scope for these tools is its own question. A bare chat (a
+    // handoff's writer) neither: it must not be able to call delegate_task or publish a page.
+    const tools = owner || spawn?.bare ? undefined : this.toolsFor(adapter);
     let live;
     try {
       // The project's .envrc is evaluated off the event loop first; the spawn then finds it cached.
@@ -270,6 +271,7 @@ export class ChatManager {
     }
     const chat = await this.load(adapter, workspace, live, owner);
     this.stampTools(chat, tools);
+    if (spawn?.purpose) chat.purpose = spawn.purpose;
     this.register(chat);
     return chat;
   }

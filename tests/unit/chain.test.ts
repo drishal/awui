@@ -96,8 +96,11 @@ describe("the chain", () => {
       } else {
         expect(users).toEqual(["the work so far", "carry on"]);
       }
-      // Only the two chats exist: no third one wrote a summary.
+      // Only the two chats exist: no third one wrote a summary, and no harness was opened for a writer.
       expect((t as TestApp).manager.list()).toHaveLength(2);
+      expect((t as TestApp).fake.opened).toHaveLength(1);
+      // fake-b opened a chat only where it was briefed (a copy is seeded, not opened): never a second one, for a writer.
+      expect(((t as TestApp).registry.get("fake-b") as unknown as { opened: unknown[] }).opened).toHaveLength(fakeBBriefOnly ? 1 : 0);
       sse.close();
       await t?.close();
       t = null;

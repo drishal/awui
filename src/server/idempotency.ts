@@ -53,6 +53,8 @@ interface Entry {
   closedAt: number | null;
   /** Requests waiting for this one's answer instead of running their own. */
   wake: Array<() => void>;
+  /** How long a repeat waits for this request, and how long a hung-up one is let run: the route's own, else the store's. */
+  waitMs: number;
 }
 
 export interface IdempotencyOptions {
@@ -68,6 +70,11 @@ export interface IdempotencyOptions {
    * small note, the store keeps that, and a replay turns it back into an answer here, from the state as it is then.
    */
   rehydrate?: Rehydrate;
+  /**
+   * A route whose request can run longer than the usual wait (a handoff with a model writing a briefing) says how long
+   * a repeat of it waits for the first; undefined takes `waitMs`. Per request, so no other route's wait changes.
+   */
+  waitFor?: (req: Request) => number | undefined;
 }
 
 /**
@@ -83,6 +90,7 @@ export class Idempotency {
   private readonly now: () => number;
   private readonly who: (req: Request, res: Response) => string;
   private readonly rehydrate: Rehydrate | undefined;
+  private readonly waitFor: ((req: Request) => number | undefined) | undefined;
 
   constructor(options: IdempotencyOptions = {}) {
     this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
@@ -92,6 +100,7 @@ export class Idempotency {
     this.now = options.now ?? Date.now;
     this.who = options.who ?? (() => "local");
     this.rehydrate = options.rehydrate;
+    this.waitFor = options.waitFor;
   }
 
   readonly handle: RequestHandler = (req, res, next) => {
@@ -110,7 +119,7 @@ export class Idempotency {
       this.repeat(seen, id, route, hash, req, res, next);
       return;
     }
-    const entry: Entry = { route, hash, at: this.now(), done: false, answer: null, answerDropped: false, closedAt: null, wake: [] };
+    const entry: Entry = { route, hash, at: this.now(), done: false, answer: null, answerDropped: false, closedAt: null, wake: [], waitMs: this.waitFor?.(req) ?? this.waitMs };
     this.makeRoom();
     this.entries.set(id, entry);
     this.capture(res, entry, next);
@@ -175,7 +184,7 @@ export class Idempotency {
       timer = setTimeout(() => {
         entry.wake = entry.wake.filter((other) => other !== wake);
         reject(new Error("still running"));
-      }, this.waitMs);
+      }, entry.waitMs);
       timer.unref?.();
       entry.wake.push(wake);
     });
@@ -230,7 +239,7 @@ export class Idempotency {
   private sweep(): void {
     const now = this.now();
     for (const [id, entry] of this.entries) {
-      const gone = entry.done ? now - entry.at > this.ttlMs : entry.closedAt !== null && now - entry.closedAt > this.waitMs;
+      const gone = entry.done ? now - entry.at > this.ttlMs : entry.closedAt !== null && now - entry.closedAt > entry.waitMs;
       if (gone) this.entries.delete(id);
     }
   }

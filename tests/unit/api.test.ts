@@ -319,12 +319,15 @@ describe("chat lifecycle over HTTP + SSE", () => {
         expect(refused.body.error?.code ?? refused.body.code).toBe("writer_needs_summary");
       }
       expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
-      // With a summary it goes through as the summary the server builds itself: no model wrote it.
+      // With a summary it goes through, and a model writes it (the writer's own cases are in handoff-writer.test.ts).
       const moved = await handoff({ how: "summary", writer: {} });
       expect(moved.status).toBe(201);
-      expect(moved.body).toMatchObject({ how: "summary", fallback: null });
-      expect(moved.body).not.toHaveProperty("writer");
+      expect(moved.body).toMatchObject({ how: "written", fallback: null, writer: { harness: "fake" } });
       expect(open(moved.body as HandoffResult).harnessId).toBe("fake-b");
+      // Without a writer, the same summary is the one built from code, and no model is called.
+      const plain = await handoff({ how: "summary" });
+      expect(plain.body).toMatchObject({ how: "summary", fallback: null });
+      expect(plain.body).not.toHaveProperty("writer");
       sse.close();
     });
 

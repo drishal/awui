@@ -22,6 +22,7 @@ import { ThemeLibrary } from "../../src/server/theme-library.js";
 import { readUserConfig, THEMES_DIR, uiSettings } from "../../src/server/user-config.js";
 import { Workspaces } from "../../src/server/workspaces.js";
 import { TerminalManager } from "../../src/server/terminal.js";
+import { Limits } from "../../src/server/limits.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "../../src/server/orchestration/limits.js";
 import { SecondOpinions } from "../../src/server/second-opinions.js";
 import type { RoutineRuns } from "../../src/server/routine-runs.js";
@@ -58,6 +59,8 @@ export interface TestApp {
   security: Security;
   fake: FakeAdapter;
   boards: RoomManager;
+  /** The subscription limits the app reports. */
+  limits: Limits;
   stateDir: string;
   workspaces: Workspaces;
   boardNotes: Array<{ kind: PushNote["kind"]; roomId: string; title: string; body: string; request?: InteractionRequest }>;
@@ -94,6 +97,10 @@ export async function makeTestApp(options: {
   fakeBBriefOnly?: boolean;
   /** The fake harness takes this long to stop a run (the stop-timeout test). */
   fakeStopDelayMs?: number;
+  /** How long a handoff's briefing writer may run before the summary from code goes instead. */
+  handoffWriterTimeoutMs?: number;
+  /** How long a repeat of a handoff with the same Idempotency-Key waits for the first. */
+  handoffWaitMs?: number;
   /** Serve the Settings routes over a config.yml in this test's own settings folder. */
   withSettings?: boolean;
   /** A built web folder to serve (the compressed static assets); null in most tests. */
@@ -153,6 +160,8 @@ export async function makeTestApp(options: {
   );
   await registry.refreshStatus();
   const { workspaces } = await Workspaces.create([root], root);
+  // In memory, and the test's to fill: `limits.report({ …, limited: true })` makes a harness limited.
+  const limits = Limits.inMemory(registry);
   // The orchestration limits this app runs under, as config.yml's `orchestration:` block would set them.
   const orchLimits: OrchestrationLimits = { ...DEFAULT_ORCHESTRATION_LIMITS, ...options.orchestrationLimits };
   const orchestrationLimits = () => orchLimits;
@@ -251,6 +260,9 @@ export async function makeTestApp(options: {
     stateDir,
     secondOpinions: await SecondOpinions.open(stateDir),
     orchestrationLimits,
+    limits,
+    ...(options.handoffWriterTimeoutMs !== undefined ? { handoffWriterTimeoutMs: options.handoffWriterTimeoutMs } : {}),
+    ...(options.handoffWaitMs !== undefined ? { handoffWaitMs: options.handoffWaitMs } : {}),
     ...(options.orchestrationPeers ? { orchestrationPeers: options.orchestrationPeers } : {}),
     ...(meshDeps ? { mesh: meshDeps } : {}),
     ...(meshDeps ? { notifier: mesh!.notifier } : {}),
@@ -289,7 +301,7 @@ export async function makeTestApp(options: {
     // The root was created by this fixture. Its resources are closed before removal; other agents' roots are untouched.
     await rm(root, { recursive: true, force: true });
   };
-  return { app, server, port, close, manager, registry, root, project, security, fake, boards, stateDir, workspaces, boardNotes, ...(mesh ? { mesh } : {}) };
+  return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, boardNotes, ...(mesh ? { mesh } : {}) };
 }
 
 /** A supertest agent on this machine: local requests need no sign-in. */

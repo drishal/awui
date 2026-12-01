@@ -134,6 +134,16 @@ export class RoutineRuns {
     if (this.runs.length !== before) await this.persist();
   }
 
+  /**
+   * Keep a session out of the user's lists though no routine ran it: the briefing writer a handoff opens leaves its
+   * session in the harness's own store, and it is not the user's chat. Usage still counts what it spent.
+   */
+  async hideSession(sessionId: string): Promise<void> {
+    if (this.hidden.has(sessionId)) return;
+    this.remember(sessionId, Date.now());
+    await this.persist();
+  }
+
   /** Remember a session as a routine's own, keeping the newest MAX_HIDDEN. */
   private remember(sessionId: string, at: number): void {
     if (!this.hidden.has(sessionId)) this.hidden.set(sessionId, at);

@@ -15,6 +15,8 @@
 //   "interleaved" reply, run a command, then answer (a reply between tool calls)
 //   "afterreply" the answer first, then a tool call after it
 //   "unfinished" a call whose result never comes; the run settles with it open
+//   "brieffail", "briefslow", "brieflong" in a chat that is handed off with a model-written briefing: the writer
+//              (which reads the chat as a record) errors, never answers until stopped, or writes 40 000 characters
 //   "halfdone" a command that streams some output and then waits for a stop, so the stop closes it with output
 //   "stopstuck" a call left open, and a stop the harness takes but never settles (until the chat closes)
 //   "midcompact" compact the context inside the run, then carry on
@@ -86,7 +88,7 @@ import {
 import { commandOutputEvents, extensionMessage, forkCutIndex, historyToItems, isObj, piTodos, usageEntries } from "./agent-events.js";
 import { rememberImage } from "../image-store.js";
 import { jobReports } from "./jobs.js";
-import { seedTranscript, toolRecordText, type HandoffSeed } from "./handoff.js";
+import { seedTranscript, toolRecordText, WRITER_PROMPT_OPENING, type HandoffSeed } from "./handoff.js";
 import type {
   HarnessAdapter,
   HarnessDiscovery,
@@ -405,6 +407,9 @@ export class FakeAdapter implements HarnessAdapter {
     return session && session.cwd === req.cwd && session.messages.length > 0 ? [this.cliCommand, "--resume", req.nativeId] : null;
   }
 
+  /** What each chat was opened with, for a test: a chat the server drives itself (a handoff's writer) gets no tool env. */
+  readonly opened: Array<{ nativeId: string; toolEnv: NodeJS.ProcessEnv | undefined }> = [];
+
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
     let session: FakeSession | undefined;
     if (req.resumeNativeId) {
@@ -414,6 +419,7 @@ export class FakeAdapter implements HarnessAdapter {
     } else {
       session = { nativeId: randomUUID(), cwd: req.cwd, title: "", messages: [], updatedAt: new Date() };
       this.sessions.set(session.nativeId, session);
+      this.opened.push({ nativeId: session.nativeId, toolEnv: req.toolEnv });
     }
     return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests);
   }
@@ -711,6 +717,11 @@ class FakeLiveChat implements LiveChat {
     const task = boardTask(text);
     if (task !== null) {
       await this.boardTurn(task, text, signal);
+      return;
+    }
+    // A handoff's briefing writer: its request carries the whole record, whose words must not run the scripts below.
+    if (text.startsWith(WRITER_PROMPT_OPENING)) {
+      await this.writerTurn(text, signal);
       return;
     }
     try {
@@ -1181,6 +1192,40 @@ class FakeLiveChat implements LiveChat {
   }
 
   private partial = "";
+
+  /**
+   * The writer of a handoff's briefing. Words in the source chat's record choose what it does: "brieffail" errors,
+   * "briefslow" never answers (until it is stopped), "brieflong" writes 40 000 characters; otherwise it writes the
+   * six headings, saying how much of the record it read.
+   */
+  private async writerTurn(text: string, signal: AbortSignal): Promise<void> {
+    try {
+      if (/\bbrieffail\b/i.test(text)) {
+        const error = "The fake writer failed";
+        this.emit({ type: "assistant_start", model: this.model });
+        await this.pause(signal);
+        this.record({ role: "assistant", content: [], stopReason: "error", errorMessage: error });
+        this.emit({ type: "assistant_end", text: "", thinking: "", error });
+        return;
+      }
+      if (/\bbriefslow\b/i.test(text)) {
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        throw new Aborted();
+      }
+      if (/\bbrieflong\b/i.test(text)) {
+        let long = "## Goal\n\nA very long briefing.";
+        for (let n = 1; long.length < 40_000; n += 1) long += `\n\nParagraph ${n}: ${"w".repeat(80)}`;
+        await this.reply(long, signal);
+        return;
+      }
+      const sections = ["Goal", "Done", "Decisions", "Files", "Next steps", "Pitfalls"].map((h) => `## ${h}\n\nFake writer: nothing recorded under ${h.toLowerCase()} beyond the record it was given.`);
+      await this.reply(`Fake writer briefing (${this.model}). It read ${text.length} characters of record.\n\n${sections.join("\n\n")}`, signal);
+    } catch (error) {
+      if (!(error instanceof Aborted)) throw error;
+      this.record({ role: "assistant", content: [], stopReason: "aborted" });
+      this.emit({ type: "assistant_end", text: this.partial, thinking: "", error: "Stopped" });
+    }
+  }
 
   private async reply(text: string, signal: AbortSignal, repeat = 1): Promise<void> {
     this.partial = "";

@@ -934,6 +934,12 @@ export class Chat implements CheckpointHost {
    */
   side?: string;
   /**
+   * Set when the server opened this chat for its own work and the user never sees it: today a handoff's briefing
+   * writer. It is out of every list and quiet like a side thread, but is no one's side thread (that has its own UI),
+   * and it is created with no awui tools. Server-only, never serialized.
+   */
+  purpose?: "handoff-writer";
+  /**
    * The tasks this chat delegated, newest first and bounded, as the snapshot carries them.
    * Installed by the orchestrator the first time this chat delegates; absent otherwise.
    */

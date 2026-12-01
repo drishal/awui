@@ -48,7 +48,7 @@ const notes = new WeakMap<object, string>();
 export const overviewEvents = { subscribe: log.subscribe.bind(log), close: log.close.bind(log) };
 
 export function noteChat(chat: Chat): void {
-  if (chat.owner || chat.side) return;
+  if (chat.owner || chat.side || chat.purpose) return;
   const nativeId = chat.sessionId;
   if (!nativeId) return;
   notes.set(chat, nativeId);
@@ -56,7 +56,7 @@ export function noteChat(chat: Chat): void {
 }
 
 export function noteSessionOfChat(chat: Chat): void {
-  if (chat.owner || chat.side || !chat.sessionId) return;
+  if (chat.owner || chat.side || chat.purpose || !chat.sessionId) return;
   notes.set(chat, chat.sessionId);
   emitChat(chat, false);
 }
@@ -68,7 +68,7 @@ export function notePressure(state: "warn" | "ok"): void {
 }
 
 export function noteChatDisposed(chat: Chat): void {
-  if (chat.owner || chat.side) return;
+  if (chat.owner || chat.side || chat.purpose) return;
   const nativeId = notes.get(chat) ?? chat.sessionId;
   if (!nativeId) return;
   const harnessId = chat.harnessId;

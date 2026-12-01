@@ -1,0 +1,200 @@
+// A handoff with a model-written briefing: the hidden, tool-less writer chat, who writes it, the cut at 32 000
+// characters, and every way it can fail (the summary from code goes instead, the source is never touched).
+import { afterEach, describe, expect, it } from "vitest";
+import { BRIEFING_MAX_CHARS } from "../../src/shared/handoff.js";
+import { MAX_MESSAGE_CHARS, type ChatSnapshot, type HandoffResult, type SessionsOverview } from "../../src/shared/protocol.js";
+import type { FakeAdapter } from "../../src/server/harness/fake.js";
+import { makeTestApp, openSse, signedIn, type TestApp } from "../helpers/app.js";
+
+let t: TestApp | null = null;
+afterEach(async () => {
+  await t?.close();
+  t = null;
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A chat that has had one turn (`text` is what was said: the words that steer the fake writer ride in it). */
+async function sourceChat(options: Parameters<typeof makeTestApp>[0] = {}, text = "first tool question") {
+  t = await makeTestApp(options);
+  const app = t;
+  const agent = await signedIn(app);
+  const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as { id: string };
+  const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+  const sse = openSse(app, chat.chatId, agent.cookie);
+  await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+  await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text });
+  await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+  const handoff = (body: Record<string, unknown>, key?: string) => {
+    const req = agent.post(`/api/chats/${chat.chatId}/handoff`);
+    return (key ? req.set("Idempotency-Key", key) : req).send({ harness: "fake-b", how: "summary", writer: {}, ...body });
+  };
+  const firstMessage = (result: HandoffResult): string => {
+    const first = app.manager.get(result.chatId).snapshot().items.find((i) => i.kind === "user");
+    return first?.kind === "user" ? first.text : "";
+  };
+  const limited = (source: string) => app.limits.report({ id: `${source}-acct`, source, provider: "fake", windows: [], limited: true, at: Date.now() });
+  const fakeB = app.registry.get("fake-b") as unknown as FakeAdapter;
+  return { app, agent, chat, sse, handoff, firstMessage, limited, ws, fakeB };
+}
+
+describe("a handoff with a model-written briefing", () => {
+  it("has the source's harness write it in a hidden, tool-less chat, and sends it to the target as the first message", async () => {
+    const { app, handoff, firstMessage, agent } = await sourceChat();
+    const res = await handoff({ prompt: "now finish it" });
+    expect(res.status).toBe(201);
+    const result = res.body as HandoffResult;
+    expect(result).toMatchObject({ how: "written", turns: 1, fallback: null, writer: { harness: "fake" } });
+    const first = firstMessage(result);
+    expect(first).toMatch(/^This conversation is continuing here from Fake \(project: proj\)\./);
+    expect(first).toContain("written by fake");
+    expect(first).toContain("<briefing>\nFake writer briefing");
+    for (const heading of ["Goal", "Done", "Decisions", "Files", "Next steps", "Pitfalls"]) expect(first).toContain(`## ${heading}`);
+    expect(first.endsWith("continue with this request:\n\nnow finish it")).toBe(true);
+    // The code-built record is not in it: the writer's briefing is.
+    expect(first).not.toContain("<transcript>");
+    // The writer chat is gone from the server, and only the source and the new chat are chats the user can see.
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
+    expect(app.manager.list()).toHaveLength(2);
+    // It got no awui tools (no way to delegate work or publish a page); an ordinary chat does.
+    const writerOpen = app.fake.opened[1];
+    const sourceOpen = app.fake.opened[0];
+    expect(app.fake.opened).toHaveLength(2);
+    expect(sourceOpen?.toolEnv?.AWUI_ORCH_TOKEN).toBeTruthy();
+    expect(writerOpen?.toolEnv).toBeUndefined();
+    // Its session stays in the harness's own store with a name that says what it was, and awui lists no such session.
+    const stored = await app.fake.listSessions(app.project);
+    expect(stored.map((s) => s.title)).toContain("Handoff summary · first tool question");
+    const overview = (await agent.get("/api/sessions").query({ path: app.project })).body as SessionsOverview;
+    expect(overview.sessions.some((s) => s.title.startsWith("Handoff summary"))).toBe(false);
+    expect(overview.sessions.filter((s) => s.harnessId === "fake")).toHaveLength(1);
+  });
+
+  it("falls back to the summary built from code when the writer fails, and leaves the source open", async () => {
+    const { app, handoff, firstMessage, chat } = await sourceChat({}, "brieffail please");
+    const res = await handoff({ prompt: "carry on" });
+    expect(res.status).toBe(201);
+    const result = res.body as HandoffResult;
+    expect(result.how).toBe("summary");
+    expect(result.fallback).toMatch(/fake failed to write it: The fake writer failed/i);
+    expect(result).not.toHaveProperty("writer");
+    const first = firstMessage(result);
+    expect(first).toContain("<transcript>");
+    expect(first).toContain("User: brieffail please");
+    expect(first.endsWith("continue with this request:\n\ncarry on")).toBe(true);
+    // The source is as it was, and the writer is gone.
+    expect(app.manager.get(chat.chatId).status).toBe("idle");
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
+  });
+
+  it("cuts a writer's 40 000 characters at the cap and still counts it as written", async () => {
+    const { handoff, firstMessage } = await sourceChat({}, "brieflong please");
+    const res = await handoff({});
+    const result = res.body as HandoffResult;
+    expect(result).toMatchObject({ how: "written", fallback: null });
+    const first = firstMessage(result);
+    const briefing = first.slice(first.indexOf("<briefing>\n") + "<briefing>\n".length, first.indexOf("\n</briefing>"));
+    expect(briefing.length).toBeLessThanOrEqual(BRIEFING_MAX_CHARS);
+    expect(briefing.length).toBeGreaterThan(BRIEFING_MAX_CHARS - 200);
+    expect(briefing.endsWith("[… cut at 32 000 characters]")).toBe(true);
+    expect(first.length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+  });
+
+  it("stops a writer that does not finish in time and sends the summary from code, without hanging", async () => {
+    const { app, handoff, chat } = await sourceChat({ handoffWriterTimeoutMs: 400 }, "briefslow please");
+    const started = Date.now();
+    const res = await handoff({});
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const result = res.body as HandoffResult;
+    expect(result.how).toBe("summary");
+    expect(result.fallback).toMatch(/did not finish within \d+ s/);
+    expect(app.manager.get(chat.chatId).status).toBe("idle");
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
+  });
+
+  it("has the target write it once the source is limited, with the model picked for the target", async () => {
+    const { handoff, limited } = await sourceChat();
+    limited("Fake");
+    const res = await handoff({ model: "fake/slow" });
+    const result = res.body as HandoffResult;
+    expect(result).toMatchObject({ how: "written", fallback: null, writer: { harness: "fake-b", model: "fake/slow" } });
+  });
+
+  it("sends the summary from code, naming why, when both harnesses are limited", async () => {
+    const { app, handoff, limited, fakeB } = await sourceChat();
+    limited("Fake");
+    limited("Fake B");
+    const res = await handoff({});
+    const result = res.body as HandoffResult;
+    expect(result.how).toBe("summary");
+    expect(result.fallback).toMatch(/Fake and Fake B have both reached a usage limit/);
+    // Nothing was started to write it.
+    expect(app.fake.opened).toHaveLength(1);
+    expect(fakeB.opened).toHaveLength(1);
+  });
+
+  it("uses the harness and model the request names when it can write, and the default when it is limited", async () => {
+    const { handoff, limited } = await sourceChat();
+    const named = (await handoff({ writer: { harness: "fake-b", model: "fake/slow" } })).body as HandoffResult;
+    expect(named.writer).toMatchObject({ harness: "fake-b", model: "fake/slow" });
+    limited("Fake B");
+    const again = (await handoff({ writer: { harness: "fake-b" } })).body as HandoffResult;
+    // The named one is limited: the source's own writes it.
+    expect(again.writer).toMatchObject({ harness: "fake" });
+  });
+
+  it("cuts the briefing to the room a long draft leaves, and skips the writer when there is none", async () => {
+    const { app, handoff, firstMessage } = await sourceChat();
+    const room = (await handoff({ prompt: "d".repeat(90_000) })).body as HandoffResult;
+    expect(room.how).toBe("written");
+    expect(firstMessage(room).length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+    const opened = app.fake.opened.length;
+    // Between "the summary from code still fits" and "a briefing fits beside it" is a narrow band of draft lengths.
+    const none = (await handoff({ prompt: "d".repeat(99_600) })).body as HandoffResult;
+    expect(none).toMatchObject({ how: "summary" });
+    expect(none.fallback).toMatch(/no room/);
+    // Nothing was spent on a writer that had nowhere to put its answer.
+    expect(app.fake.opened.length).toBe(opened);
+  });
+
+  it("starts no writer for a chain step, or for a summary nobody asked a writer for", async () => {
+    const { app, agent, chat, sse } = await sourceChat();
+    await agent.put(`/api/chats/${chat.chatId}/chain`).send({ steps: [{ kind: "handoff", harness: "fake-b", prompt: "carry on" }] });
+    await sse.waitFor(() => app.manager.list().some((c) => c.harnessId === "fake-b"), 10_000).catch(() => undefined);
+    const plain = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "summary" });
+    expect(plain.status).toBe(201);
+    expect((plain.body as HandoffResult).how).toBe("summary");
+    expect(app.fake.opened).toHaveLength(1);
+  });
+
+  it("refuses a writer with a copy before anything is started", async () => {
+    const { app, handoff } = await sourceChat();
+    const res = await handoff({ how: "copy" });
+    expect(res.status).toBe(400);
+    expect(app.fake.opened).toHaveLength(1);
+  });
+});
+
+describe("a retry of a handoff that waits on a writer", () => {
+  it("waits for the first request and gets its chat, however long the usual wait is", async () => {
+    const { handoff } = await sourceChat({ handoffWriterTimeoutMs: 900, handoffWaitMs: 5_000 }, "briefslow please");
+    const first = handoff({}, "writer-key-0001").then((r) => r);
+    await wait(150);
+    const retry = handoff({}, "writer-key-0001").then((r) => r);
+    const [one, two] = [await first, await retry];
+    expect(one.status).toBe(201);
+    expect(two.status).toBe(201);
+    expect(two.headers["idempotent-replay"]).toBe("true");
+    expect((two.body as HandoffResult).chatId).toBe((one.body as HandoffResult).chatId);
+  });
+
+  it("is told it is still running when the route's wait is shorter than the writer", async () => {
+    const { handoff } = await sourceChat({ handoffWriterTimeoutMs: 900, handoffWaitMs: 100 }, "briefslow please");
+    const first = handoff({}, "writer-key-0002").then((r) => r);
+    await wait(150);
+    const retry = await handoff({}, "writer-key-0002");
+    expect(retry.status).toBe(409);
+    expect(retry.body.code).toBe("request_in_progress");
+    expect((await first).status).toBe(201);
+  });
+});

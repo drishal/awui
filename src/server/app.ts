@@ -24,6 +24,7 @@ import {
   type Bootstrap,
   chainSchema,
   type ChatEvent,
+  type ChatSnapshot,
   chatSearchSchema,
   checkpointCompareSchema,
   type CheckpointComparison,
@@ -139,8 +140,9 @@ import { Idempotency } from "./idempotency.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
-import { briefFrameChars, briefPrompt, isEmptySeed, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
-import { howAllowed, howFor, type HandoffDone, type HandoffHow } from "../shared/handoff.js";
+import { briefFrameChars, briefPrompt, isEmptySeed, sideThreadPrompt, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
+import { writeBriefing, WRITER_TIMEOUT_MS } from "./handoff-writer.js";
+import { BRIEFING_MIN_CHARS, defaultWriter, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
 import { projectFiles, searchFiles } from "./project-files.js";
@@ -297,6 +299,10 @@ export interface AppDeps {
   projectConfigTrust?: ProjectConfigTrust;
   /** The orchestration surface's bounds, read at each use; config.yml's `orchestration:` (none: the defaults). */
   orchestrationLimits?: () => OrchestrationLimits;
+  /** How long a handoff's briefing writer may run before the summary from code goes instead (default 120 s; tests shorten it). */
+  handoffWriterTimeoutMs?: number;
+  /** How long a repeat of a handoff request with the same Idempotency-Key waits for the first (default a writer's timeout and a little more). */
+  handoffWaitMs?: number;
   /**
    * The mesh peers a delegation may name (manager.ts), read at each use. Absent leaves every
    * peer task refused with mesh_off; production wires it from config.yml's `mesh:` block.
@@ -491,7 +497,7 @@ export async function createApp(deps: AppDeps) {
       });
       return;
     }
-    if (chat.owner || chat.side) return;
+    if (chat.owner || chat.side || chat.purpose) return;
     // A delegated child's finished or failed run is the parent agent's news, not the phone's: the
     // orchestrator wakes the parent with it. An ask (a question or an approval) still reaches the
     // user, who is the only one who can answer it.
@@ -518,7 +524,7 @@ export async function createApp(deps: AppDeps) {
   // something, when the note above wakes it. A run also takes a parked chat back: its mark
   // said the live chat was gone, and a chat that works is not parked any more.
   manager.onRunStart = (chat) => {
-    if (chat.owner || chat.side) return;
+    if (chat.owner || chat.side || chat.purpose) return;
     if (chat.sessionId) {
       marks.unsettle(chat.sessionId);
       void marks.set(chat.sessionId, { parked: false }).catch(() => undefined);
@@ -532,7 +538,7 @@ export async function createApp(deps: AppDeps) {
     manager.hibernate = {
       afterMs: deps.hibernateAfterMs as number,
       onParked: (chat) => {
-        if (chat.owner || chat.side || !chat.sessionId) return;
+        if (chat.owner || chat.side || chat.purpose || !chat.sessionId) return;
         void marks.set(chat.sessionId, { parked: true }).catch(() => undefined);
       },
     };
@@ -625,6 +631,8 @@ export async function createApp(deps: AppDeps) {
   // Retried mutating requests: one answer per Idempotency-Key, kept for ten minutes in this
   // process only. A key belongs to the session that sent it (local use is its own session).
   const idempotency = new Idempotency({
+    // A handoff may wait on a model writing its briefing: a repeat of it waits that long (and a little more), no other route longer.
+    waitFor: (req) => (req.method === "POST" && /^\/chats\/[^/]+\/handoff$/.test(req.path) ? (deps.handoffWaitMs ?? (deps.handoffWriterTimeoutMs ?? WRITER_TIMEOUT_MS) + 5_000) : undefined),
     // A handoff's answer holds a whole chat, more than a key may keep: its replay keeps the small fields and reads the chat back.
     rehydrate: async (kept) => {
       const note = kept as { kind?: string; chatId?: string; how?: HandoffDone; turns?: number; fallback?: string | null; writer?: HandoffResult["writer"] };
@@ -961,7 +969,7 @@ export async function createApp(deps: AppDeps) {
     if (!adapter) throw new ChatError(404, "unknown_harness", "The selected harness is not available");
     const workspace = await workspaces.get(source.workspaceId);
     const chat = manager.peek(`${harnessId}:${nativeId}`) ?? manager.list().find((candidate) => candidate.harnessId === harnessId && candidate.nativeId === nativeId) ?? await manager.resume(adapter, workspace, nativeId);
-    if (chat.owner || chat.side) throw new ChatError(403, "board_owned", "Board or side chats cannot be shared externally");
+    if (chat.owner || chat.side || chat.purpose) throw new ChatError(403, "board_owned", "Board or side chats cannot be shared externally");
     const out = await guests.create({ harnessId, nativeId, workspace, title: chat.title });
     res.json({ guest: out.record, url: `/guest/${out.token}` });
   });
@@ -1904,7 +1912,7 @@ export async function createApp(deps: AppDeps) {
     const problem = adapter.workspaceProblem(ws.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     // Rooms' and side threads' sessions are theirs: neither belongs in a picker of ordinary chats.
-    const native = (await adapter.listSessions(ws.path)).filter((s) => !deps.boards?.ownsNativeSession(adapter.id, s.nativeId) && !manager.liveChatFor(adapter.id, s.nativeId)?.side && !routineSession(adapter.id, s.nativeId));
+    const native = (await adapter.listSessions(ws.path)).filter((s) => !deps.boards?.ownsNativeSession(adapter.id, s.nativeId) && !manager.liveChatFor(adapter.id, s.nativeId)?.side && !manager.liveChatFor(adapter.id, s.nativeId)?.purpose && !routineSession(adapter.id, s.nativeId));
     const seen = new Set<string>();
     const sessions: SessionSummary[] = native.map((s) => {
       seen.add(s.nativeId);
@@ -1913,7 +1921,7 @@ export async function createApp(deps: AppDeps) {
     });
     // Live chats whose session the harness has not persisted yet.
     for (const chat of manager.list()) {
-      if (chat.owner || chat.side || chat.harnessId !== adapter.id || chat.workspace.id !== ws.id || chat.status === "disposed") continue;
+      if (chat.owner || chat.side || chat.purpose || chat.harnessId !== adapter.id || chat.workspace.id !== ws.id || chat.status === "disposed") continue;
       if (routineRuns.ownsChat(chat.chatId)) continue;
       if (chat.nativeId && seen.has(chat.nativeId)) continue;
       sessions.unshift({
@@ -2071,7 +2079,7 @@ export async function createApp(deps: AppDeps) {
       const live = manager.liveChatFor(adapter.id, s.nativeId);
       // A side thread's session is the harness's, saved like any other; the list leaves it
       // out while this server holds it, the same way a room's sessions never appear here.
-      if (live?.side) return;
+      if (live?.side || live?.purpose) return;
       projects.set(ws.id, ws);
       sessions.set(id, toSession(adapter, s, ws, live));
     };
@@ -2093,7 +2101,7 @@ export async function createApp(deps: AppDeps) {
       }),
     );
     for (const chat of manager.list()) {
-      if (chat.owner || chat.side || chat.status === "disposed") continue;
+      if (chat.owner || chat.side || chat.purpose || chat.status === "disposed") continue;
       if (routineRuns.ownsChat(chat.chatId)) continue;
       if (chat.nativeId && routineOwned(chat.harnessId, chat.nativeId)) continue;
       const id = chat.sessionId ?? `${chat.harnessId}:live-${chat.chatId}`;
@@ -3054,6 +3062,45 @@ export async function createApp(deps: AppDeps) {
     res.status(201).json((await manager.resume(adapter, chat.workspace, forked.nativeId)).snapshot());
   });
 
+  /**
+   * A summary a model wrote, as the first message the target gets, or why it could not be had. Who writes it is
+   * the request's choice when that harness is available and not limited, else the default (shared/handoff.ts:
+   * the source's own, or the target's once the source is limited); with no one, nothing is started.
+   */
+  const writeSummary = async (
+    chat: Chat,
+    target: HarnessAdapter,
+    snap: ChatSnapshot,
+    o: { seed: HandoffSeed; draft: string | null; through: number | undefined; model: string | undefined; writer: { harness?: string | undefined; model?: string | undefined } },
+  ): Promise<{ ok: true; text: string; writer: WriterChoice } | { ok: false; reason: string }> => {
+    if (isEmptySeed(o.seed)) return { ok: false, reason: "There is nothing in this chat to summarise" };
+    const limitedNow = async (adapter: HarnessAdapter): Promise<boolean> => (await limits.limitedSources(adapter.displayName).catch(() => new Set<string>())).size > 0;
+    const usable = (id: string): HarnessAdapter | null => {
+      const adapter = registry.get(id);
+      return adapter && registry.isAvailable(id) && !adapter.workspaceProblem(chat.workspace.path) ? adapter : null;
+    };
+    const sourceLimited = snap.limitedAccounts.length > 0 || (await limitedNow(chat.adapter));
+    const targetLimited = await limitedNow(target);
+    let choice = defaultWriter({ source: chat.adapter.id, sourceModel: snap.config.model, sourceLimited, target: target.id, targetModel: o.model ?? null, targetLimited, available: (id) => usable(id) !== null });
+    if (o.writer.harness) {
+      // A harness the request names wins when it can write; a limited or missing one is not an error, the default stands.
+      const named = usable(o.writer.harness);
+      if (named && !(await limitedNow(named))) choice = { harness: named.id, model: o.writer.model ?? null };
+    } else if (o.writer.model && choice) choice = { harness: choice.harness, model: o.writer.model };
+    if (!choice) return { ok: false, reason: sourceLimited && targetLimited ? `${chat.adapter.displayName} and ${target.displayName} have both reached a usage limit` : "No harness is available to write the summary" };
+    const adapter = usable(choice.harness);
+    if (!adapter) return { ok: false, reason: "The writer's harness is not available" };
+    const frame = { from: chat.adapter.displayName, writer: choice, project: chat.workspace.name, todos: snap.todos, draft: o.draft };
+    // Settled before anything is spent: a draft this long leaves no room for a briefing beside it.
+    if (writtenBriefRoom(frame) < BRIEFING_MIN_CHARS) return { ok: false, reason: "Your draft leaves no room for a written summary" };
+    const record = toSeed(snap.items, { title: snap.title, todos: snap.todos, throughTurns: o.through, recentTurns: WRITER_RECENT_TURNS });
+    const outcome = await writeBriefing(
+      { chats: manager, hide: (sessionId) => routineRuns.hideSession(sessionId), timeoutMs: deps.handoffWriterTimeoutMs ?? WRITER_TIMEOUT_MS },
+      { adapter, model: choice.model, workspace: chat.workspace, prompt: writerPrompt(record, { from: chat.adapter.displayName, project: chat.workspace.name }), title: snap.title || chat.workspace.name },
+    );
+    if (!outcome.ok) return outcome;
+    return { ok: true, text: writtenBriefPrompt(outcome.briefing, { ...frame, writer: outcome.writer }), writer: outcome.writer };
+  };
   const tooLong = () => new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
   /** Source chats with a handoff under way: a second one (another tab, another key) is refused until the first ends. */
   const handingOff = new Set<string>();
@@ -3065,8 +3112,8 @@ export async function createApp(deps: AppDeps) {
   const handoffChat = async (
     chat: Chat,
     harness: string,
-    { through, prompt, how, model, writer }: { through?: number; prompt?: string; how?: HandoffHow; model?: string; writer?: unknown } = {},
-  ): Promise<{ moved: Chat; how: Extract<HandoffDone, "copied" | "summary">; turns: number }> => {
+    { through, prompt, how, model, writer }: { through?: number; prompt?: string; how?: HandoffHow; model?: string; writer?: { harness?: string | undefined; model?: string | undefined } } = {},
+  ): Promise<{ moved: Chat; how: HandoffDone; turns: number; writer?: WriterChoice; fallback: string | null }> => {
     // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
     // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
     if (chat.owner) throw new ChatError(403, "board_owned", "Board or peer chats cannot be handed off");
@@ -3101,6 +3148,20 @@ export async function createApp(deps: AppDeps) {
         const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
         // Checked before a chat is made: the record has already given way, so only the draft itself is too long.
         if (brief.text.length > MAX_MESSAGE_CHARS) throw tooLong();
+        // A model writes the summary only when asked to (never for a chain step), after the source has stopped, so
+        // the record is whole and nothing else works the tree meanwhile. Whatever goes wrong, the summary from code goes.
+        let text = brief.text;
+        let images = brief.images;
+        let written: WriterChoice | undefined;
+        let fallback: string | null = null;
+        if (writer !== undefined) {
+          const outcome = await writeSummary(chat, target, snap, { seed, draft, through, model, writer });
+          if (outcome.ok) {
+            text = outcome.text;
+            images = [];
+            written = outcome.writer;
+          } else fallback = outcome.reason;
+        }
         let moved: Chat;
         try {
           moved = await manager.create(target, chat.workspace);
@@ -3109,14 +3170,14 @@ export async function createApp(deps: AppDeps) {
         }
         await choose(moved);
         // The pictures ride along; a harness that refuses them still gets the record, without them.
-        const sent = await moved.send(brief.text, "normal", brief.images, { origin: "agent" }).then(
+        const sent = await moved.send(text, "normal", images, { origin: "agent" }).then(
           () => true,
           () => false,
         );
-        if (!sent && brief.images.length > 0) await moved.send(brief.text, "normal", [], { origin: "agent" }).catch(() => undefined);
+        if (!sent && images.length > 0) await moved.send(text, "normal", [], { origin: "agent" }).catch(() => undefined);
         // After the send: some harnesses only have a session to name once the first prompt is in.
         if (seed.title && target.capabilities.supportsRename) await moved.rename(seed.title).catch(() => undefined);
-        return { moved, how: "summary", turns };
+        return { moved, how: written ? "written" : "summary", turns, ...(written ? { writer: written } : {}), fallback };
       }
       let live;
       try {
@@ -3129,18 +3190,17 @@ export async function createApp(deps: AppDeps) {
       // The draft is the target's first real turn: sent, not just recorded.
       // A rejected send leaves its notice in the new chat, which still opens.
       if (draft) await moved.send(draft, "normal").catch(() => undefined);
-      return { moved, how: "copied", turns };
+      return { moved, how: "copied", turns, fallback: null };
     } finally {
       handingOff.delete(chat.chatId);
     }
   };
   app.post("/api/chats/:id/handoff", requireGrant("chat.write"), async (req, res) => {
-    // `writer` is checked against `how` and then not acted on: a model never writes a briefing here yet.
     const { harness, through, prompt, how, model, writer } = body(handoffSchema, req);
     const done = await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}), ...(how ? { how } : {}), ...(model ? { model } : {}), ...(writer ? { writer } : {}) });
-    const result: HandoffResult = { chatId: done.moved.chatId, snapshot: done.moved.snapshot(), how: done.how, turns: done.turns, fallback: null };
+    const result: HandoffResult = { chatId: done.moved.chatId, snapshot: done.moved.snapshot(), how: done.how, turns: done.turns, ...(done.writer ? { writer: done.writer } : {}), fallback: done.fallback };
     // A retry with this request's key gets these fields and the chat's snapshot as it is then, not a copy of this one.
-    res.locals.idempotencyKeep = { kind: "handoff", chatId: result.chatId, how: result.how, turns: result.turns, fallback: result.fallback };
+    res.locals.idempotencyKeep = { kind: "handoff", chatId: result.chatId, how: result.how, turns: result.turns, fallback: result.fallback, ...(result.writer ? { writer: result.writer } : {}) };
     res.status(201).json(result);
   });
 

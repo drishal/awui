@@ -149,6 +149,7 @@ src/server/
   workspaces.ts              Realpath confinement for folder browse and every project lookup, refusing outside-root replacements.
   envelope.ts                 The hidden envelope: markers, escaping, and the visible remainder of a send that is one contract; Board consultations are the first user.
   worktrees.ts               Managed isolated Git checkouts under `<project>/.awui/worktrees`, with per-workspace lock root and atomic metadata; prune refuses a dirty tree, `checkout-pr` checks out an existing PR's head branch isolated, and `archiveMerged` archives a checkout only when its PR merged, the tree is clean, and identity matches.
+  handoff-writer.ts          A handoff's briefing writer: a fresh, hidden, tool-less chat (`chat.purpose`, `manager.create`'s `bare`) that reads the chat as a record, writes it under the skill's six headings within a 120 s bound, and is closed; any failure is a reason, and the summary from code is sent instead. Its session is hidden through `routineRuns.hideSession`.
   handover.ts                Sessions handed to a native CLI: an exact quoted resume line and lock, reclaimed once no native lease holds it; never a second writer.
   orchestration/scope.ts     The write-scope guard for a delegated task: glob-normalized assignment, a private scratch dir under `<project>/.awui/scratch`, and the verdict for a tool call or a harness permission request; pure, so the counts and rows read one wording.
   orchestration/residents.ts Per-caller native-session/purpose identities plus bounded redacted memory; resume through same ordinary chat never transcripts; grouped results wait for all members before one durable wake.
@@ -425,7 +426,7 @@ if every test passes.
   `interleaved` (a reply, a command, then the answer), `ticking` (a command
   whose output arrives a line at a time), `toolchain` (three calls in one live card, with the last one at its tail),
   `afterreply` (the answer, then a tool call after it), `unfinished` (a call whose result never comes: the run
-  settles with it open), `halfdone` (a command that has streamed some output and waits for a stop), `stopstuck` (a call left open and a stop the harness
+  settles with it open), `halfdone` (a command that has streamed some output and waits for a stop), `brieffail` / `briefslow` / `brieflong` (in a chat that is handed off with a model-written briefing: the writer errors, never answers until stopped, or writes 40 000 characters), `stopstuck` (a call left open and a stop the harness
   takes but never settles), `midcompact` (compact inside a run, then carry on),
   `contended` (refuse a prompt while a run is going), `testrun` (a command
   printing a Vitest summary with one failure), `toolfail` (a command call that
