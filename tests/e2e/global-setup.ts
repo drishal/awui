@@ -58,6 +58,9 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
     cwd: path.resolve(import.meta.dirname, "..", ".."),
     env: {
       ...process.env,
+      // The terminal panel starts $SHELL; the developer's own (fish, with its prompt and completions) would make
+      // terminal.spec.ts depend on whose machine it runs on. Nothing else in the server reads SHELL.
+      SHELL: "/bin/sh",
       HERDR_SOCKET_PATH: path.join(herdrDir, "herdr.sock"),
       AWUI_HERDR: "1",
       // Never pick up the developer's own config.yml (host, login, theme).
