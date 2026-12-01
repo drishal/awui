@@ -8,10 +8,10 @@ export function RotationHint({ hint, busy, onRotate, onDismiss }: { hint: { perc
   return (
     <div className="rotation-hint" role="status">
       <p className="rotation-text">{rotationText(hint)}</p>
-      <button type="button" className="pill-btn" disabled={busy} title="Start a fresh session from this chat's transcript; this one stays open" onClick={onRotate}>
+      <button type="button" className="btn btn-small" disabled={busy} title="Start a fresh session from this chat's transcript; this one stays open" onClick={onRotate}>
         Start fresh session
       </button>
-      <button type="button" className="link-btn" onClick={onDismiss} title="Stop offering this on this device">
+      <button type="button" className="btn btn-small btn-ghost" onClick={onDismiss} title="Stop offering this on this device">
         Don't ask again
       </button>
     </div>

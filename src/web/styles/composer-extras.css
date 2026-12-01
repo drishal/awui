@@ -113,23 +113,41 @@
   min-width: 12em;
 }
 
-/* Cold resume and rotation: the quiet frame the composer's .envrc note uses, without its warning
-   colour. Neither says the session is broken: one's prompt cache has gone cold and compacting
-   first is cheaper, the other's context window is nearly full and a fresh session is cheaper. */
+/* Cold resume and rotation: two more cards of the strip's one family, in the column above the composer
+   (they are siblings of the status stack, not children of it, so the dock's custom properties are set
+   here). Neither says the session is broken: one's prompt cache has gone cold and compacting first is
+   cheaper, the other's context window is nearly full and a fresh session is cheaper. */
 .cold-resume,
 .rotation-hint {
+  /* The dock's own tint and rhythm, since .status-stack's are not in scope above it. */
+  --glass-tint: 92%;
+  --stack-gap: 6px;
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 4px 0 8px;
-  padding: 8px 10px;
+  /* One row tall while the sentence fits: 32px including its two hairlines, like every card in the strip. */
+  min-height: 32px;
+  margin: 0 0 var(--stack-gap);
+  padding: 0 8px;
   border: 1px solid var(--hairline);
-  border-radius: 12px;
-  background: var(--card);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
   font-size: 13px;
   color: var(--text-2);
   animation: rise-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* The specular lip the rest of the family wears, following this card's own radius. */
+.cold-resume::before,
+.rotation-hint::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+  pointer-events: none;
 }
 
 .cold-resume-text,
@@ -138,4 +156,20 @@
   min-width: 12em;
   margin: 0;
   font-variant-numeric: tabular-nums;
+}
+
+/* A phone: the sentence takes the card's width and the two actions share the row under it, instead of one
+   action squeezed beside a three-line sentence and the other stranded under it. The card keeps its face,
+   hairline, and radius as it grows past 32px. */
+@media (max-width: 600px) {
+  .cold-resume,
+  .rotation-hint {
+    padding-block: 8px;
+  }
+
+  .cold-resume-text,
+  .rotation-text {
+    flex-basis: 100%;
+    min-width: 0;
+  }
 }

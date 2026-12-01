@@ -8,10 +8,10 @@ export function ColdResumeHint({ hint, busy, onCompact, onDismiss }: { hint: Hin
   return (
     <div className="cold-resume" role="status">
       <p className="cold-resume-text">{coldResumeText(hint)}</p>
-      <button type="button" className="pill-btn" disabled={busy} title="Compacts this conversation before your next prompt" onClick={onCompact}>
+      <button type="button" className="btn btn-small" disabled={busy} title="Compacts this conversation before your next prompt" onClick={onCompact}>
         Compact first
       </button>
-      <button type="button" className="link-btn" onClick={onDismiss} title="Stop offering this on this device">
+      <button type="button" className="btn btn-small btn-ghost" onClick={onDismiss} title="Stop offering this on this device">
         Don't ask again
       </button>
     </div>
