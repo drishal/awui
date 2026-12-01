@@ -6,11 +6,15 @@
 import type { ReactNode } from "react";
 import { IconChevronDown } from "../icons.js";
 import type { ContextSectionId, StatusTone } from "../context-panel.js";
+import { Collapse } from "./Collapse.js";
 
 /**
  * One collapsible group. The section is the card — its header, count, and open rows share one
  * face, hairline, and radius — and the body is only the content region inside it, separated
  * from the header by one hairline. A folded group is that same card, its header alone.
+ * The body unfurls like a tool card's (Collapse.tsx): its measured height grows on the open spring
+ * (--dur-open / --spring) while the moving edge uncovers it laid out whole, and it shuts the same way.
+ * A group that loads open mounts at its height and never travels.
  */
 export function ContextGroup({ id, label, count, open, attention = false, onToggle, children }: { id: ContextSectionId; label: string; count?: number | undefined; open: boolean; attention?: "accent" | "warn" | false; onToggle: (id: ContextSectionId) => void; children: ReactNode }) {
   return <section className={`context-section context-section-${id}${open ? " is-open" : ""}${attention ? " is-attention" : ""}`}>
@@ -20,7 +24,11 @@ export function ContextGroup({ id, label, count, open, attention = false, onTogg
       {count ? <span className="context-count">{count}</span> : null}
       <IconChevronDown size={12} className="context-fold" />
     </button>
-    {open ? <div className="context-section-body" aria-label={label}>{children}</div> : null}
+    {/* The body stays the one content region inside the card (tests and styles key on its class), held
+        whole in the collapse so a fold uncovers it instead of mounting it empty and filling it in. */}
+    <Collapse open={open} unfurl>
+      <div className="context-section-body" aria-label={label}>{children}</div>
+    </Collapse>
   </section>;
 }
 

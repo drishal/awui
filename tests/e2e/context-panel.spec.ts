@@ -1,6 +1,24 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 // Assert navigations and workflow, not a screenshot/product claim. Real native cards and native scope only.
 import { signInAndOpen, newChat, sendAndWait, send } from "./helpers.js";
+
+/**
+ * Each group's body unfurls on the spring (`Collapse.tsx`), so a click leaves the card growing or shrinking for
+ * a moment. These read a group as a person sees it at rest: open with its body settled, or shut as a header alone.
+ */
+const sectionOf = (head: Locator) => head.locator("xpath=..");
+
+async function openGroup(head: Locator) {
+  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+  await expect(sectionOf(head).locator(".collapse.is-unfurl.is-settled"), "the body has finished growing").toHaveCount(1);
+}
+
+async function closeGroup(head: Locator) {
+  if ((await head.getAttribute("aria-expanded")) === "true") await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+  await expect(sectionOf(head).locator(".context-section-body"), "the shut body has left the card").toHaveCount(0);
+}
 
 test("work happens along with its chart: context count follows the original tool", async ({ page }) => {
   await signInAndOpen(page);
@@ -33,7 +51,7 @@ test("work happens along with its chart: context count follows the original tool
   await expect(panel.locator(".context-usage-bar")).toHaveCount(0);
   // The quiet groups start folded: open the agents and lineage group to reach the run rows.
   const agentsFold = panel.getByRole("button", { name: /Agents and lineage/ });
-  if ((await agentsFold.getAttribute("aria-expanded")) !== "true") await agentsFold.click();
+  await openGroup(agentsFold);
   await expect(panel.locator(".context-status").first()).toHaveText("Done");
   const briefButton = panel.getByRole("button", { name: "Open scout run", exact: true }).first();
   await briefButton.click();
@@ -48,7 +66,7 @@ test("work happens along with its chart: context count follows the original tool
   await expect(page.getByRole("dialog", { name: /Transcript of/ })).toHaveCount(0);
 
   const usageFold = panel.getByRole("button", { name: /Context and usage/ });
-  if ((await usageFold.getAttribute("aria-expanded")) !== "true") await usageFold.click();
+  await openGroup(usageFold);
   await expect(panel.getByRole("button", { name: "Open context and timings" })).toBeVisible({ timeout: 10_000 });
   // The row opens the full view, not the composer ring's small popover.
   await panel.getByRole("button", { name: "Open context and timings" }).click();
@@ -56,8 +74,7 @@ test("work happens along with its chart: context count follows the original tool
   await expect(page.getByTestId("usage-panel")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "Context, usage, and timing" })).toHaveCount(0);
-  await usageFold.click();
-  await expect(panel.locator(".context-section-memory .context-section-body")).toHaveCount(0);
+  await closeGroup(usageFold);
   await page.getByRole("button", { name: "Collapse context panel", exact: true }).click();
   await expect(panel).toHaveClass(/is-collapsed/);
   await expect(panel.getByRole("heading", { name: "Active work" })).toHaveCount(0);
@@ -90,10 +107,7 @@ test("each Active work group is one complete card inside the anchored panel", as
   const panel = page.getByRole("complementary", { name: "Chat context" });
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
   // Both work groups may have opened themselves for live work; a folded one is opened here.
-  for (const name of ["Agents and lineage", "Background jobs"]) {
-    const head = panel.getByRole("button", { name: new RegExp(name) });
-    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
-  }
+  for (const name of ["Agents and lineage", "Background jobs"]) await openGroup(panel.getByRole("button", { name: new RegExp(name) }));
 
   const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-lg").trim());
   const card = await panel.evaluate((el) => {
@@ -148,8 +162,9 @@ test("each Active work group is one complete card inside the anchored panel", as
   expect(rows.usage.height).toBeGreaterThanOrEqual(44);
   expect(rows.run.textX).toBeCloseTo(rows.usage.textX, 0);
 
-  // Folded, the usage group is still a card: the same face and radius, 32px tall, with no body mounted.
-  await panel.getByRole("button", { name: /Context and usage/ }).click();
+  // Folded, the usage group is still a card: the same face and radius, 32px tall, with no body mounted. The body
+  // unfurls shut now (Collapse.tsx), so the card is its header alone once the roll-up has finished, not on the click.
+  await closeGroup(panel.getByRole("button", { name: /Context and usage/ }));
   const folded = await panel.evaluate((el) => {
     const section = el.querySelector<HTMLElement>(".context-section-memory") as HTMLElement;
     const cs = getComputedStyle(section);
@@ -197,10 +212,10 @@ test("a card's hover faces and the stack's gaps hold in light as well as in the 
   const panel = page.getByRole("complementary", { name: "Chat context" });
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
   const agentsHead = panel.getByRole("button", { name: /Agents and lineage/ });
-  if ((await agentsHead.getAttribute("aria-expanded")) !== "true") await agentsHead.click();
+  await openGroup(agentsHead);
   // The usage group starts open; folded, it is the card whose hover face is read.
   const usageHead = panel.getByRole("button", { name: /Context and usage/ });
-  if ((await usageHead.getAttribute("aria-expanded")) === "true") await usageHead.click();
+  await closeGroup(usageHead);
   const cardRadius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-lg").trim());
   const innerRadius = `${parseFloat(cardRadius) - 1}px`;
 
@@ -296,6 +311,96 @@ test("a card's hover faces and the stack's gaps hold in light as well as in the 
   assertGrouping(await measure());
 });
 
+/**
+ * The fold's motion as a person sees it, read on the panel and never on a transcript card: a group that is shut
+ * grows its body on the tool cards' own open spring (`--dur-open` on `--spring`, the sampled `linear()` that runs
+ * 5.5% past the mark), and folding rolls it back up instead of yanking it out. The head's chevron turns on the
+ * same family (`--dur-spring` on `--spring`). Reduced motion is checked just below, in its own describe.
+ */
+test("a group's body unfurls on the shared open spring, and a folded card shuts instead of vanishing", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "subagents");
+  await sendAndWait(page, "bgjob");
+  const panel = page.getByRole("complementary", { name: "Chat context" });
+  await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
+  const usageHead = panel.getByRole("button", { name: /Context and usage/ });
+  const usage = panel.locator(".context-section-memory");
+  /** The panel's own unfurl that is a measured height right now, and the clock and curve it runs on. */
+  const growing = () =>
+    panel.evaluate((el) => {
+      for (const body of el.querySelectorAll<HTMLElement>(".collapse.is-unfurl")) {
+        for (const animation of body.getAnimations()) {
+          const effect = animation.effect as KeyframeEffect | null;
+          const stops = effect?.getKeyframes().filter((frame) => "height" in frame).length ?? 0;
+          const timing = effect?.getTiming();
+          // Two stops are the grow (0 to the body's height); the shut has more, with its give at the floor.
+          if (stops === 2 && timing && typeof timing.duration === "number") return { easing: String(timing.easing), duration: timing.duration };
+        }
+      }
+      return null;
+    });
+  /** The shut in flight: a height animation with more than two stops, so the body is rolled up rather than cut off. */
+  const shutting = () =>
+    panel.evaluate((el) => {
+      for (const body of el.querySelectorAll<HTMLElement>(".collapse.is-unfurl")) {
+        for (const animation of body.getAnimations()) {
+          const effect = animation.effect as KeyframeEffect | null;
+          if ((effect?.getKeyframes().filter((frame) => "height" in frame).length ?? 0) > 2) return true;
+        }
+      }
+      return false;
+    });
+
+  // The usage card arrives open, so it is already at its height: there is nothing to unfurl until it has been folded.
+  await openGroup(usageHead);
+  await usageHead.click();
+  await expect.poll(shutting, "the shut is a height animation, not an unmount on the first frame").toBe(true);
+  await expect(usage.locator(".context-section-body"), "the shut body leaves once it has rolled up").toHaveCount(0);
+
+  // The chevron at rest holds the fold's own quarter turn, on the spring's clock.
+  const fold = await usage.locator(".context-fold").evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { transform: cs.transform, duration: cs.transitionDuration, easing: cs.transitionTimingFunction };
+  });
+  expect(fold.transform).not.toBe("none");
+  expect(fold.duration, "the chevron turns on --dur-spring, as the dock chip does").toBe("0.38s");
+  expect(fold.easing, "the same sampled spring, never --ease-spring's bezier").toMatch(/^linear\(/);
+
+  // Opened again: the body's measured height grows on the open token's clock and the shared spring.
+  await usageHead.click();
+  await expect.poll(growing, "the body's height is growing").not.toBeNull();
+  const timing = (await growing()) as { easing: string; duration: number };
+  expect(timing.duration, "the open token's clock (--dur-open)").toBe(380);
+  expect(timing.easing, "the shared spring, not a bezier").toMatch(/^linear\(/);
+  expect(timing.easing, "the spring's own overshoot").toContain("1.055 45.2%");
+  // Settled, the head and the body it uncovered are one card again, the chevron back at its rest angle.
+  await expect(usage.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
+  await expect(usage.locator(".context-fold")).toHaveCSS("transform", "none");
+});
+
+test.describe("reduced motion", () => {
+  test.use({ reducedMotion: "reduce" });
+
+  test("a group's body is there at its final height with no travel", async ({ page }) => {
+    await signInAndOpen(page);
+    await newChat(page);
+    await sendAndWait(page, "subagents");
+    const panel = page.getByRole("complementary", { name: "Chat context" });
+    const usageHead = panel.getByRole("button", { name: /Context and usage/ });
+    const usage = panel.locator(".context-section-memory");
+    await closeGroup(usageHead);
+    await usageHead.click();
+    const body = usage.locator(".collapse.is-unfurl");
+    await expect(body).toHaveClass(/is-open/);
+    // The measured grow never starts, and the rows' own transition is off: the body is simply there, whole.
+    expect(await body.evaluate((el) => el.getAnimations().length)).toBe(0);
+    expect((await body.boundingBox())?.height ?? 0).toBeGreaterThan(0);
+    expect(await body.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+    expect(await usage.locator(".context-fold").evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+  });
+});
+
 test.describe("a touch sheet's context cards", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -307,7 +412,7 @@ test.describe("a touch sheet's context cards", () => {
     const sheet = page.getByRole("dialog", { name: "Active chat context" });
     await expect(sheet).toBeVisible();
     const head = sheet.getByRole("button", { name: /Agents and lineage/ });
-    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+    await openGroup(head);
 
     const sizes = await sheet.evaluate((el) => {
       const headBox = (el.querySelector(".context-section-head") as HTMLElement).getBoundingClientRect();
@@ -339,9 +444,9 @@ test.describe("a touch sheet's context cards", () => {
     expect(gaps.every((gap) => gap === 6)).toBe(true);
     await expect(sheet.getByRole("button", { name: "Open scout run", exact: true }).first()).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Open context and timings" })).toBeVisible();
-    // Folded here too, a group is a 40px card: the card's hairline is part of the header's height.
-    await head.click();
-    await expect(head).toHaveAttribute("aria-expanded", "false");
+    // Folded here too, a group is a 40px card: the card's hairline is part of the header's height, and the body
+    // leaves only once its unfurl has rolled up.
+    await closeGroup(head);
     const folded = await sheet.locator(".context-section-agents").boundingBox();
     expect(Math.round(folded!.height)).toBe(40);
   });

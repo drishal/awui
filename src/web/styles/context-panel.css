@@ -185,14 +185,18 @@
 /* An open header hovers alone, and takes the card's top corners so its wash does not square one off. */
 .context-section.is-open > .context-section-head:hover { background: var(--hover); border-radius: var(--r-lg) var(--r-lg) 0 0; }
 .context-count { min-width: 14px; color: var(--muted-text); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
-.context-fold { color: var(--muted-text); transform: rotate(-90deg); transition: transform var(--dur-hover) var(--ease-out); }
+/* The chevron turns on the spring the body unfurls on (motion.css's .drow-chevron, the dock chip): a slight
+   over-turn, then it settles, so the head and the card under it move as one. */
+.context-fold { color: var(--muted-text); transform: rotate(-90deg); transition: transform var(--dur-spring) var(--spring); }
 .context-section-head[aria-expanded="true"] .context-fold { transform: none; }
 /* A dot, not a coloured heading: the group is asking for you, and the rows say why. */
 .context-attention { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
 .context-attention.is-warn { background: var(--warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 20%, transparent); }
 /* The body is only the content region: no face, border, or radius of its own (a card inside a card), just the one
-   hairline that separates the navigation from what it opened. It is not clipped, so a row's own radius and the
-   global focus outlines stay visible. */
+   hairline that separates the navigation from what it opened. It is laid out whole inside the group's fold
+   (ContextRows.tsx holds it in an unfurling Collapse), so the moving edge uncovers it rather than revealing a blank
+   surface that fills in; once the fold settles it stops clipping, so a row's own radius and the global focus
+   outlines stay visible. */
 .context-section-body {
   display: grid;
   gap: 2px;
