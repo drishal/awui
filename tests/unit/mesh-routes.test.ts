@@ -404,7 +404,7 @@ describe("caps advertisement end to end (finding #1)", () => {
 describe("peer terminals on this node (finding #2)", () => {
   /** The fake pty the manager spawns over: records what it was given, never runs anything. */
   class FakePty implements ProjectPty {
-    readonly pid = 999_999;
+    readonly pid = 0; // not a real pid: the manager signals nothing for one at or below 1
     killed = false;
     private readonly dataListeners = new Set<(data: string) => void>();
     private readonly exitListeners = new Set<(event: { exitCode: number; signal?: number }) => void>();

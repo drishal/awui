@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 
 export interface SweepOptions {
-  /** The shell's controlling terminal (macOS: `ttys003`), where there is no /proc to read a session id from. */
+  /** The shell's controlling terminal (macOS: `ttys003`), where there is no /proc to read a session id from; read while the shell is alive. */
   tty?: string;
   /**
    * For a terminal whose shell has already exited, when it did (epoch ms). A group is only hung up if one of its members
@@ -34,6 +34,15 @@ interface Proc {
 
 /** USER_HZ: the unit of /proc's start times, 100 on every mainstream Linux. */
 const CLOCK_TICKS = 100;
+
+/** One process's group and session from /proc/<pid>/stat (split after the LAST ")": the name may hold spaces and parentheses). */
+function linuxStat(pid: number): { pgid: number; session: number } | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return { pgid: Number(fields[2]), session: Number(fields[3]) };
+  } catch { return null; }
+}
 
 function linuxProcs(): Proc[] {
   let boot = 0;
@@ -63,7 +72,7 @@ function psProcs(): Proc[] {
   return out;
 }
 
-/** The controlling terminal of a process (macOS: where `ps` has no session id), or undefined (none, or not asked). */
+/** The controlling terminal of a LIVE process (macOS: where `ps` has no session id), or undefined (none, not asked, or the process is gone). */
 export function ttyOf(pid: number): string | undefined {
   if (process.platform === "linux" || process.platform === "win32") return undefined;
   try {
@@ -73,11 +82,13 @@ export function ttyOf(pid: number): string | undefined {
   } catch { return undefined; }
 }
 
-/**
- * The process groups of the shell's session, the shell's own first, never the server's own group or init's.
- * Empty when the session cannot be told (no /proc, no tty) or has nothing left.
- */
-export function sessionGroups(shellPid: number, options: SweepOptions = {}): number[] {
+interface Group {
+  pgid: number;
+  pids: number[];
+}
+
+/** The groups of the shell's session as found by one scan, the shell's own first (see sessionGroups). */
+function scanSession(shellPid: number, options: SweepOptions): Group[] {
   const linux = process.platform === "linux";
   if (!linux && options.tty === undefined) return [];
   const procs = linux ? linuxProcs() : psProcs();
@@ -98,20 +109,41 @@ export function sessionGroups(shellPid: number, options: SweepOptions = {}): num
     if (options.exitedAt === undefined || !linux) return true;
     // The shell is gone: only a group with a member that was already running when it went belongs to it.
     return list.some((p) => p.startedAt !== undefined && p.startedAt <= (options.exitedAt as number) + 1000);
-  }).map(([pgid]) => pgid);
+  }).map(([pgid, list]): Group => ({ pgid, pids: list.map((p) => p.pid) }));
   const shellGroup = procs.find((p) => p.pid === shellPid)?.pgid ?? shellPid;
-  return [...wanted].sort((a, b) => (a === shellGroup ? -1 : b === shellGroup ? 1 : a - b));
+  return wanted.sort((a, b) => (a.pgid === shellGroup ? -1 : b.pgid === shellGroup ? 1 : a.pgid - b.pgid));
+}
+
+/**
+ * The process groups of the shell's session, the shell's own first, never the server's own group or init's.
+ * Empty when the session cannot be told (no /proc, no tty) or has nothing left.
+ */
+export function sessionGroups(shellPid: number, options: SweepOptions = {}): number[] {
+  return scanSession(shellPid, options).map((g) => g.pgid);
+}
+
+/** Whether a group found by a scan is still a group of this session, from its own members only (no new scan). */
+function stillInSession(group: Group, shellPid: number, options: SweepOptions): boolean {
+  if (process.platform === "linux") {
+    return group.pids.some((pid) => { const stat = linuxStat(pid); return stat !== null && stat.session === shellPid && stat.pgid === group.pgid; });
+  }
+  const result = spawnSync("ps", ["-o", "pid=,pgid=,tty=", "-p", group.pids.join(",")], { encoding: "utf8", timeout: 3000 });
+  if (result.status !== 0) return false;
+  return result.stdout.split("\n").some((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
+    return m !== null && Number(m[2]) === group.pgid && m[3] === options.tty;
+  });
 }
 
 /** SIGHUP then SIGCONT to every group of the shell's session (see the file's header). Never throws. */
 export function hangUpSession(shellPid: number, options: SweepOptions = {}): void {
   try {
-    for (const pgid of sessionGroups(shellPid, options)) {
-      // The scan and the signal are not one step: look again just before, so a group that has since ended (and whose number
-      // could be reused) is not signalled.
-      if (!sessionGroups(shellPid, options).includes(pgid)) continue;
-      try { process.kill(-pgid, "SIGHUP"); } catch { /* gone */ }
-      try { process.kill(-pgid, "SIGCONT"); } catch { /* gone */ }
+    for (const group of scanSession(shellPid, options)) {
+      // The scan and the signal are not one step: look at the group's own members again just before, so a group that has
+      // since ended (and whose number could be reused) is not signalled.
+      if (!stillInSession(group, shellPid, options)) continue;
+      try { process.kill(-group.pgid, "SIGHUP"); } catch { /* gone */ }
+      try { process.kill(-group.pgid, "SIGCONT"); } catch { /* gone */ }
     }
   } catch { /* best effort */ }
 }

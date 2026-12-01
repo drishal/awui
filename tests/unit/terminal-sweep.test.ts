@@ -5,12 +5,15 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sessionGroups } from "../../src/server/session-sweep.js";
+import type { ProjectPty } from "../../src/server/terminal-backend.js";
 import { TerminalManager } from "../../src/server/terminal.js";
 
 const supported = process.platform === "linux" || (process.platform === "darwin" && spawnSync("ps", ["-o", "pid=", "-p", "1"]).status === 0);
 const hasBash = existsSync("/bin/bash") || existsSync("/usr/bin/bash");
+/** Where `sleep` is on this machine (not always /bin: NixOS has no /bin/sleep). */
+const SLEEP = spawnSync("sh", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
 const dir = mkdtempSync(path.join(tmpdir(), "awui-sweep-"));
 const ws = { id: "w-sweep", name: "sweep", path: realpathSync(dir) };
 const spawned = new Set<number>();
@@ -123,10 +126,68 @@ describe.skipIf(!supported)("closing a terminal hangs up what it started", () =>
   }, 30_000);
 });
 
+describe.skipIf(!supported)("what is killed, and when", () => {
+  /** The calls made to process.kill while `run` goes on (still passed through: the real signals are what the test is about). */
+  async function watchKills(run: () => Promise<void>): Promise<Array<[number, string | number | undefined]>> {
+    const real = process.kill.bind(process);
+    const calls: Array<[number, string | number | undefined]> = [];
+    const spy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => { calls.push([pid, signal]); return real(pid, signal); }) as typeof process.kill);
+    try { await run(); } finally { spy.mockRestore(); }
+    return calls;
+  }
+
+  it("arms no SIGKILL for a shell that has already exited: its pid may be a stranger's by now", async () => {
+    const t = await open("/bin/sh");
+    let exited = false;
+    t.manager.subscribe(ws, t.id, { onOutput: () => undefined, onExit: () => { exited = true; } });
+    t.type("exit");
+    await until(() => exited);
+    const calls = await watchKills(async () => {
+      t.manager.close(ws, t.id);
+      await sleep(900); // well past the 400 ms grace
+    });
+    expect(calls.filter(([, signal]) => signal === "SIGKILL")).toEqual([]);
+  }, 30_000);
+
+  it("does not SIGKILL a live shell that hung up and is gone by the end of the grace", async () => {
+    const t = await open("/bin/sh");
+    t.type(job("plain", 100));
+    spawned.add(await until(() => readPid("plain")));
+    const calls = await watchKills(async () => {
+      t.manager.close(ws, t.id);
+      await sleep(900);
+    });
+    expect(calls.filter(([, signal]) => signal === "SIGKILL")).toEqual([]);
+  }, 30_000);
+
+  it("still kills the shell's own group when the shell ignores the hang-up", async () => {
+    const t = await open("/bin/sh");
+    t.type(`trap '' HUP; echo $$ > ${pidFile("stubborn")}`);
+    const shell = await until(() => readPid("stubborn"));
+    spawned.add(shell);
+    expect(alive(shell)).toBe(true);
+    t.manager.close(ws, t.id);
+    await until(() => !alive(shell), 4000);
+  }, 30_000);
+
+  it("signals nothing for a pty with no real pid: it only closes it", async () => {
+    for (const pid of [0, 1, -1]) {
+      let killed = 0;
+      const fake: ProjectPty = { pid, onData: () => ({ dispose: () => undefined }), onExit: () => ({ dispose: () => undefined }), write: () => undefined, resize: () => undefined, kill: () => { killed++; } };
+      const manager = new TerminalManager({ spawn: () => fake, killGraceMs: 50 });
+      managers.push(manager);
+      const { id } = await manager.create(ws, 80, 24);
+      const calls = await watchKills(async () => { manager.close(ws, id); await sleep(150); });
+      expect(calls).toEqual([]);
+      expect(killed).toBe(1);
+    }
+  }, 30_000);
+});
+
 describe.skipIf(process.platform !== "linux")("listing a session", () => {
   it("finds a group whose process name has spaces and parentheses in it", async () => {
     const odd = path.join(dir, "we) ird (n");
-    copyFileSync("/bin/sleep", odd);
+    copyFileSync(SLEEP, odd);
     const child = spawn(odd, ["30"], { detached: true, stdio: "ignore" });
     children.push(child);
     const pid = child.pid as number;
@@ -141,7 +202,7 @@ describe.skipIf(process.platform !== "linux")("listing a session", () => {
   });
 
   it("skips a stranger that was given the shell's old pid as a new session after it exited", async () => {
-    const child = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+    const child = spawn(SLEEP, ["30"], { detached: true, stdio: "ignore" });
     children.push(child);
     const pid = child.pid as number;
     await until(() => sessionGroups(pid).length > 0);

@@ -9,7 +9,7 @@ import { promises as fs } from "node:fs";
 import type { WorkspaceInfo } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import { IS_WINDOWS } from "./platform-win.js";
-import { hangUpSession, ttyOf } from "./session-sweep.js";
+import { hangUpSession, sessionGroups, ttyOf } from "./session-sweep.js";
 import { deliverReplay } from "./terminal-events.js";
 import { spawnPty, type ProjectPty } from "./terminal-backend.js";
 import type { IDisposable } from "@lydell/node-pty";
@@ -82,8 +82,6 @@ interface TerminalRecord {
   killTimer: ReturnType<typeof setTimeout> | null;
   /** When the shell exited (epoch ms), so a later hang-up can tell its session from a stranger's that reused the pid. */
   exitedAt: number | null;
-  /** The shell's controlling terminal where the session id cannot be read (macOS), looked up when it started. */
-  tty: string | undefined;
 }
 
 /** One terminal on a mesh peer, as this manager holds it: which workspace opened it, and the proxy that answers. */
@@ -153,7 +151,7 @@ export class TerminalManager {
     const record: TerminalRecord = {
       id: randomUUID(), workspaceId: ws.id, createdAt: now, cols, rows, pty, replay: "", exited: false,
       exit: null, subscribers: new Set(), dataDispose: null, exitDispose: null, evictTimer: null, killTimer: null,
-      exitedAt: null, tty: IS_WINDOWS ? undefined : ttyOf(pty.pid),
+      exitedAt: null,
     };
     this.terminals.set(record.id, record);
     record.dataDispose = pty.onData((chunk) => {
@@ -254,9 +252,10 @@ export class TerminalManager {
 
   /**
    * Closes a terminal: everything its shell started is hung up (session-sweep.ts), the PTY is closed, and after a grace
-   * the shell's own group is killed outright. Other groups are never killed: what survives a SIGHUP ignores it on purpose.
-   * The same sweep runs for a terminal whose shell has already exited, since its session outlives it while members remain.
-   * Windows has no sessions or signals here: the process tree goes with taskkill.
+   * the shell's own group is killed outright if it is still there. Other groups are never killed: what survives a SIGHUP
+   * ignores it on purpose. The hang-up also runs for a terminal whose shell has already exited, since its session outlives
+   * it while members remain; nothing is killed then (the pid may belong to a stranger by now). Windows has no sessions or
+   * signals here: the process tree goes with taskkill.
    */
   private kill(record: TerminalRecord): void {
     if (record.killTimer) { clearTimeout(record.killTimer); record.killTimer = null; }
@@ -265,11 +264,21 @@ export class TerminalManager {
       try { spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* closed */ }
       return;
     }
+    // No real process behind it (a stand-in PTY, or a number no session leader can have): close it and signal nothing.
+    // kill(-0) and kill(-1) would reach the server's own group and every process.
+    if (!(pid > 1)) { try { record.pty.kill(); } catch { /* closed */ } return; }
+    // Where the session id cannot be read (macOS) the shell's terminal stands for it, and only a live shell can be asked;
+    // for one that has exited there is nothing to identify its session by, so there is no sweep.
+    const tty = record.exited ? undefined : ttyOf(pid);
     // Listed and signalled before the PTY closes: once the shell is gone the hang-up detaches the terminal from its jobs.
-    hangUpSession(pid, { tty: record.tty, exitedAt: record.exitedAt ?? undefined });
-    if (!record.exited) { try { record.pty.kill(); } catch { /* closed */ } }
+    hangUpSession(pid, { tty, exitedAt: record.exitedAt ?? undefined });
+    // A shell that has exited needs no more: the hang-up reached its session, and its pid may be a stranger's by now.
+    if (record.exited) return;
+    try { record.pty.kill(); } catch { /* closed */ }
     record.killTimer = setTimeout(() => {
       record.killTimer = null;
+      // Only if the shell's own group is still a group of its session (a shell that hung up is gone, and its number free).
+      if (!sessionGroups(pid, { tty }).includes(pid)) return;
       try { process.kill(-pid, "SIGKILL"); } catch { try { record.pty.kill(); } catch { /* closed */ } }
     }, this.opts.killGraceMs ?? KILL_ESCALATE_MS);
     record.killTimer.unref?.();

@@ -40,8 +40,8 @@ function identity(): NodeIdentity {
 
 /** The fake pty the TerminalManager spawns over: it records what it was given and never runs anything. */
 class FakePty implements ProjectPty {
-  /** A pid nothing on this machine owns, so the manager's kill path falls back to kill() here. */
-  readonly pid = 999_999;
+  /** Not a real pid (the manager signals nothing for one at or below 1 and just closes the pty), so no process of this machine can be hit. */
+  readonly pid = 0;
   readonly written: string[] = [];
   readonly resized: { cols: number; rows: number }[] = [];
   killed = false;
