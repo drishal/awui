@@ -13,7 +13,11 @@ export function outputEvent(text: string): string {
   return `event: terminal\ndata: ${JSON.stringify({ text })}\n\n`;
 }
 
-/** The replay as events of at most REPLAY_PIECE_MAX characters, never cutting a surrogate pair; none for an empty replay. */
+/**
+ * The replay as events of at most REPLAY_PIECE_MAX characters, never cutting a surrogate pair; none for an empty
+ * replay. The pieces arrive in one burst and the frame scheduler asks for one animation frame, so a 1 MiB replay
+ * (16 pieces) costs one paint, not sixteen.
+ */
 export function replayEvents(text: string): string[] {
   const events: string[] = [];
   for (let at = 0; at < text.length;) {

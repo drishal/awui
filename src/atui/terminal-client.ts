@@ -45,7 +45,9 @@ export async function openProjectTerminal(base: string, workspaceId: string, col
         if (!events.ok || !events.body) throw new Error("The terminal stream could not connect");
         for await (const event of readEvents(events.body)) {
           if (closed) return;
-          if (event.event === "terminal") {
+          // A replay is what this view missed before it subscribed (event: replay, src/server/terminal-events.ts):
+          // drawn exactly like live output. atui never reconnects, so it has no history to answer a second time.
+          if (event.event === "terminal" || event.event === "replay") {
             const frame = JSON.parse(event.data) as { text?: string };
             if (typeof frame.text === "string") handlers.onOutput(frame.text);
           } else if (event.event === "exit") {
