@@ -36,6 +36,7 @@ import {
   forkChatSchema,
   branchChatSchema,
   handoffSchema,
+  type HandoffResult,
   MAX_IMAGE_BYTES,
   MAX_IMAGES,
   MAX_MESSAGE_CHARS,
@@ -138,7 +139,8 @@ import { Idempotency } from "./idempotency.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
-import { briefPrompt, isEmptySeed, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
+import { briefPrompt, isEmptySeed, seedTurnCount, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
+import { howAllowed, howFor, type HandoffHow } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
 import { projectFiles, searchFiles } from "./project-files.js";
@@ -3044,57 +3046,86 @@ export async function createApp(deps: AppDeps) {
     res.status(201).json((await manager.resume(adapter, chat.workspace, forked.nativeId)).snapshot());
   });
 
-  /** Continue `chat` in `harness`: a copy of its turns where the harness keeps them, else a fresh chat briefed with a summary. */
-  const handoffChat = async (chat: Chat, harness: string, { through, prompt }: { through?: number; prompt?: string } = {}): Promise<Chat> => {
+  /** Source chats with a handoff under way: a second one (another tab, another key) is refused until the first ends. */
+  const handingOff = new Set<string>();
+  /**
+   * Continue `chat` in `harness`: a copy of its turns where the harness keeps them, else a fresh chat briefed
+   * with a summary. `how` picks one (absent: copy where the target can; a chain step never says, and never
+   * starts a model); `model` is set on the new chat before anything is sent to it.
+   */
+  const handoffChat = async (
+    chat: Chat,
+    harness: string,
+    { through, prompt, how, model }: { through?: number; prompt?: string; how?: HandoffHow; model?: string } = {},
+  ): Promise<{ moved: Chat; how: "copied" | "summary"; turns: number }> => {
     // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
     // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
     if (chat.owner) throw new ChatError(403, "board_owned", "Board or peer chats cannot be handed off");
     const target = await availableAdapter(harness);
     if (target.id === chat.adapter.id) throw new ChatError(400, "same_harness", "That chat is already in this harness");
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to hand off yet");
-    // Busy chats stop first (stop-here-continue-there); the source stays open
-    // in aborted state so nothing is lost if seeding fails.
-    if (chat.status === "running" || chat.status === "compacting" || chat.status === "stopping") await chat.abort();
-    const snap = chat.snapshot();
-    const seed = toSeed(snap.items, { title: snap.title, todos: snap.todos, throughTurns: through });
-    const draft = prompt?.trim() ? prompt : null;
-    if (isEmptySeed(seed) && !draft) throw new ChatError(400, "empty_handoff", "There is nothing to hand off yet");
-    if (!target.capabilities.supportsHandoff) {
-      // No store of past turns to write into: a fresh chat whose first prompt is the briefing.
-      const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
-      // Checked before a chat is made: the record has already given way, so only the draft itself is too long.
-      if (brief.text.length > MAX_MESSAGE_CHARS) throw new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
-      let moved: Chat;
+    const chosen = how ?? howFor(target);
+    if (!howAllowed(chosen, target)) throw new ChatError(400, "cannot_copy", `${target.displayName} cannot keep past turns: send a summary instead`);
+    if (model && !target.capabilities.supportsModelSelection) throw new ChatError(400, "model_unsupported", `${target.displayName} does not let a model be chosen`);
+    if (handingOff.has(chat.chatId)) throw new ChatError(409, "handoff_running", "This chat is already being handed off");
+    handingOff.add(chat.chatId);
+    try {
+      // Busy chats stop first (stop-here-continue-there); the source stays open
+      // in aborted state so nothing is lost if seeding fails.
+      if (chat.status === "running" || chat.status === "compacting" || chat.status === "stopping") await chat.abort();
+      const snap = chat.snapshot();
+      const seed = toSeed(snap.items, { title: snap.title, todos: snap.todos, throughTurns: through });
+      const draft = prompt?.trim() ? prompt : null;
+      if (isEmptySeed(seed) && !draft) throw new ChatError(400, "empty_handoff", "There is nothing to hand off yet");
+      const turns = seedTurnCount(seed);
+      // The model is chosen before the first message so that message runs on it. A model the harness then refuses
+      // leaves the chat on its default, as a rotation does, rather than losing the handoff.
+      const choose = async (moved: Chat) => {
+        if (model) await moved.setConfig({ model }).catch(() => undefined);
+      };
+      if (chosen === "summary") {
+        // The record goes as the new chat's first prompt, framed as context.
+        const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
+        // Checked before a chat is made: the record has already given way, so only the draft itself is too long.
+        if (brief.text.length > MAX_MESSAGE_CHARS) throw new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
+        let moved: Chat;
+        try {
+          moved = await manager.create(target, chat.workspace);
+        } catch (error) {
+          throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
+        }
+        await choose(moved);
+        // The pictures ride along; a harness that refuses them still gets the record, without them.
+        const sent = await moved.send(brief.text, "normal", brief.images, { origin: "agent" }).then(
+          () => true,
+          () => false,
+        );
+        if (!sent && brief.images.length > 0) await moved.send(brief.text, "normal", [], { origin: "agent" }).catch(() => undefined);
+        // After the send: some harnesses only have a session to name once the first prompt is in.
+        if (seed.title && target.capabilities.supportsRename) await moved.rename(seed.title).catch(() => undefined);
+        return { moved, how: "summary", turns };
+      }
+      let live;
       try {
-        moved = await manager.create(target, chat.workspace);
+        live = await target.seedChat({ cwd: chat.workspace.path, seed });
       } catch (error) {
         throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
       }
-      // The pictures ride along; a harness that refuses them still gets the record, without them.
-      const sent = await moved.send(brief.text, "normal", brief.images, { origin: "agent" }).then(
-        () => true,
-        () => false,
-      );
-      if (!sent && brief.images.length > 0) await moved.send(brief.text, "normal", [], { origin: "agent" }).catch(() => undefined);
-      // After the send: some harnesses only have a session to name once the first prompt is in.
-      if (seed.title && target.capabilities.supportsRename) await moved.rename(seed.title).catch(() => undefined);
-      return moved;
+      const moved = await manager.seedOpen(target, chat.workspace, live);
+      await choose(moved);
+      // The draft is the target's first real turn: sent, not just recorded.
+      // A rejected send leaves its notice in the new chat, which still opens.
+      if (draft) await moved.send(draft, "normal").catch(() => undefined);
+      return { moved, how: "copied", turns };
+    } finally {
+      handingOff.delete(chat.chatId);
     }
-    let live;
-    try {
-      live = await target.seedChat({ cwd: chat.workspace.path, seed });
-    } catch (error) {
-      throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
-    }
-    const moved = await manager.seedOpen(target, chat.workspace, live);
-    // The draft is the target's first real turn: sent, not just recorded.
-    // A rejected send leaves its notice in the new chat, which still opens.
-    if (draft) await moved.send(draft, "normal").catch(() => undefined);
-    return moved;
   };
   app.post("/api/chats/:id/handoff", requireGrant("chat.write"), async (req, res) => {
-    const { harness, through, prompt } = body(handoffSchema, req);
-    res.status(201).json((await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}) })).snapshot());
+    // `writer` is accepted and not acted on: a model never writes a briefing here yet.
+    const { harness, through, prompt, how, model } = body(handoffSchema, req);
+    const done = await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}), ...(how ? { how } : {}), ...(model ? { model } : {}) });
+    res.status(201).json({ snapshot: done.moved.snapshot(), how: done.how, turns: done.turns, fallback: null } satisfies HandoffResult);
   });
 
 
@@ -3213,7 +3244,7 @@ export async function createApp(deps: AppDeps) {
   });
   // The chain: what a chat runs after its run settles, kept here so it goes on with no browser open.
   manager.onChainHandoff = async (chat, step, rest) => {
-    const moved = await handoffChat(chat, step.harness, step.prompt ? { prompt: step.prompt } : {});
+    const { moved } = await handoffChat(chat, step.harness, step.prompt ? { prompt: step.prompt } : {});
     if (rest.length > 0) moved.setChain(rest, true);
   };
   app.put("/api/chats/:id/chain", requireGrant("chat.write"), async (req, res) => {

@@ -11,6 +11,7 @@ import type {
   ChatEvent,
   ChatWidth,
   ChatSnapshot,
+  HandoffResult,
   CheckpointPreview,
   CheckpointRestored,
   GitStatus,
@@ -891,7 +892,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     if (!c) return chooseHarness(id);
     setOpening({ title: c.title || "New chat", harnessId: id });
     try {
-      const moved = await server.call<ChatSnapshot>(`/api/chats/${c.chatId}/handoff`, { body: { harness: id } });
+      const { snapshot: moved } = await server.call<HandoffResult>(`/api/chats/${c.chatId}/handoff`, { body: { harness: id } });
       setHarnessId(id);
       show(moved);
       void refreshSessions();

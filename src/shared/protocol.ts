@@ -2094,7 +2094,23 @@ export const handoffSchema = z.object({
   harness: z.string().min(1).max(64),
   through: z.number().int().min(1).max(10_000).optional(),
   prompt: z.string().max(MAX_MESSAGE_CHARS).optional(),
+  /** Absent: copy where the target can, else summary (today's behaviour; a chain step uses this). */
+  how: z.enum(["copy", "summary"]).optional(),
+  /** The target's model, set before its first message runs. */
+  model: z.string().min(1).max(512).optional(),
+  /** Only with a summary. {} = the server's default writer. Accepted now and not used yet. */
+  writer: z.object({ harness: z.string().min(1).max(64).optional(), model: z.string().min(1).max(512).optional() }).strict().optional(),
 });
+/** What a handoff did: the new chat, and how it got the conversation. */
+export interface HandoffResult {
+  snapshot: ChatSnapshot;
+  how: "copied" | "summary" | "written";
+  /** Turns carried over, copied or summarised (the older ones a summary folds into a line count too). */
+  turns: number;
+  writer?: { harness: string; model: string | null };
+  /** Why a requested written summary fell back to awui's own. */
+  fallback: string | null;
+}
 /** Image types both harnesses and the major providers accept. */
 export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export type ImageMimeType = (typeof IMAGE_MIME_TYPES)[number];

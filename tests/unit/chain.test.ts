@@ -18,8 +18,8 @@ async function until(check: () => boolean, ms = 10_000) {
   }
 }
 
-async function setUp() {
-  t = await makeTestApp();
+async function setUp(options: Parameters<typeof makeTestApp>[0] = {}) {
+  t = await makeTestApp(options);
   const agent = await signedIn(t);
   const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
   const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
@@ -75,6 +75,33 @@ describe("the chain", () => {
     expect(texts.slice(-2)).toEqual(["carry on", "then this"]);
     expect(live().snapshot().items.some((i) => i.kind === "notice" && /handed this chat off/.test(i.text))).toBe(true);
     sse.close();
+  });
+
+  it("hands off without a choice of how: a copy where the target keeps turns, a briefing where it cannot", async () => {
+    // The step carries no `how`, `model`, or `writer`: the target's own capability picks, and no model writes anything.
+    for (const fakeBBriefOnly of [false, true]) {
+      const { agent, chat, sse, live } = await setUp({ fakeBBriefOnly });
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "the work so far" });
+      await until(() => live().status === "idle" && live().snapshot().items.some((i) => i.kind === "assistant"));
+      await agent.put(`/api/chats/${chat.chatId}/chain`).send({ steps: [{ kind: "handoff", harness: "fake-b", prompt: "carry on" }] });
+      const other = () => (t as TestApp).manager.list().find((c) => c.adapter.id === "fake-b");
+      await until(() => Boolean(other()?.status === "idle" && other()?.snapshot().items.some((i) => i.kind === "assistant" && i.text.startsWith("Echo: "))), 15_000);
+      const items = (other() as NonNullable<ReturnType<typeof other>>).snapshot().items;
+      const users = items.flatMap((i) => (i.kind === "user" ? [i.text] : []));
+      if (fakeBBriefOnly) {
+        // One prompt: the framed record ending on the step's own text.
+        expect(users).toHaveLength(1);
+        expect(users[0]).toMatch(/^This conversation is continuing here from Fake/);
+        expect(users[0]?.endsWith("continue with this request:\n\ncarry on")).toBe(true);
+      } else {
+        expect(users).toEqual(["the work so far", "carry on"]);
+      }
+      // Only the two chats exist: no third one wrote a summary.
+      expect((t as TestApp).manager.list()).toHaveLength(2);
+      sse.close();
+      await t?.close();
+      t = null;
+    }
   });
 
   it("refuses a handoff to the same harness or one it does not know, and too many steps", async () => {

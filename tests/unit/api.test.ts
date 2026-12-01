@@ -3,7 +3,7 @@ import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { approvalAnswers } from "../../src/shared/approval.js";
-import { MAX_MESSAGE_CHARS, type ChatSnapshot, type PushNote, type SessionsOverview } from "../../src/shared/protocol.js";
+import { MAX_MESSAGE_CHARS, type ChatSnapshot, type HandoffResult, type PushNote, type SessionsOverview } from "../../src/shared/protocol.js";
 import { makeTestApp, openSse, signedIn, tempDir, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
@@ -207,9 +207,12 @@ describe("chat lifecycle over HTTP + SSE", () => {
     await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
     const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", prompt: "continue there" });
     expect(moved.status).toBe(201);
-    const copy = moved.body as ChatSnapshot;
+    const copy = (moved.body as HandoffResult).snapshot;
     expect(copy.chatId).not.toBe(chat.chatId);
     expect(copy.harnessId).toBe("fake-b");
+    // Nothing said how: the target keeps turns, so they were copied; no writer ran.
+    expect(moved.body).toMatchObject({ how: "copied", turns: 1, fallback: null });
+    expect(moved.body).not.toHaveProperty("writer");
     // The transcript is recorded; the draft then runs as the target's first real turn.
     const target = (t as TestApp).manager.get(copy.chatId);
     await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant" && i.text.startsWith("Echo: continue there")));
@@ -220,6 +223,102 @@ describe("chat lifecycle over HTTP + SSE", () => {
     expect((await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "nope" })).status).toBe(404);
     const fresh = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
     expect((await agent.post(`/api/chats/${fresh.chatId}/handoff`).send({ harness: "fake-b" })).status).toBe(400);
+  });
+
+  describe("a handoff's choices", () => {
+    /** A chat with one finished turn, and the helpers to hand it off. */
+    async function oneTurn(options: Parameters<typeof makeTestApp>[0] = {}) {
+      const { agent, ws } = await setup(options);
+      const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+      const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first tool question" });
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+      const handoff = (body: Record<string, unknown>) => agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", ...body });
+      const open = (result: HandoffResult) => (t as TestApp).manager.get(result.snapshot.chatId);
+      return { agent, chat, sse, handoff, open };
+    }
+
+    it("sends a summary as the first message to a target that could have copied the turns", async () => {
+      const { sse, handoff, open } = await oneTurn();
+      const moved = await handoff({ how: "summary", prompt: "and then?" });
+      expect(moved.status).toBe(201);
+      expect(moved.body).toMatchObject({ how: "summary", turns: 1, fallback: null });
+      const target = open(moved.body as HandoffResult);
+      await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant"));
+      // One framed prompt, not the copied turns.
+      const users = target.snapshot().items.filter((i) => i.kind === "user");
+      expect(users).toHaveLength(1);
+      const first = users[0]?.kind === "user" ? users[0].text : "";
+      expect(first).toMatch(/^This conversation is continuing here from Fake \(project: proj\)\./);
+      expect(first).toContain("User: first tool question");
+      expect(first.endsWith("continue with this request:\n\nand then?")).toBe(true);
+      sse.close();
+    });
+
+    it("refuses to copy the turns into a target that cannot keep them, and still summarises for it", async () => {
+      const { sse, handoff, open } = await oneTurn({ fakeBBriefOnly: true });
+      const refused = await handoff({ how: "copy" });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error?.code ?? refused.body.code).toBe("cannot_copy");
+      expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+      // Said nothing, or said summary: the same briefing.
+      for (const how of [undefined, "summary"] as const) {
+        const moved = await handoff(how ? { how } : {});
+        expect(moved.status).toBe(201);
+        expect(moved.body).toMatchObject({ how: "summary", turns: 1 });
+        expect(open(moved.body as HandoffResult).snapshot().items.filter((i) => i.kind === "user")).toHaveLength(1);
+      }
+      sse.close();
+    });
+
+    it("sets the target's model before the first message runs", async () => {
+      for (const how of ["copy", "summary"] as const) {
+        const { sse, handoff, open } = await oneTurn();
+        const moved = await handoff({ how, model: "fake/slow", prompt: "go on" });
+        expect(moved.status).toBe(201);
+        const target = open(moved.body as HandoffResult);
+        await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant" && i.text.length > 0));
+        expect(target.snapshot().config.model).toBe("fake/slow");
+        // The reply that followed the draft came from that model, not the default.
+        const replies = target.snapshot().items.flatMap((i) => (i.kind === "assistant" && i.text ? [i.model] : []));
+        expect(replies.at(-1)).toBe("fake/slow");
+        sse.close();
+        await t?.close();
+        t = null;
+      }
+    });
+
+    it("refuses a model for a target that has no model choice, before anything is made", async () => {
+      const { sse, handoff } = await oneTurn();
+      const fakeB = (t as TestApp).registry.get("fake-b");
+      (fakeB as unknown as { capabilities: { supportsModelSelection: boolean } }).capabilities.supportsModelSelection = false;
+      const refused = await handoff({ model: "fake/slow" });
+      expect(refused.status).toBe(400);
+      expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+      sse.close();
+    });
+
+    it("answers 409 to a second handoff of the same chat while one is running, then allows another", async () => {
+      const { agent, chat, sse, handoff } = await setup({ fakeStopDelayMs: 600 }).then(async ({ agent, ws }) => {
+        const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+        const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+        await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+        return { agent, chat, sse, handoff: (body: Record<string, unknown>) => agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", ...body }) };
+      });
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "slow work" });
+      await sse.waitFor(() => (t as TestApp).manager.get(chat.chatId).status === "running");
+      // The first one waits out the source's stop; a second tab's, with another key or none, is refused at once.
+      const first = handoff({}).then((r) => r);
+      await sse.waitFor(() => (t as TestApp).manager.get(chat.chatId).status === "stopping");
+      const second = await handoff({ how: "summary" });
+      expect(second.status).toBe(409);
+      expect(second.body.error?.code ?? second.body.code).toBe("handoff_running");
+      expect((await first).status).toBe(201);
+      // The flag is gone once the first ended (it would also be gone after a failure).
+      expect((await handoff({ how: "summary" })).status).toBe(201);
+      sse.close();
+    });
   });
 
   it("refuses to hand off a chat a Board room or a peer owns", async () => {
@@ -253,7 +352,7 @@ describe("chat lifecycle over HTTP + SSE", () => {
     await agent.post(`/api/chats/${chat.chatId}/rename`).send({ name: "Moving chat" });
     const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", prompt: "now finish it" });
     expect(moved.status).toBe(201);
-    const target = (t as TestApp).manager.get((moved.body as ChatSnapshot).chatId);
+    const target = (t as TestApp).manager.get((moved.body as HandoffResult).snapshot.chatId);
     await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant"));
     // One prompt, no copied turns: the record framed as context, ending on the draft.
     const users = target.snapshot().items.filter((i) => i.kind === "user");
@@ -277,7 +376,7 @@ describe("chat lifecycle over HTTP + SSE", () => {
     const draft = `${"d".repeat(89_999)}!`;
     const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", prompt: draft });
     expect(moved.status).toBe(201);
-    const target = (t as TestApp).manager.get((moved.body as ChatSnapshot).chatId);
+    const target = (t as TestApp).manager.get((moved.body as HandoffResult).snapshot.chatId);
     await sse.waitFor(() => target.snapshot().items.some((i) => i.kind === "user"));
     const first = target.snapshot().items.find((i) => i.kind === "user");
     const text = first?.kind === "user" ? first.text : "";
@@ -302,7 +401,7 @@ describe("chat lifecycle over HTTP + SSE", () => {
       await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
       const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b" });
       expect(moved.status).toBe(201);
-      const target = (t as TestApp).manager.get((moved.body as ChatSnapshot).chatId);
+      const target = (t as TestApp).manager.get((moved.body as HandoffResult).snapshot.chatId);
       await sse.waitFor(() => target.snapshot().items.some((i) => i.kind === "user" && (i.images?.length ?? 0) > 0));
       const first = target.snapshot().items.find((i) => i.kind === "user");
       expect(first?.kind === "user" && first.images).toHaveLength(1);

@@ -173,6 +173,11 @@ export function toSeed(
   return { title: opts.title ?? null, todos: opts.todos ?? [], turns: carryImages(turns, opts.images ?? storedAttachment), summary };
 }
 
+/** How many turns a seed carries: those kept verbatim plus the one-line ones its summary folds. */
+export function seedTurnCount(seed: HandoffSeed): number {
+  return seed.turns.length + (seed.summary ? Math.max(0, seed.summary.split("\n").length - 1) : 0);
+}
+
 /** The open todo list as one plain block, or null when there is none. */
 export function todoText(todos: TodoItem[]): string | null {
   if (todos.length === 0) return null;

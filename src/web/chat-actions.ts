@@ -3,7 +3,7 @@
 // thinking level, re-read the models, and hand the chat off. The chat beside
 // the main one uses these; the main pane's own versions in App.tsx do more
 // (Edit and Retry by branching, forks, file undo), so it keeps them.
-import type { ChatSnapshot, ConfigPatch, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
+import type { ChatSnapshot, ConfigPatch, HandoffResult, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
 import { api, ApiError } from "./api.js";
 import type { ChatState } from "./chat-state.js";
 import { appCommand } from "./commands.js";
@@ -76,7 +76,7 @@ export function chatActions(
     },
     handoff: async (harnessId, draft) => {
       try {
-        onReplaced(await api<ChatSnapshot>(`/api/chats/${id}/handoff`, { body: { harness: harnessId, ...(draft.trim() ? { prompt: draft } : {}) } }));
+        onReplaced((await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: { harness: harnessId, ...(draft.trim() ? { prompt: draft } : {}) } })).snapshot);
       } catch (e) {
         fail(e);
       }

@@ -26,6 +26,7 @@ import { landTitle, viewTransition } from "./morph.js";
 import type {
   SessionMarkState,
   ChatSnapshot,
+  HandoffResult,
   CheckpointPreview,
   CheckpointRestored,
   ConfigPatch,
@@ -1805,7 +1806,7 @@ export function App() {
     if (!chat) return;
     const prompt = draft.trim() ? draft : undefined;
     try {
-      const next = await api<ChatSnapshot>(`/api/chats/${chat.chatId}/handoff`, { body: { harness: harnessId, ...(prompt ? { prompt } : {}) } });
+      const { snapshot: next } = await api<HandoffResult>(`/api/chats/${chat.chatId}/handoff`, { body: { harness: harnessId, ...(prompt ? { prompt } : {}) } });
       const target = boot?.harnesses.find((h) => h.id === harnessId);
       const turns = chat.items.filter((i) => i.kind === "user" && !i.command).length;
       showChat(next);
