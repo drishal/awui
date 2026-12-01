@@ -632,9 +632,14 @@
   background-image: linear-gradient(115deg, transparent 38%, var(--sheen-filled) 50%, transparent 62%);
 }
 
-:is(.pill-trigger, .pill-select, .pill-btn, .btn, .round-btn, .icon-btn, .ghost-icon, .compact-chip, .filter-chip, .quick-chip, .switch, .theme-card-pick):active:not(:disabled)::after,
+ :is(.pill-trigger, .pill-select, .pill-btn, .btn, .round-btn, .icon-btn, .ghost-icon, .compact-chip, .filter-chip, .quick-chip, .switch, .theme-card-pick):active:not(:disabled)::after,
 :is(.pill-trigger, .pill-select, .pill-btn, .btn, .round-btn, .icon-btn, .ghost-icon, .compact-chip, .filter-chip, .quick-chip, .switch, .theme-card-pick):focus-visible::after {
   animation: sheen-sweep var(--dur-spring) var(--ease-out);
+}
+
+/* Wash hosts: no sheen sweep on a pointer press (R3); keyboard focus still sweeps. */
+:is(.composer-actions .round-btn, .pill-trigger, .pill-select, .pill-btn, .compact-chip, .filter-chip, .quick-chip, .stack-chip, .process-head, .tool-head, .session):active:not(:disabled)::after {
+  animation-name: none;
 }
 
 /* A select pill's focus is the native select's, so the wrapper has to ask for it. */
