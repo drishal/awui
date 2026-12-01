@@ -95,6 +95,21 @@ test("the context panel draws how the context grew, with a name a screen reader 
   await openChat(page);
   await page.getByRole("button", { name: "Open contextual work details" }).click();
   await expect(page.getByRole("complementary", { name: "Chat context" }).getByText("No agents, jobs or comments.")).toBeVisible();
+  // The sentence is a card of its own, not loose text: the same face as a group, one 32px row, and the stack's
+  // 6px gap to the usage card below it.
+  const idle = await page.getByRole("complementary", { name: "Chat context" }).evaluate((el) => {
+    const card = el.querySelector(".context-idle") as HTMLElement;
+    const usage = el.querySelector(".context-section-memory") as HTMLElement;
+    const box = card.getBoundingClientRect();
+    return {
+      face: getComputedStyle(card).backgroundColor,
+      height: box.height,
+      gap: Math.round((usage.getBoundingClientRect().top - box.bottom) * 10) / 10,
+    };
+  });
+  expect(idle.face).not.toBe("rgba(0, 0, 0, 0)");
+  expect(idle.height).toBeGreaterThanOrEqual(32);
+  expect(idle.gap).toBe(6);
   await sendAndWait(page, "second question");
   await page.getByTestId("context-ring").click();
   const panel = page.getByRole("dialog", { name: "Context and usage" });

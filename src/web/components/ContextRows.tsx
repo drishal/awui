@@ -1,14 +1,19 @@
-// The context panel's one row language. Every section draws the same soft card of
-// rows — a leading icon, a label, an optional second line, and a right-aligned
-// status or action — so a run, a job and a review comment read as one system.
+// The context panel's one row language. Each section is one complete card — its header and
+// its rows inside the same face — and every row has the same shape: a leading icon in a
+// fixed column, a label, an optional second line, and a right-aligned status or action, so a
+// run, a job and a review comment read as one system.
 // Presentational only: the panel owns the data, the wording lives in context-panel.ts.
 import type { ReactNode } from "react";
 import { IconChevronDown } from "../icons.js";
 import type { ContextSectionId, StatusTone } from "../context-panel.js";
 
-/** One collapsible group: a small muted label above a card of rows. */
+/**
+ * One collapsible group. The section is the card — its header, count, and open rows share one
+ * face, hairline, and radius — and the body is only the content region inside it, separated
+ * from the header by one hairline. A folded group is that same card, its header alone.
+ */
 export function ContextGroup({ id, label, count, open, attention = false, onToggle, children }: { id: ContextSectionId; label: string; count?: number | undefined; open: boolean; attention?: "accent" | "warn" | false; onToggle: (id: ContextSectionId) => void; children: ReactNode }) {
-  return <section className={`context-section context-section-${id}${attention ? " is-attention" : ""}`}>
+  return <section className={`context-section context-section-${id}${open ? " is-open" : ""}${attention ? " is-attention" : ""}`}>
     <button type="button" className="context-section-head" aria-expanded={open} onClick={() => onToggle(id)}>
       <h3>{label}</h3>
       {attention ? <span className={`context-attention${attention === "warn" ? " is-warn" : ""}`} aria-hidden="true" /> : null}

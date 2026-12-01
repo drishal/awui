@@ -1,9 +1,9 @@
 /* The active work context rail, outside the file/split/work panels it describes.
-   Collapsed it is a 40px rail of icon controls and a live-state indicator. Expanded it is one row saying
-   where the project stands, then one card per group of rows. A group with nothing to say is left out
-   rather than drawn empty. The cards are --surface on the panel's --card so they read as fore-ground, and
-   every row uses the same three columns (icon, text, status/action) so a run, a job and a comment look
-   alike. */
+   Collapsed it is a 40px rail of icon controls and a live-state indicator. Expanded it is one stack of cards:
+   the project's standing, an idle sentence when there is nothing else to say, then one complete card per group
+   of work — its header and its rows inside the same face, hairline and radius, 6px apart, so a group reads as
+   one thing rather than a label over a box. A group with nothing to say is left out rather than drawn empty.
+   Every row uses the same three columns (icon, text, status/action) so a run, a job and a comment look alike. */
 .context-work {
   position: relative;
   display: flex;
@@ -107,19 +107,44 @@
 /* ---- the scrolled detail ---- */
 .context-scroller { flex: 1; min-height: 0; padding: 9px 10px 20px; overflow: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-text) 30%, transparent) transparent; }
 
-/* Where the project stands: one quiet 28px row under the panel's heading. The chat's name and project are
-   already in the header beside it, so this says only what they do not. */
+/* The detail is one stack of cards: the shared 6px gap is what separates a group from the group below it, so no
+   card carries its own outer margin. The same wrapper serves the inline scroller and the phone sheet. */
+.context-details { display: flex; flex-direction: column; gap: 6px; }
+
+/* ---- one card: the recipe every group, the git summary, and the idle sentence share ----
+   The strip's recipe one step above the panel's --card: a --dock-face face at 92 %, the shared hairline, the
+   menus' radius, and the one specular lip. No shadow and no blur — these cards sit inside a scroller, and a
+   repeated frost in a list that scrolls repaints on every frame. */
+.context-section,
+.context-git,
+.context-idle {
+  position: relative;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--dock-face) 92%, transparent);
+}
+.context-section::before,
+.context-git::before,
+.context-idle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+  pointer-events: none;
+}
+
+/* Where the project stands: one 32px card under the panel's heading. The chat's name and project are already in
+   the header beside it, so this says only what they do not. A pointer on it is a pointer on the card, so the
+   hover is the strip's folded-card face. */
 .context-git {
   display: flex;
-  min-height: 28px;
+  min-height: 32px;
   align-items: center;
   gap: 6px;
-  margin: 0 -4px;
-  padding: 0 2px 0 4px;
-  border-radius: var(--r-sm);
-  background: transparent;
+  padding: 0 8px;
 }
-.context-git:hover { background: var(--hover); }
+.context-git:hover { background: color-mix(in srgb, var(--dock-face), var(--text) 6%); }
 .context-git-branch-icon { flex: none; color: var(--muted-text); }
 .context-git-branch { min-width: 0; overflow: hidden; color: var(--text-2); font-family: var(--font-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .context-git-op { flex: none; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: var(--r-control); color: var(--warn); font-size: 10px; white-space: nowrap; }
@@ -144,18 +169,19 @@
 .context-git-review:focus-visible { color: var(--text-2); }
 .context-git-review:hover { background: var(--active); color: var(--text); }
 
-/* ---- one group: a small muted label, then its card ---- */
-.context-section { margin-top: 12px; }
+/* ---- one group: the section is the card, its header and its open rows inside it ----
+   The card's hairline is part of the header's 32px, so a folded group is a 32px card with no body to draw. */
 .context-section-head {
   display: flex;
   width: 100%;
+  min-height: calc(32px - 2px);
   align-items: center;
   gap: 6px;
-  padding: 2px 4px 5px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
-  color: var(--muted-text);
+  color: var(--text-2);
   text-align: left;
   cursor: pointer;
 }
@@ -165,44 +191,56 @@
   margin: 0;
   overflow: hidden;
   color: inherit;
-  /* A group's name is a sentence, not a stencil: 12px 550, sentence case, no tracking. Three groups of
-     broadcast capitals above three cards read as chrome, and the rows under them are the content. */
-  font-size: 12px;
-  font-weight: 550;
+  /* A group's name is a sentence, not a stencil: 13px 600, sentence case, no tracking — the strip header's
+     recipe. Three groups of broadcast capitals above three cards read as chrome; the rows under them are the
+     content. */
+  font-size: 13px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.context-section-head:hover { color: var(--text-2); }
+/* A folded group is the card itself, so the pointer is on the card whenever it is on the header: the hover is the
+   strip's folded-card face, never a wash on a square-cornered button inside it. */
+.context-section:not(.is-open):hover { background: color-mix(in srgb, var(--dock-face), var(--text) 6%); }
+/* An open header hovers alone, and takes the card's top corners so its wash does not square one off. */
+.context-section.is-open > .context-section-head:hover { background: var(--hover); border-radius: var(--r-lg) var(--r-lg) 0 0; }
 .context-count { min-width: 14px; color: var(--muted-text); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
 .context-fold { color: var(--muted-text); transform: rotate(-90deg); transition: transform var(--dur-hover) var(--ease-out); }
 .context-section-head[aria-expanded="true"] .context-fold { transform: none; }
 /* A dot, not a coloured heading: the group is asking for you, and the rows say why. */
 .context-attention { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
 .context-attention.is-warn { background: var(--warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 20%, transparent); }
+/* The body is only the content region: no face, border, or radius of its own (a card inside a card), just the one
+   hairline that separates the navigation from what it opened. It is not clipped, so a row's own radius and the
+   global focus outlines stay visible. */
 .context-section-body {
   display: grid;
   gap: 2px;
   padding: 3px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-md);
-  background: var(--surface);
+  border-top: 1px solid var(--hairline);
 }
 
 /* ---- one row: icon, label and its second line, status, actions ---- */
 .context-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+/* One standard row: a 24px icon column, the text, then the status/action unit. 44px is the minimum most rows
+   already need for a title and its second line; a wrapped title, a note, or a long question grows the row rather
+   than clipping it. The aside holds both the status and the actions, so the row needs no fourth column. */
 .context-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: start;
-  gap: 4px;
+  column-gap: 6px;
   min-width: 0;
+  min-height: 44px;
   padding: 5px 6px;
   border-radius: var(--r-sm);
 }
 .context-row:hover { background: var(--hover); }
 /* The row's grid starts at the first text line: the icon and the trailing status/button unit
-   align with it, not with the row's middle, so a two-line title never centres its neighbours. */
-.context-row-icon { display: grid; place-items: center; color: var(--muted-text); margin-top: 1px; }
+   align with it, not with the row's middle, so a two-line title never centres its neighbours.
+   An ordinary 13px icon is centred in an 18px box (the first line's height); the usage pie gets a
+   24px box of its own. Both sit in the same column, so text starts at the same x in every row. */
+.context-row-icon { display: grid; place-items: center; width: 24px; height: 18px; color: var(--muted-text); }
 .context-row-text { display: grid; min-width: 0; gap: 1px; }
 .context-row-title { overflow: hidden; color: var(--text); font-size: 12.5px; line-height: 1.35; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
 .context-row-aside { display: flex; align-items: flex-start; gap: 4px; }
@@ -264,10 +302,9 @@
 .context-question .context-foot-button { justify-content: flex-start; padding-left: 7px; color: var(--warn); }
 
 /* ---- context usage: the ring on the row, then its one thin track ---- */
-/* The usage card's one tall row: the pie, the share in words, and the way into the full view. It is the
-   rail's only 44px row, which is what makes the card read as the panel's anchor when nothing is running. */
-.context-usage-row { min-height: 44px; padding: 6px 6px 6px 8px; gap: 10px; }
-.context-usage-row .context-row-icon { width: 24px; height: 24px; }
+/* The usage card's row: the pie, the share in words, and the way into the full view. It uses the standard row
+   grid, so its text starts where every other row's does; only the pie's 24px box is taller than an icon's. */
+.context-usage-row .context-row-icon { height: 24px; }
 /* The same accent the thin track under it uses: one figure, one hue, and the disc's faint fill keeps
    the unfilled share visible without a ring. Warn and danger still take the whole pie. */
 .context-pie { display: grid; place-items: center; color: var(--accent); }
@@ -276,17 +313,30 @@
 .context-pie .context-arc { transition: stroke-dasharray var(--dur-spring) var(--spring), stroke-dashoffset var(--dur-spring) var(--spring); }
 .context-pie.tone-warn { color: var(--warn); }
 .context-pie.tone-danger { color: var(--danger); }
-.context-usage-row .context-row-title { font-size: 12.5px; }
 .context-usage-bar { position: relative; height: 3px; margin: 2px 7px 6px; background: var(--surface-2); border-radius: 2px; }
 .context-usage-bar::after { display: block; width: var(--context-value); height: 100%; content: ""; border-radius: inherit; background: var(--accent); }
-
-/* The rail with nothing in it: one quiet sentence where the groups would be, never a stack of empty ones. */
-.context-idle { margin: 16px 6px 0; color: var(--muted-text); font-size: 11.5px; line-height: 1.5; }
+/* The panel with nothing running says so once, in words, in a card of its own before the usage group: it is
+   feedback, not an empty work group, and it must not hide inside a group that a person can fold away. It is not
+   interactive, so no hover and no cursor; the sentence may wrap and the card grows with it. */
+.context-idle {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  /* No outer margin: the stack's 6px gap is the only space around a card (a paragraph would bring its own). */
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
 .context-error { margin: 10px 2px 0; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 
 @media (pointer: coarse) {
-  /* A thumb: rows and their buttons grow, while the 40px rail keeps its width. */
-  .context-row { padding: 7px 6px; }
+  /* A thumb: the single-line controls and the rows grow, while the 40px rail keeps its width. Actions are always
+     visible here, so the row's buttons do not wait for a hover. */
+  .context-section-head,
+  .context-git { min-height: 40px; }
+  .context-row { min-height: 48px; padding: 7px 6px; }
   .context-row-button { width: 30px; height: 30px; opacity: 1; }
   .context-foot-button { padding-block: 9px; }
 }

@@ -87,6 +87,147 @@ test("work happens along with its chart: context count follows the original tool
   await expect(panel.locator(".context-section-memory .context-section-body")).toHaveCount(0);
 });
 
+/**
+ * The rail's grouping as a person sees it: each group is one complete card (header and rows inside the same
+ * face, hairline and `--r-lg` radius), the cards are 6px apart, and the panel stays anchored and full height.
+ * Measurements, not class names: a rule that re-splits a card or floats the panel fails here.
+ */
+test("each Active work group is one complete card inside the anchored panel", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "subagents");
+  await sendAndWait(page, "bgjob");
+  const panel = page.getByRole("complementary", { name: "Chat context" });
+  await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
+  // Both work groups may have opened themselves for live work; a folded one is opened here.
+  for (const name of ["Agents and lineage", "Background jobs"]) {
+    const head = panel.getByRole("button", { name: new RegExp(name) });
+    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  }
+
+  const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-lg").trim());
+  const card = await panel.evaluate((el) => {
+    const section = el.querySelector<HTMLElement>(".context-section-agents") as HTMLElement;
+    const head = section.querySelector<HTMLElement>(".context-section-head") as HTMLElement;
+    const body = section.querySelector<HTMLElement>(".context-section-body") as HTMLElement;
+    const cs = getComputedStyle(section);
+    const bs = getComputedStyle(body);
+    const box = section.getBoundingClientRect();
+    const headBox = head.getBoundingClientRect();
+    const bodyBox = body.getBoundingClientRect();
+    return {
+      face: cs.backgroundColor,
+      radius: cs.borderTopLeftRadius,
+      // One card means the header and the open rows are inside the section's own box.
+      inside: headBox.top >= box.top && headBox.bottom <= box.bottom && bodyBox.top >= headBox.bottom - 1 && bodyBox.bottom <= box.bottom,
+      bodyFace: bs.backgroundColor,
+      bodyBorders: [bs.borderTopWidth, bs.borderLeftWidth, bs.borderRightWidth, bs.borderBottomWidth],
+    };
+  });
+  expect(card.face).not.toBe("rgba(0, 0, 0, 0)");
+  expect(card.face).not.toBe("transparent");
+  expect(card.radius).toBe(radius);
+  expect(card.inside).toBe(true);
+  // The body is content inside the card, never a second card: no face, no outer border, one top separator.
+  expect(card.bodyFace).toBe("rgba(0, 0, 0, 0)");
+  expect(card.bodyBorders).toEqual(["1px", "0px", "0px", "0px"]);
+
+  // The stack owns the separation between groups: exactly 6px, measured from the cards' own boxes.
+  const gaps = await panel.evaluate((el) => {
+    const stack = el.querySelector(".context-details") as HTMLElement;
+    const boxes = [...stack.children].map((child) => child.getBoundingClientRect()).filter((box) => box.height > 0);
+    return boxes.slice(1).map((box, at) => Math.round((box.top - (boxes[at] as DOMRect).bottom) * 10) / 10);
+  });
+  expect(gaps.length).toBeGreaterThan(1);
+  expect(gaps.every((gap) => gap === 6)).toBe(true);
+
+  // A two-line run row and the usage row share one grid: the same text start and the same 44px minimum.
+  const rows = await panel.evaluate((el) => {
+    const read = (row: Element) => ({
+      minHeight: getComputedStyle(row).minHeight,
+      height: Math.round(row.getBoundingClientRect().height),
+      textX: Math.round((row.querySelector(".context-row-text") as HTMLElement).getBoundingClientRect().x * 10) / 10,
+    });
+    const run = el.querySelector(".context-section-agents .context-row") as Element;
+    const usage = el.querySelector(".context-usage-row") as Element;
+    return { run: read(run), usage: read(usage) };
+  });
+  expect(rows.run.minHeight).toBe("44px");
+  expect(rows.usage.minHeight).toBe("44px");
+  expect(rows.run.height).toBeGreaterThanOrEqual(44);
+  expect(rows.usage.height).toBeGreaterThanOrEqual(44);
+  expect(rows.run.textX).toBeCloseTo(rows.usage.textX, 0);
+
+  // Folded, the usage group is still a card: the same face and radius, 32px tall, with no body mounted.
+  await panel.getByRole("button", { name: /Context and usage/ }).click();
+  const folded = await panel.evaluate((el) => {
+    const section = el.querySelector<HTMLElement>(".context-section-memory") as HTMLElement;
+    const cs = getComputedStyle(section);
+    return {
+      height: Math.round(section.getBoundingClientRect().height),
+      face: cs.backgroundColor,
+      radius: cs.borderTopLeftRadius,
+      open: section.classList.contains("is-open"),
+      bodies: section.querySelectorAll(".context-section-body").length,
+    };
+  });
+  expect(folded.height).toBe(32);
+  expect(folded.face).not.toBe("rgba(0, 0, 0, 0)");
+  expect(folded.radius).toBe(radius);
+  expect(folded.open).toBe(false);
+  expect(folded.bodies).toBe(0);
+
+  // Anchored, not floating: the panel keeps the work column's top, bottom and right edges, and its left hairline.
+  const work = (await page.locator(".context-work").boundingBox()) as { x: number; y: number; width: number; height: number };
+  const panelBox = (await panel.boundingBox()) as { x: number; y: number; width: number; height: number };
+  expect(panelBox.y).toBeCloseTo(work.y, 0);
+  expect(panelBox.height).toBeCloseTo(work.height, 0);
+  expect(panelBox.x + panelBox.width).toBeCloseTo(work.x + work.width, 0);
+  expect(await panel.evaluate((el) => getComputedStyle(el).borderLeftWidth)).toBe("1px");
+  expect(await panel.evaluate((el) => getComputedStyle(el).margin)).toBe("0px");
+
+  // Reduced motion still turns the panel's fold and the chevron off; the cards add no motion of their own.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await panel.evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+  expect(await panel.locator(".context-fold").first().evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+});
+
+test.describe("a touch sheet's context cards", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("grows its headers and rows for a thumb, and the actions stay reachable", async ({ page }) => {
+    await signInAndOpen(page);
+    await newChat(page);
+    await sendAndWait(page, "subagents");
+    await page.getByRole("button", { name: "Expand chat context", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Active chat context" });
+    await expect(sheet).toBeVisible();
+    const head = sheet.getByRole("button", { name: /Agents and lineage/ });
+    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+
+    const sizes = await sheet.evaluate((el) => {
+      const headBox = (el.querySelector(".context-section-head") as HTMLElement).getBoundingClientRect();
+      const row = el.querySelector(".context-section-body .context-row") as HTMLElement;
+      const button = row.querySelector(".context-row-button") as HTMLElement;
+      return {
+        head: Math.round(headBox.height),
+        row: Math.round(row.getBoundingClientRect().height),
+        actionOpacity: getComputedStyle(button).opacity,
+        sheetOverflow: el.scrollWidth - el.clientWidth,
+        pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    expect(sizes.head).toBeGreaterThanOrEqual(40);
+    expect(sizes.row).toBeGreaterThanOrEqual(48);
+    // A coarse pointer never hides an action behind a hover.
+    expect(sizes.actionOpacity).toBe("1");
+    expect(sizes.sheetOverflow).toBeLessThanOrEqual(1);
+    expect(sizes.pageOverflow).toBeLessThanOrEqual(1);
+    await expect(sheet.getByRole("button", { name: "Open scout run", exact: true }).first()).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Open context and timings" })).toBeVisible();
+  });
+});
+
 test("a slow context chunk reserves the panel instead of clipping its label", async ({ page }) => {
   await page.route(/ContextPanel-.*\.js$/, async route => {
     await new Promise(resolve => setTimeout(resolve, 1500));

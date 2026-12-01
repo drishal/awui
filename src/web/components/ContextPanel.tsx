@@ -181,7 +181,7 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
   };
   const error = noteError ?? reviewError;
 
-  const details = (
+  const cards = (
     <>
       {/* Where the project stands, in one row: the header above already names the chat and its project, so
           this card holds only what they do not — the branch, what it changed, and the way into review. */}
@@ -278,6 +278,9 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
       {error ? <p className="context-error" role="alert">{error}</p> : null}
     </>
   );
+  // One stack of cards for the inline panel and the phone sheet alike: each group is a complete
+  // card, and the 6px gap between them is what separates one group from the next.
+  const details = <div className="context-details">{cards}</div>;
 
   if (mode === "sheet") {
     return <Dialog title="Active chat context" onClose={onClose}>
