@@ -60,11 +60,15 @@ export function takeBox(key: string, now = Date.now()): Box | null {
 
 /**
  * The move that puts `to` back where `from` was: whole pixels, null when it would not show. With `height`
- * the card's height changes too (`dh`), which counts as movement by itself.
+ * the card's height changes too (`dh`), which counts as movement by itself. With `anchor: "bottom"` the move
+ * is measured between the two bottom edges instead of the tops: a card pinned to the bottom of its column
+ * grows its top upward when its height animates, so the bottom is the edge the reader was watching, and a
+ * taller box takes off from it rather than from a top already offset by the height difference.
  */
-export function flight(from: Box, to: Box, height = false): { dx: number; dy: number; dh: boolean } | null {
+export function flight(from: Box, to: Box, height = false, anchor: "top" | "bottom" = "top"): { dx: number; dy: number; dh: boolean } | null {
   const dx = Math.round(from.left - to.left);
-  const dy = Math.round(from.top - to.top);
+  const fy = anchor === "bottom" ? from.top + from.height - (to.top + to.height) : from.top - to.top;
+  const dy = Math.round(fy);
   const dh = height && Math.abs(from.height - to.height) > 0.5;
   return dx === 0 && dy === 0 && !dh ? null : { dx, dy, dh };
 }
@@ -83,6 +87,11 @@ export interface LandOptions {
   spring?: boolean;
   /** Carry the height from the old box to the new one (the element clips while it does). */
   height?: boolean;
+  /**
+   * Pin the first frame's edge: the two tops by default, or the two bottoms (`flight` says why — a card
+   * pinned to the bottom of its column grows its top upward while its height animates).
+   */
+  anchor?: "top" | "bottom";
   /** Extra values for the first frame, e.g. an opacity to rise from. */
   from?: Keyframe;
   /** A class that holds while it glides (the CSS clips a card to its animated height with it, and holds its contents back). */
@@ -114,7 +123,7 @@ export function glide(from: Box, el: HTMLElement | null, opts: LandOptions = {})
   const id = opts.id ?? `morph:glide`;
   cancelMove(el, id);
   const to = el.getBoundingClientRect();
-  const move = flight(from, to, opts.height === true);
+  const move = flight(from, to, opts.height === true, opts.anchor);
   if (!move) return null;
   const easing = getComputedStyle(el).getPropertyValue(opts.spring ? "--spring" : "--ease-out").trim() || "ease-out";
   const hold = opts.while;

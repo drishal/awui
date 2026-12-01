@@ -89,7 +89,7 @@ export function releasePastes(chatId: string): PasteAttachment[] {
 interface Flight {
   run: Animation;
   /** The card's layout bottom with the flight's translate taken out: the base that must not move under it. */
-  top: number;
+  bottom: number;
   width: number;
   endAt: number;
   stop: () => void;
@@ -781,7 +781,7 @@ export function Composer({
   // stops with the animation it was watching.
   const landing = useRef<Flight | null>(null);
   /** Where the card lays out, with its own flight taken back out: the height it animates and the move it paints. */
-  const baseTopOf = (el: HTMLElement): number => {
+  const baseBottomOf = (el: HTMLElement): number => {
     const rect = el.getBoundingClientRect();
     const move = /matrix\(([^)]+)\)/.exec(getComputedStyle(el).transform);
     const dy = move?.[1]?.split(",")[5];
@@ -810,13 +810,15 @@ export function Composer({
     }
     const ms = durationMs(el, "--dur-spring", 420);
     const from = peekBox("start-card");
-    const run = land("start-card", el, { height: true, while: "is-landing", duration: ms });
+    const run = land("start-card", el, { height: true, anchor: "bottom", while: "is-landing", duration: ms });
     if (!run) {
       focusLanded();
       return;
     }
-    // The box this flight takes off from, on the card: the one place a person (or a test) can read where the dock
-    // was handed over, since the handoff itself is a module's memory.
+    // The take-off records below (`data-landing-from`, `-takeoff`, `-retargets`) are test hooks: the handoff
+    // lives in a module's memory, so they are the one place a person (or a test) can read where the dock was
+    // handed over and where each flight took off. Nothing in the app reads them, and the stop below removes
+    // them on landing.
     if (from) el.dataset.landingFrom = JSON.stringify(from);
     // The box this flight's first frame is drawn in: the handoff's, or a retarget's compensated one. A test reads it
     // to check the frame it sees against the frame the flight was given.
@@ -842,7 +844,7 @@ export function Composer({
       stop();
     };
     run.onfinish = run.oncancel = finished;
-    landing.current = { run, top: baseTopOf(el), width: paintedOf(el).width, endAt: performance.now() + ms, stop };
+    landing.current = { run, bottom: baseBottomOf(el), width: paintedOf(el).width, endAt: performance.now() + ms, stop };
     el.dataset.landingWatch = "true";
     // A glide whose destination moves underneath it (a send's queue row, the first stream events growing the status
     // stack, the transcript drawing its first turn) would jump: the flight is a transform against a base box, so any
@@ -863,7 +865,7 @@ export function Composer({
         return;
       }
       const painted = paintedOf(el);
-      const shift = baseTopOf(el) - flight.top;
+      const shift = baseBottomOf(el) - flight.bottom;
       if (Math.abs(shift) > 0.5 || Math.abs(painted.width - flight.width) > 0.5) {
         const left = Math.max(80, flight.endAt - performance.now());
         // Where the card is painted *with the base's shift taken out*: the rect now carries the old flight plus the
@@ -872,14 +874,14 @@ export function Composer({
         flight.run.oncancel = flight.run.onfinish = null;
         flight.run.cancel();
         el.dataset.landingRetargets = String(Number(el.dataset.landingRetargets ?? "0") + 1);
-        const again = glide(from, el, { height: true, while: "is-landing", duration: left, id: "morph:start-card" });
+        const again = glide(from, el, { height: true, anchor: "bottom", while: "is-landing", duration: left, id: "morph:start-card" });
         if (!again) {
           stop();
           return;
         }
         el.dataset.landingTakeoff = JSON.stringify(from);
         again.onfinish = again.oncancel = finished;
-        landing.current = { run: again, top: baseTopOf(el), width: paintedOf(el).width, endAt: performance.now() + left, stop };
+        landing.current = { run: again, bottom: baseBottomOf(el), width: paintedOf(el).width, endAt: performance.now() + left, stop };
       }
       frame = requestAnimationFrame(watch);
     };

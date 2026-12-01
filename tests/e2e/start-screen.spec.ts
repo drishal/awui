@@ -415,6 +415,8 @@ const holdFlight = (page: import("@playwright/test").Page, share: number) =>
       retargets: Number(card.dataset.landingRetargets ?? "0"),
       /** The box this flight's first frame is drawn in: the handoff's, or a retarget's compensated one. */
       from: recorded ? (JSON.parse(recorded) as { top: number; left: number; width: number; height: number }) : null,
+      /** The box the start screen handed over, as the dock recorded it when it claimed the handoff. */
+      handed: card.dataset.landingFrom ? (JSON.parse(card.dataset.landingFrom) as { top: number; left: number; width: number; height: number }) : null,
     };
   }, share);
 
@@ -441,25 +443,20 @@ const sendFromBox = (page: import("@playwright/test").Page) =>
 
 test("the dock flies from the start screen's box to its own place", async ({ page }) => {
   await signInAndOpen(page);
-  await page.getByRole("textbox", { name: box }).fill("carry this down");
+  await page.getByRole("textbox", { name: box }).fill("carry this down\nand on, over a second line\nand a third for good measure");
   await sendFromBox(page);
   await waitForFlight(page);
-  // The box the flight actually took off from, recorded on the card by the dock that claimed the handoff: the box is
-  // re-taken when the held screen unmounts, so the one read at Enter is not necessarily this one.
+  // The box the start screen handed over, recorded on the card by the dock that claimed it: the box is re-taken
+  // when the held screen unmounts, so the one read at Enter is not necessarily this one. The draft runs to three lines, so the
+  // start card stands taller than the dock it becomes and a take-off pinned on the wrong edge would show.
   const first = await holdFlight(page, 0);
-  expect(first.from, "the flight records the box it takes off in").not.toBeNull();
-  // The flight starts as the start card's box, growing out of its bottom edge: the height it carries is the box's,
-  // and the edge it rests on is the box's (a height morph moves the top while the bottom stays put).
-  const frame = await page.evaluate(() => {
-    const run = document.getAnimations().find((animation) => animation.id === "morph:start-card");
-    const keys = (run?.effect as KeyframeEffect | null)?.getKeyframes() ?? [];
-    return { endHeight: Number.parseFloat(String(keys[keys.length - 1]?.height ?? "0")) || 0 };
-  });
-  // The flight's own first frame: the start screen's height, offset so the height morph begins from the dock's
-  // geometry. It is where the handoff box's bottom edge sits, one height difference up.
-  expect(Math.abs(first.height - first.from!.height)).toBeLessThanOrEqual(2);
-  expect(frame.endHeight).toBeGreaterThan(0);
-  expect(Math.abs(first.top - (first.from!.top - (first.from!.height - frame.endHeight)))).toBeLessThanOrEqual(2);
+  expect(first.handed, "the dock records the box it was handed").not.toBeNull();
+  // The first frame is that box, both edges of it: the height it carries is the box's, and it rests on the box's
+  // bottom edge — the card is pinned to the bottom of its column, so its own height animation grows the top
+  // upward, and the bottom is the edge that does not move.
+  expect(Math.abs(first.height - first.handed!.height)).toBeLessThanOrEqual(2);
+  expect(Math.abs(first.top - first.handed!.top)).toBeLessThanOrEqual(2);
+  expect(Math.abs(first.bottom - (first.handed!.top + first.handed!.height))).toBeLessThanOrEqual(2);
   expect(first.stillFlying).toBe(true);
   // A translate, not a fade: the first frame is moved off its own layout box by the flight.
   expect(/matrix\(1, 0, 0, 1, [-\d.]+, [-\d.]+\)/.test(first.transform)).toBe(true);
@@ -476,7 +473,7 @@ test("the dock flies from the start screen's box to its own place", async ({ pag
   });
   expect(settled.transform).toBe("none");
   expect(Math.abs(settled.top - rest.top)).toBeLessThanOrEqual(2);
-  expect(settled.top).toBeGreaterThan(first.from!.top + 8);
+  expect(settled.top).toBeGreaterThan(first.handed!.top + 8);
 });
 
 test("a base shift under the flight is retargeted, not stepped", async ({ page }) => {
@@ -484,8 +481,10 @@ test("a base shift under the flight is retargeted, not stepped", async ({ page }
   await page.getByRole("textbox", { name: box }).fill("push the dock up");
   await sendFromBox(page);
   await waitForFlight(page);
-  // Held mid-flight: no time passes on its own, so the only thing that can move it is the base under it.
-  const before = await holdFlight(page, 0.5);
+  // Held at a fifth of its time, where the height morph still has most of its distance to close: no time passes
+  // on its own, so the only thing that can move it is the base under it — and a take-off pinned on the wrong
+  // edge would show by the height still in flight.
+  const before = await holdFlight(page, 0.2);
   // 30 px of extra padding on the composer moves the card's own box: the base the flight is a transform against.
   await page.evaluate(() => {
     const composer = document.querySelector(".chat-body > .composer") as HTMLElement;
@@ -495,11 +494,15 @@ test("a base shift under the flight is retargeted, not stepped", async ({ page }
   await expect(page.locator(".chat-body .composer-card")).toHaveAttribute("data-landing-retargets", "1");
   const retake = await holdFlight(page, 0);
   expect(retake.retargets).toBeGreaterThanOrEqual(1);
-  // The new flight takes off where the eye last saw the card: the 30 px the base moved never reaches the screen.
+  // The new flight takes off where the eye last saw the card, on both edges: the mid-flight height the old
+  // flight still carried is part of the take-off, so the 30 px the base moved never reaches the screen — and
+  // neither does the height difference a top-pinned take-off would sit above it by.
   expect(retake.from).not.toBeNull();
   expect(Math.abs(retake.from!.top - before.top)).toBeLessThanOrEqual(2);
+  expect(Math.abs((retake.from!.top + retake.from!.height) - (before.top + before.height))).toBeLessThanOrEqual(2);
   // ... and the frame it is painted in is that take-off, not the shifted box.
   expect(Math.abs(retake.top - before.top)).toBeLessThanOrEqual(2);
+  expect(Math.abs(retake.bottom - before.bottom)).toBeLessThanOrEqual(2);
   await endFlight(page);
   await expect(page.locator(".composer-card.is-landing")).toHaveCount(0);
 });

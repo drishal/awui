@@ -47,6 +47,17 @@ describe("morph", () => {
     expect(flight(box(0, 0, 500, 120), box(0, 0, 500, 90), true)).toEqual({ dx: 0, dy: 0, dh: true });
     expect(flight(box(0, 0, 500, 90.3), box(0, 0, 500, 90), true)).toBeNull();
   });
+  it("pins a height morph's first frame on the bottom edge when asked, and only then", () => {
+    // The dock's own geometry: pinned to the bottom of its column, so its layout top is bottom − height and
+    // the height animation grows the top upward while the bottom stays put.
+    const start = box(0, 100, 400, 120);
+    const dock = box(0, 560, 400, 60);
+    expect(flight(start, dock, true)).toEqual({ dx: 0, dy: -460, dh: true });
+    expect(flight(start, dock, true, "bottom")).toEqual({ dx: 0, dy: -400, dh: true });
+    // Same heights: the two anchors agree, so a caller that passes the bottom without a height morph is unchanged.
+    expect(flight(box(0, 100, 400, 60), box(0, 560, 400, 60), false, "bottom")).toEqual({ dx: 0, dy: -460, dh: false });
+    expect(flight(box(10, 100, 400, 60), box(10, 100, 400, 60), false, "bottom")).toBeNull();
+  });
 });
 
 describe("a title's arrival", () => {
@@ -164,6 +175,23 @@ describe("glide", () => {
     const run = land("start-card", el, {}, 1100);
     expect(run).not.toBeNull();
     const [, timing] = animate.mock.calls[0] as unknown as [unknown[], { id: string }];
+    expect(timing).toMatchObject({ id: "morph:start-card" });
+  });
+  it("carries the bottom anchor through to its frames", () => {
+    stubPage();
+    vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "linear" }));
+    const animate = vi.fn(() => ({ id: "morph:start-card", oncancel: null, onfinish: null }));
+    const el = {
+      getAnimations: () => [],
+      getBoundingClientRect: () => ({ left: 0, top: 560, width: 400, height: 60 }),
+      animate,
+    } as unknown as HTMLElement;
+    glide(box(0, 100, 400, 120), el, { height: true, anchor: "bottom", id: "morph:start-card" });
+    const [frames, timing] = animate.mock.calls[0] as unknown as [Array<Record<string, string>>, { id: string }];
+    // The first frame sits on the start box's bottom edge: (100 + 120) − (560 + 60) = −400, not its top (−460).
+    expect(frames[0]?.transform).toBe("translate(0px, -400px)");
+    expect(frames[0]?.height).toBe("120px");
+    expect(frames[1]?.height).toBe("60px");
     expect(timing).toMatchObject({ id: "morph:start-card" });
   });
 });
