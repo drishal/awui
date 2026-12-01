@@ -136,6 +136,18 @@ describe("the terminal answers the shell", () => {
   });
 });
 
+describe("replies that no write causes", () => {
+  it("answers a resize with the in-band size report a program asked for (mode 2048), without waiting for the next write", () => {
+    const { term, replies } = make(20, 5);
+    term.write("\x1b[?2048h");
+    replies.length = 0;
+    term.resize(30, 6);
+    // CSI 48 ; rows ; cols ; height px ; width px t
+    expect(replies.at(-1)).toMatch(/^\x1b\[48;6;30;\d+;\d+t$/);
+    term.dispose();
+  });
+});
+
 describe("keys and paste", () => {
   it("encodes Alt+b as ESC b and Enter as a carriage return", () => {
     const { term } = make();
@@ -146,6 +158,14 @@ describe("keys and paste", () => {
     expect(str(term.encodeKey({ key: "TAB", text: "\t" }))).toBe("\t");
     expect(term.encodeKey({ key: "SHIFT_LEFT", mods: Mods.shift }).length).toBe(0); // a bare modifier sends nothing
     term.dispose();
+  });
+
+  it("takes the Option key's meaning as an option, and sends ESC b for Alt+b either way", () => {
+    for (const optionAsAlt of [true, false]) {
+      const term = vt.createTerminal({ cols: 10, rows: 3, optionAsAlt });
+      expect(str(term.encodeKey({ key: "B", mods: Mods.alt, text: "b", unshiftedCodepoint: 0x62 }))).toBe("\x1bb");
+      term.dispose();
+    }
   });
 
   it("follows the program's cursor-key mode", () => {

@@ -61,8 +61,6 @@ class Abi {
   /** The module's version string and build facts, for diagnostics. */
   readonly libraryVersion: string;
   private input: { ptr: number; len: number } = { ptr: 0, len: 0 };
-  private scratchPtr = 0;
-  private scratchLen = 0;
 
   constructor(readonly exports: VtExports) {
     const at = (exports["ghostty_type_json"] as Fn)();
@@ -120,15 +118,6 @@ class Abi {
   with<T>(len: number, use: (ptr: number) => T): T {
     const ptr = this.alloc(len);
     try { return use(ptr); } finally { this.free(ptr, len); }
-  }
-  /** A zeroed scratch area of at least `len` bytes, valid until the next scratch() (reads that finish before another call). */
-  scratch(len: number): number {
-    if (len > this.scratchLen) {
-      if (this.scratchPtr) this.free(this.scratchPtr, this.scratchLen);
-      this.scratchLen = Math.max(len, 256);
-      this.scratchPtr = this.alloc(this.scratchLen);
-    } else this.u8().fill(0, this.scratchPtr, this.scratchPtr + len);
-    return this.scratchPtr;
   }
   /** UTF-8 text or bytes in a buffer that lives until the next input() call. */
   inputBytes(data: string | Uint8Array): { ptr: number; len: number } {
@@ -247,6 +236,18 @@ export interface TerminalOptions {
   cellHeightPx?: number;
   /** The terminal's own answers to the shell's queries (DA1, DSR, mode reports ...): bytes to send to the PTY. */
   onReply?: (bytes: Uint8Array) => void;
+  /**
+   * Whether the Option key on a Mac is Alt (it sends ESC and the key) rather than composing characters (Option+b is
+   * "∫"). Default: off on a Mac, as Terminal.app and most terminals ship it; on everywhere else, where it has no meaning.
+   * Alt as an ESC prefix is always on; this only decides what Option means.
+   */
+  optionAsAlt?: boolean;
+}
+
+/** Whether this browser is on a Mac (the only place Option composes characters). */
+export function onMac(): boolean {
+  const nav = typeof navigator === "undefined" ? undefined : navigator;
+  return nav !== undefined && /Mac|iPhone|iPad/i.test(nav.platform || nav.userAgent || "");
 }
 
 /** What the engine wants to know about a key press; see Terminal.encodeKey. */
@@ -298,9 +299,9 @@ export async function loadVt(source: VtSource): Promise<Vt> {
     // Streaming compile needs application/wasm; a server that gets the type wrong still works the slower way.
     if (type.startsWith("application/wasm") && typeof WebAssembly.instantiateStreaming === "function") {
       instance = (await WebAssembly.instantiateStreaming(resolved, {})).instance;
-    } else instance = new WebAssembly.Instance(await WebAssembly.compile(await resolved.arrayBuffer()), {});
+    } else instance = await WebAssembly.instantiate(await WebAssembly.compile(await resolved.arrayBuffer()), {});
   } else {
-    instance = new WebAssembly.Instance(await WebAssembly.compile(resolved as BufferSource), {});
+    instance = await WebAssembly.instantiate(await WebAssembly.compile(resolved as BufferSource), {});
   }
   return new Vt(new Abi(instance.exports as unknown as VtExports));
 }
@@ -447,6 +448,7 @@ export class Terminal {
   private readonly writePty: number;
   private readonly replies: Uint8Array[] = [];
   private readonly onReply: ((bytes: Uint8Array) => void) | undefined;
+  private readonly optionAsAlt: boolean;
   private _cols: number;
   private _rows: number;
   private cellPx: [number, number];
@@ -460,6 +462,7 @@ export class Terminal {
     this._rows = options.rows;
     this.cellPx = [options.cellWidthPx ?? 0, options.cellHeightPx ?? 0];
     this.onReply = options.onReply;
+    this.optionAsAlt = options.optionAsAlt ?? !onMac();
     this.handle = abi.handle("ghostty_terminal_new", (slot) => abi.call("ghostty_terminal_new", 0, slot, options.cols, options.rows));
     this.renderState = abi.handle("ghostty_render_state_new", (slot) => abi.call("ghostty_render_state_new", 0, slot));
     this.rowIterator = abi.handle("ghostty_render_state_row_iterator_new", (slot) => abi.call("ghostty_render_state_row_iterator_new", 0, slot));
@@ -509,6 +512,8 @@ export class Terminal {
       cols, codepoint: new Uint32Array(cols), fg: new Int32Array(cols), bg: new Int32Array(cols),
       flags: new Uint16Array(cols), wide: new Uint8Array(cols), selected: new Uint8Array(cols),
     });
+    // A program that asked for in-band resize reports (mode 2048) is answered by the resize itself.
+    this.flushReplies();
   }
 
   /**
@@ -519,12 +524,12 @@ export class Terminal {
     this.alive();
     const abi = this.abi;
     abi.check("ghostty_key_encoder_set_from_terminal", this.keyEncoder, this.handle);
-    // set_from_terminal copies the terminal's mode 1036 (off unless a program turns it on); Alt-as-meta is the
-    // behaviour every other terminal here has, so it is stated, and so is macOS's Option key.
+    // set_from_terminal copies the terminal's mode 1036 (off unless a program turns it on); Alt as an ESC prefix is
+    // the behaviour every other terminal here has, so it is stated. What a Mac's Option key means is the caller's choice.
     abi.with(4, (flag) => {
       abi.u8()[flag] = 1;
       abi.check("ghostty_key_encoder_set", this.keyEncoder, abi.enumValue("GhosttyKeyEncoderOption", "ALT_ESC_PREFIX"), flag);
-      abi.view().setInt32(flag, abi.enumValue("GhosttyOptionAsAlt", "TRUE"), true);
+      abi.view().setInt32(flag, abi.enumValue("GhosttyOptionAsAlt", this.optionAsAlt ? "TRUE" : "FALSE"), true);
       abi.check("ghostty_key_encoder_set", this.keyEncoder, abi.enumValue("GhosttyKeyEncoderOption", "MACOS_OPTION_AS_ALT"), flag);
     });
     const event = abi.handle("ghostty_key_event_new", (slot) => abi.call("ghostty_key_event_new", 0, slot));
@@ -578,10 +583,11 @@ export class Terminal {
   /** A terminal mode, by DEC private number. */
   mode(number: number): boolean {
     this.alive();
-    return this.abi.with(4, (cfg) => {
-      this.abi.view().setUint16(cfg, number, true);
-      this.abi.check("ghostty_terminal_get", this.handle, this.abi.enumValue("GhosttyTerminalData", "MODE"), cfg);
-      return this.abi.view().getUint8(cfg + this.abi.offset("GhosttyTerminalModeConfig", "value")) !== 0;
+    const abi = this.abi;
+    return abi.with(abi.sizeOf("GhosttyTerminalModeConfig"), (cfg) => {
+      abi.view().setUint16(cfg + abi.offset("GhosttyTerminalModeConfig", "mode"), number, true);
+      abi.check("ghostty_terminal_get", this.handle, abi.enumValue("GhosttyTerminalData", "MODE"), cfg);
+      return abi.view().getUint8(cfg + abi.offset("GhosttyTerminalModeConfig", "value")) !== 0;
     });
   }
   /** The program asked for bracketed paste (CSI ? 2004 h). */
@@ -739,7 +745,8 @@ export class Terminal {
             if (abi.call("ghostty_render_state_row_cells_get", this.rowCellsHandle, L.cellsGraphemesLen, small) === SUCCESS) {
               const count = abi.view().getUint32(small, true);
               if (count > 0 && count <= CAP) {
-                v.setUint32(cpBuf, cpMem, true); v.setUint32(cpBuf + 4, CAP, true); v.setUint32(cpBuf + 8, 0, true);
+                const w = abi.view();
+                w.setUint32(cpBuf, cpMem, true); w.setUint32(cpBuf + 4, CAP, true); w.setUint32(cpBuf + 8, 0, true);
                 if (abi.call("ghostty_render_state_row_cells_get", this.rowCellsHandle, L.cellsGraphemesBuf, cpBuf) === SUCCESS) {
                   const n = abi.view().getUint32(cpBuf + 8, true);
                   const points: number[] = [];

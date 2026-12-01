@@ -11,8 +11,9 @@
 //    is selected" mode that would eat an interrupt.
 //  - Paste is left to the browser: Ctrl+V and Ctrl+Shift+V are not claimed, so the `paste` event fires with the
 //    clipboard text (reading the clipboard directly would need a permission prompt, notably in Electron).
-//  - Alt+key sends ESC then the key (the engine's Alt-as-meta), built from the physical key, so a Mac's Option
-//    composing "∫" still sends ESC b. AltGr, the key that types { or @ on many layouts, is text, not Alt.
+//  - Alt+key sends ESC then the key (the engine's Alt-as-meta), built from the physical key, so on a Mac with Option
+//    as Alt, Option+b is ESC b and not "∫"; with Option as a composing key (the Mac default) it types "∫".
+//    AltGr, the key that types { or @ on many layouts, is text, not Alt.
 //  - While an input method is composing (isComposing, or keyCode 229) nothing is sent: the composition's own
 //    events carry the finished text.
 
@@ -51,6 +52,11 @@ export type KeyEncoder = (input: KeyInput) => Uint8Array;
 export interface KeyOptions {
   /** A Mac: Cmd+C and Cmd+V copy and paste, and other Cmd chords belong to the browser. */
   mac?: boolean;
+  /**
+   * Option is Alt (ESC prefix) rather than a composing key. Default: on everywhere but a Mac. Where it is off, Option+b
+   * types what the layout makes of it ("∫"), as any Mac text field does.
+   */
+  optionAsAlt?: boolean;
 }
 
 const send = (bytes: Uint8Array): KeyDecision => bytes.length > 0 ? { action: "send", bytes, preventDefault: true } : { action: "pass", preventDefault: false };
@@ -138,6 +144,9 @@ export function decideKey(event: KeyEventLike, encode: KeyEncoder, options: KeyO
   const text = printable(event.key);
   if (altGraph && text !== null) return release ? { action: "pass", preventDefault: false } : send(utf8.encode(text));
 
+  // A Mac's Option as a composing key: the layout's text is what is typed, with no Alt in it.
+  const composes = alt && options.mac === true && !(options.optionAsAlt ?? false) && !ctrl;
+  if (composes && text !== null && !release) return send(utf8.encode(text));
   let mods = 0;
   if (shift) mods |= Mods.shift;
   if (ctrl) mods |= Mods.ctrl;

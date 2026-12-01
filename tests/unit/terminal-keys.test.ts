@@ -50,6 +50,14 @@ describe("decisions, with a stand-in encoder", () => {
     decide(ev("KeyB", "B", { altKey: true, shiftKey: true }));
     expect(seen[0]).toMatchObject({ key: "B", mods: 5, text: "B" });
   });
+  it("on a Mac, Option composes by default and is Alt only when asked", () => {
+    const d = decideKey(ev("KeyB", "∫", { altKey: true }), (i) => { seen.push(i); return new TextEncoder().encode("ESC"); }, { mac: true });
+    expect(bytes(d)).toBe("∫");
+    seen.length = 0;
+    const asAlt = decideKey(ev("KeyB", "∫", { altKey: true }), (i) => { seen.push(i); return new TextEncoder().encode("ESC"); }, { mac: true, optionAsAlt: true });
+    expect(bytes(asAlt)).toBe("ESC");
+    expect(seen[0]).toMatchObject({ key: "B", mods: 4, text: "b" });
+  });
   it("types an AltGr character as text, and never gives the encoder the ctrl+alt Windows reports with it", () => {
     const d = decide(ev("KeyQ", "@", { ctrlKey: true, altKey: true }, ["AltGraph"]));
     expect(bytes(d)).toBe("@");
