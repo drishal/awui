@@ -5,6 +5,9 @@
   /* Its upward-opening sheets sit over the thread's bottom fade (z2), not under it. */
   z-index: 3;
   width: 100%;
+  /* The prompt's height sash's own height: the folded dock's chip floats above it (status-stack.css), so the sash's
+     centre stays a drag on the prompt rather than a press on the chip. */
+  --sash-h: 10px;
   /* The thread's scroller reserves its scrollbar's 8px, which lifts a centred thread 4px left of the pane's
      centre. The extra width and the wider right padding here put the composer and the dock on that same
      column, so their card edges land on the cards above them. */
@@ -1767,7 +1770,7 @@
 
 /* The divider above the card: drag it up for a taller prompt box. */
 .composer-resize {
-  height: 10px;
+  height: var(--sash-h);
   margin: -4px 0 -2px;
   border-radius: 999px;
   cursor: row-resize;

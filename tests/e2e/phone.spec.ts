@@ -416,6 +416,15 @@ test("a status group keeps its touch grip row", async ({ page }) => {
   // The row it takes is a finger's target, not the mouse's 24px: the pill inside it stays as tight as it is.
   expect(geometry.height).toBeGreaterThanOrEqual(44);
   expect(geometry.reserved).toBeGreaterThanOrEqual(44);
+  // Folded, a finger's chip never fades: it is the only way back, and a finger has no hover to wake it with.
+  await chip.click();
+  await expect(stack).toHaveClass(/is-hidden/);
+  await expect(chip).toHaveCSS("opacity", "1");
+  await page.waitForTimeout(3_400);
+  await expect(chip).toHaveCSS("opacity", "1");
+  const folded = await stack.evaluate((el) => ({ chip: el.querySelector(".stack-chip")!.getBoundingClientRect().height, row: Math.round(el.getBoundingClientRect().height) }));
+  expect(folded.chip).toBeGreaterThanOrEqual(44);
+  expect(folded.row).toBeGreaterThanOrEqual(44);
 });
 
 test("a lone branch lane's chip sits above the lane, not on its hairline", async ({ page, request }) => {
@@ -447,6 +456,12 @@ test("a lone branch lane's chip sits above the lane, not on its hairline", async
   // The chip itself takes a tap, and the lane comes back with it.
   await page.locator(".status-stack.is-base-only .stack-chip").click();
   await expect(lane).toBeHidden();
+  // A finger keeps the fold's row and the chip in it, with no idle fade: nothing hunts for a hover it does not have.
+  const chip = page.locator(".status-stack .stack-chip");
+  await expect(chip).toHaveCSS("opacity", "1");
+  await page.waitForTimeout(3_400);
+  await expect(chip).toHaveCSS("opacity", "1");
+  expect(await page.locator(".status-stack").evaluate((el) => Math.round(el.getBoundingClientRect().height))).toBeGreaterThanOrEqual(44);
   await page.getByRole("button", { name: "Show status" }).click();
   await expect(lane).toBeVisible();
 });

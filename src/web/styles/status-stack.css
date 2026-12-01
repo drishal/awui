@@ -12,7 +12,8 @@
   --glass-tint: 92%;
   --glass-saturate: 1;
   /* The gap between the cards, and between the last card and the prompt. The seam to the prompt keeps its width
-     when the dock is folded: the chip is a card of its own there, and it must not sit welded to the prompt box. */
+     when the dock is folded: the folded chip floats over it on a desk (below), and on a finger its row sits there, so
+     it never reads as welded to the prompt box. */
   --stack-gap: 6px;
   --stack-seam: 6px;
   display: flex;
@@ -21,9 +22,27 @@
   margin: 0 0 var(--stack-seam);
 }
 
-/* Folded away, the stack is its chip row alone: no gap where the cards were. */
+/* Folded away, the stack is its shut body and the chip: no gap where the cards were. */
 .status-stack.is-hidden {
   --stack-gap: 0px;
+}
+
+/* Nothing frosted sits behind the folded chip (t332u): the pill's own face is the only surface there, so the
+   transcript's last lines stay sharp right up to its hairline instead of smearing under a band. The wrappers paint no
+   face at all, and the lane cards give up their frost while they are on their way out; open, they keep it (below). */
+.status-stack.is-hidden,
+.status-stack.is-hidden .stack-panel,
+.status-stack.is-hidden .collapse,
+.status-stack.is-hidden .collapse-inner {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.status-stack.is-hidden .git-row,
+.status-stack.is-hidden .direnv-row {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* The panel holds the chip and the body's cards, laid out as the same column. */
@@ -33,9 +52,18 @@
   gap: var(--stack-gap);
 }
 
-/* The hide/show control: a chip in a row of its own above the first card, so nothing is drawn on a card's hairline
-   or across its corner. The button carries the chip's face inside a padding ring: the ring is the pointer's target
-   (24px on a mouse, 44px on a finger, below), and it is where the hover that reveals the chip lives. */
+/* The slot holds the chip and is what the folded dock moves: it is the layout's own element, so a press on the chip
+   (which leaves inline styles on the button) cannot change where the chip lands. It takes the row's height from the
+   button inside it, and centres it. */
+.stack-chip-slot {
+  display: flex;
+  justify-content: center;
+}
+
+/* The hide/show button: a pill above the dock's cards (in its slot). On a finger it keeps a row of its own (44px,
+   below); on a desk it waits out of sight while the dock is open and floats over the seam once the dock is folded (the
+   fine-pointer block below). The button carries the chip's face inside a padding ring: the ring is the pointer's
+   target, and it is where the hover that reveals the chip lives. */
 .stack-chip {
   display: flex;
   align-items: center;
@@ -44,6 +72,12 @@
   min-height: 28px;
   padding: 2px 10px;
   border: 0;
+  /* A button, but not the browser's: `appearance: none` keeps Chromium's ButtonFace off the ring, and the pill's own
+     cap is what the press's ink, the hover wash, and the keyboard's ring follow. Without it the ink fills the ring as
+     a rectangle behind the pill (t333u). */
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: 999px;
   background: none;
   color: var(--muted-text);
   font-size: 11px;
@@ -51,7 +85,8 @@
   cursor: pointer;
 }
 
-/* The chip's own face and hairline, a unit of the dock's family rather than a break in a card's border. */
+/* The chip's own face and hairline, a unit of the dock's family rather than a break in a card's border. Its fill
+   follows the button's own cap and is clipped to it, so the pointer's wash never squares off a corner (t333u). */
 .chip-face {
   display: inline-flex;
   align-items: center;
@@ -59,7 +94,8 @@
   height: 24px;
   padding: 0 10px;
   border: 1px solid var(--hairline);
-  border-radius: 999px;
+  border-radius: inherit;
+  overflow: hidden;
   background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
   white-space: nowrap;
 }
@@ -88,17 +124,26 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The pointer's wash over the chip's face, the family's own hover, and never a change of the cursor. */
+/* The pointer's wash over the chip's face, the family's own hover, and never a change of the cursor: the same wash
+   while the button is held and while a keyboard is on it, and all of it inside the pill's own cap. */
 .stack-chip:hover .chip-face,
+.stack-chip:active .chip-face,
 .stack-chip:focus-visible .chip-face {
   background-image: linear-gradient(var(--hover), var(--hover));
   color: var(--text-2);
 }
 
-/* With a mouse the chip is a quiet control: the dock's cards are what the pointer is for. It stays out of sight
-   until the pointer comes to its own row — the chip's box and its padding, never the first card's head, so Work
-   recap keeps every press it had — or a keyboard reaches it. A finger keeps it in view, below. */
-@media (hover: hover) {
+/* A desk: the dock's chip has a pointer that can hover, so it can wait out of sight; a finger's cannot, and keeps it
+   in view below. Open, the chip keeps the row above the cards it always had; folded, it floats. */
+@media (hover: hover) and (pointer: fine) {
+  .status-stack {
+    position: relative;
+  }
+
+  /* Open, the chip keeps the row above the first card it always had: an invisible control floating over the
+     transcript would take a press meant for its last lines. It stays out of sight until the pointer comes to its own
+     box — never the dock or the first card's head, so Work recap keeps every press it had — or a keyboard reaches
+     it. */
   .status-stack:not(.is-hidden) .stack-chip {
     opacity: 0;
     transition: opacity var(--dur-hover) ease;
@@ -107,6 +152,42 @@
   .status-stack:not(.is-hidden) .stack-chip:hover,
   .status-stack:not(.is-hidden) .stack-chip:focus-visible {
     opacity: 1;
+  }
+
+  /* Folded, the chip floats over the seam above the prompt instead of taking a row of its own, so folding the dock
+     costs the transcript nothing and the prompt box keeps its place while the chip fades and returns. The slot is what
+     moves, never the button: a press leaves inline styles on the button (ripple.ts), and a control the pointer has just
+     pressed must still go where the CSS says. Up by the chip's height and clear of the prompt's height sash
+     (composer.css's --sash-h), so a press on the sash's centre still starts a drag: the pill rests in the transcript's
+     own bottom fade, not on a card's hairline. */
+  .status-stack.is-hidden .stack-chip-slot {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translate(-50%, calc(-100% - var(--sash-h, 10px)));
+  }
+
+  /* The button is the pill here (the padding ring is only a finger's target), so the press's ink, the hover's wash,
+     and the keyboard's ring are all that one rounded box. It is the way back and it says so, until the idle seconds
+     pass (StatusStack's CHIP_IDLE_MS); the fade is opacity alone, and tokens.css snaps it under reduced motion. */
+  .status-stack.is-hidden .stack-chip {
+    min-height: 24px;
+    padding: 0;
+    transition: opacity var(--dur-hover) ease;
+  }
+
+  /* Idle, it is out of the way: the transcript and the prompt keep every press that lands where the chip was. The
+     slot it floats in gives up the pointer too, or a press would land on the empty box around the pill. A keyboard
+     still reaches the chip, and focusing it brings it back (an unreachable chip is a folded dock nobody opens). */
+  .status-stack.is-hidden.is-idle .stack-chip-slot,
+  .status-stack.is-hidden.is-idle .stack-chip {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .status-stack.is-hidden.is-idle .stack-chip:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 

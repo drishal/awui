@@ -75,16 +75,45 @@ test("the status stack's chip folds the git row too, and brings it back", async 
   // the strip's, or the prompt could not be dragged taller in a chat whose dock is one lane.
   const strip = page.getByRole("separator", { name: "Resize the prompt box" });
   const stripBox = (await strip.boundingBox()) as { x: number; y: number; width: number; height: number };
-  const underStrip = await page.evaluate(
-    ([x, y]) => document.elementFromPoint(x as number, y as number)?.getAttribute("aria-label") ?? document.elementFromPoint(x as number, y as number)?.className,
-    [stripBox.x + stripBox.width / 2, stripBox.y + stripBox.height / 2],
+  const underStrip = (x: number, y: number) => page.evaluate(
+    ([px, py]) => document.elementFromPoint(px as number, py as number)?.getAttribute("aria-label") ?? document.elementFromPoint(px as number, py as number)?.className,
+    [x, y],
   );
-  expect(underStrip).toBe("Resize the prompt box");
+  expect(await underStrip(stripBox.x + stripBox.width / 2, stripBox.y + stripBox.height / 2)).toBe("Resize the prompt box");
   const chipButton = page.getByRole("button", { name: "Hide status" });
   await chipButton.click();
   await expect(row).toBeHidden();
+  // Folded, the chip floats over the seam and the stack keeps no row for it: the lane and the prompt box are not
+  // sitting 34px lower than the folded dock needs, and the strip's centre still belongs to the strip.
+  await expect.poll(() => page.locator(".status-stack").evaluate((el) => Math.round(el.getBoundingClientRect().height))).toBe(0);
+  const folded = await page.evaluate(() => {
+    const stack = document.querySelector(".status-stack") as HTMLElement;
+    const stackBox = stack.getBoundingClientRect();
+    const chipBox = (stack.querySelector(".stack-chip") as HTMLElement).getBoundingClientRect();
+    const card = (document.querySelector(".composer-card") as HTMLElement).getBoundingClientRect();
+    const sash = (document.querySelector(".composer-resize") as HTMLElement).getBoundingClientRect();
+    const seam = card.top - stackBox.bottom;
+    return { chipBottom: Math.round(chipBox.bottom), sashTop: Math.round(sash.top), seam: Math.round(seam) };
+  });
+  // Above the sash, and the prompt box follows the folded stack by its seam alone (6px), never by a chip's row.
+  expect(folded.chipBottom).toBeLessThanOrEqual(folded.sashTop);
+  expect(folded.seam).toBeLessThanOrEqual(8);
+  const foldedStripBox = (await strip.boundingBox()) as { x: number; y: number; width: number; height: number };
+  expect(await underStrip(foldedStripBox.x + foldedStripBox.width / 2, foldedStripBox.y + foldedStripBox.height / 2)).toBe("Resize the prompt box");
+  // Idle, the pill fades and stops taking presses: a press on the prompt or the transcript behind it is theirs.
+  await page.mouse.move(4, 4);
+  await expect(page.getByRole("button", { name: "Show status" })).toHaveCSS("opacity", "0", { timeout: 6_000 });
+  await expect.poll(() => page.evaluate(() => document.elementFromPoint(
+    (document.querySelector(".status-stack .stack-chip") as HTMLElement).getBoundingClientRect().left + 6,
+    (document.querySelector(".status-stack .stack-chip") as HTMLElement).getBoundingClientRect().top + 6,
+  )?.closest(".stack-chip-slot, .stack-chip") === null)).toBe(true);
+  // A pointer near its place brings it back to be pressed, as a mouse user would find it.
+  const rest = (await page.locator(".status-stack .stack-chip").boundingBox()) as { x: number; y: number; width: number; height: number };
+  await page.mouse.move(rest.x + rest.width / 2, rest.y + rest.height / 2);
+  await expect(page.getByRole("button", { name: "Show status" })).toHaveCSS("opacity", "1");
   await page.getByRole("button", { name: "Show status" }).click();
   await expect(row).toBeVisible();
+
 });
 
 test("the dock keeps its own frost, so its face does not pick up the hue of what sits behind it", async ({ page, request }) => {

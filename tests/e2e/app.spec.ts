@@ -1337,20 +1337,134 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   // settled pointing up (180° from the open down-arrow).
   await expect(stack.locator(".stack-chip")).toHaveCSS("opacity", "1");
   await expect(chevron).toHaveCSS("transform", "matrix(-1, 0, 0, -1, 0, 0)");
+  // Folded, the chip floats over the seam above the prompt instead of taking a row of its own: the dock keeps no
+  // height for it, and nothing frosted paints a band behind the pill (t332u).
+  const foldedDock = await page.evaluate(() => {
+    const stack = document.querySelector(".status-stack") as HTMLElement;
+    const slot = stack.querySelector(".stack-chip-slot") as HTMLElement;
+    const chip = stack.querySelector(".stack-chip") as HTMLElement;
+    const face = stack.querySelector(".chip-face") as HTMLElement;
+    const sash = document.querySelector(".composer-resize") as HTMLElement;
+    const stackBox = stack.getBoundingClientRect();
+    const chipBox = chip.getBoundingClientRect();
+    const frost = (el: Element | null) => (el ? getComputedStyle(el).backdropFilter : "missing");
+    return {
+      stackHeight: Math.round(stackBox.height),
+      slotPosition: getComputedStyle(slot).position,
+      // The pill on the dock's own column, not shifted by a stray inline style on the button.
+      offCentre: Math.round(chipBox.left + chipBox.width / 2 - (stackBox.left + stackBox.width / 2)),
+      chipBottom: Math.round(chipBox.bottom),
+      sashTop: Math.round(sash.getBoundingClientRect().top),
+      frosted: [stack, slot, chip, face, stack.querySelector(".stack-panel")].map(frost),
+      stackFace: getComputedStyle(stack).backgroundColor,
+      faceShape: `${getComputedStyle(face).borderTopLeftRadius}|${getComputedStyle(face).overflow}`,
+      // The button's own cap is what the pointer's ink and the keyboard's ring follow.
+      chipRadius: getComputedStyle(chip).borderTopLeftRadius,
+    };
+  });
+  expect(foldedDock.stackHeight).toBe(0);
+  expect(foldedDock.slotPosition).toBe("absolute");
+  expect(Math.abs(foldedDock.offCentre)).toBeLessThanOrEqual(1);
+  // Clear of the prompt's height sash, whose centre must still start a drag on the prompt box.
+  expect(foldedDock.chipBottom).toBeLessThanOrEqual(foldedDock.sashTop);
+  // Only the pill's own face is a surface: no frost anywhere in the folded dock, and no face on the band it floats in.
+  expect(foldedDock.frosted).toEqual(["none", "none", "none", "none", "none"]);
+  expect(foldedDock.stackFace).toBe("rgba(0, 0, 0, 0)");
+  // The wash is clipped to the pill (t333u).
+  expect(foldedDock.faceShape).toBe("999px|hidden");
+  expect(foldedDock.chipRadius).toBe("999px");
+  // A press inks the pill, not the ring around it, and opening again is the dock's own spring: the body's measured
+  // height grows on --dur-open's clock and --spring's curve, never the 180ms grid-row step of a small disclosure.
+  await chip.hover();
+  await page.mouse.down();
+  const inkRadius = await stack.evaluate((el) => {
+    const clip = el.querySelector(".stack-chip .ripple-clip");
+    return clip ? getComputedStyle(clip).borderTopLeftRadius : "none";
+  });
+  expect(inkRadius).toBe("999px");
+  await page.mouse.up();
+  await expect(stack).not.toHaveClass(/is-hidden/);
+  const body = stack.locator(".stack-panel > .collapse");
+  await expect(body).toHaveClass(/is-unfurl/);
+  const grow = await page.waitForFunction(() => {
+    const el = document.querySelector(".status-stack .stack-panel > .collapse");
+    // The body's own fade is a 120ms opacity transition; the unfurl is the long measured-height animation.
+    const animation = el?.getAnimations().find((a) => Number((a.effect as KeyframeEffect | null)?.getTiming().duration) > 200);
+    if (!animation) return null;
+    const timing = (animation.effect as KeyframeEffect).getTiming();
+    return { duration: Number(timing.duration), easing: String(timing.easing) };
+  }, undefined, { polling: 20, timeout: 4_000 });
+  const growTiming = (await grow.jsonValue()) as { duration: number; easing: string };
+  expect(growTiming.duration).toBeCloseTo(380, 0);
+  expect(growTiming.easing).toMatch(/^linear\(/);
+  await stack.getByRole("button", { name: "Hide status" }).click();
+  await expect(stack).toHaveClass(/is-hidden/);
   // With reduced motion the same end states hold, but the turn is instant.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(chevron).toHaveCSS("transition-duration", "0s");
   await folded.click();
   await expect(stack).not.toHaveClass(/is-hidden/);
   await expect(chevron).toHaveCSS("transform", "none");
+  // Under reduced motion the dock does not travel: the body is at its full height at once, with no animation to run.
+  await expect(body).toHaveClass(/is-settled/, { timeout: 1_000 });
+  expect(await body.evaluate((el) => el.getAnimations().length)).toBe(0);
   await stack.getByRole("button", { name: "Hide status" }).click();
   await expect(stack).toHaveClass(/is-hidden/);
   await expect(chevron).toHaveCSS("transform", "matrix(-1, 0, 0, -1, 0, 0)");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.reload();
-  await expect(page.getByTestId("status-stack").getByRole("button", { name: "Show status" })).toBeVisible();
+  // The choice is kept, and the folded chip is shown first — a chip that faded before it was ever seen is a chip
+  // nobody finds — then the idle clock takes it away on a mouse, with the button still in the page for a keyboard.
+  const restored = page.getByTestId("status-stack");
+  await expect(restored).toHaveClass(/is-hidden/);
+  const restoredChip = restored.locator(".stack-chip");
+  await expect(restoredChip).toHaveCSS("opacity", "1");
+  await expect(restored.getByRole("button", { name: "Show status" })).toBeAttached();
   await page.mouse.move(4, 4);
-  await expect(page.getByTestId("status-stack").locator(".stack-chip")).toHaveCSS("opacity", "1");
+  await expect(restoredChip).toHaveCSS("opacity", "0", { timeout: 6_000 });
+  await expect(restoredChip).toHaveCSS("pointer-events", "none");
+});
+
+test("a folded dock's chip on a desk waits over the seam, fades idle, and comes back for news", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "make a todo list");
+  const stack = page.getByTestId("status-stack");
+  await expect(stack.getByRole("button", { name: /^Todos/ })).toBeVisible();
+  await stack.getByRole("button", { name: "Hide status" }).click();
+  await expect(stack).toHaveClass(/is-hidden/);
+  const chip = stack.locator(".stack-chip");
+  const box = (await chip.boundingBox()) as { x: number; y: number; width: number; height: number };
+  // Idle: a few seconds after the last sign of the pointer, the pill fades and stops taking presses. Nothing else on
+  // the page moves, and the prompt box keeps the place it had with the chip in view.
+  const cardTop = () => page.locator(".composer-card").evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const shownTop = await cardTop();
+  await expect(chip).toHaveCSS("opacity", "1");
+  await page.mouse.move(4, 4);
+  await expect(chip).toHaveCSS("opacity", "0", { timeout: 6_000 });
+  await expect(chip).toHaveCSS("pointer-events", "none");
+  expect(await cardTop()).toBe(shownTop);
+  // Where the pill was, a press reaches what is behind it: the chip's slot gives up the pointer as well as the pill,
+  // so the transcript and the prompt keep the press.
+  expect(await page.evaluate(([x, y]) => (document.elementFromPoint(x as number, y as number) as Element | null)?.closest(".stack-chip-slot, .stack-chip") === null, [box.x + box.width / 2, box.y + box.height / 2])).toBe(true);
+  await page.getByRole("textbox", { name: "Message" }).click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused();
+  // The pointer comes near its place: the pill returns, still without moving the prompt box.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 18);
+  await expect(chip).toHaveCSS("opacity", "1");
+  expect(await cardTop()).toBe(shownTop);
+  // Out of sight again, a keyboard still reaches it, and focusing it brings it back.
+  await page.mouse.move(4, 4);
+  await expect(chip).toHaveCSS("opacity", "0", { timeout: 6_000 });
+  await chip.focus();
+  await expect(chip).toBeFocused();
+  await expect(chip).toHaveCSS("opacity", "1");
+  // News from the dock brings it back on its own: the count changes while the pill is out of sight, and it returns
+  // without the pointer going anywhere near it.
+  const chatId = page.url().split("#chat=")[1];
+  await page.request.post(`/api/chats/${chatId}/messages`, { data: { text: "slow please", mode: "normal" } });
+  await expect(page.getByTestId("chat-status")).not.toHaveText("Idle", { timeout: 15_000 });
+  await expect(chip).toHaveCSS("opacity", "1", { timeout: 8_000 });
 });
 
 test("a rpiv-todo list shows in the status stack, and its call reads as the action it took", async ({ page }) => {

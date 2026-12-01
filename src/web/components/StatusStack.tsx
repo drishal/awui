@@ -9,7 +9,7 @@
 // an edit whose message ran meanwhile goes to the composer instead of being lost.
 // Under the queue, the chain: what the server runs after this run (a message,
 // a handoff), each step removable, with Resume and Clear when it is paused.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { addToDraft } from "../draft-bus.js";
 import { openFile } from "../file-bus.js";
@@ -146,6 +146,9 @@ export function StatusStack({
   // conversation keeps the screen. A desk has the height to open its groups, but its todos wait for a run to work:
   // the head's count says all a settled chat needs, and the transcript keeps the height.
   const phone = useMediaQuery("(max-width: 600px)");
+  // A desk's pointer can hover, so its chip can wait out of sight and answer a hover; a finger's cannot, and its chip
+  // keeps a row of its own (status-stack.css). The folded chip's idle fade is the desk's alone, too.
+  const fine = useMediaQuery("(hover: hover) and (pointer: fine)");
   useEffect(() => setHidden(load<boolean>(key, false)), [key]);
   const queued = [...queue.steering.map((t, i) => ({ t, k: "Steering", i })), ...queue.followUp.map((t, i) => ({ t, k: "Follow-up", i }))];
   const [editing, setEditing] = useState<{ k: string; i: number; original: string; draft: string } | null>(null);
@@ -225,6 +228,55 @@ export function StatusStack({
     const t = window.setTimeout(() => setLingering(false), STACK_SHRINK_MS);
     return () => window.clearTimeout(t);
   }, [empty]);
+  // The folded dock's chip on a desk: a way back to the dock, not a row of the page. It shows first (a chip that
+  // faded before it was ever seen is a chip nobody finds), fades a few idle seconds later, and comes back when the
+  // pointer nears its place, on hover or focus, or when the count changes (the dock has something new to show).
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const [peek, setPeek] = useState(true);
+  // Held while the pointer is on the chip or a keyboard is in it: the idle clock may pass, the chip stays.
+  const held = useRef(false);
+  const idle = useRef<number | undefined>(undefined);
+  const showChip = useCallback(() => {
+    setPeek(true);
+    window.clearTimeout(idle.current);
+    idle.current = window.setTimeout(() => {
+      if (!held.current) setPeek(false);
+    }, CHIP_IDLE_MS);
+  }, []);
+  useEffect(() => {
+    if (!hidden || !fine) {
+      // Open (or on a finger, where the chip never fades): shown, and no clock running.
+      setPeek(true);
+      window.clearTimeout(idle.current);
+      return;
+    }
+    showChip();
+    return () => window.clearTimeout(idle.current);
+  }, [hidden, fine, showChip]);
+  // The count is the dock's own news: a todo, a recap row, a finished job. A change is a reason to look again.
+  useEffect(() => {
+    if (hidden && fine) showChip();
+  }, [count, hidden, fine, showChip]);
+  useEffect(() => {
+    if (!hidden || !fine) return;
+    let box: DOMRect | null = null;
+    let readAt = 0;
+    const nearChip = (e: PointerEvent) => {
+      const chip = chipRef.current;
+      if (!chip) return;
+      // The chip sits still, so its box is read a few times a second rather than on every move of the pointer.
+      const now = performance.now();
+      if (!box || now - readAt > 200) {
+        box = chip.getBoundingClientRect();
+        readAt = now;
+      }
+      const dx = Math.max(box.left - e.clientX, 0, e.clientX - box.right);
+      const dy = Math.max(box.top - e.clientY, 0, e.clientY - box.bottom);
+      if (dx * dx + dy * dy <= CHIP_NEAR_PX * CHIP_NEAR_PX) showChip();
+    };
+    window.addEventListener("pointermove", nearChip, { passive: true });
+    return () => window.removeEventListener("pointermove", nearChip);
+  }, [hidden, fine, showChip]);
   const done = todos.filter((t) => /done|complete/.test(t.status)).length;
   // An evidence row opens its tool row or file in the transcript: a file path goes to the
   // viewer, anything else expands the turn's folds and scrolls to the row (the old recap's
@@ -245,16 +297,34 @@ export function StatusStack({
     }
   };
 
-  // The dock's one hide/show control: a chip in its own row above the first card. The same chip is the lone lane's
-  // and the folded row's, so the dock always has the same way back. The chevron points down while the dock is open
-  // and up while it is folded, where the words beside it name what it does.
+  // The dock's one hide/show control. The same chip is the lone lane's and the folded dock's, so the dock always has
+  // the same way back. The chevron points down while the dock is open and up while it is folded, where the words
+  // beside it name what it does. It is the stack's own child, never the body's: a body that shuts transforms its
+  // content, which would drag an absolutely placed chip with it (status-stack.css).
   const chip = (
     <button
+      ref={chipRef}
       type="button"
       className="stack-chip"
       aria-expanded={!hidden}
       aria-label={hidden ? "Show status" : "Hide status"}
       title={hidden ? "Show status" : "Hide status"}
+      onPointerEnter={() => {
+        held.current = true;
+        showChip();
+      }}
+      onPointerLeave={() => {
+        held.current = false;
+        showChip();
+      }}
+      onFocus={() => {
+        held.current = true;
+        showChip();
+      }}
+      onBlur={() => {
+        held.current = false;
+        showChip();
+      }}
       onClick={() => {
         setHidden(!hidden);
         save(key, !hidden);
@@ -270,8 +340,7 @@ export function StatusStack({
 
   const card = empty ? null : (
     <>
-      {chip}
-      <Collapse open={!hidden}>
+      <Collapse open={!hidden} unfurl>
         {top ? <div className="stack-top">{top}</div> : null}
         <div className="stack-body">
           {jobs ? (
@@ -427,18 +496,16 @@ export function StatusStack({
   if (empty && !lingering && !base && !top) return null;
 
   return (
-    <div className={`status-stack${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}`} data-testid={empty ? undefined : "status-stack"}>
+    <div className={`status-stack${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}${hidden && !peek ? " is-idle" : ""}`} data-testid={empty ? undefined : "status-stack"}>
+      <div className="stack-chip-slot">{chip}</div>
       {!empty || lingering ? (
         <Collapse open={!empty && (shownAtMount || entered)}>
           <div className="stack-panel">{card ?? lastCard.current}</div>
         </Collapse>
-      ) : base || top ? (
-        /* The git row alone (base-only): the same chip above it, and it folds the lane too. */
-        <div className="stack-panel">{chip}</div>
       ) : null}
       {/* The git row folds with the rest on the chip. */}
       {base || (empty && top) ? (
-        <Collapse open={!hidden}>
+        <Collapse open={!hidden} unfurl>
           {empty && top ? <div className="stack-top">{top}</div> : null}
           {base}
         </Collapse>
@@ -449,3 +516,8 @@ export function StatusStack({
 
 /** How long the stack's card takes to shrink away (Collapse's grow), before it leaves the page. */
 const STACK_SHRINK_MS = 320;
+
+/** How long the folded dock's chip stays in view on a desk before it fades, and how near the pointer must come to
+ *  bring it back. Not a setting: the chip is a way back to the dock, not a thing to configure. */
+const CHIP_IDLE_MS = 3000;
+const CHIP_NEAR_PX = 28;
