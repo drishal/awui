@@ -6,21 +6,20 @@
  * contexts fetched are bounded readings of its own project; ownership/actions
  * go through the host chat's native APIs, not via a second session model. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatSnapshot, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
+import type { ChatSnapshot, DelegatedTaskView, RaceSummary, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
-import { IconAgents, IconBranch, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
+import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
 import { chapters } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
 import { Dialog } from "./Dialog.js";
 import { ConfirmButton } from "./ConfirmButton.js";
-import { DiffBadge } from "./ToolBody.js";
 import { ContextGroup, ContextList, ContextRow, ContextRowButton, ContextStatus } from "./ContextRows.js";
 import { ContextPie } from "./ContextRing.js";
 import { contextTone } from "../context-tone.js";
 import { delegatedUsage } from "../context-insight.js";
-import { gitSummary, jobEntries, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
+import { jobEntries, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
 
 export interface ContextActions {
   onOpenChat: (chatId: string) => void;
@@ -59,23 +58,6 @@ type OpenState = Record<ContextSectionId, boolean>;
 // seeing the group at all is what notes work.
 const DEFAULT_OPEN: OpenState = { chapters: true, agents: false, tasks: false, jobs: false, sideChats: true, questions: true, races: false, opinions: false, review: false, memory: true };
 const labels: Record<ContextSectionId, string> = { chapters: "Chapters", agents: "Agents and lineage", tasks: "Delegated work", jobs: "Background jobs", sideChats: "Side chats", questions: "Questions and permissions", races: "Comparisons and races", opinions: "Second opinions", review: "Review comments", memory: "Context and usage" };
-const OPERATION_LABEL: Record<NonNullable<GitStatus["operation"]>, string> = { merge: "merge", rebase: "rebase", "cherry-pick": "cherry-pick", revert: "revert", bisect: "bisect" };
-
-/**
- * The project's branch and counts for the summary card: one reading when the panel
- * opens, again when the chat settles. The composer's git row already owns the live
- * polling, so this never adds an interval.
- */
-function useProjectGit(chatId: string, status: ChatSnapshot["status"], showing: boolean): GitStatus | null {
-  const [git, setGit] = useState<GitStatus | null>(null);
-  useEffect(() => {
-    if (!showing) return;
-    let live = true;
-    void api<{ status: GitStatus | null }>(`/api/chats/${chatId}/git`).then((answer) => { if (live) setGit(answer.status); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [chatId, status, showing]);
-  return git;
-}
 
 export function ContextPanel({ chat, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
   // The rail is always there, being 240–280px wide is a choice: its rows are the reason for the width, so an
@@ -112,9 +94,6 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
   // `expanded` is the room the panel has (no viewer, tool panel or split beside it); `asked` outranks it, and
   // a rail with nothing in it does not claim the width on its own.
   const detail = mode === "sheet" || (expanded && (asked ?? !idle));
-  const showing = detail;
-  const git = useProjectGit(chatId, chat.status, showing && !composerVisible);
-  const project = gitSummary(git);
   // Only a side chat that runs or waits on the person is attention; a finished one is only a row.
   const hasAttention = running + chat.pending.length + sides.filter(sideChatWantsAttention).length;
 
@@ -211,21 +190,6 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
 
   const cards = (
     <>
-      {/* Where the project stands, in one row: the header above already names the chat and its project, so
-          this card holds only what they do not — the branch, what it changed, and the way into review. */}
-      {project ? (
-        <div className="context-git">
-          <IconBranch size={12} className="context-git-branch-icon" />
-          <span className="context-git-branch" title={`On ${project.branch}`}>{project.branch}</span>
-          {project.operation ? <span className="context-git-op">{OPERATION_LABEL[project.operation]}</span> : null}
-          <span className="context-git-diff">
-            {project.files > 0 ? <><span className="context-git-files">{project.files} {project.files === 1 ? "file" : "files"}</span><DiffBadge added={project.added} removed={project.removed} /></> : <span className="context-git-clean">clean</span>}
-          </span>
-          <button type="button" className="context-git-review" aria-label="Review changes" title="Review changes" onClick={() => onReview()}>
-            <IconEdit size={13} />
-          </button>
-        </div>
-      ) : null}
 
       {/* Navigation first: one row per genuine prompt, oldest to newest, the chapter in view marked current.
           The list is the readable outline (the most recent 80); the transcript's tick rail reaches the rest. */}

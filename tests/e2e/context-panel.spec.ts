@@ -12,12 +12,10 @@ test("work happens along with its chart: context count follows the original tool
   await expect(panel.locator(".context-count")).toHaveCount(1);
   await expect(panel.locator(".context-count").first()).toHaveText("2");
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toHaveCount(0);
-  // Where the project stands is one row above the groups (the header already names the chat and project),
-  // and each run reads one status word.
-  const gitRow = panel.locator(".context-git");
+  // The panel keeps no git card: the composer's own git lane is the one label for the project's branch (and the
+  // way into the git panel), so the card goes without taking that lane with it.
+  await expect(panel.locator(".context-git")).toHaveCount(0);
   const chatId = /chat=([^&]+)/.exec(new URL(page.url()).hash)?.[1];
-  // The row is painted only after /api/chats/:id/git returns a status. Wait for that
-  // answer; if this folder has no readable repo, skip the row and keep asserting the rail.
   let gitStatus: unknown = null;
   if (chatId) {
     await expect.poll(async () => {
@@ -26,16 +24,8 @@ test("work happens along with its chart: context count follows the original tool
       return gitStatus !== undefined;
     }, { timeout: 10_000 }).toBeTruthy();
   }
-  if (gitStatus) {
-    await page.getByRole("button", { name: "GitHub", exact: true }).click();
-    await expect(gitRow).toBeVisible();
-    await expect(gitRow.locator(".context-git-branch")).not.toBeEmpty();
-    await expect(gitRow.getByRole("button", { name: "Review changes" })).toBeVisible();
-    await page.getByRole("button", { name: "GitHub", exact: true }).click();
-    // The dock shows the same facts: the rail no longer repeats them.
-    await expect(gitRow).toHaveCount(0);
-    await expect(page.locator("main .composer-git")).toBeVisible();
-  }
+  // In a repository the lane is the label this panel used to repeat; a folder that is not one has no lane at all.
+  if (gitStatus) await expect(page.locator("main").getByTestId("git-row")).toBeVisible();
   // The context figure lives in its card (the ring and the token line), and on the composer's ring: the
   // group's heading does not repeat it.
   await expect(panel.locator(".context-usage-row .context-pie")).toBeVisible();
@@ -349,7 +339,7 @@ test.describe("a touch sheet's context cards", () => {
     expect(gaps.every((gap) => gap === 6)).toBe(true);
     await expect(sheet.getByRole("button", { name: "Open scout run", exact: true }).first()).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Open context and timings" })).toBeVisible();
-    // Folded here too, a group is the 40px card the git summary is: the card's hairline is part of the header.
+    // Folded here too, a group is a 40px card: the card's hairline is part of the header's height.
     await head.click();
     await expect(head).toHaveAttribute("aria-expanded", "false");
     const folded = await sheet.locator(".context-section-agents").boundingBox();
