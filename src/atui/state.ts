@@ -5,7 +5,7 @@
 // shown tab unless asked for a new one, a tab switched away from keeps its
 // chat to come back to at once, and a run that finishes in a tab not shown
 // marks it.
-import { batch, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type {
   Bootstrap,
   ChatEvent,
@@ -42,7 +42,7 @@ import { collectChanges } from "../web/review.js";
 import { pinMoves } from "../shared/review.js";
 import { newsBetween, type News } from "./assist.js";
 import { imageModeFrom, imageProtocol, type ImageMode } from "./images.js";
-import { handoffAnswered, handoffFailureText, handoffModelName, handoffNotice, type HandoffOptions } from "../shared/handoff.js";
+import { handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, handoffRequestBody, handoffStopPath, handoffWritingTo, type HandoffOptions } from "../shared/handoff.js";
 import { followChat, idempotencyKey, Server, ServerError, type Connection } from "./client.js";
 import { themeFrom, type Theme } from "./theme.js";
 import { parsePresets, presetName, withPreset, withPresetAt, withoutPreset, type Preset } from "./presets.js";
@@ -887,8 +887,31 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     return f.preset;
   };
 
-  /** The target's name while a handoff is on its way: the status line says "Handing off to <name>…". */
-  const [handingOff, setHandingOff] = createSignal<string | null>(null);
+  /**
+   * The handoff on its way: its target's name, the chat it hands off, and, while a model writes the summary, when that
+   * began (the status line says "Handing off to <name>… writing the summary 0:42"). `tick` moves the clock each second.
+   */
+  const [handing, setHanding] = createSignal<{ name: string; chatId: string; writingSince: number | null } | null>(null);
+  const [tick, setTick] = createSignal(Date.now());
+  /** The status line's words for a handoff in progress, or null when none is. */
+  const handoffStatus = createMemo<string | null>(() => {
+    const h = handing();
+    if (!h) return null;
+    return h.writingSince === null ? handoffBusyFor(h.name) : handoffWritingTo(h.name, tick() - h.writingSince);
+  });
+  /** Whether a model is writing the summary, which Stop can cancel. */
+  const handoffWriting = createMemo(() => handing()?.writingSince != null);
+  createEffect(() => {
+    if (!handoffWriting()) return;
+    const timer = setInterval(() => setTick(Date.now()), 1000);
+    onCleanup(() => clearInterval(timer));
+  });
+  /** Cancels the writer: the handoff then answers "stopped" and no chat is made. */
+  const stopHandoff = async (): Promise<void> => {
+    const h = handing();
+    if (!h || h.writingSince === null) return;
+    await server.call(handoffStopPath(h.chatId), { method: "DELETE" }).catch(() => undefined);
+  };
   /** The confirmation in flight: a retry of the same one keeps its key, so a lost answer cannot make a second chat. */
   let handoffAttempt: { signature: string; key: string } | null = null;
 
@@ -918,10 +941,12 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     const signature = JSON.stringify({ chat: c.chatId, id, opts: opts ?? null });
     if (handoffAttempt?.signature !== signature) handoffAttempt = { signature, key: idempotencyKey() };
     setOpening({ title: c.title || "New chat", harnessId: id });
-    setHandingOff(name);
+    setTick(Date.now());
+    setHanding({ name, chatId: c.chatId, writingSince: opts?.writer ? Date.now() : null });
     try {
       const result = await server.call<HandoffResult>(`/api/chats/${c.chatId}/handoff`, {
-        body: { harness: id, ...(opts ? { how: opts.how, ...(opts.model ? { model: opts.model } : {}) } : {}) },
+        // No options: the server's own default, as a chain step has it.
+        body: opts ? handoffRequestBody(id, opts) : { harness: id },
         idempotencyKey: handoffAttempt.key,
       });
       handoffAttempt = null;
@@ -936,7 +961,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
       setBanner({ level: "error", text: handoffFailureText(name, failure, running) });
     } finally {
       setOpening(null);
-      setHandingOff(null);
+      setHanding(null);
     }
   };
 
@@ -1277,7 +1302,9 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     forgotten,
     handoff,
     handoffCatalog,
-    handingOff,
+    handoffStatus,
+    handoffWriting,
+    stopHandoff,
     dispose,
   };
 }

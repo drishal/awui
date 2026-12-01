@@ -44,7 +44,7 @@ import { findTurns } from "../../web/find.js";
 import { turnMarkdown } from "../../web/turn-markdown.js";
 import { SwitchGhost } from "./ghost.js";
 import { Picker, type PickerItem, type PreviewText } from "./picker.js";
-import { canCopy, cannotCopyReason, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, handoffBusyFor, howFor, type HandoffHow } from "../../shared/handoff.js";
+import { canCopy, cannotCopyReason, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, howFor, limitedHarnessNames, planWriter, writerHarnesses, type HandoffHow } from "../../shared/handoff.js";
 import { presetName, presetWords, type Preset } from "../presets.js";
 import { CLEANUP_WORD, STATUS_WORD, loserState } from "../../web/race-words.js";
 import { RequestCard } from "./request.js";
@@ -70,7 +70,7 @@ import { buildTurns, turnOfTool } from "../../web/turns.js";
 import { atLabel, turnWaterfall } from "../../web/waterfall.js";
 import { cacheShare, dollars, shortTokens, tokensOf } from "../../web/usage.js";
 
-type Dialog = "palette" | "handoff" | "handoff-model" | "timeline" | "files" | "worktrees" | "compare" | "race" | "branches" | "presets" | "preset-save" | "models" | "harness" | "thinking" | "permission" | "queue" | "timing" | "usage" | "history" | "find" | "chats" | "run" | null;
+type Dialog = "palette" | "handoff" | "handoff-model" | "handoff-writer" | "handoff-writer-model" | "timeline" | "files" | "worktrees" | "compare" | "race" | "branches" | "presets" | "preset-save" | "models" | "harness" | "thinking" | "permission" | "queue" | "timing" | "usage" | "history" | "find" | "chats" | "run" | null;
 
 /**
  * The palette's headings, as Tern's palette groups its commands (Chats, Agent, View, Project, More): a flat list of
@@ -676,6 +676,11 @@ export function App(p: {
       lastCtrlC = Date.now();
       return flash("C-c again to quit (the chats keep running on the server)");
     }
+    // A model writing a handoff's summary can be stopped: no chat is made, and the banner says so.
+    if (key.name === "escape" && !key.ctrl && !key.meta && app.handoffWriting() && dialog() === null) {
+      key.preventDefault();
+      return void app.stopHandoff();
+    }
     if (key.name === "escape" && focus() === "composer" && !pending() && app.busy()) {
       key.preventDefault();
       if (Date.now() - lastEsc < TWICE_MS) {
@@ -860,7 +865,7 @@ export function App(p: {
               // The picker's hint column is short: the turns copied, or a summary sent. Picking one asks how (and which model).
               hint: HANDOFF_SHORT_HINTS[howFor(h)],
               disabled: h.available ? undefined : (h.reason ?? "Not available"),
-              run: () => { setHandoffTo(h); setHandoffModel(null); setDialog("handoff"); },
+              run: () => { setHandoffTo(h); setHandoffModel(null); setWriterPick(null); setDialog("handoff"); },
             }))
         : [];
     const fresh = harnesses.map((h) => ({
@@ -878,20 +883,55 @@ export function App(p: {
   /** The harness whose handoff is being asked about, and the model picked for it (null: the target's default). */
   const [handoffTo, setHandoffTo] = createSignal<HarnessStatus | null>(null);
   const [handoffModel, setHandoffModel] = createSignal<string | null>(null);
+  /** The writer the user chose for a model-written summary (null: the default, as the server would pick it). */
+  const [writerPick, setWriterPick] = createSignal<{ harness: string; model: string | null } | null>(null);
+  const inHandoff = () => dialog() === "handoff" || dialog() === "handoff-model" || dialog() === "handoff-writer" || dialog() === "handoff-writer-model";
   /** The target's models and default for this project, read when its handoff picker opens. */
   const [handoffModels] = createResource(
-    () => ((dialog() === "handoff" || dialog() === "handoff-model") && handoffTo()?.capabilities.supportsModelSelection ? handoffTo()?.id : undefined),
+    () => (inHandoff() && handoffTo()?.capabilities.supportsModelSelection ? handoffTo()?.id : undefined),
     (id) => app.handoffCatalog(id),
   );
   const handoffModelName = () => {
     const key = handoffModel() ?? handoffModels()?.defaultModel?.model ?? null;
     return key ? (handoffModels()?.models.find((m) => m.key === key)?.name ?? key) : "default";
   };
-  /** The second picker, "Hand off to <name>": how it continues, then the model it starts on; Enter on a how-row hands off. */
+  /** Whether a model can write the summary here, and who by default: the chat's own harness and model, or the target once it is limited. */
+  const writerPlan = () => {
+    const c = app.chat();
+    const target = handoffTo();
+    const harnesses = app.boot()?.harnesses ?? [];
+    if (!c || !target) return null;
+    const limited = limitedHarnessNames(app.limits());
+    const sourceName = harnesses.find((h) => h.id === c.harnessId)?.displayName ?? c.harnessId;
+    return planWriter({
+      source: { id: c.harnessId, displayName: sourceName, model: c.config.model, limited: c.limitedAccounts.length > 0 || limited.has(sourceName) },
+      target: { id: target.id, displayName: target.displayName, model: handoffModel(), limited: limited.has(target.displayName) },
+      harnesses,
+      includeWebOnly: false,
+      turns: c.items.filter((i) => i.kind === "user" && !i.command).length,
+    });
+  };
+  /** The writer in force: the user's pick, else the default (null when no one can write). */
+  const effectiveWriter = (): { harness: string; model: string | null } | null => {
+    const plan = writerPlan();
+    return writerPick() ?? (plan?.ok ? plan.writer : null);
+  };
+  const writerHarness = () => app.boot()?.harnesses.find((h) => h.id === effectiveWriter()?.harness);
+  /** The effective writer's models, for naming its model on the row and for the writer's model picker. */
+  const [writerModels] = createResource(
+    () => (inHandoff() && writerHarness()?.capabilities.supportsModelSelection ? writerHarness()?.id : undefined),
+    (id) => app.handoffCatalog(id),
+  );
+  const writerModelName = (): string | null => {
+    const key = effectiveWriter()?.model ?? null;
+    return key ? (writerModels()?.models.find((m) => m.key === key)?.name ?? key) : null;
+  };
+  /** The second picker, "Hand off to <name>": how it continues (the summary built from code, or one a model writes), then the model it starts on; Enter on a how-row hands off. */
   const handoffItems = (): PaletteItem[] => {
     const target = handoffTo();
     if (!target) return [];
-    const go = (how: HandoffHow) => () => void app.handoff(target.id, { how, ...(handoffModel() ? { model: handoffModel() as string } : {}) });
+    const model = handoffModel() ? { model: handoffModel() as string } : {};
+    const go = (how: HandoffHow) => () => void app.handoff(target.id, { how, ...model });
     const rows: PaletteItem[] = (["copy", "summary"] as const).map((how) => ({
       id: how,
       section: "How it continues",
@@ -901,6 +941,22 @@ export function App(p: {
       disabled: how === "copy" && !canCopy(target) ? cannotCopyReason(target.displayName) : undefined,
       run: go(how),
     }));
+    const plan = writerPlan();
+    const writer = effectiveWriter();
+    if (plan && !plan.ok) rows.push({ id: "written", section: "How it continues", label: HANDOFF_WRITTEN_ROW, hint: plan.reason, disabled: plan.reason, run: () => undefined });
+    else if (plan?.ok && writer) {
+      const pick = writerPick();
+      const asked = pick ? { harness: pick.harness, ...(pick.model ? { model: pick.model } : {}) } : {};
+      rows.push({
+        id: "written",
+        section: "How it continues",
+        label: handoffWrittenRow(writerHarness()?.displayName ?? writer.harness, writerModelName()),
+        // The row's own words are long; the hint says only what the label cannot (the chat is limited).
+        hint: !pick && plan.note ? "chat limited" : "",
+        run: () => void app.handoff(target.id, { how: "summary", ...model, writer: asked }),
+      });
+      rows.push({ id: "written-choose", section: "How it continues", label: HANDOFF_WRITTEN_CHOOSE, hint: "pick the writer", run: () => setDialog("handoff-writer") });
+    }
     if (target.capabilities.supportsModelSelection) rows.push({ id: "model", section: "Model", label: `Model: ${handoffModelName()} ▸`, hint: "pick one", run: () => setDialog("handoff-model") });
     return rows;
   };
@@ -914,6 +970,31 @@ export function App(p: {
       current: m.key === (handoffModel() ?? handoffModels()?.defaultModel?.model),
       run: () => { setHandoffModel(m.key); setDialog("handoff"); },
     }));
+  /** The harnesses that may write a summary here: available, read-only capable, and not web-only. */
+  const writerItems = (): PaletteItem[] =>
+    writerHarnesses(app.boot()?.harnesses ?? [], { includeWebOnly: false }).map((h) => ({
+      id: h.id,
+      section: "Writer",
+      label: h.displayName,
+      hint: h.id === app.chat()?.harnessId ? "this chat's harness" : (h.version ?? ""),
+      current: h.id === effectiveWriter()?.harness,
+      run: () => {
+        setWriterPick({ harness: h.id, model: null });
+        setDialog(h.capabilities.supportsModelSelection ? "handoff-writer-model" : "handoff");
+      },
+    }));
+  const writerModelItems = (): PaletteItem[] => {
+    const writer = effectiveWriter();
+    return (writerModels()?.models ?? []).map((m) => ({
+      id: m.key,
+      section: m.provider,
+      label: m.name,
+      hint: m.provider,
+      keywords: m.key,
+      current: m.key === (writer?.model ?? writerModels()?.defaultModel?.model),
+      run: () => { if (writer) setWriterPick({ harness: writer.harness, model: m.key }); setDialog("handoff"); },
+    }));
+  };
 
   const thinkingItems = (): PaletteItem[] => {
     const c = app.chat();
@@ -1729,10 +1810,10 @@ export function App(p: {
                       </box>
                     )}
                   </Show>
-                  <Show when={app.handingOff()}>
-                    {(name) => (
+                  <Show when={app.handoffStatus()}>
+                    {(status) => (
                       <box flexShrink={0} paddingLeft={2} paddingRight={2}>
-                        <text fg={t().info}>{handoffBusyFor(name())}</text>
+                        <text fg={t().info}>{`${status()}${app.handoffWriting() ? " · Esc stops" : ""}`}</text>
                       </box>
                     )}
                   </Show>
@@ -1758,6 +1839,12 @@ export function App(p: {
                 </Show>
                 <Show when={dialog() === "handoff"}>
                   <Picker title={`Hand off to ${handoffTo()?.displayName ?? "…"}`} placeholder="Choose how it continues…" items={handoffItems()} firstHeading noun={["choice", "choices"]} onClose={() => setDialog(null)} side={room()} />
+                </Show>
+                <Show when={dialog() === "handoff-writer"}>
+                  <Picker title="Writer for the summary" placeholder="Search harnesses…" items={writerItems()} noun={["harness", "harnesses"]} onClose={() => setDialog("handoff")} side={room()} />
+                </Show>
+                <Show when={dialog() === "handoff-writer-model"}>
+                  <Picker title={`Model for ${writerHarness()?.displayName ?? "the writer"}`} placeholder="Search models…" empty={writerModels.loading ? "Reading the models…" : "No models to pick"} items={writerModelItems()} onClose={() => setDialog("handoff")} side={room()} />
                 </Show>
                 <Show when={dialog() === "handoff-model"}>
                   <Picker title={`Model for ${handoffTo()?.displayName ?? "…"}`} placeholder="Search models…" empty={handoffModels.loading ? "Reading the models…" : "No models to pick"} items={handoffModelItems()} onClose={() => setDialog("handoff")} side={room()} />

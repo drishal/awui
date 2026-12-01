@@ -10,7 +10,7 @@
 import { appendFileSync } from "node:fs";
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { blobId, span, ui, html, type Key, type Node, type PropsOf, type Session, type Surface } from "@stencil-hq/tern";
-import { canCopy, cannotCopyReason, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, howFor } from "../shared/handoff.js";
+import { canCopy, cannotCopyReason, handoffBlocked, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, howFor, limitedHarnessNames, planWriter, writerHarnesses } from "../shared/handoff.js";
 import type { ChatSnapshot, GitDiffSide, GitFileDiff, GitHubCheckView, HarnessStatus, IntegrationRecord, InteractionRequest, ModelInfo, PrStack, RaceSummary, ReviewThread, SavedPrompt, SecondOpinion, SlashCommand, Tour } from "../shared/protocol.js";
 import type { ChatState } from "../web/chat-state.js";
 import { buildTurns, ago as agoMs, shortAgo } from "../web/turns.js";
@@ -446,7 +446,42 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       const key = handoffModel() ?? handoffModels()?.defaultModel?.model ?? null;
       return key ? (handoffModels()?.models.find((m) => m.key === key)?.name ?? key) : "default";
     };
-    /** The second step of a handoff, as atui's second picker: how it continues, then the model; the first row Enter takes is the target's default way. */
+    /** The writer the user chose for a model-written summary (null: the default, as the server would pick it), and its models once read. */
+    const [writerPick, setWriterPick] = createSignal<{ harness: string; model: string | null } | null>(null);
+    const [writerModels, setWriterModels] = createSignal<{ id: string; models: ModelInfo[]; defaultModel: { model: string; thinkingLevel: string | null } | null } | null>(null);
+    /** Whether a model can write the summary here and who by default (shared with the web and atui). */
+    const writerPlan = () => {
+      const c = app.chat();
+      const target = handoffTo();
+      const harnesses = app.boot()?.harnesses ?? [];
+      if (!c || !target) return null;
+      const limited = limitedHarnessNames(app.limits());
+      const sourceName = harnesses.find((h) => h.id === c.harnessId)?.displayName ?? c.harnessId;
+      return planWriter({
+        source: { id: c.harnessId, displayName: sourceName, model: c.config.model, limited: c.limitedAccounts.length > 0 || limited.has(sourceName) },
+        target: { id: target.id, displayName: target.displayName, model: handoffModel(), limited: limited.has(target.displayName) },
+        harnesses,
+        includeWebOnly: false,
+        turns: c.items.filter((i) => i.kind === "user" && !i.command).length,
+      });
+    };
+    const effectiveWriter = (): { harness: string; model: string | null } | null => {
+      const plan = writerPlan();
+      return writerPick() ?? (plan?.ok ? plan.writer : null);
+    };
+    const writerHarness = () => app.boot()?.harnesses.find((h) => h.id === effectiveWriter()?.harness);
+    /** Reads the effective writer's models (once per writer) for its row and its model menu. */
+    const readWriterModels = () => {
+      const h = writerHarness();
+      if (!h?.capabilities.supportsModelSelection || writerModels()?.id === h.id) return;
+      void app.handoffCatalog(h.id).then((catalog) => effectiveWriter()?.harness === h.id && setWriterModels({ id: h.id, ...catalog }));
+    };
+    const writerModelLabel = (): string | null => {
+      const key = effectiveWriter()?.model ?? null;
+      const known = writerModels()?.id === effectiveWriter()?.harness ? writerModels() : null;
+      return key ? (known?.models.find((m) => m.key === key)?.name ?? key) : null;
+    };
+    /** The second step of a handoff, as atui's second picker: how it continues (from code, or a model writes it), then the model; the first row Enter takes is the target's default way. */
     const handoffItems = (): MenuItem[] => {
       const target = handoffTo();
       if (!target) return [];
@@ -457,17 +492,36 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         current: howFor(target) === how,
         ...(how === "copy" && !canCopy(target) ? { disabled: cannotCopyReason(target.displayName) } : {}),
       }));
+      const plan = writerPlan();
+      const writer = effectiveWriter();
+      if (plan && !plan.ok) rows.push({ id: "written", label: HANDOFF_WRITTEN_ROW, detail: plan.reason, disabled: plan.reason });
+      else if (plan?.ok && writer) {
+        rows.push({ id: "written", label: handoffWrittenRow(writerHarness()?.displayName ?? writer.harness, writerModelLabel()), detail: !writerPick() && plan.note ? "chat limited" : "" });
+        rows.push({ id: "written-choose", label: HANDOFF_WRITTEN_CHOOSE, detail: "pick the writer" });
+      }
       if (target.capabilities.supportsModelSelection) rows.push({ id: "model", label: `Model: ${handoffModelLabel()} ▸`, detail: "pick one" });
-      return rows;
+      // A chat with no session, or no prompts and no draft, has nothing to hand over: every way is off, with the reason.
+      const c = app.chat();
+      const blocked = c ? handoffBlocked({ hasSession: c.sessionId !== null, turns: c.items.filter((i) => i.kind === "user" && !i.command).length, hasDraft: draft().draft.text.trim() !== "" }) : null;
+      return blocked ? rows.map((r) => ({ ...r, disabled: blocked })) : rows;
     };
     const handoffModelItems = (): MenuItem[] =>
       (handoffModels()?.models ?? []).map((m) => ({ id: m.key, label: m.name, detail: m.provider, keywords: m.key, current: m.key === (handoffModel() ?? handoffModels()?.defaultModel?.model) }));
+    const writerItems = (): MenuItem[] =>
+      writerHarnesses(app.boot()?.harnesses ?? [], { includeWebOnly: false }).map((h) => ({ id: h.id, label: h.displayName, detail: h.id === app.chat()?.harnessId ? "this chat's harness" : (h.version ?? ""), current: h.id === effectiveWriter()?.harness }));
+    const writerModelItems = (): MenuItem[] => {
+      const known = writerModels()?.id === effectiveWriter()?.harness ? writerModels() : null;
+      return (known?.models ?? []).map((m) => ({ id: m.key, label: m.name, detail: m.provider, keywords: m.key, current: m.key === (effectiveWriter()?.model ?? known?.defaultModel?.model) }));
+    };
     /** Handing a chat off asks first: picking its target opens this step. */
     const openHandoff = (target: HarnessStatus) => {
       setHandoffTo(target);
       setHandoffModel(null);
       setHandoffModels(null);
+      setWriterPick(null);
+      setWriterModels(null);
       if (target.capabilities.supportsModelSelection) void app.handoffCatalog(target.id).then((catalog) => handoffTo()?.id === target.id && setHandoffModels(catalog));
+      readWriterModels();
       const items = handoffItems();
       setMenu({ kind: "handoff", title: `Hand off to ${target.displayName}`, query: "", selected: Math.max(0, items.findIndex((i) => i.current)) });
     };
@@ -527,7 +581,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     const menuItems = createMemo((): MenuItem[] => {
       const m = menu();
       if (!m) return caretItems();
-      const rows: Partial<Record<MenuKind, () => MenuItem[]>> = { palette: paletteItems, sessions: sessionItems, model: modelItems, thinking: thinkingItems, permission: permissionItems, harness: harnessItems, handoff: handoffItems, "handoff-model": handoffModelItems, find: () => findItems(m.query), leader: leaderItems };
+      const rows: Partial<Record<MenuKind, () => MenuItem[]>> = { palette: paletteItems, sessions: sessionItems, model: modelItems, thinking: thinkingItems, permission: permissionItems, harness: harnessItems, handoff: handoffItems, "handoff-model": handoffModelItems, "handoff-writer": writerItems, "handoff-writer-model": writerModelItems, find: () => findItems(m.query), leader: leaderItems };
       const all = rows[m.kind]?.() ?? [];
       // Find's rows are already the query's hits: filtering them again would drop a row whose label lacks a word.
       if (m.kind === "palette" && !m.query.trim()) return groupPalette(all);
@@ -1167,9 +1221,35 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
             setMenu({ kind: "handoff-model", title: `Model for ${target.displayName}`, query: "", selected: Math.max(0, handoffModelItems().findIndex((i) => i.current)) });
             return;
           }
-          if (item.id !== "copy" && item.id !== "summary") return;
+          if (item.id === "written-choose") {
+            setMenu({ kind: "handoff-writer", title: "Writer for the summary", query: "", selected: Math.max(0, writerItems().findIndex((i) => i.current)) });
+            return;
+          }
           const model = handoffModel();
+          if (item.id === "written") {
+            const pick = writerPick();
+            return void app.handoff(target.id, { how: "summary", ...(model ? { model } : {}), writer: pick ? { harness: pick.harness, ...(pick.model ? { model: pick.model } : {}) } : {} });
+          }
+          if (item.id !== "copy" && item.id !== "summary") return;
           return void app.handoff(target.id, { how: item.id, ...(model ? { model } : {}) });
+        }
+        case "handoff-writer": {
+          const target = handoffTo();
+          const chosen = app.boot()?.harnesses.find((h) => h.id === item.id);
+          if (!target || !chosen) return;
+          setWriterPick({ harness: chosen.id, model: null });
+          setWriterModels(null);
+          readWriterModels();
+          if (chosen.capabilities.supportsModelSelection) setMenu({ kind: "handoff-writer-model", title: `Model for ${chosen.displayName}`, query: "", selected: 0 });
+          else setMenu({ kind: "handoff", title: `Hand off to ${target.displayName}`, query: "", selected: Math.max(0, handoffItems().findIndex((i) => i.id === "written")) });
+          return;
+        }
+        case "handoff-writer-model": {
+          const target = handoffTo();
+          const writer = effectiveWriter();
+          if (writer) setWriterPick({ harness: writer.harness, model: item.id });
+          if (target) setMenu({ kind: "handoff", title: `Hand off to ${target.displayName}`, query: "", selected: Math.max(0, handoffItems().findIndex((i) => i.id === "written")) });
+          return;
         }
         case "handoff-model": {
           const target = handoffTo();
@@ -1801,7 +1881,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         limits: app.limits(),
         connected: app.conn() !== "reconnecting",
         version: opts.version,
-        handingOff: app.handingOff(),
+        handingOff: app.handoffStatus(),
+        handoffWriting: app.handoffWriting(),
         typeahead: typeahead(),
         // The folder's name, as the web status bar shows it: the whole path is long and mostly repeated in a strip this small.
         project: app.workspace()?.path.split(/[\\/]/).filter(Boolean).pop() ?? null,
@@ -1826,6 +1907,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
           pickModel: () => openMenu("model"),
           pickThinking: () => openMenu("thinking"),
           pickPermission: () => openMenu("permission"),
+          stopHandoff: () => void app.stopHandoff(),
           sessions: () => openMenu("sessions"),
           palette: () => openMenu("palette"),
           dropStep: (i) => setChain((c?.chain ?? []).filter((_, j) => j !== i).map(({ id: _id, ...rest }) => rest)),
@@ -2269,6 +2351,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       }
       const m = menu();
       if (m) return void onMenuKey(key, m);
+      // A model writing a handoff's summary can be stopped: no chat is made, and the banner says so.
+      if (name === "escape" && !ctrl && app.handoffWriting()) return void app.stopHandoff();
       if (ctrl && name === "k") return openMenu("palette");
       if (ctrl && name === "x") return setLeader(true);
       if (ctrl && name === "r") return void app.refreshSessions(), openMenu("sessions");

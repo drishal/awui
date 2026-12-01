@@ -12,7 +12,7 @@ import { ago } from "../web/turns.js";
 import { plainTitle } from "../web/plain-title.js";
 import { EDITOR_ID } from "./dock.js";
 
-export type MenuKind = "palette" | "sessions" | "model" | "thinking" | "permission" | "harness" | "handoff" | "handoff-model" | "find" | "slash" | "skill" | "prompts" | "files" | "leader";
+export type MenuKind = "palette" | "sessions" | "model" | "thinking" | "permission" | "harness" | "handoff" | "handoff-model" | "handoff-writer" | "handoff-writer-model" | "find" | "slash" | "skill" | "prompts" | "files" | "leader";
 
 /** One row of a menu. */
 export interface MenuItem {
@@ -52,6 +52,8 @@ const TITLES: Record<MenuKind, string> = {
   harness: "Harness",
   handoff: "Hand off",
   "handoff-model": "Model",
+  "handoff-writer": "Writer for the summary",
+  "handoff-writer-model": "Writer's model",
   find: "Find in chat",
   slash: "Commands",
   skill: "Skills",
@@ -69,6 +71,8 @@ const NOUNS: Record<MenuKind, string> = {
   harness: "harnesses",
   handoff: "choices",
   "handoff-model": "models",
+  "handoff-writer": "harnesses",
+  "handoff-writer-model": "models",
   find: "matches",
   slash: "commands",
   skill: "skills",
@@ -111,7 +115,7 @@ export function sessionRows(overview: SessionsOverview, at: { here: string | nul
 }
 
 /** Menus drawn as Tern's picker sheet (searchable); the rest are small lists. */
-export const SHEETS: ReadonlySet<MenuKind> = new Set(["palette", "sessions", "model", "thinking", "permission", "harness", "handoff", "handoff-model", "find"]);
+export const SHEETS: ReadonlySet<MenuKind> = new Set(["palette", "sessions", "model", "thinking", "permission", "harness", "handoff", "handoff-model", "handoff-writer", "handoff-writer-model", "find"]);
 
 /** Menus whose query is what the composer holds after its trigger, not typed into the menu. */
 export const AT_CARET: ReadonlySet<MenuKind> = new Set(["slash", "skill", "prompts", "files"]);

@@ -827,6 +827,59 @@ describe("atui", () => {
     expect(ui.app.chat()?.config.model).toBe("fake/slow");
   }, 40_000);
 
+  it("has a model write the summary from the handoff picker, naming the writer in the row and the banner", async () => {
+    ui = await mount(path.join(server.root, "alpha"), { height: 50 });
+    await ui.type("write me a briefing");
+    ui.keys.pressEnter();
+    await ui.until("Echo: write me a briefing");
+    await idle(ui);
+    await ui.click("Fake ▾");
+    await ui.until("Hand off this chat to");
+    await ui.type("fake b");
+    ui.keys.pressEnter();
+    const how = await ui.until("Hand off to Fake B");
+    // The chat's own harness and model write it, said in the row; and the way to choose another.
+    expect(how).toContain("Send a summary · model writes it · Fake / Fake Echo");
+    expect(how).toContain("Send a summary · model writes it · choose…");
+    await ui.type("Fake / Fake Echo");
+    ui.keys.pressEnter();
+    await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
+    expect(await ui.until("Continued in Fake B · summary of 1 turn written by Fake")).toContain("written by Fake");
+    expect(ui.app.chat()?.items.some((i) => i.kind === "user" && i.text.includes("Fake writer briefing"))).toBe(true);
+  }, 40_000);
+
+  it("chooses the writer's harness and model, and Esc stops a writer that is slow: no chat, and the banner says so", async () => {
+    ui = await mount(path.join(server.root, "alpha"), { height: 50 });
+    await ui.type("briefslow please");
+    ui.keys.pressEnter();
+    await ui.until("Echo: briefslow please");
+    await idle(ui);
+    await ui.click("Fake ▾");
+    await ui.until("Hand off this chat to");
+    await ui.type("fake b");
+    ui.keys.pressEnter();
+    await ui.until("Hand off to Fake B");
+    await ui.type("choose");
+    ui.keys.pressEnter();
+    await ui.until("Writer for the summary");
+    await ui.type("fake b");
+    ui.keys.pressEnter();
+    await ui.until("Model for Fake B");
+    await ui.type("slow");
+    ui.keys.pressEnter();
+    // Back on the handoff picker, with the chosen writer in the row.
+    expect(await ui.until("Send a summary · model writes it · Fake B / Fake Slow")).toContain("Hand off to Fake B");
+    await ui.type("Fake B / Fake Slow");
+    ui.keys.pressEnter();
+    // The slow writer is on its way: the clock is in the status line, and Esc is how to stop it.
+    const frame = await ui.until("Handing off to Fake B… writing the summary 0:0");
+    expect(frame).toContain("Esc stops");
+    await ui.escape();
+    await ui.until("The handoff was stopped and no new chat was made", 15_000);
+    expect(ui.app.chat()?.harnessId === "fake").toBe(true);
+    expect(ui.app.handoffStatus()).toBeNull();
+  }, 60_000);
+
   it("lives in the vim keybind style: NORMAL at start, i to type, motions, : and the jumplist", async () => {
     // Wide enough for NORMAL's whole hint beside the context and its sparkline (a narrower footer cuts the hint).
     ui = await mount(path.join(server.root, "beta"), { keybinds: "vim", height: 30, width: 190 });

@@ -535,13 +535,56 @@ describe("awui tern", () => {
     await until(() => labels().includes("Fake B"), "the harness menu");
     tern.type("fake b\r");
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B", "the handoff menu");
-    expect(labels().slice(0, 2)).toEqual(["Copy the turns", "Send a summary"]);
-    expect(labels()[2]).toMatch(/^Model: .* ▸$/);
+    // The same rows as atui: the two ways, a model-written summary (the chat's own harness and model write it), the
+    // way to choose another writer, and the target's model.
+    expect(labels()).toEqual(["Copy the turns", "Send a summary", "Send a summary · model writes it · Fake / Fake Echo", "Send a summary · model writes it · choose…", expect.stringMatching(/^Model: .* ▸$/)]);
     expect(app.chat()?.harnessId === "fake").toBe(true);
     // The summary row is picked by typing; Enter on the first row would copy, Fake B being able to.
     tern.type("summary\r");
     await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
     expect(app.banner()?.text).toContain("Continued in Fake B · summary of 1 turn");
+  });
+
+  it("has a model write the summary from the handoff menu, and the banner names the writer", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    tern.type("write me a briefing\r");
+    await until(() => app.chat()?.status === "idle" && tern.text("main").includes("Echo: write me a briefing"), "the answer");
+    const labels = () => ((tern.find("picker", "layer")[0]?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label);
+    tern.type("\x18");
+    tern.type("h");
+    await until(() => labels().includes("Fake B"), "the harness menu");
+    tern.type("fake b\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().some((l) => l.startsWith("Send a summary · model writes it · Fake /")), "the handoff menu");
+    // Choose another writer first: its harness, then its model, then back with it named in the row.
+    tern.type("choose\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Writer for the summary", "the writer menu");
+    tern.type("fake b\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Model for Fake B" && labels().includes("Fake Slow"), "the writer's model menu");
+    tern.type("slow\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().includes("Send a summary · model writes it · Fake B / Fake Slow"), "the writer in the row");
+    tern.type("Fake B / Fake Slow\r");
+    await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
+    expect(app.banner()?.text).toContain("Continued in Fake B · summary of 1 turn written by Fake B");
+  });
+
+  it("shows the time a writer takes in the strip, and Esc stops it: no chat, and the banner says so", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    tern.type("briefslow please\r");
+    await until(() => app.chat()?.status === "idle" && tern.text("main").includes("Echo: briefslow please"), "the answer");
+    const labels = () => ((tern.find("picker", "layer")[0]?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label);
+    tern.type("\x18");
+    tern.type("h");
+    await until(() => labels().includes("Fake B"), "the harness menu");
+    tern.type("fake b\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().some((l) => l.startsWith("Send a summary · model writes it · Fake /")), "the handoff menu");
+    tern.type("Fake / Fake Echo\r");
+    await until(() => /Handing off to Fake B… writing the summary 0:0\d/.test(tern.text("dock")), "the clock in the strip");
+    expect(tern.text("dock")).toContain("Stop · Esc");
+    tern.type("\x1b");
+    await until(() => app.banner()?.text.startsWith("The handoff was stopped and no new chat was made") === true, "the stop", 15_000);
+    expect(app.chat()?.harnessId === "fake").toBe(true);
   });
 
   it("offers the target's models in the handoff menu and starts the new chat on the one picked", async () => {
@@ -555,7 +598,8 @@ describe("awui tern", () => {
     await until(() => labels().includes("Fake B"), "the harness menu");
     tern.type("fake b\r");
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B", "the handoff menu");
-    tern.type("model\r");
+    // "model:" is the row for the target's model; "model" alone would also match the rows a model writes.
+    tern.type("model:\r");
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Model for Fake B" && labels().includes("Fake Slow"), "the model menu");
     tern.type("slow\r");
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().some((l) => l === "Model: Fake Slow ▸"), "the choice on the model row");
