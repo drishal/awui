@@ -85,9 +85,20 @@
   cursor: pointer;
 }
 
+/* The press ink follows the pill face, not the button's rectangular padding ring (GRO-56 idea 4, t333u).
+   The clip sits at the same inset as the face inside the button: 2px top/bottom, 10px left/right when the
+   dock is open. Folded on a desk the button is the pill (padding:0), so the clip is inset:0 there. */
+.stack-chip > .ripple-clip {
+  inset: 2px 10px;
+  border-radius: 999px;
+}
+
 /* The chip's own face and hairline, a unit of the dock's family rather than a break in a card's border. Its fill
-   follows the button's own cap and is clipped to it, so the pointer's wash never squares off a corner (t333u). */
+   follows the button's own cap and is clipped to it, so the pointer's wash never squares off a corner (t333u).
+   GRO-56 Phase 3: --chip-tint picks the face step (clear at rest on a desk, dock when firm, solid under
+   reduced transparency). Clearness is a face-colour step only; opacity is GRO-49's idle fade. */
 .chip-face {
+  --chip-tint: var(--glass-tint-clear);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -96,9 +107,12 @@
   border: 1px solid var(--hairline);
   border-radius: inherit;
   overflow: hidden;
-  background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
+  background: color-mix(in srgb, var(--dock-face) var(--chip-tint), transparent);
   box-shadow: var(--glass-rim);
   white-space: nowrap;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: background-color var(--dur-hover) ease;
 }
 
 /* Down while the dock is open, up while it is folded (the way back). The turn is the
@@ -126,12 +140,32 @@
 }
 
 /* The pointer's wash over the chip's face, the family's own hover, and never a change of the cursor: the same wash
-   while the button is held and while a keyboard is on it, and all of it inside the pill's own cap. */
+   while the button is held and while a keyboard is on it, and all of it inside the pill's own cap. The firm tint
+   (GRO-56 Phase 3) makes the label readable when someone reads it; the hover wash sits over that face. */
 .stack-chip:hover .chip-face,
 .stack-chip:active .chip-face,
 .stack-chip:focus-visible .chip-face {
+  --chip-tint: var(--glass-tint-dock);
   background-image: linear-gradient(var(--hover), var(--hover));
   color: var(--text-2);
+}
+
+/* A count change brings the chip back for a moment (GRO-49's peek). Firm the face for that moment too, so the new
+   count is as readable as a hovered chip. The class is short-lived; hover/focus already firm through the rule above. */
+.status-stack.is-hidden.is-count-peek .chip-face {
+  --chip-tint: var(--glass-tint-dock);
+}
+
+/* The focus ring belongs to the pill face, not the button's rectangular padding ring (GRO-56 idea 4). */
+.stack-chip:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.stack-chip:focus-visible .chip-face {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: var(--glass-rim), 0 0 0 1px var(--bg);
 }
 
 /* A desk: the dock's chip has a pointer that can hover, so it can wait out of sight; a finger's cannot, and keeps it
@@ -177,6 +211,10 @@
     transition: opacity var(--dur-hover) ease;
   }
 
+  .status-stack.is-hidden .stack-chip > .ripple-clip {
+    inset: 0;
+  }
+
   /* Idle, it is out of the way: the transcript and the prompt keep every press that lands where the chip was. The
      slot it floats in gives up the pointer too, or a press would land on the empty box around the pill. A keyboard
      still reaches the chip, and focusing it brings it back (an unreachable chip is a folded dock nobody opens). */
@@ -193,10 +231,15 @@
 }
 
 /* A finger has no hover to find the chip by, so it is always in view and its row is a finger's height: the pill
-   stays as tight as it is on a mouse, and the padding ring around it carries the 44px. */
+   stays as tight as it is on a mouse, and the padding ring around it carries the 44px. Coarse pointer keeps the
+   dock tint at rest (GRO-56 Phase 3): nothing firms it up on hover. */
 @media (hover: none), (pointer: coarse) {
   .stack-chip {
     min-height: 44px;
+  }
+
+  .chip-face {
+    --chip-tint: var(--glass-tint-dock);
   }
 }
 
@@ -398,8 +441,17 @@
 
 /* No blur to draw: the lane keeps its face, nearly opaque, and the hairline carries the shape. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .git-row {
+  .git-row,
+  .direnv-row {
     background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
+  }
+
+  .stack-top > .direnv-row {
+    background: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-solid),
+      transparent
+    );
   }
 }
 
@@ -412,8 +464,25 @@
     backdrop-filter: none;
   }
 
-  .git-row {
+  .git-row,
+  .direnv-row {
     background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
+  }
+
+  .stack-top > .direnv-row {
+    background: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-solid),
+      transparent
+    );
+  }
+
+  .chip-face,
+  .stack-chip:hover .chip-face,
+  .stack-chip:active .chip-face,
+  .stack-chip:focus-visible .chip-face,
+  .status-stack.is-hidden.is-count-peek .chip-face {
+    --chip-tint: var(--glass-tint-solid);
   }
 }
 
@@ -456,7 +525,13 @@
 }
 
 .stack-top > .direnv-row {
-  background: color-mix(in srgb, var(--ok) 10%, var(--dock-face));
+  /* GRO-56 Phase 3 (R4): the ok tint is real frost, not an opaque face. Wrapped at --glass-tint-dock so the
+     blur shows through while the ok colour stays. */
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-dock),
+    transparent
+  );
 }
 
 

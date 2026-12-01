@@ -343,9 +343,18 @@
   }
 
   .code-block.is-bare .code-actions {
-    border-radius: 9px;
+    /* GRO-56 Phase 3 (R8): the floating actions read as a capsule, not a rounded rectangle. Solid face only;
+       it sits over unfaded transcript text, so no clear tint and no blur. */
+    gap: 1px;
+    padding: 2px;
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
     background: var(--code-bg);
-    box-shadow: 0 0 0 1px var(--hairline);
+    box-shadow: var(--glass-rim);
+  }
+
+  .code-block.is-bare .code-action {
+    border-radius: 999px;
   }
 
   .md .code-block.is-bare pre {

@@ -233,6 +233,9 @@ export function StatusStack({
   // pointer nears its place, on hover or focus, or when the count changes (the dock has something new to show).
   const chipRef = useRef<HTMLButtonElement>(null);
   const [peek, setPeek] = useState(true);
+  // A count change firms the chip's face for the same moment the idle clock keeps it visible (GRO-56 Phase 3).
+  // Cleared with the idle clock; hover/focus already firm the face through CSS, so this is only the extra signal.
+  const [countPeek, setCountPeek] = useState(false);
   // Held while the pointer is on the chip or a keyboard is in it: the idle clock may pass, the chip stays.
   const held = useRef(false);
   const idle = useRef<number | undefined>(undefined);
@@ -240,7 +243,10 @@ export function StatusStack({
     setPeek(true);
     window.clearTimeout(idle.current);
     idle.current = window.setTimeout(() => {
-      if (!held.current) setPeek(false);
+      if (!held.current) {
+        setPeek(false);
+        setCountPeek(false);
+      }
     }, CHIP_IDLE_MS);
   }, []);
   useEffect(() => {
@@ -255,7 +261,10 @@ export function StatusStack({
   }, [hidden, fine, showChip]);
   // The count is the dock's own news: a todo, a recap row, a finished job. A change is a reason to look again.
   useEffect(() => {
-    if (hidden && fine) showChip();
+    if (hidden && fine) {
+      setCountPeek(true);
+      showChip();
+    }
   }, [count, hidden, fine, showChip]);
   useEffect(() => {
     if (!hidden || !fine) return;
@@ -496,7 +505,7 @@ export function StatusStack({
   if (empty && !lingering && !base && !top) return null;
 
   return (
-    <div className={`status-stack${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}${hidden && !peek ? " is-idle" : ""}`} data-testid={empty ? undefined : "status-stack"}>
+    <div className={`status-stack${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}${hidden && !peek ? " is-idle" : ""}${countPeek ? " is-count-peek" : ""}`} data-testid={empty ? undefined : "status-stack"}>
       <div className="stack-chip-slot">{chip}</div>
       {!empty || lingering ? (
         <Collapse open={!empty && (shownAtMount || entered)}>
