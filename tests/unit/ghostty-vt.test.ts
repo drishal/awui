@@ -310,6 +310,15 @@ describe("mouse and focus", () => {
     term.dispose();
   });
 
+  it("forgets a held button when the pointer is lost, so the next motion is not read as a drag", () => {
+    const term = vt.createTerminal({ cols: 40, rows: 10, ...cell });
+    term.write("\x1b[?1002h\x1b[?1006h");
+    term.encodeMouse({ action: "press", button: "left", x: 5, y: 5 });
+    term.resetMouse();
+    expect(term.encodeMouse({ action: "motion", x: 45, y: 45 }).length).toBe(0);
+    term.dispose();
+  });
+
   it("reports nothing, and does not throw, until the cell size is known", () => {
     const term = vt.createTerminal({ cols: 40, rows: 10 });
     term.write("\x1b[?1000h\x1b[?1006h");

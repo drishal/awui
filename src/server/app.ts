@@ -1357,11 +1357,12 @@ export async function createApp(deps: AppDeps) {
     res.status(201).json(await writeProjectFile(ws.path, name, bytes));
   });
 
-  // The trusted terminal renderer is deliberately its own document. xterm writes
-  // inline grid styles, which cannot satisfy the main page's nonce-free 'self' style.
-  // Keep it away from agent output; production never adds unsafe-inline to the app.
+  // The trusted terminal renderer is deliberately its own document: its screen engine is WebAssembly, so its scripts
+  // alone may compile it ('wasm-unsafe-eval' allows WebAssembly and still refuses eval); the main page's CSP never
+  // gets that. Keep it away from agent output. Its inline-style allowance is a leftover of the xterm renderer and goes
+  // with xterm's removal.
   app.get("/terminal-shell.html", (_req, res, next) => {
-    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; sandbox allow-scripts allow-same-origin");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; sandbox allow-scripts allow-same-origin");
     next();
   });
 

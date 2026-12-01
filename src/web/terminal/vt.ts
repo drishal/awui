@@ -960,6 +960,13 @@ export class Terminal {
     } finally { abi.call("ghostty_mouse_event_free", event); }
   }
 
+  /** Forgets which buttons are held (the pointer left or the frame lost focus mid-drag), so the next motion is not read as a drag. */
+  resetMouse(): void {
+    this.alive();
+    this.held.clear();
+    this.abi.check("ghostty_mouse_encoder_reset", this.mouseEncoder);
+  }
+
   /** The focus-in / focus-out report (CSI I / CSI O) a program asked for with mode 1004; empty when it did not. */
   encodeFocus(gained: boolean): Uint8Array {
     this.alive();

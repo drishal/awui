@@ -1,10 +1,11 @@
-// Trusted awui terminal renderer in its own page, iframe-isolated from the chat app.
-// xterm necessarily assigns DOM styles for grids and fonts; its use is confined to
-// this trusted UI, never an agent-rendered page. Main App keeps strict CSP.
-import "@xterm/xterm/css/xterm.css";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import type { ITheme } from "@xterm/xterm";
+// Trusted awui terminal renderer in its own page, iframe-isolated from the chat app. The screen is libghostty-vt (the
+// official WebAssembly build, served from this origin) drawn on a canvas by src/web/terminal/; this file is the thin
+// part that talks to the app (postMessage) and the server (the terminal routes). The page's CSP lets scripts run
+// WebAssembly ('wasm-unsafe-eval') and nothing else more than the app's own does; it never renders agent HTML.
+import wasmUrl from "./terminal/ghostty-vt-1.0.2-small.wasm?url";
+import { TerminalSurface, type SurfaceTheme } from "./terminal/surface.js";
+import { writePieces } from "./terminal/paste.js";
+import { loadVt, onMac } from "./terminal/vt.js";
 import "./styles/terminal-shell.css";
 
 interface TerminalStart {
@@ -17,7 +18,7 @@ interface TerminalStart {
    */
   peer?: string;
   peerCwd?: string;
-  theme: Pick<ITheme, "background" | "foreground" | "cursor" | "cursorAccent" | "selectionBackground">;
+  theme: SurfaceTheme;
 }
 interface TerminalMessage {
   method: string;
@@ -39,55 +40,72 @@ let identifier: string | null = null;
 let workspaceId: string | null = null;
 let disposed = false;
 
-const term = new Terminal({ cursorBlink: true, allowProposedApi: true, scrollback: 5000, screenReaderMode: false });
-term.open(root);
-const fit = new FitAddon();
-term.loadAddon(fit);
-term.attachCustomKeyEventHandler((event) => {
-  if (event.type === "keydown" && event.key === "Tab") event.stopPropagation();
-  return true;
-});
+// Option on a Mac composes characters unless asked otherwise: decided once, for the engine's key encoder and the key rules alike.
+const mac = onMac();
+const optionAsAlt = !mac;
+
 // One write at a time: concurrent POSTs travel separate connections and can
 // reach the PTY out of order, turning fast typing or a paste into garbage.
+// Everything the terminal sends (keys, pastes, the mouse, and its own answers to the shell's queries) goes through here.
+// Text only: a legacy mouse report beyond column 95 carries bytes that are not UTF-8 and would not survive JSON (programs
+// that ask for the mouse use the SGR format, which is plain text).
 let writes: Promise<unknown> = Promise.resolve();
-term.onData((data) => {
+function sendInput(bytes: Uint8Array): void {
   if (identifier === null || workspaceId === null) return;
   const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/${identifier}/write`;
-  writes = writes.then(() => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ data }) })).catch(() => undefined);
-});
+  // The route takes at most TERMINAL_WRITE_MAX characters a request: a large paste goes in pieces, in order.
+  for (const data of writePieces(bytes)) {
+    writes = writes.then(() => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ data }) })).catch(() => undefined);
+  }
+}
 
-// The frame resizes with the split and the window; refit and report a changed grid.
-let sized = { cols: term.cols, rows: term.rows };
-let refit = 0;
-new ResizeObserver(() => {
-  cancelAnimationFrame(refit);
-  refit = requestAnimationFrame(() => {
-    fit.fit();
-    if (!identifier || (term.cols === sized.cols && term.rows === sized.rows)) return;
-    sized = { cols: term.cols, rows: term.rows };
-    parent.postMessage({ method: "resize", cols: term.cols, rows: term.rows }, window.location.origin);
-  });
-}).observe(root);
+/** The engine and the surface, made before any `start` is handled; null when the engine could not be loaded. */
+const ready: Promise<TerminalSurface | null> = (async () => {
+  try {
+    // Streaming compile needs application/wasm (the server sends it); loadVt falls back to a plain download otherwise.
+    const vt = await loadVt(fetch(wasmUrl));
+    return await TerminalSurface.create({
+      root,
+      vt,
+      theme: { background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#d4d4d4", cursorAccent: "#1e1e1e", selectionBackground: "rgba(120, 150, 255, 0.35)" },
+      onInput: sendInput,
+      onGrid: (grid) => { if (identifier) parent.postMessage({ method: "resize", cols: grid.cols, rows: grid.rows }, window.location.origin); },
+      optionAsAlt,
+      mac,
+    });
+  } catch (error) {
+    root.textContent = `The terminal engine could not start: ${error instanceof Error ? error.message : String(error)}`;
+    root.style.cssText = "padding:12px;font:13px system-ui,sans-serif;color:#c33;white-space:pre-wrap";
+    parent.postMessage({ method: "failed", error: "The terminal engine could not load" }, window.location.origin);
+    return null;
+  }
+})();
 
 window.addEventListener("message", async (event) => {
   if (event.origin !== window.location.origin) return;
   const value = event.data as TerminalMessage;
   if (typeof value.method !== "string") return;
+  // Nothing is handled before the engine is up. With no engine, a start must never create a PTY nobody can see.
+  const surface = await ready;
+  if (surface === null) {
+    if (value.method === "start") parent.postMessage({ method: "failed", error: "The terminal engine could not load" }, window.location.origin);
+    return;
+  }
   if (value.method === "start" && value.workspace && value.theme) {
     current?.close();
     disposed = false;
     identifier = null;
-    term.reset();
-    term.options.theme = value.theme;
+    surface.reset();
+    surface.setTheme(value.theme);
     workspaceId = value.workspace.id;
     parent.postMessage({ method: "connecting" }, window.location.origin);
     try {
       // The create body names the peer only when the start message did: the
       // local terminal and a peer terminal share the one route, and the fields
       // are the only thing that tells them apart.
-      // Fit first, so the pty is created at the grid the frame will show instead of xterm's 80x24 default.
-      fit.fit();
-      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/terminal`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cols: term.cols, rows: term.rows, ...(value.peer ? { peer: value.peer, ...(value.peerCwd ? { peerCwd: value.peerCwd } : {}) } : {}) }) });
+      // Fit first, so the pty is created at the grid the frame will show instead of a default size.
+      const grid = surface.fit();
+      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/terminal`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cols: grid.cols, rows: grid.rows, ...(value.peer ? { peer: value.peer, ...(value.peerCwd ? { peerCwd: value.peerCwd } : {}) } : {}) }) });
       if (!response.ok) throw new Error((await response.json()) as string);
       const created = (await response.json()) as Created;
       identifier = created.id;
@@ -100,7 +118,7 @@ window.addEventListener("message", async (event) => {
       current.addEventListener("terminal", (e) => {
         const frame = JSON.parse((e as MessageEvent<string>).data) as { text?: unknown };
         if (typeof frame.text === "string") {
-          term.write(frame.text);
+          surface.write(frame.text);
           parent.postMessage({ method: "live" }, window.location.origin);
         }
       });
@@ -111,23 +129,22 @@ window.addEventListener("message", async (event) => {
       current.onerror = () => {
         if (current?.readyState === EventSource.CLOSED) parent.postMessage({ method: "error", error: "Connection lost" }, window.location.origin);
       };
-      fit.fit();
-      sized = { cols: term.cols, rows: term.rows };
-      parent.postMessage({ method: "resize", cols: term.cols, rows: term.rows }, window.location.origin);
+      const now = surface.fit();
+      parent.postMessage({ method: "resize", cols: now.cols, rows: now.rows }, window.location.origin);
     } catch {
       parent.postMessage({ method: "failed", error: "The terminal could not start here" }, window.location.origin);
     }
     return;
   }
   if (value.method === "theme" && value.theme) {
-    term.options.theme = value.theme;
-    fit.fit();
-    parent.postMessage({ method: "resize", cols: term.cols, rows: term.rows }, window.location.origin);
+    surface.setTheme(value.theme);
+    const grid = surface.fit();
+    parent.postMessage({ method: "resize", cols: grid.cols, rows: grid.rows }, window.location.origin);
     return;
   }
   if (value.method === "resize") {
-    fit.fit();
-    if (identifier) parent.postMessage({ method: "resize", cols: term.cols, rows: term.rows }, window.location.origin);
+    const grid = surface.fit();
+    if (identifier) parent.postMessage({ method: "resize", cols: grid.cols, rows: grid.rows }, window.location.origin);
     return;
   }
   if (value.method === "stop") {

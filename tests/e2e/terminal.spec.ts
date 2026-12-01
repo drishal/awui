@@ -1,7 +1,8 @@
-// The project terminal panel, driven the way a person uses it: a real PTY behind xterm in the trusted iframe
-// (/terminal-shell.html). The server runs /bin/sh here (global-setup.ts), so prompts and Tab behave the same
-// on every machine. What is on screen is read through `screenText`, the one place that knows the renderer
-// (today xterm's DOM rows), so a different renderer changes that helper and not the tests.
+// The project terminal panel, driven the way a person uses it: a real PTY behind the libghostty-vt screen drawn on a
+// canvas in the trusted iframe (/terminal-shell.html). The server runs /bin/sh here (global-setup.ts), so prompts and
+// Tab behave the same on every machine. What is on screen is read through `screenText`, the one place that knows the
+// renderer (a visually hidden <pre> mirrors the screen's text), so a different renderer changes that helper and not
+// the tests.
 import { expect, test, type FrameLocator, type Page } from "@playwright/test";
 import { openChat, signInAndOpen } from "./helpers.js";
 
@@ -10,6 +11,8 @@ declare global {
     /** Every resize the terminal frame posted to the app, newest last (recorded by the init script below). */
     __ptyResizes?: Array<{ cols: number; rows: number }>;
     __csp?: string[];
+    /** requestAnimationFrame calls made in the terminal frame (counted by the init script below). */
+    __raf?: number;
   }
 }
 
@@ -17,6 +20,11 @@ test.beforeEach(async ({ page }) => {
   // Runs in every frame: the app records the grid the terminal frame reports, and each frame records CSP refusals.
   await page.addInitScript(() => {
     window.__csp = [];
+    if (window.parent !== window) {
+      const raf = window.requestAnimationFrame.bind(window);
+      window.__raf = 0;
+      window.requestAnimationFrame = (cb) => { window.__raf = (window.__raf ?? 0) + 1; return raf(cb); };
+    }
     document.addEventListener("securitypolicyviolation", (e) => window.__csp?.push(`${e.violatedDirective} ${e.blockedURI}`));
     if (window.parent === window) {
       window.__ptyResizes = [];
@@ -30,8 +38,8 @@ test.beforeEach(async ({ page }) => {
 
 /** The terminal frame's visible text, one line per row (trailing blanks cut). */
 async function screenText(frame: FrameLocator): Promise<string> {
-  const rows = await frame.locator(".xterm-rows > div").evaluateAll((els) => els.map((el) => (el.textContent ?? "").replace(/ /g, " ").replace(/\s+$/, "")));
-  return rows.join("\n");
+  const text = await frame.locator("pre.term-text").textContent();
+  return (text ?? "").split("\n").map((line) => line.replace(/\s+$/, "")).join("\n");
 }
 
 /** Wait until a line of the screen matches (the typed command's own echo never equals an output line). */
@@ -40,16 +48,17 @@ function expectScreen(frame: FrameLocator, pattern: RegExp) {
 }
 
 /** Open the panel from a chat's header and wait for the shell's first prompt. */
-async function openTerminal(page: Page): Promise<FrameLocator> {
+async function openTerminal(page: Page, beforeOpen?: () => Promise<void>): Promise<FrameLocator> {
   await signInAndOpen(page);
   await openChat(page);
+  await beforeOpen?.();
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   const frame = page.frameLocator('iframe[title="Terminal"]');
   // Whatever the shell's first prompt looks like, it has drawn something. The prompt is then pinned to "$ " from inside:
   // a bash started as sh reads /etc/bash.bashrc or ~/.bashrc, which can override the PS1 the server was given.
   await expectScreen(frame, /\S/);
-  await frame.locator(".xterm-helper-textarea").focus();
+  await frame.getByRole("textbox", { name: "Terminal input" }).focus();
   await run(page, "PS1='$ '");
   await run(page, "echo READY_$((6*7))");
   await expectScreen(frame, /^READY_42$/m);
@@ -84,7 +93,7 @@ test("the shell has a real controlling terminal: tty names a pty and ^C interrup
 
 test("the pty starts at the grid the frame reported", async ({ page }) => {
   // The frame's first resize used to reach the panel before it had stored the terminal id, so the pty stayed
-  // 80x24 while xterm was already fitted (SIZE_24 80 against a 31x43 frame, about one run in four).
+  // 80x24 while the frame was already fitted (SIZE_24 80 against a 31x43 frame, about one run in four).
   const frame = await openTerminal(page);
   const grid = await page.evaluate(() => window.__ptyResizes?.at(-1) ?? null);
   expect(grid).not.toBeNull();
@@ -103,7 +112,7 @@ test("stty size follows a resize of the window, matching the grid the frame repo
   // The layout decides which way the columns move; either way the reported grid is no longer the first one.
   await expect.poll(async () => JSON.stringify(await lastGrid())).not.toBe(JSON.stringify(first));
   const second = (await lastGrid()) as { cols: number; rows: number };
-  await frame.locator(".xterm-helper-textarea").focus();
+  await frame.getByRole("textbox", { name: "Terminal input" }).focus();
   // The POST that resizes the pty follows the message; asking again until the shell agrees keeps this off a fixed sleep.
   await expect.poll(async () => {
     await run(page, "echo SIZE_$(stty size)");
@@ -119,7 +128,7 @@ test("Tab reaches the shell and focus stays in the terminal", async ({ page }) =
   await page.keyboard.press("Enter");
   await expectScreen(frame, /^\^I$/m);
   // Tab is the shell's, not the page's: focus is still the terminal's input, not the next control of the app.
-  await expect(frame.locator(".xterm-helper-textarea")).toBeFocused();
+  await expect(frame.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
   await expect(page.locator("iframe[title=\"Terminal\"]")).toBeFocused();
 });
 
@@ -139,3 +148,114 @@ test("the terminal frame raises no CSP violations", async ({ page }) => {
   expect(inFrame).toBeDefined();
   expect(await inFrame?.evaluate(() => window.__csp ?? [])).toEqual([]);
 });
+
+test("Ctrl+V reaches the shell as ^V, not as a paste", async ({ page }) => {
+  const frame = await openTerminal(page);
+  // The tty's own "literal next" is ^V too and would swallow it before cat sees it; turn that off.
+  await run(page, "stty lnext undef");
+  await run(page, "cat -v");
+  await page.keyboard.press("Control+v");
+  await page.keyboard.press("Enter");
+  await expectScreen(frame, /^\^V$/m);
+});
+
+test.describe("the clipboard", () => {
+  test.use({ permissions: ["clipboard-read", "clipboard-write"] });
+
+  test("Ctrl+Shift+C copies a selection (a triple click selects a line), and Ctrl+Shift+V pastes", async ({ page }) => {
+    const frame = await openTerminal(page);
+    await run(page, "echo copyme_123");
+    await expectScreen(frame, /^copyme_123$/m);
+    // Where that line is on the canvas: its row in the screen text, and the canvas's own box.
+    const row = (await screenText(frame)).split("\n").indexOf("copyme_123");
+    expect(row).toBeGreaterThanOrEqual(0);
+    const box = await frame.locator("canvas.term-canvas").boundingBox();
+    const grid = await page.evaluate(() => window.__ptyResizes?.at(-1) ?? null);
+    expect(box).not.toBeNull();
+    expect(grid).not.toBeNull();
+    const at = { x: (box?.x ?? 0) + 20, y: (box?.y ?? 0) + (((row + 0.5) * (box?.height ?? 0)) / (grid?.rows ?? 1)) };
+    await page.mouse.click(at.x, at.y, { clickCount: 3 });
+    await page.keyboard.press("Control+Shift+C");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("copyme_123");
+
+    // The other way: text on the clipboard arrives at the shell (a tab in it is how cat -t shows it was pasted, not typed).
+    await page.evaluate(() => navigator.clipboard.writeText("pasted\tvia\tclipboard"));
+    await run(page, "cat -vt");
+    await page.keyboard.press("Control+Shift+V");
+    await page.keyboard.press("Enter");
+    await expectScreen(frame, /^pasted\^Ivia\^Iclipboard$/m);
+  });
+
+  test("selecting by dragging does not touch the clipboard", async ({ page }) => {
+    const frame = await openTerminal(page);
+    await page.evaluate(() => navigator.clipboard.writeText("kept_text"));
+    await run(page, "echo dragme");
+    await expectScreen(frame, /^dragme$/m);
+    const box = await frame.locator("canvas.term-canvas").boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move((box?.x ?? 0) + 10, (box?.y ?? 0) + 10);
+    await page.mouse.down();
+    await page.mouse.move((box?.x ?? 0) + 200, (box?.y ?? 0) + 60, { steps: 5 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("kept_text");
+  });
+});
+
+test("an idle terminal asks for no animation frames", async ({ page }) => {
+  const frame = await openTerminal(page);
+  const inFrame = page.frames().find((f) => f.url().endsWith("/terminal-shell.html"));
+  expect(inFrame).toBeDefined();
+  // Let the last output paint and its text mirror settle, then count over two quiet seconds.
+  await expectScreen(frame, /READY_42/);
+  await page.waitForTimeout(600);
+  const before = (await inFrame?.evaluate(() => window.__raf ?? 0)) ?? 0;
+  await page.waitForTimeout(2000);
+  const after = (await inFrame?.evaluate(() => window.__raf ?? 0)) ?? 0;
+  expect(after - before).toBeLessThanOrEqual(2);
+});
+
+test.describe("at a fractional display scale", () => {
+  test.use({ deviceScaleFactor: 1.5 });
+
+  test("the canvas is a whole number of device pixels, whole cells, and does not change from frame to frame", async ({ page }) => {
+    const frame = await openTerminal(page);
+    const canvas = frame.locator("canvas.term-canvas");
+    const read = () => canvas.evaluate((el: HTMLCanvasElement) => ({ width: el.width, height: el.height, cssWidth: parseFloat(el.style.width), cssHeight: parseFloat(el.style.height), dpr: window.devicePixelRatio }));
+    const grid = (await page.evaluate(() => window.__ptyResizes?.at(-1) ?? null)) as { cols: number; rows: number };
+    const first = await read();
+    expect(first.dpr).toBe(1.5);
+    expect(Number.isInteger(first.width) && Number.isInteger(first.height)).toBe(true);
+    expect(first.width % grid.cols).toBe(0); // a whole number of device pixels per cell
+    expect(first.height % grid.rows).toBe(0);
+    // The CSS size maps the backing store 1:1 onto device pixels (the style string keeps only a few decimals).
+    expect(first.cssWidth * 1.5).toBeCloseTo(first.width, 0);
+    expect(first.cssHeight * 1.5).toBeCloseTo(first.height, 0);
+    // Output, and the frames it takes to draw: the canvas is not resized again.
+    await run(page, "echo steady");
+    await expectScreen(frame, /^steady$/m);
+    await page.waitForTimeout(500);
+    expect(await read()).toEqual(first);
+  });
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`looks right in the ${scheme} theme (screenshot kept for review)`, async ({ page }, testInfo) => {
+    // The e2e server runs one dark scheme (theme.yaml); for the light look the page is put on the built-in light tokens.
+    const frame = await openTerminal(page, async () => {
+      if (scheme === "dark") return;
+      await page.evaluate(() => {
+        const root = document.documentElement;
+        for (const name of [...root.style]) if (name.startsWith("--")) root.style.removeProperty(name);
+        delete root.dataset.scheme;
+        root.dataset.theme = "light";
+      });
+    });
+    await run(page, "printf '\\033[31mred\\033[0m \\033[1mbold\\033[0m \\033[4munderline\\033[0m \\033[7minverse\\033[0m \\033[38;5;208m256\\033[0m\\n'");
+    await run(page, "echo 'wide: 日本語 émoji: 🙂 box: ┌─┐'");
+    await expectScreen(frame, /^red bold underline inverse 256$/m);
+    await page.waitForTimeout(300);
+    const region = page.getByRole("region", { name: /^Terminal for / });
+    await region.screenshot({ path: testInfo.outputPath(`terminal-${scheme}.png`) });
+    await testInfo.attach(`terminal-${scheme}`, { path: testInfo.outputPath(`terminal-${scheme}.png`), contentType: "image/png" });
+  });
+}
