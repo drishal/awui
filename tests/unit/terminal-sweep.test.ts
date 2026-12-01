@@ -61,11 +61,27 @@ async function open(shell: string) {
   try {
     const { id } = await manager.create(ws, 100, 30);
     let out = "";
-    const stop = manager.subscribe(ws, id, { onOutput: (t) => { out += t; }, onExit: () => undefined });
-    return { manager, id, type: (line: string) => manager.write(ws, id, `${line}\n`), output: () => out, stop };
+    let exited = false;
+    const stop = manager.subscribe(ws, id, { onOutput: (t) => { out += t; }, onExit: () => { exited = true; } });
+    return { manager, id, type: (line: string) => manager.write(ws, id, `${line}\n`), output: () => out, exited: () => exited, stop };
   } finally {
     if (before === undefined) delete process.env.SHELL; else process.env.SHELL = before;
   }
+}
+
+/**
+ * The calls made to process.kill while `run` goes on. Every call is recorded; only one for a real process or group is passed
+ * through (the real signals are what the test is about). Pids 0, 1 and -1 are never delivered, whatever the code under test does:
+ * kill(-1) reaches every process the user owns, kill(0) and kill(-0) the test's own group.
+ */
+async function watchKills(run: () => Promise<void>, forward: typeof process.kill = process.kill.bind(process)): Promise<Array<[number, string | number | undefined]>> {
+  const calls: Array<[number, string | number | undefined]> = [];
+  const spy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+    calls.push([pid, signal]);
+    return Math.abs(pid) > 1 ? forward(pid, signal) : true;
+  }) as typeof process.kill);
+  try { await run(); } finally { spy.mockRestore(); }
+  return calls;
 }
 
 /** A background job whose pid goes to a file: the shell's `$!` is not the job's pid when setsid forks. */
@@ -109,8 +125,7 @@ describe.skipIf(!supported)("closing a terminal hangs up what it started", () =>
     const pid = await until(() => readPid("orphan"));
     spawned.add(pid);
     t.type("exit");
-    await until(() => /exit|\$ $/.test(t.output()) && true);
-    await sleep(500);
+    await until(() => t.exited());
     expect(alive(pid)).toBe(true); // dash does not hang its jobs up, and the session outlives the shell
     t.manager.close(ws, t.id);
     await until(() => !alive(pid), 4000);
@@ -127,14 +142,15 @@ describe.skipIf(!supported)("closing a terminal hangs up what it started", () =>
 });
 
 describe.skipIf(!supported)("what is killed, and when", () => {
-  /** The calls made to process.kill while `run` goes on (still passed through: the real signals are what the test is about). */
-  async function watchKills(run: () => Promise<void>): Promise<Array<[number, string | number | undefined]>> {
-    const real = process.kill.bind(process);
-    const calls: Array<[number, string | number | undefined]> = [];
-    const spy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => { calls.push([pid, signal]); return real(pid, signal); }) as typeof process.kill);
-    try { await run(); } finally { spy.mockRestore(); }
-    return calls;
-  }
+  it("watchKills records a dangerous pid and never delivers it", async () => {
+    const delivered: number[] = [];
+    const forward = ((pid: number) => { delivered.push(pid); return true; }) as typeof process.kill;
+    const calls = await watchKills(async () => {
+      for (const pid of [0, 1, -1, 4242, -4242]) process.kill(pid, "SIGKILL");
+    }, forward);
+    expect(calls.map(([pid]) => pid)).toEqual([0, 1, -1, 4242, -4242]);
+    expect(delivered).toEqual([4242, -4242]);
+  });
 
   it("arms no SIGKILL for a shell that has already exited: its pid may be a stranger's by now", async () => {
     const t = await open("/bin/sh");
@@ -178,6 +194,7 @@ describe.skipIf(!supported)("what is killed, and when", () => {
       managers.push(manager);
       const { id } = await manager.create(ws, 80, 24);
       const calls = await watchKills(async () => { manager.close(ws, id); await sleep(150); });
+      expect(calls.filter(([p]) => Math.abs(p) <= 1)).toEqual([]);
       expect(calls).toEqual([]);
       expect(killed).toBe(1);
     }
