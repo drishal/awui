@@ -328,8 +328,10 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
   const details = <div className="context-details">{cards}</div>;
 
   if (mode === "sheet") {
+    // The sheet's own face is the panel's near tone, so the stack sits on the same well here: a light card has to
+    // lift off the region it is in, not off the dialog's face.
     return <Dialog title="Active chat context" onClose={onClose}>
-      {details}
+      <div className="context-sheet">{details}</div>
     </Dialog>;
   }
   // Opening the detail is an ask and closing it is the answer. `onOpen`/`onClose` still carry the sheet's

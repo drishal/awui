@@ -100,6 +100,12 @@
   /* How much lighter than its surface a raised face (a segmented control's chosen pill) is: a light
      page lifts it with a shadow on white, a dark one has to lighten it or it sinks below its track. */
   --raise-mix: 0%;
+  /* The two tones of a stack of inset cards (the Active work panel, context-panel.css): the well the panel
+     paints, and the face each card in it takes. Both are derived, never a hex, so a theme keeps the step.
+     A dark page lifts the face off --card by tone; a light one has to put the grey page under a white face,
+     because there --dock-face sits within two levels of --card and only the hairline was separating them. */
+  --inset-well: var(--bg);
+  --inset-face: var(--surface);
   /* How much of the surface an in-page card keeps before the page shows through: enough to
      read as a face above --bg in either scheme, not enough to become a second background.
      Light keeps nearly all of the white, because what lifts a card there is its shadow. */
@@ -149,6 +155,10 @@
     --shadow-strength: 0.4;
     --hairline-mix: 13%;
     --raise-mix: 16%;
+    /* Today's recipe, kept: in a dark scheme --dock-face already lifts off --card, so the stack's cards do
+       not move. --dock-face is glass.css's, resolved on this same element at computed-value time. */
+    --inset-well: var(--card);
+    --inset-face: color-mix(in srgb, var(--dock-face) 92%, transparent);
     --card-mix: 62%;
     --hero-wash: 6%;
     --hero-grid: color-mix(in srgb, var(--text) calc(var(--hairline-mix) + 6%), transparent);
@@ -188,6 +198,10 @@
   --shadow-strength: 0.4;
   --hairline-mix: 13%;
   --raise-mix: 16%;
+  /* Today's recipe, kept: in a dark scheme --dock-face already lifts off --card, so the stack's cards do
+     not move. --dock-face is glass.css's, resolved on this same element at computed-value time. */
+  --inset-well: var(--card);
+  --inset-face: color-mix(in srgb, var(--dock-face) 92%, transparent);
   --card-mix: 62%;
   --hero-wash: 6%;
   --hero-grid: color-mix(in srgb, var(--text) calc(var(--hairline-mix) + 6%), transparent);

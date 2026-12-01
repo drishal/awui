@@ -22,7 +22,9 @@
   min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--hairline);
-  background: var(--card);
+  /* The well the stack's cards lift off (--inset-well): --card in a dark scheme, the grey page in light, where
+     --dock-face over --card was a 1–2 level step nobody could see. No shadow: the column stays anchored. */
+  background: var(--inset-well);
   transition: background-color 160ms var(--ease-out);
 }
 /* Only a person's own fold animates the width. A session switch changes it because the new chat has other
@@ -111,17 +113,27 @@
    card carries its own outer margin. The same wrapper serves the inline scroller and the phone sheet. */
 .context-details { display: flex; flex-direction: column; gap: 6px; }
 
+/* The phone sheet's region behind that same stack. The sheet's own face is --card, where a light card would show
+   no step, so the well reaches the sheet's edges (the dialog body's 18px padding) and reads like the inline
+   panel's: same tone, same 9px above the first card, the cards themselves the same 18px in from the edge. */
+.context-sheet {
+  margin: 0 -18px -18px;
+  padding: 9px 18px 18px;
+  background: var(--inset-well);
+}
 /* ---- one card: the recipe every group, the git summary, and the idle sentence share ----
-   The strip's recipe one step above the panel's --card: a --dock-face face at 92 %, the shared hairline, the
-   menus' radius, and the one specular lip. No shadow and no blur — these cards sit inside a scroller, and a
-   repeated frost in a list that scrolls repaints on every frame. */
+   A face one step above the panel's well (--inset-face over --inset-well), the shared hairline, the menus'
+   radius, and the one specular lip. In a dark scheme that face is still the strip's --dock-face at 92 %, which
+   already lifts; a light one is --surface, because there the dock face sits within two levels of --card.
+   No shadow and no blur — these cards sit inside a scroller, and a repeated frost in a list that scrolls
+   repaints on every frame. */
 .context-section,
 .context-git,
 .context-idle {
   position: relative;
   border: 1px solid var(--hairline);
   border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--dock-face) 92%, transparent);
+  background: var(--inset-face);
 }
 .context-section::before,
 .context-git::before,
@@ -144,7 +156,7 @@
   gap: 6px;
   padding: 0 8px;
 }
-.context-git:hover { background: color-mix(in srgb, var(--dock-face), var(--text) 6%); }
+.context-git:hover { background: color-mix(in srgb, var(--inset-face), var(--text) 6%); }
 .context-git-branch-icon { flex: none; color: var(--muted-text); }
 /* The branch is the only item that shrinks: a floor keeps a few characters of it readable beside a long count and
    the Review button. */
@@ -206,9 +218,9 @@
 /* An open header is the top of its card: it takes the card's top corners only (the body's hairline is its own
    bottom edge), one pixel inside the radius so the focus ring follows the card instead of crossing its edge. */
 .context-section.is-open > .context-section-head { border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0; }
-/* A folded group is the card itself, so the pointer is on the card whenever it is on the header: the hover is the
-   strip's folded-card face, never a wash on a square-cornered button inside it. */
-.context-section:not(.is-open):hover { background: color-mix(in srgb, var(--dock-face), var(--text) 6%); }
+/* A folded group is the card itself, so the pointer is on the card whenever it is on the header: the hover is one
+   step of text over the card's own face, never a wash on a square-cornered button inside it. */
+.context-section:not(.is-open):hover { background: color-mix(in srgb, var(--inset-face), var(--text) 6%); }
 /* An open header hovers alone, and takes the card's top corners so its wash does not square one off. */
 .context-section.is-open > .context-section-head:hover { background: var(--hover); border-radius: var(--r-lg) var(--r-lg) 0 0; }
 .context-count { min-width: 14px; color: var(--muted-text); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }

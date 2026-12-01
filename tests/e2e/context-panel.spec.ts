@@ -193,10 +193,11 @@ test("each Active work group is one complete card inside the anchored panel", as
 });
 
 /**
- * The grouping as colour, in two palettes: a folded card takes the strip's hover face over its own, an open header
+ * The grouping as colour, in two palettes: a folded card takes one step of text over its own face, an open header
  * takes the `--hover` wash without losing the card's top corners, and the cards stay 6px apart with a folded card
  * at 32px. The second pass is the built-in light mode because a face that sits too close to the panel shows up in
  * light, and because this server pins config's base16 scheme, so emulating `prefers-color-scheme` repaints nothing.
+ * There it also reads the face against the panel's own tone, which is what the light scheme's well is for.
  */
 test("a card's hover faces and the stack's gaps hold in light as well as in the served palette", async ({ page }) => {
   await signInAndOpen(page);
@@ -219,7 +220,7 @@ test("a card's hover faces and the stack's gaps hold in light as well as in the 
       const probe = document.createElement("div");
       document.body.append(probe);
       const read = (background: string) => { probe.style.backgroundColor = background; return getComputedStyle(probe).backgroundColor; };
-      const faces = { folded: read("color-mix(in srgb, var(--dock-face), var(--text) 6%)"), open: read("var(--hover)") };
+      const faces = { folded: read("color-mix(in srgb, var(--inset-face), var(--text) 6%)"), open: read("var(--hover)") };
       probe.remove();
       return faces;
     });
@@ -254,7 +255,7 @@ test("a card's hover faces and the stack's gaps hold in light as well as in the 
     return { expected, rest, foldedHover, openHover };
   };
   const assertGrouping = (reading: Awaited<ReturnType<typeof measure>>) => {
-    // A folded card is one 32px card, 6px from the next, and its hover is the strip's own face over its resting one.
+    // A folded card is one 32px card, 6px from the next, and its hover is one step of text over its resting face.
     expect(reading.rest.foldedFace).not.toBe("rgba(0, 0, 0, 0)");
     expect(reading.rest.foldedHeight).toBe(32);
     expect(reading.rest.gaps.length).toBeGreaterThan(1);
@@ -283,6 +284,24 @@ test("a card's hover faces and the stack's gaps hold in light as well as in the 
     root.dataset.theme = "light";
   });
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--bg").trim())).toBe("#f2f3f6");
+
+  // The lift light needs: the cards are the surface face on a page-tone well, not --dock-face over --card, which
+  // sat within two levels of the panel and left the hairline alone doing the work. Measured, not asserted by name.
+  await page.mouse.move(1, 1);
+  const lift = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    document.body.append(probe);
+    const read = (background: string) => { probe.style.backgroundColor = background; return getComputedStyle(probe).backgroundColor; };
+    const face = read("var(--inset-face)");
+    const surface = read("var(--surface)");
+    probe.remove();
+    const el = document.querySelector(".context-panel") as HTMLElement;
+    const card = el.querySelector(".context-section-memory") as HTMLElement;
+    return { face, surface, card: getComputedStyle(card).backgroundColor, panel: getComputedStyle(el).backgroundColor };
+  });
+  expect(lift.card).toBe(lift.face);
+  expect(lift.card).toBe(lift.surface);
+  expect(lift.card).not.toBe(lift.panel);
 
   assertGrouping(await measure());
 });
