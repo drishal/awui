@@ -3046,6 +3046,9 @@ export async function createApp(deps: AppDeps) {
 
   /** Continue `chat` in `harness`: a copy of its turns where the harness keeps them, else a fresh chat briefed with a summary. */
   const handoffChat = async (chat: Chat, harness: string, { through, prompt }: { through?: number; prompt?: string } = {}): Promise<Chat> => {
+    // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
+    // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
+    if (chat.owner) throw new ChatError(403, "board_owned", "Board or peer chats cannot be handed off");
     const target = await availableAdapter(harness);
     if (target.id === chat.adapter.id) throw new ChatError(400, "same_harness", "That chat is already in this harness");
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to hand off yet");

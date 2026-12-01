@@ -222,6 +222,27 @@ describe("chat lifecycle over HTTP + SSE", () => {
     expect((await agent.post(`/api/chats/${fresh.chatId}/handoff`).send({ harness: "fake-b" })).status).toBe(400);
   });
 
+  it("refuses to hand off a chat a Board room or a peer owns", async () => {
+    const { agent, ws } = await setup();
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first tool question" });
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+    const live = (t as TestApp).manager.get(chat.chatId);
+    for (const owner of [{ kind: "peer", peerId: "node-1", peerName: "leader-box", remoteTaskId: "rt_upstream" }, { kind: "room", roomId: "room-1" }]) {
+      (live as unknown as { owner: unknown }).owner = owner;
+      // The route's ownership guard (404, as for every ordinary chat route) answers before handoffChat's own 403.
+      const refused = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b" });
+      expect(refused.status).toBe(404);
+    }
+    // Owned, it left no second chat behind; unowned again, the same request goes through.
+    expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+    (live as unknown as { owner: unknown }).owner = undefined;
+    expect((await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b" })).status).toBe(201);
+    sse.close();
+  });
+
   it("briefs a harness that cannot store past turns in the first prompt of a fresh chat", async () => {
     const { agent, ws } = await setup({ fakeBBriefOnly: true });
     const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
