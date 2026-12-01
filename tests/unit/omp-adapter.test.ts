@@ -103,6 +103,10 @@ describe("omp adapter (scripted omp)", () => {
     const args = readState().spawns.at(-1)?.args ?? [];
     expect(args).toContain("--no-tools");
     expect(args).toContain("--tools=read,grep,glob");
+    // No extension discovery, every other tool approved, and none of awui's own -e extensions on the command line.
+    expect(args).toContain("--no-extensions");
+    expect(args).toContain("--approval-mode=always-ask");
+    expect(args).not.toContain("-e");
     // Nothing that writes or runs is named, and the allowlist comes after the config's arguments, so it wins.
     expect(args.join(" ")).not.toMatch(/bash|edit|write/);
     expect(args.indexOf("--tools=read,grep,glob")).toBeGreaterThan(args.indexOf("--no-skills"));
@@ -110,6 +114,9 @@ describe("omp adapter (scripted omp)", () => {
     const plain = await adapter.openChat({ cwd: project });
     open.push(plain);
     expect(readState().spawns.at(-1)?.args).not.toContain("--no-tools");
+    expect(readState().spawns.at(-1)?.args).not.toContain("--no-extensions");
+    // …and keeps awui's own extensions (rewind, render_html).
+    expect(readState().spawns.at(-1)?.args).toContain("-e");
   });
 
   it("adds config.yml's arguments to each chat child, before the --cwd awui sets", async () => {

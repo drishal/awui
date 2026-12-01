@@ -24,8 +24,9 @@ describe("opening a harness read-only", () => {
     expect(pi.capabilities.supportsReadOnlyOpen).toBe(true);
   });
 
-  it("gives omp an allowlist of its three reading built-ins, since it has no denylist", () => {
-    expect([...OMP_READ_ONLY_ARGS]).toEqual(["--no-tools", "--tools=read,grep,glob"]);
+  it("gives omp an allowlist of its three reading built-ins (it has no denylist), no extensions, and approval for the rest", () => {
+    // `--no-tools` is for the built-ins; extensions are off, and anything else that is let through must be approved.
+    expect([...OMP_READ_ONLY_ARGS]).toEqual(["--no-tools", "--tools=read,grep,glob", "--no-extensions", "--approval-mode=always-ask"]);
   });
 
   it("starts Claude Code in plan mode and drops a bypass flag, and leaves an ordinary chat's arguments alone", () => {

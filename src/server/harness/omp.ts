@@ -945,10 +945,13 @@ export class OmpAdapter implements HarnessAdapter {
 }
 
 /**
- * What a read-only omp child gets: only the three reading built-ins, and none of the MCP servers, extensions or
- * custom tools `--no-tools` leaves out. omp has no denylist, so this is an allowlist.
+ * What a read-only omp child gets. omp has no denylist, so the built-ins are an allowlist (`--no-tools --tools=…`:
+ * the three reading ones). But omp documents `--no-tools` for the built-ins only: a tool an extension registers or a
+ * custom tool is not covered by it, so extension discovery is off too (`--no-extensions`; awui's own are left off the
+ * command line for such a chat), and, for anything that still gets through, every tool call must be approved
+ * (`--approval-mode=always-ask`): the approval is a pending request, and a writer that raises one is stopped.
  */
-export const OMP_READ_ONLY_ARGS = ["--no-tools", "--tools=read,grep,glob"] as const;
+export const OMP_READ_ONLY_ARGS = ["--no-tools", "--tools=read,grep,glob", "--no-extensions", "--approval-mode=always-ask"] as const;
 
 interface OpenDialog {
   kind: InteractionKind;
@@ -1001,7 +1004,9 @@ class OmpLiveChat implements LiveChat {
     const generation = ++this.generation;
     // omp ignores an extension tool's prompt guideline, so awui's words go in as its own system-prompt addition.
     const guidance = orchestrationInstructionsFor(this.toolEnv);
-    const args = ["--mode", "rpc-ui", ...rewindExtensionArgs(), ...renderHtmlExtensionArgs(), ...orchestrateExtensionArgs(this.toolEnv), ...(guidance ? ["--append-system-prompt", guidance] : []), ...this.extraArgs, ...(this.readOnly ? OMP_READ_ONLY_ARGS : []), "--cwd", this.cwd];
+    // A read-only chat loads none of awui's own extensions either: it has no use for rewind, a page, or delegating.
+    const ours = this.readOnly ? [] : [...rewindExtensionArgs(), ...renderHtmlExtensionArgs(), ...orchestrateExtensionArgs(this.toolEnv)];
+    const args = ["--mode", "rpc-ui", ...ours, ...(guidance ? ["--append-system-prompt", guidance] : []), ...this.extraArgs, ...(this.readOnly ? OMP_READ_ONLY_ARGS : []), "--cwd", this.cwd];
     if (resumeId) args.push("--resume", resumeId);
     const rpc = new OmpRpc(
       this.command,
