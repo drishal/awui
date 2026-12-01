@@ -1,7 +1,7 @@
-// The agent dashboard: three columns over every project, built from the sidebar's own
-// overview — Needs you, Working, Done — with a card's last message, and a click that
-// opens the chat. The server is shared with the rest of the suite, so this looks for its
-// own chats by title instead of counting cards.
+// All work (the palette's *All work…*, still found as "agent dashboard"): three columns over
+// every project, built from the sidebar's own overview — Needs you, Working, Done — with a
+// card's last message, and a click that opens the chat. The server is shared with the rest of
+// the suite, so this looks for its own chats by title instead of counting cards.
 import { expect, type Page, test } from "@playwright/test";
 import { newChat, send, sendAndWait, signInAndOpen, showSidebar } from "./helpers.js";
 
@@ -11,7 +11,7 @@ const column = (page: Page, name: "Needs you" | "Working" | "Done") => page.getB
 async function openDashboard(page: Page): Promise<void> {
   await page.keyboard.press("Control+k");
   await page.getByRole("combobox", { name: "Search commands and sessions" }).fill("agent dashboard");
-  await page.getByRole("option", { name: /^Agent dashboard/ }).click();
+  await page.getByRole("option", { name: /^All work/ }).click();
   await expect(board(page)).toBeVisible();
 }
 

@@ -1,8 +1,8 @@
-// The agent dashboard's board: columns, nesting of delegated children, the project and
-// pull-request filters, and the one-line preview a card shows.
+// The agent dashboard's board: columns for sessions and rooms, nesting of delegated children,
+// the project, bot and pull-request filters, and the one-line preview a card shows.
 import { describe, expect, it } from "vitest";
-import { asHarnessId, type ProjectSession, type SessionsOverview } from "../../src/shared/protocol.js";
-import { boardCards, boardCounts, boardProjects, cardStatusLine, childHost, columnOf, prBadge, prStateOf } from "../../src/web/dashboard.js";
+import { asHarnessId, type BotProfile, type ProjectSession, type RoomSummary, type SessionsOverview } from "../../src/shared/protocol.js";
+import { boardBots, boardCards, boardCounts, boardProjects, boardRooms, cardStatusLine, cardTitle, childHost, columnOf, prBadge, prStateOf, roomColumnOf } from "../../src/web/dashboard.js";
 import { previewLine } from "../../src/web/session-preview.js";
 
 const now = Date.parse("2026-10-27T12:00:00.000Z");
@@ -16,6 +16,49 @@ const s = (id: string, extra: Partial<ProjectSession> = {}): ProjectSession => (
   ...extra,
 });
 
+const usage = { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: null, unpriced: 0 };
+const room = (id: string, extra: Partial<RoomSummary> = {}): RoomSummary => ({
+  id,
+  name: id,
+  topic: null,
+  archived: false,
+  leadName: "lead",
+  memberCount: 2,
+  status: "idle",
+  pendingCount: 0,
+  lastActivityAt: now - 3_600_000,
+  usage,
+  ...extra,
+});
+const bot = (id: string, name: string, harnessId = "fake"): BotProfile => ({
+  id,
+  name,
+  harnessId,
+  model: null,
+  thinkingLevel: null,
+  instructions: "",
+  role: "",
+  accent: null,
+  permissionMode: null,
+  revision: 1,
+  createdAt: 0,
+  updatedAt: 0,
+});
+/** Sessions tagged with one of two bots, on two harnesses, beside an untagged one. */
+const tagged: SessionsOverview = {
+  workspaces: [
+    { id: "w", path: "/w", name: "alpha" },
+    { id: "v", path: "/v", name: "beta" },
+  ],
+  errors: [],
+  sessions: [
+    s("one-first", { bot: "b1", harnessId: asHarnessId("fake"), updatedAt: at(2) }),
+    s("one-second", { bot: "b1", harnessId: asHarnessId("fake-b"), updatedAt: at(1) }),
+    s("two", { bot: "b2", harnessId: asHarnessId("fake-b"), updatedAt: at(3) }),
+    s("plain", { updatedAt: at(4) }),
+    s("gone-tagged", { bot: "b1", archived: true }),
+  ],
+};
 const overview: SessionsOverview = {
   workspaces: [
     { id: "w", path: "/w", name: "alpha" },
@@ -114,5 +157,66 @@ describe("the board's headings and cards", () => {
     const long = previewLine({ prompt: null, answer: "x".repeat(400), turns: 1, model: null, files: [] });
     expect(long).toHaveLength(220);
     expect(long?.endsWith("…")).toBe(true);
+  });
+
+  it("shows what a person wrote on a bot's card, not the envelope the harness titled it by", () => {
+    const envelope = '<<<AWUI_BOARD_CONTROL\n{"version":1,"bot":{"id":"b1"}}\nAWUI_BOARD_CONTROL\nask about the failing test';
+    expect(cardTitle(s("a", { bot: "b1", title: envelope }))).toBe("ask about the failing test");
+    // A title cut off inside the envelope leaves nothing: the card names the chat instead.
+    expect(cardTitle(s("a", { bot: "b1", title: '<<<AWUI_BOARD_CONTROL\n{"version":1,"bot":{"id"' }))).toBe("Bot chat");
+    expect(cardTitle(s("a", { title: "a plain chat" }))).toBe("a plain chat");
+  });
+});
+
+describe("rooms on the board", () => {
+  it("puts a waiting room in Needs you, a running or queued one in Working, and an idle one in Done", () => {
+    expect(roomColumnOf(room("a", { status: "waiting" }))).toBe("needs");
+    expect(roomColumnOf(room("a", { status: "running" }))).toBe("working");
+    expect(roomColumnOf(room("a", { status: "queued" }))).toBe("working");
+    expect(roomColumnOf(room("a", { status: "idle" }))).toBe("done");
+    const cards = boardRooms([
+      room("waiting", { status: "waiting", pendingCount: 1, lastActivityAt: now - 2_000 }),
+      room("going", { status: "running", lastActivityAt: now - 1_000 }),
+      room("queued", { status: "queued", lastActivityAt: now - 5_000 }),
+      room("idle"),
+      room("archived", { archived: true }),
+    ]);
+    expect(cards.needs.map((r) => r.id)).toEqual(["waiting"]);
+    expect(cards.working.map((r) => r.id)).toEqual(["going", "queued"]);
+    expect(cards.done.map((r) => r.id)).toEqual(["idle"]);
+    expect(boardCounts(cards)).toEqual({ needs: 1, working: 2, done: 1 });
+  });
+
+  it("leaves rooms off a board narrowed by a project or a bot it cannot be checked against", () => {
+    const rooms = [room("waiting", { status: "waiting" })];
+    expect(boardRooms(rooms).needs.map((r) => r.id)).toEqual(["waiting"]);
+    expect(boardRooms(rooms, { project: "w" }).needs).toEqual([]);
+    expect(boardRooms(rooms, { bot: "b1" }).needs).toEqual([]);
+  });
+});
+
+describe("the bot filter", () => {
+  it("shows one bot's threads across harnesses, and no untagged or other bot's thread", () => {
+    const cards = boardCards(tagged, { bot: "b1" });
+    const shown = [...cards.needs, ...cards.working, ...cards.done].map((c) => c.session.id);
+    // Newest first, from two harnesses, and the archived tag stays off.
+    expect(shown).toEqual(["one-second", "one-first"]);
+    expect(cards.done.map((c) => c.session.harnessId)).toEqual(["fake-b", "fake"]);
+    expect(shown).not.toContain("plain");
+    expect(shown).not.toContain("two");
+    // No bot chosen is every bot, and the untagged session is on the board.
+    const every = boardCards(tagged);
+    expect([...every.needs, ...every.working, ...every.done].map((c) => c.session.id)).toContain("plain");
+    const other = boardCards(tagged, { bot: "b2" });
+    expect([...other.needs, ...other.working, ...other.done].map((c) => c.session.id)).toEqual(["two"]);
+  });
+
+  it("offers every profile with how many threads it started, most first, and nothing until they arrive", () => {
+    expect(boardBots(tagged, null)).toEqual([]);
+    expect(boardBots(tagged, [bot("b1", "Fake bot"), bot("b2", "Other bot"), bot("b3", "Idle bot")])).toEqual([
+      { id: "b1", name: "Fake bot", count: 2 },
+      { id: "b2", name: "Other bot", count: 1 },
+      { id: "b3", name: "Idle bot", count: 0 },
+    ]);
   });
 });

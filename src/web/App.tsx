@@ -2312,7 +2312,7 @@ export function App() {
     items.push({ id: "routines", section: "Work", label: "Routines…", hint: "scheduled prompts", keywords: "schedule cron jobs recurring", run: () => setRoutinesOpen(true) });
     // The command palette keeps New room reachable when the empty section is hidden.
     items.push({ id: "new-room", section: "Work", label: "New room", run: () => setRoomEditor({ mode: "create" }) });
-    items.push({ id: "dashboard", section: "Work", label: "Agent dashboard…", hint: "needs you · working · done", keywords: "board kanban overview agents progress", run: () => surfaceSwap(() => setDashboardOpen(true)) });
+    items.push({ id: "dashboard", section: "Work", label: "All work…", hint: "needs you · working · done", keywords: "agent dashboard board kanban overview agents progress", run: () => surfaceSwap(() => setDashboardOpen(true)) });
     // A task started as a bot: the Team card's own action, reached from the keyboard. It asks which bot
     // because one palette entry cannot; the chooser is the sheet drawn at the app's end.
     items.push({
@@ -3560,7 +3560,23 @@ export function App() {
       ) : null}
       {dashboardOpen ? (
         <Suspense fallback={<Loader label="Opening the dashboard…" overlay />}>
-        <Dashboard overview={overview} harnesses={boot.harnesses} onOpenSession={(s, ws) => { surfaceSwap(() => setDashboardOpen(false)); void openSession(s, ws ? { workspace: ws } : {}); }} onClose={() => surfaceSwap(() => setDashboardOpen(false))} />
+        <Dashboard
+          overview={overview}
+          rooms={roomsList}
+          bots={botsList}
+          harnesses={boot.harnesses}
+          onOpenSession={(s, ws) => {
+            // The board reaches every harness, so the scope follows the card it opens, as Team's does.
+            if (s.harnessId !== harnessId) chooseHarness(s.harnessId);
+            surfaceSwap(() => setDashboardOpen(false));
+            void openSession(s, ws ? { workspace: ws } : {});
+          }}
+          onOpenRoom={(roomId) => {
+            surfaceSwap(() => setDashboardOpen(false));
+            openRoom(roomId);
+          }}
+          onClose={() => surfaceSwap(() => setDashboardOpen(false))}
+        />
         </Suspense>
       ) : null}
       {viewer && searchWorkspace ? <FileViewer workspace={searchWorkspace} request={viewer.request} changes={chat ? changes : []} onClose={() => setViewer(null)} /> : null}
