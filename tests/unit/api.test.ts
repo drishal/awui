@@ -256,6 +256,21 @@ describe("chat lifecycle over HTTP + SSE", () => {
       sse.close();
     });
 
+    it("refuses a draft that cannot fit before stopping the running source", async () => {
+      const { agent, ws } = await setup();
+      const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+      const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "slow work" });
+      await sse.waitFor(() => (t as TestApp).manager.get(chat.chatId).status === "running");
+      const refused = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "summary", prompt: "d".repeat(MAX_MESSAGE_CHARS - 100) });
+      expect(refused.status).toBe(413);
+      // Nothing was stopped and nothing was made.
+      expect((t as TestApp).manager.get(chat.chatId).status).toBe("running");
+      expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+      sse.close();
+    });
+
     it("reports the turns the conversation had, not the lines of its folded summary", async () => {
       const { agent, chat, sse, handoff } = await oneTurn();
       for (let i = 0; i < 13; i += 1) {

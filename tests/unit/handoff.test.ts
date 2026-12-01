@@ -1,7 +1,7 @@
 // toSeed: portable handoff seeds from normalized chat items.
 import { describe, expect, it } from "vitest";
 import { MAX_MESSAGE_CHARS, type ChatItem, type ImageAttachment, type ImageRef } from "../../src/shared/protocol.js";
-import { BRIEF_MAX_CHARS, TOOL_FAILED_NOTE, TOOL_STOPPED_NOTE, answerOf, briefPrompt, isEmptySeed, seedTranscript, toSeed, toolRecordText, toolsOf } from "../../src/server/harness/handoff.js";
+import { BRIEF_MAX_CHARS, TOOL_FAILED_NOTE, briefFrameChars, TOOL_STOPPED_NOTE, answerOf, briefPrompt, isEmptySeed, seedTranscript, toSeed, toolRecordText, toolsOf } from "../../src/server/harness/handoff.js";
 import { historyToItems, NO_RESULT_TEXT } from "../../src/server/harness/agent-events.js";
 import { seedSessionText } from "../../src/server/harness/session-files.js";
 
@@ -195,6 +195,16 @@ describe("a briefing with a long draft", () => {
     expect(brief("d".repeat(45_000))).toContain("User: question 5");
     // With less room than the record needs, the record is cut and says so.
     expect(brief("d".repeat(90_000))).toContain("[… the rest of the record was cut]");
+  });
+
+  it("knows the frame's size without a record: what a briefing is when the record is cut to nothing", () => {
+    const draft = "d".repeat(99_900);
+    const text = brief(draft);
+    expect(briefFrameChars({ from: "omp", project: "p", draft })).toBe(text.length);
+    // A todo list is part of the frame; a draft of nothing makes the shortest briefing.
+    const withTodos = briefFrameChars({ from: "omp", project: "p", draft, todos: [{ id: "1", text: "ship it", status: "pending" }] as never });
+    expect(withTodos).toBeGreaterThan(text.length);
+    expect(briefFrameChars({ from: "omp", project: "p", draft: null })).toBeLessThan(1_000);
   });
 
   it("leaves a draft that is nearly the whole limit for the caller to refuse", () => {

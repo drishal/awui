@@ -139,7 +139,7 @@ import { Idempotency } from "./idempotency.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
-import { briefPrompt, isEmptySeed, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
+import { briefFrameChars, briefPrompt, isEmptySeed, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
 import { howAllowed, howFor, type HandoffHow } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
@@ -3046,6 +3046,7 @@ export async function createApp(deps: AppDeps) {
     res.status(201).json((await manager.resume(adapter, chat.workspace, forked.nativeId)).snapshot());
   });
 
+  const tooLong = () => new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
   /** Source chats with a handoff under way: a second one (another tab, another key) is refused until the first ends. */
   const handingOff = new Set<string>();
   /**
@@ -3068,6 +3069,8 @@ export async function createApp(deps: AppDeps) {
     if (!howAllowed(chosen, target)) throw new ChatError(400, "cannot_copy", `${target.displayName} cannot keep past turns: send a summary instead`);
     if (model && !target.capabilities.supportsModelSelection) throw new ChatError(400, "model_unsupported", `${target.displayName} does not let a model be chosen`);
     if (handingOff.has(chat.chatId)) throw new ChatError(409, "handoff_running", "This chat is already being handed off");
+    // A draft that cannot fit beside the briefing's frame is refused before the source is stopped: the stop cannot be undone.
+    if (chosen === "summary" && prompt?.trim() && briefFrameChars({ from: chat.adapter.displayName, project: chat.workspace.name, draft: prompt, todos: chat.snapshot().todos }) > MAX_MESSAGE_CHARS) throw tooLong();
     handingOff.add(chat.chatId);
     try {
       // Busy chats stop first (stop-here-continue-there); the source stays open
@@ -3087,7 +3090,7 @@ export async function createApp(deps: AppDeps) {
         // The record goes as the new chat's first prompt, framed as context.
         const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
         // Checked before a chat is made: the record has already given way, so only the draft itself is too long.
-        if (brief.text.length > MAX_MESSAGE_CHARS) throw new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
+        if (brief.text.length > MAX_MESSAGE_CHARS) throw tooLong();
         let moved: Chat;
         try {
           moved = await manager.create(target, chat.workspace);
