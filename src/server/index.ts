@@ -640,6 +640,8 @@ async function main(): Promise<void> {
       await manager.shutdown();
       await registry.shutdown();
       await flushFoldStores().catch(() => undefined);
+      // A shell that ignored the hang-up still gets its SIGKILL: wait out the grace (it ran alongside the work above).
+      await terminals.drain().catch(() => undefined);
     } finally {
       clearTimeout(force);
     }

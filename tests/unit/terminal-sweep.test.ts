@@ -53,8 +53,8 @@ afterEach(() => {
 });
 
 /** Opens a terminal running `shell`, and returns what is needed to type into and close it. */
-async function open(shell: string) {
-  const manager = new TerminalManager({ killGraceMs: 400 });
+async function open(shell: string, opts: { replayKeepMs?: number } = {}) {
+  const manager = new TerminalManager({ killGraceMs: 400, ...opts });
   managers.push(manager);
   const before = process.env.SHELL;
   process.env.SHELL = shell; // the manager starts $SHELL
@@ -129,6 +129,29 @@ describe.skipIf(!supported)("closing a terminal hangs up what it started", () =>
     expect(alive(pid)).toBe(true); // dash does not hang its jobs up, and the session outlives the shell
     t.manager.close(ws, t.id);
     await until(() => !alive(pid), 4000);
+  }, 30_000);
+
+  it("hangs up the jobs of a shell that exited and was never closed when its replay expires, and never SIGKILLs", async () => {
+    const t = await open("/bin/sh", { replayKeepMs: 600 });
+    t.type(job("orphan", 106));
+    const pid = await until(() => readPid("orphan"));
+    spawned.add(pid);
+    t.type("exit");
+    await until(() => t.exited());
+    expect(alive(pid)).toBe(true);
+    const calls = await watchKills(async () => { await until(() => !alive(pid), 4000); await sleep(700); });
+    expect(calls.filter(([, signal]) => signal === "SIGKILL")).toEqual([]);
+    expect(() => t.manager.close(ws, t.id)).toThrow(/No such terminal/); // the record is gone
+  }, 30_000);
+
+  it("shutdown keeps the SIGKILL of a shell that ignores the hang-up: drain waits out the grace", async () => {
+    const t = await open("/bin/sh");
+    t.type(`trap '' HUP; echo $$ > ${pidFile("stubborn")}`);
+    const shell = await until(() => readPid("stubborn"));
+    spawned.add(shell);
+    t.manager.shutdown();
+    await t.manager.drain();
+    await until(() => !alive(shell), 1000); // killed by the time drain returned (or at once after)
   }, 30_000);
 
   it("hangs up on shutdown too", async () => {
@@ -221,6 +244,24 @@ describe.skipIf(process.platform !== "linux")("a reused session id", () => {
     expect(alive(pid)).toBe(true); // the stranger was not signalled
     hangUpSession(pid, { startTicks: ticks });
     await until(() => !alive(pid), 4000);
+  }, 30_000);
+
+  it("is not killed by the SIGKILL re-check either, and the hang-up before it skips it too", async () => {
+    const first = await detached();
+    await sleep(60); // start times are in 10 ms ticks: two processes spawned together can share one
+    const second = await detached();
+    expect(startTicksOf(second)).not.toBe(startTicksOf(first));
+    // The terminal's pty reports the first process while it is created (that is when the start time is recorded), then the second:
+    // as if the shell had gone and a stranger had been given its pid.
+    let swapped = false;
+    const fake: ProjectPty = { get pid() { return swapped ? second : first; }, onData: () => ({ dispose: () => undefined }), onExit: () => ({ dispose: () => undefined }), write: () => undefined, resize: () => undefined, kill: () => undefined };
+    const manager = new TerminalManager({ spawn: () => fake, killGraceMs: 100 });
+    managers.push(manager);
+    const { id } = await manager.create(ws, 80, 24);
+    swapped = true;
+    const calls = await watchKills(async () => { manager.close(ws, id); await sleep(400); });
+    expect(calls).toEqual([]); // no SIGHUP, SIGCONT or SIGKILL to the stranger's group
+    expect(alive(second)).toBe(true);
   }, 30_000);
 });
 
