@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TERMINAL_WRITE_MAX, terminalWriteSchema } from "../../src/shared/protocol.js";
 import { pastedText, pasteBytes, writePieces, type PasteEngine } from "../../src/web/terminal/paste.js";
 
 const text = (b: Uint8Array | null) => (b === null ? null : new TextDecoder().decode(b));
@@ -31,9 +32,11 @@ describe("pieces for the write route", () => {
   it("leaves a short paste whole and cuts a long one in order, without losing a character", () => {
     expect(writePieces(new TextEncoder().encode("abc"))).toEqual(["abc"]);
     const long = "line\n".repeat(30_000);
-    const pieces = writePieces(new TextEncoder().encode(long), 32 * 1024);
+    const pieces = writePieces(new TextEncoder().encode(long));
     expect(pieces.length).toBeGreaterThan(1);
-    expect(pieces.every((p) => p.length <= 32 * 1024)).toBe(true);
+    // Every piece is one the write route accepts, whatever the limit is.
+    expect(pieces.every((p) => p.length <= TERMINAL_WRITE_MAX && terminalWriteSchema.safeParse({ data: p }).success)).toBe(true);
+    expect(terminalWriteSchema.safeParse({ data: "x".repeat(TERMINAL_WRITE_MAX + 1) }).success).toBe(false);
     expect(pieces.join("")).toBe(long);
   });
   it("does not cut an emoji in half", () => {

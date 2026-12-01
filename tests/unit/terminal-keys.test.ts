@@ -31,8 +31,10 @@ describe("decisions, with a stand-in encoder", () => {
     expect(d.action).toBe("send");
     expect(seen[0]).toMatchObject({ key: "C", mods: 2, text: "c" });
   });
-  it("leaves paste to the browser: Ctrl+V and Ctrl+Shift+V are not swallowed", () => {
-    expect(decide(ev("KeyV", "v", { ctrlKey: true }))).toEqual({ action: "native-paste", preventDefault: false });
+  it("leaves paste to the browser: Ctrl+Shift+V and Shift+Insert are not swallowed, and plain Ctrl+V is ^V", () => {
+    const plain = decide(ev("KeyV", "v", { ctrlKey: true }));
+    expect(plain.action).toBe("send");
+    expect(seen[0]).toMatchObject({ key: "V", mods: 2, text: "v" });
     expect(decide(ev("KeyV", "V", { ctrlKey: true, shiftKey: true }))).toEqual({ action: "native-paste", preventDefault: false });
     expect(decide(ev("Insert", "Insert", { shiftKey: true })).action).toBe("native-paste");
     expect(decide(ev("Insert", "Insert", { ctrlKey: true })).action).toBe("copy");
@@ -136,6 +138,22 @@ describe("against the real engine", () => {
   it("switches to the kitty keyboard protocol when the program asks for it", () => {
     // CSI > 1 u pushes the "disambiguate escape codes" flag: Escape is then reported as CSI 27 u.
     expect(run(ev("Escape", "Escape"), "\x1b[>1u")).toBe("\x1b[27u");
+  });
+  it("sends Ctrl+V as ^V, so vim's visual block and readline's quoted insert work", () => {
+    expect(run(ev("KeyV", "v", { ctrlKey: true }))).toBe("\x16");
+  });
+  it("sends a key with no code but some text as that text", () => {
+    expect(run(ev("", "x"))).toBe("x");
+    expect(run(ev("", "é"))).toBe("é");
+  });
+  it("keeps Alt on the letter the layout types, not on the US key under it", () => {
+    // AZERTY: the "a" is on the physical KeyQ. Dvorak: the "b" is on KeyN, the "n" on KeyL.
+    expect(run(ev("KeyQ", "a", { altKey: true }))).toBe("\x1ba");
+    expect(run(ev("KeyN", "b", { altKey: true }))).toBe("\x1bb");
+    expect(run(ev("KeyL", "n", { altKey: true }))).toBe("\x1bn");
+    expect(run(ev("KeyQ", "A", { altKey: true, shiftKey: true }))).toBe("\x1bA");
+    // A composing layout (Cyrillic, or a Mac's Option) falls back to the physical key.
+    expect(run(ev("KeyA", "ф", { altKey: true }))).toBe("\x1ba");
   });
   it("types an AltGr character as itself", () => {
     expect(run(ev("KeyQ", "@", { ctrlKey: true, altKey: true }, ["AltGraph"]))).toBe("@");

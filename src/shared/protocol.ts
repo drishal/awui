@@ -2,6 +2,7 @@
 // reference a harness SDK: adapters normalize into these types.
 import { z } from "zod";
 import type { BreakdownRules } from "./breakdown.js";
+import { TERMINAL_WRITE_MAX } from "./terminal-limits.js";
 import { workerPlanSchema, workerProposalSchema } from "./worker-plan.js";
 export const Plan = workerPlanSchema;
 export type Plan = z.infer<typeof workerPlanSchema>;
@@ -1598,7 +1599,8 @@ export const terminalCreateSchema = z
   .refine((value) => (value.peer === undefined) === (value.peerCwd === undefined), { message: "peer and peerCwd go together" });
 /** Resizing one terminal: no peer fields, the terminal's id already says which machine it is on. */
 export const terminalResizeSchema = z.object({ cols: z.number().int().min(10).max(400), rows: z.number().int().min(4).max(120) }).strict();
-export const terminalWriteSchema = z.object({ data: z.string().max(16_384) });
+export { TERMINAL_WRITE_MAX } from "./terminal-limits.js";
+export const terminalWriteSchema = z.object({ data: z.string().max(TERMINAL_WRITE_MAX) });
 export const htmlRenderPreviewSchema = z.object({ theme: z.record(z.string().regex(/^--[a-z0-9-]+$/), z.string().max(1000).refine((value) => !/[;{}]/.test(value))).refine((value) => Object.keys(value).length <= 32), appearance: z.enum(["light", "dark"]) });
 export const gitHubPrSchema = z.object({ base: z.string().trim().min(1).max(120), title: z.string().trim().min(1).max(200), body: z.string().max(20_000).default("") });
 /** A managed checkout of an existing pull request: its number and the task name. */

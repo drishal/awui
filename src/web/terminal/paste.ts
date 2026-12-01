@@ -1,8 +1,9 @@
 // Pasting into the terminal. The engine encodes the paste itself (src/web/terminal/vt.ts, Terminal.encodePaste: the
 // bracketed-paste markers when the program turned mode 2004 on, with an end marker inside the text removed, and
 // newlines as carriage returns when it did not); this module is what surrounds that call: the text a paste event
-// carries, and the pieces it is sent in, since the server takes at most 64 K characters in one write
-// (MAX_WRITE in src/server/terminal.ts).
+// carries, and the pieces it is sent in, since the write route takes at most TERMINAL_WRITE_MAX (16 384) characters
+// in one request (terminalWriteSchema in src/shared/protocol.ts).
+import { TERMINAL_WRITE_MAX } from "../../shared/terminal-limits.js";
 
 /** What a paste event carries (a ClipboardEvent's clipboardData fits it). */
 export interface PasteSource {
@@ -34,7 +35,7 @@ const decoder = new TextDecoder();
  * Splits bytes into strings of at most `max` characters for the write route, never inside a UTF-8 sequence or a
  * surrogate pair. Order matters and is the caller's: write the pieces one after the other.
  */
-export function writePieces(bytes: Uint8Array, max = 32 * 1024): string[] {
+export function writePieces(bytes: Uint8Array, max = TERMINAL_WRITE_MAX): string[] {
   const text = decoder.decode(bytes);
   const pieces: string[] = [];
   for (let at = 0; at < text.length;) {

@@ -9,8 +9,9 @@
 //    focus out of the terminal.
 //  - Copy is Ctrl+Shift+C (Cmd+C on a Mac). Ctrl+C is always ^C, as in any Linux terminal; there is no "copy when text
 //    is selected" mode that would eat an interrupt.
-//  - Paste is left to the browser: Ctrl+V and Ctrl+Shift+V are not claimed, so the `paste` event fires with the
-//    clipboard text (reading the clipboard directly would need a permission prompt, notably in Electron).
+//  - Paste is left to the browser: Ctrl+Shift+V and Shift+Insert (Cmd+V on a Mac) are not claimed, so the `paste`
+//    event fires with the clipboard text (reading the clipboard directly would need a permission prompt, notably in
+//    Electron). Plain Ctrl+V is ^V, which vim and readline use.
 //  - Alt+key sends ESC then the key (the engine's Alt-as-meta), built from the physical key, so on a Mac with Option
 //    as Alt, Option+b is ESC b and not "∫"; with Option as a composing key (the Mac default) it types "∫".
 //    AltGr, the key that types { or @ on many layouts, is text, not Alt.
@@ -129,7 +130,7 @@ export function decideKey(event: KeyEventLike, encode: KeyEncoder, options: KeyO
     } else {
       if (ctrl && shift && !alt && !meta && event.code === "KeyC") return { action: "copy", preventDefault: true };
       if (ctrl && shift && !alt && !meta && event.code === "KeyV") return { action: "native-paste", preventDefault: false };
-      if (ctrl && !shift && !alt && !meta && event.code === "KeyV") return { action: "native-paste", preventDefault: false };
+      // Plain Ctrl+V is not a paste: it is ^V (vim's visual block, readline's quoted insert), as in any Linux terminal.
       if (ctrl && !shift && !alt && !meta && event.code === "Insert") return { action: "copy", preventDefault: true };
       if (shift && !ctrl && !alt && !meta && event.code === "Insert") return { action: "native-paste", preventDefault: false };
     }
@@ -155,13 +156,19 @@ export function decideKey(event: KeyEventLike, encode: KeyEncoder, options: KeyO
   if (event.getModifierState?.("NumLock") === true) mods |= Mods.numLock;
 
   const input: KeyInput = { key: engineKey(event.code), mods, action: release ? "release" : event.repeat === true ? "repeat" : "press" };
-  const base = unshifted(event.code);
+  // The key's unshifted character is what the layout says when it says an ASCII one (AZERTY's "a" sits on the physical
+  // KeyQ); only a key whose text is no help (a symbol typed with Shift, a non-ASCII letter) falls back to the US cap.
+  const ascii = text !== null && (text.codePointAt(0) as number) < 0x80;
+  let base = unshifted(event.code);
+  if (ascii && /[A-Za-z]/.test(text)) base = text.toLowerCase().charCodeAt(0);
+  else if (ascii && !shift) base = text.charCodeAt(0);
   if (base !== undefined) input.unshiftedCodepoint = base;
   if (text !== null) {
-    // With Alt held the layout's own text is not what the program wants (a Mac's Option+b is "∫"): Alt is a meta
-    // key here, so the text is the key's own character, shifted if Shift is down.
+    // With Alt held, a non-ASCII text is a composition (a Mac's Option+b is "∫", a Cyrillic layout's key is "ф"): Alt
+    // is a meta key here, so the program gets the physical key's own character, shifted if Shift is down. An ASCII
+    // text is already what the layout means, whatever its physical key (AZERTY's "a" sits on the physical KeyQ and Alt+a is ESC a; Dvorak's "b" sits on KeyN and Alt+b is ESC b).
     let typed = text;
-    if (alt && !ctrl && base !== undefined) {
+    if (alt && !ctrl && !ascii && base !== undefined) {
       const ch = String.fromCharCode(base);
       typed = shift ? (/[a-z]/.test(ch) ? ch.toUpperCase() : text) : ch;
     }
