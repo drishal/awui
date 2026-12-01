@@ -50,39 +50,3 @@
     display: none;
   }
 }
-
-/* ---- Press wash (GRO-56 idea 6): restyle the ink on the named hosts ---------- */
-/* Only under fluid effects: a small local wash at the press point, no shape change. The ink stays where
-   ripple.ts placed it; it does not scale, stretch, or track the pointer. */
-:root[data-fluid-effects] .composer-actions .round-btn > .ripple-clip > .ripple,
-:root[data-fluid-effects] .pill-trigger > .ripple-clip > .ripple,
-:root[data-fluid-effects] .pill-select > .ripple-clip > .ripple,
-:root[data-fluid-effects] .pill-btn > .ripple-clip > .ripple,
-:root[data-fluid-effects] .compact-chip > .ripple-clip > .ripple,
-:root[data-fluid-effects] .quick-chip > .ripple-clip > .ripple,
-:root[data-fluid-effects] .filter-chip > .ripple-clip > .ripple,
-:root[data-fluid-effects] .stack-chip > .ripple-clip > .ripple,
-:root[data-fluid-effects] .process-head > .ripple-clip > .ripple,
-:root[data-fluid-effects] .tool-head > .ripple-clip > .ripple,
-:root[data-fluid-effects] .session > .ripple-clip > .ripple {
-  background: radial-gradient(circle var(--press-wash-r) at center, color-mix(in srgb, currentColor var(--press-wash-mix), transparent), transparent);
-  opacity: 1;
-  transform: none;
-  animation: press-wash-in var(--dur-press) var(--ease-out);
-}
-
-/* Filled hosts take the stronger mix. */
-:root[data-fluid-effects] .btn-primary > .ripple-clip > .ripple,
-:root[data-fluid-effects] .btn-danger > .ripple-clip > .ripple,
-:root[data-fluid-effects] .composer-actions .round-btn:not(:disabled):not(.is-stop) > .ripple-clip > .ripple {
-  background: radial-gradient(circle var(--press-wash-r) at center, color-mix(in srgb, currentColor var(--press-wash-mix-filled), transparent), transparent);
-}
-
-@keyframes press-wash-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}

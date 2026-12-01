@@ -44,10 +44,7 @@
      same corner, or the sweep shows a round edge inside a squircle one. */
   .pill-trigger::after,
   .pill-btn::after,
-  .pill-select::after,
-  .pill-trigger .ripple-clip,
-  .pill-btn .ripple-clip,
-  .pill-select .ripple-clip {
+  .pill-select::after {
     corner-shape: inherit;
   }
 
