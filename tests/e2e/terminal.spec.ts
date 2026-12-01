@@ -46,8 +46,13 @@ async function openTerminal(page: Page): Promise<FrameLocator> {
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
   const frame = page.frameLocator('iframe[title="Terminal"]');
-  await expectScreen(frame, /^\$$/m);
+  // Whatever the shell's first prompt looks like, it has drawn something. The prompt is then pinned to "$ " from inside:
+  // a bash started as sh reads /etc/bash.bashrc or ~/.bashrc, which can override the PS1 the server was given.
+  await expectScreen(frame, /\S/);
   await frame.locator(".xterm-helper-textarea").focus();
+  await run(page, "PS1='$ '");
+  await run(page, "echo READY_$((6*7))");
+  await expectScreen(frame, /^READY_42$/m);
   return frame;
 }
 
@@ -71,6 +76,8 @@ test("the shell has a real controlling terminal: tty names a pty and ^C interrup
   await run(page, "sh -c 'echo JOB_$$; exec sleep 30'");
   await expectScreen(frame, /^JOB_\d+$/m);
   await page.keyboard.press("Control+c");
+  // Typing right after ^C is safe: every keystroke goes through the frame's one serialized write queue, so the
+  // shell sees them in order.
   await run(page, "echo STATUS_$?");
   await expectScreen(frame, /^STATUS_130$/m);
 });
@@ -107,9 +114,9 @@ test("stty size follows a resize of the window, matching the grid the frame repo
 
 test("Tab reaches the shell and focus stays in the terminal", async ({ page }) => {
   const frame = await openTerminal(page);
-  await run(page, "cat -vT");
+  await run(page, "cat -vt");
   await page.keyboard.press("Tab");
-  // cat answers whole lines: the Tab arrives, then Enter ends the line and cat -T shows it as ^I.
+  // cat answers whole lines: the Tab arrives, then Enter ends the line and cat -t shows it as ^I.
   await page.keyboard.press("Enter");
   await expectScreen(frame, /^\^I$/m);
   // Tab is the shell's, not the page's: focus is still the terminal's input, not the next control of the app.
@@ -118,6 +125,7 @@ test("Tab reaches the shell and focus stays in the terminal", async ({ page }) =
 });
 
 test("Alt+b reaches the shell as ESC b", async ({ page }) => {
+  test.skip(process.platform === "darwin", "on macOS the Option key composes characters unless the terminal treats it as Meta");
   const frame = await openTerminal(page);
   await run(page, "cat -v");
   await page.keyboard.press("Alt+b");

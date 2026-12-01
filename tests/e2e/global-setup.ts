@@ -59,8 +59,10 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
     env: {
       ...process.env,
       // The terminal panel starts $SHELL; the developer's own (fish, with its prompt and completions) would make
-      // terminal.spec.ts depend on whose machine it runs on. Nothing else in the server reads SHELL.
+      // terminal.spec.ts depend on whose machine it runs on. Nothing else in the server reads SHELL. PS1 fixes the
+      // prompt the spec waits for (bash as sh says "sh-5.2$ ", root's dash "# ").
       SHELL: "/bin/sh",
+      PS1: "$ ",
       HERDR_SOCKET_PATH: path.join(herdrDir, "herdr.sock"),
       AWUI_HERDR: "1",
       // Never pick up the developer's own config.yml (host, login, theme).
