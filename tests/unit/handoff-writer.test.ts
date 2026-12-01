@@ -53,7 +53,9 @@ describe("a handoff with a model-written briefing", () => {
     expect(result).toMatchObject({ how: "written", turns: 1, fallback: null, writer: { harness: "fake" } });
     const first = firstMessage(result);
     expect(first).toMatch(/^This conversation is continuing here from Fake \(project: proj\)\./);
-    expect(first).toContain("written by fake");
+    // By its name as the user knows it, not its id ("fake").
+    expect(first).toContain("written by Fake (");
+    expect(first).not.toContain("written by fake");
     expect(first).toContain("<briefing>\nFake writer briefing");
     for (const heading of ["Goal", "Done", "Decisions", "Files", "Next steps", "Pitfalls"]) expect(first).toContain(`## ${heading}`);
     expect(first.endsWith("continue with this request:\n\nnow finish it")).toBe(true);

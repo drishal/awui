@@ -3103,7 +3103,7 @@ export async function createApp(deps: AppDeps) {
     if (!choice) return { ok: false, reason: sourceLimited && targetLimited ? `${chat.adapter.displayName} and ${target.displayName} have both reached a usage limit` : "No harness that can write a summary read-only is available" };
     const adapter = usable(choice.harness);
     if (!adapter) return { ok: false, reason: "The writer's harness is not available" };
-    const frame = { from: chat.adapter.displayName, writer: choice, project: chat.workspace.name, todos: snap.todos, draft: o.draft };
+    const frame = { from: chat.adapter.displayName, writer: choice, writerName: adapter.displayName, project: chat.workspace.name, todos: snap.todos, draft: o.draft };
     // Settled before anything is spent: a draft this long leaves no room for a briefing beside it.
     if (writtenBriefRoom(frame) < BRIEFING_MIN_CHARS) return { ok: false, reason: "Your draft leaves no room for a written summary" };
     const record = toSeed(snap.items, { title: snap.title, todos: snap.todos, throughTurns: o.through, recentTurns: WRITER_RECENT_TURNS });
@@ -3112,7 +3112,7 @@ export async function createApp(deps: AppDeps) {
       { adapter, model: choice.model, workspace: chat.workspace, prompt: writerPrompt(record, { from: chat.adapter.displayName, project: chat.workspace.name }), title: snap.title || chat.workspace.name },
     );
     if (!outcome.ok) return outcome;
-    const text = writtenBriefPrompt(outcome.briefing, { ...frame, writer: outcome.writer });
+    const text = writtenBriefPrompt(outcome.briefing, { ...frame, writer: outcome.writer, writerName: registry.get(outcome.writer.harness)?.displayName ?? outcome.writer.harness });
     unclaimedBriefings.set(kept, { at: Date.now(), text, writer: outcome.writer });
     while (unclaimedBriefings.size > 20) unclaimedBriefings.delete(unclaimedBriefings.keys().next().value as string);
     return { ok: true, text, writer: outcome.writer, claim: () => void unclaimedBriefings.delete(kept) };

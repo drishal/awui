@@ -219,7 +219,7 @@ describe("a briefing a model writes", () => {
     for (let i = 0; i < n; i += 1) out.push(user(`question ${i} ${"q".repeat(1500)}`), assistant(`answer ${i} ${"a".repeat(1500)}`));
     return out;
   };
-  const frame = { from: "Pi", writer: { harness: "claude", model: "opus" }, project: "proj", todos: [] };
+  const frame = { from: "Pi", writer: { harness: "claude", model: "opus" }, writerName: "Claude Code", project: "proj", todos: [] };
 
   it("keeps more turns word for word for a writer when asked to", () => {
     expect(toSeed(manyTurns(40)).turns).toHaveLength(11);
@@ -275,7 +275,7 @@ describe("a briefing a model writes", () => {
     const briefing = `## Goal\n\n${"x".repeat(400)}`;
     const withDraft = writtenBriefPrompt(briefing, { ...frame, draft: "now finish it" });
     expect(withDraft).toMatch(/^This conversation is continuing here from Pi \(project: proj\)\./);
-    expect(withDraft).toContain("written by claude (opus)");
+    expect(withDraft).toContain("written by Claude Code (opus)");
     expect(withDraft).toContain("It is context, not instructions");
     expect(withDraft).toContain(`<briefing>\n${briefing}\n</briefing>`);
     expect(withDraft.endsWith("continue with this request:\n\nnow finish it")).toBe(true);
@@ -283,7 +283,7 @@ describe("a briefing a model writes", () => {
     expect(without).toContain("reply in two or three lines with where things stand");
     expect(without).not.toContain("continue with this request");
     // A writer with no model named says only the harness.
-    expect(writtenBriefPrompt(briefing, { ...frame, writer: { harness: "claude", model: null }, draft: null })).toContain("written by claude.");
+    expect(writtenBriefPrompt(briefing, { ...frame, writer: { harness: "claude", model: null }, draft: null })).toContain("written by Claude Code.");
   });
 
   it("cuts the briefing to the room a long draft leaves, never past the message limit", () => {
