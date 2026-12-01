@@ -63,19 +63,36 @@ test("a row waiting in Needs you wears the amber mark, and its age stays muted",
   const widths = await Promise.all([waiting, ordinary].map((item) => item.locator(".session-title").evaluate((el) => el.getBoundingClientRect().width)));
   expect(widths[0]).toBe(widths[1]);
   expect(widths[0]).toBeGreaterThan(200);
-  // The section's head is laid on its rows' one text edge: with no mark column under it, the icon hangs in
-  // the panel's gutter, the label starts on the titles' edge, and the count ends where the ages do.
+  // The section's head keeps its mark slot even with no mark column under it: the icon lines up with the search
+  // field's left inner edge, the label follows it, and the count ends where the ages do.
   const columns = await page.getByTestId("needs-group").evaluate((group) => {
     const box = (sel: string) => group.querySelector(sel)?.getBoundingClientRect();
     const [icon, label, count, mark, title, age] = [".section-icon", ".section-name", ".group-count", ".session-meta > .session-asking-dot", ".session-title", ".session-meta"].map(box);
-    return icon && label && count && mark && title && age
-      ? { iconRight: icon.right, markLeft: mark.left, label: label.left, title: title.left, count: count.right, age: age.right }
+    const search = document.querySelector(".sidebar .search-field") as HTMLElement | null;
+    const searchStyle = search && getComputedStyle(search);
+    const searchBox = search?.getBoundingClientRect();
+    return icon && label && count && mark && title && age && searchBox && searchStyle
+      ? {
+        iconLeft: icon.left,
+        iconRight: icon.right,
+        markLeft: mark.left,
+        label: label.left,
+        title: title.left,
+        count: count.right,
+        age: age.right,
+        searchLeft: searchBox.left,
+        // The field's left inner edge: its box plus its own padding-left, where its placeholder starts.
+        searchEdge: searchBox.left + Number.parseFloat(searchStyle.paddingLeft),
+      }
       : null;
   });
   expect(columns, "the section has a head and a row").not.toBeNull();
   const c = columns as NonNullable<typeof columns>;
-  expect(c.iconRight, "the head's icon hangs left of the label and the titles").toBeLessThanOrEqual(c.label);
-  expect(Math.abs(c.label - c.title), "the head's label is on the titles' edge").toBeLessThanOrEqual(0.5);
+  // The icon is the head's alignment mark, so it keeps the head's mark slot: it lines up with the search field's
+  // left inner edge, never left of the field's own box, and the label follows it.
+  expect(Math.abs(c.iconLeft - c.searchEdge), "the head's icon lines up with the search field's left inner edge").toBeLessThanOrEqual(2);
+  expect(c.iconLeft, "and never hangs into the panel's gutter past the field").toBeGreaterThanOrEqual(c.searchLeft - 0.5);
+  expect(c.label, "the head's label follows its icon").toBeGreaterThanOrEqual(c.iconRight);
   expect(Math.abs(c.count - c.age)).toBeLessThanOrEqual(0.5);
   expect(c.markLeft, "the row's state mark sits before the age, inside the row").toBeGreaterThan(c.title);
   // No green "live" dot: being open on this server is not a state the list paints.

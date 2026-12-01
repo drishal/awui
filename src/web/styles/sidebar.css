@@ -22,7 +22,7 @@
      own var() is resolved on the element it is declared on, so a mix frozen at the root would lose the
      harness colour and fall back to the accent. */
   --sidebar-active-wash: color-mix(in oklab, var(--harness, var(--accent)) 12%, var(--surface-2));
-  /* The panel's own gutter: the room a hanging mark may use — the focused head's back arrow, a folder's badge.
+  /* The panel's own gutter: the room a hanging mark may use — the focused head's back arrow.
      The list bleeds out to this edge (below), so its clip never cuts one, and every density keeps the two in
      step by moving this one value. It is the same on both sides: a mark that needs more room takes it from
      the rows' side of the edge (--sid-edge), never from the panel's other padding. */
@@ -802,7 +802,7 @@ body.is-resizing .session-active-bg {
   overflow-y: auto;
   overscroll-behavior: contain;
   /* The rows keep their 4px of overhang on the right; on the left the clip goes out to the panel's own gutter,
-     so a mark that hangs there (the focused head's back arrow, a folder's badge) is drawn whole. The words'
+     so a mark that hangs there (the focused head's back arrow) is drawn whole. The words'
      edge does not move: the padding grows with the negative margin. */
   margin: 0 -4px 0 calc(-1 * var(--sid-pad));
   /* No bottom padding: the list's tray is its in-flow last child (as tall as the footer), so at the end of
@@ -973,8 +973,8 @@ body.is-resizing .session-active-bg {
 }
 
 /* Every head is laid on the rows' columns: its 8px inset puts a 10px icon, or the 16px badge of a folder,
-   on the rows' mark column, and the 6px gap starts its label on their titles' edge. 4px under it, its
-   first row; its count ends on the rows' age column (the row's 8px right padding). */
+   in the rows' mark slot, and the 6px gap starts its label after it. 4px under it, its first row; its count
+   ends on the rows' age column (the row's 8px right padding). */
 .section-group .project-toggle {
   gap: 6px;
   height: 24px;
@@ -982,13 +982,17 @@ body.is-resizing .session-active-bg {
 }
 
 /* A folder head sits on the same columns as a section head: 8px in, a 10px mark slot (a 16px badge centred
-   in it hangs 3px either side), and a 6px gap that starts the name on the rows' titles' edge. The focused
-   head has its own rules (the focus rules below): it is a project switch, not a fold. */
+   in it hangs 3px either side), and a 6px gap before the name. The focused head has its own rules (the focus
+   rules below): it is a project switch, not a fold. */
 .project-group:not(.section-group):not(.focus-group) > .project-head > .project-toggle {
   gap: 6px;
   padding: 0 8px;
 }
 
+/* A head keeps its mark slot in every list: the folder's 16px badge (centred in this 10px court, 3px either
+   side) or a section's icon sits in the head's own padding, so it lines up with the search field's left inner
+   edge, and the head's name follows it. A list whose rows draw no mark column is no exception (below): the
+   rows still start on their own padding and the badge never hangs into the panel's gutter. */
 .project-head .head-mark {
   flex: none;
   display: flex;
@@ -998,6 +1002,8 @@ body.is-resizing .session-active-bg {
   height: 10px;
 }
 
+/* A section's icon keeps the same court in a list that draws no mark column (data-marks="none"): Needs you
+   and Working hold it in the head's own padding, on the search field's left inner edge. */
 .section-group .project-toggle > .section-icon,
 .section-group .project-toggle > .working-ring {
   display: inline-flex;
@@ -1011,13 +1017,6 @@ body.is-resizing .session-active-bg {
 
 .section-group .group-count {
   font-variant-numeric: tabular-nums;
-}
-
-/* A list whose rows draw no mark column has no court for its head's mark either: the folder's badge or the
-   section's icon hangs 16px left — the mark slot and the gap after it — in the panel's own gutter, and the
-   head's name lands on the rows' text edge instead of 16px right of it. */
-[data-marks="none"] > .project-head :is(.head-mark, .section-icon) {
-  margin-left: -16px;
 }
 
 /* A section head names a state, not a time, so it outranks a date heading: its label takes the second ink

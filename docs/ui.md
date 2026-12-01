@@ -247,11 +247,13 @@ a literal colour.
   a list that shows harness identity (`harness`, a panel mixing harnesses) keeps a 10px
   mark column, so its words start 26px in and only marks hang in that column (18px); a list
   of one harness has no identity to show and draws **no** column (`none`), so its words
-  start on the row's own padding — 10px, or 8px at compact density and in the compact style
-  — and a folder badge or section icon hangs in the panel's gutter (16px left of the head's
-  words) to keep its head's name on that same edge. The list bleeds out to that gutter
-  (`--sid-pad`, the panel's own padding), so its clip never cuts a mark that hangs there; the
-  rows' words do not move, because the padding grows with the negative margin. A run's ring and a question's amber dot then state themselves in the
+  start on the row's own padding — 10px, or 8px at compact density and in the compact style.
+  A folder badge or section icon stays in its head's mark slot there too, so it lines up with the
+  search field's left inner edge, and the head's name follows it, a mark slot and its gap (16px) right
+  of those titles.
+  The list bleeds out to the panel's gutter (`--sid-pad`, the panel's own padding), so its clip
+  never cuts the focused head's back arrow, which hangs there; the rows' words do not move,
+  because the padding grows with that arrow's negative margin. A run's ring and a question's amber dot then state themselves in the
   meta slot, before "Working"/"Needs you" or the age, so no run moves a title. A date heading carries its bucket's
   size there — or, where the page stopped inside that bucket, how much of it the page drew
   (`12 of 15`, 11px, the rest in its `title`) — and a section head outranks it: the state a

@@ -144,11 +144,27 @@ test.describe("the separated rows", () => {
     await showSidebar(page);
     if (await sidebar(page).locator(".focus-switch").count()) await showAllProjects(page);
     await expect(sidebar(page).locator('.project-group[data-testid="project-group"]').first()).toBeVisible();
-    const folderEdge = await sidebar(page).locator(".project-group[data-testid='project-group'] .project-name").first().evaluate((el) => {
+    // A folder head's alignment mark is its badge, not its name: with no mark column under the head the badge
+    // takes the head's own mark slot, so it starts where the search field's own inner edge does and the name
+    // follows it. The name sits a mark slot and its gap (16px) right of the titles' 22px edge, which is correct.
+    const folderEdge = await sidebar(page).locator(".project-group[data-testid='project-group'] .project-head").first().evaluate((head) => {
       const sidebar = document.querySelector(".sidebar")?.getBoundingClientRect();
-      return sidebar ? el.getBoundingClientRect().left - sidebar.left : null;
+      const search = document.querySelector(".sidebar .search-field") as HTMLElement | null;
+      const searchStyle = search && getComputedStyle(search);
+      const searchBox = search?.getBoundingClientRect();
+      const badge = head.querySelector(".project-badge")?.getBoundingClientRect();
+      if (!sidebar || !searchBox || !searchStyle || !badge) return null;
+      return {
+        badge: badge.left - sidebar.left,
+        searchLeft: searchBox.left - sidebar.left,
+        // The field's left inner edge: its box plus its own padding-left, where its placeholder starts.
+        searchEdge: searchBox.left - sidebar.left + Number.parseFloat(searchStyle.paddingLeft),
+      };
     });
-    expect(folderEdge ?? 0, "a folder head's name shares the titles' 22px edge").toBeCloseTo(22, 0);
+    expect(folderEdge, "a folder head's badge and the search field are both drawn").not.toBeNull();
+    const f = folderEdge as { badge: number; searchLeft: number; searchEdge: number };
+    expect(Math.abs(f.badge - f.searchEdge), "a folder head's badge lines up with the search field's left inner edge").toBeLessThanOrEqual(2);
+    expect(f.badge, "and never hangs past it into the panel's gutter").toBeGreaterThanOrEqual(f.searchLeft - 0.5);
   });
 
   test("a folder head and its rows share the list's one edge", async ({ page, request }) => {
@@ -176,8 +192,11 @@ test.describe("the separated rows", () => {
       const name = head?.querySelector(".project-name")?.getBoundingClientRect();
       const title = [...(group?.querySelectorAll(".session-title") ?? [])].find((el) => el.textContent?.includes("aligned row under the head"))?.getBoundingClientRect();
       const item = group?.querySelector(".session-item")?.getBoundingClientRect();
+      const search = document.querySelector(".sidebar .search-field") as HTMLElement | null;
+      const searchStyle = search && getComputedStyle(search);
+      const searchBox = search?.getBoundingClientRect();
       const headBox = head?.getBoundingClientRect();
-      if (!badge || !name || !title || !item || !headBox || !chevron) return null;
+      if (!badge || !name || !title || !item || !headBox || !chevron || !searchBox || !searchStyle) return null;
       return {
         headLeft: headBox.left,
         name: name.left,
@@ -189,21 +208,23 @@ test.describe("the separated rows", () => {
         badgeRight: badge.right,
         chevronLeft: chevron.left,
         nameRight: name.right,
+        searchLeft: searchBox.left,
+        // The field's left inner edge: its box plus its own padding-left, where its placeholder starts.
+        searchEdge: searchBox.left + Number.parseFloat(searchStyle.paddingLeft),
       };
     });
     expect(edge, "the head and the row are both drawn").not.toBeNull();
-    const e = edge as { headLeft: number; name: number; title: number; rowLeft: number; rowRight: number; headRight: number; badgeLeft: number; badgeRight: number; chevronLeft: number; nameRight: number };
-    // One text edge, and no indent: the head's name and its rows' titles start on the same x, and the row
-    // spans the list. No list of one harness draws a mark column, so the head's badge hangs in the panel's
-    // own gutter, left of that edge, instead of taking a court beside the name.
-    expect(Math.abs(e.title - e.name), "the head's name is on the titles' edge").toBeLessThanOrEqual(2);
+    const e = edge as { headLeft: number; name: number; title: number; rowLeft: number; rowRight: number; headRight: number; badgeLeft: number; badgeRight: number; chevronLeft: number; nameRight: number; searchLeft: number; searchEdge: number };
+    // No indent: a folder's rows span the head's own box. The head's alignment mark is its badge, not its name:
+    // with no mark column under the head, the badge keeps the head's own mark slot, so it lines up with the
+    // search field's left inner edge and the name follows it, a mark slot and its gap right of the rows' titles.
     expect(Math.abs(e.rowLeft - e.headLeft), "a folder's rows are not indented under it").toBeLessThanOrEqual(1);
     expect(Math.abs(e.rowRight - e.headRight), "a folder's rows span the list").toBeLessThanOrEqual(1);
-    expect(e.badgeRight, "the badge ends on the edge its name starts on").toBeLessThanOrEqual(e.name + 0.5);
-    // It hangs by the mark slot and the gap it stood in (a 16px badge over a 10px court): no further, which
-    // keeps it inside the panel's gutter however the list is drawn.
-    expect(e.headLeft - e.badgeLeft, "the badge hangs just left of the head").toBeGreaterThan(0);
-    expect(e.headLeft - e.badgeLeft, "and no further than its own width").toBeLessThanOrEqual(16);
+    expect(e.badgeRight, "the badge ends at or before the edge its name starts on").toBeLessThanOrEqual(e.name + 0.5);
+    // The badge is the alignment mark, so it takes the head's own mark slot: its left edge is the search field's
+    // left inner edge, and it never crosses the field's own box into the panel's gutter.
+    expect(Math.abs(e.badgeLeft - e.searchEdge), "the badge lines up with the search field's left inner edge").toBeLessThanOrEqual(2);
+    expect(e.badgeLeft, "and never sits left of the search field").toBeGreaterThanOrEqual(e.searchLeft - 0.5);
     expect(e.chevronLeft, "the fold chevron follows the name").toBeGreaterThan(e.nameRight);
   });
 
