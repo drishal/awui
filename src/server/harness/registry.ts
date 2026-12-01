@@ -6,6 +6,7 @@ import { ClaudeAdapter } from "./claude.js";
 import { CodexAdapter } from "./codex.js";
 import { DshAdapter } from "./dsh.js";
 import { FakeAdapter } from "./fake.js";
+import { FakeAwuiAdapter } from "./fake-awui.js";
 import { GrokAdapter } from "./grok.js";
 import { HermesAdapter } from "./hermes.js";
 import { OmpAdapter } from "./omp.js";
@@ -16,6 +17,14 @@ import type { HarnessAdapter } from "./types.js";
 
 const fakeDelay = () => Number(process.env.AWUI_FAKE_DELAY_MS ?? 15);
 const fakeResumeDelay = () => Number(process.env.AWUI_FAKE_RESUME_MS ?? 0);
+/**
+ * Test-only: `AWUI_FAKE_AWUI=1` swaps the Awui harness for its fake stand-in. The registry only builds a
+ * harness named in `AWUI_HARNESSES`, so the flag on its own changes nothing unless `awui` is listed there;
+ * Settings' own Awui tests keep the real adapter because they never set it.
+ */
+function fakeAwuiEnabled(): boolean {
+  return process.env.AWUI_FAKE_AWUI === "1";
+}
 /** How long a refused harness's verdict is trusted before a route asks it again (discovery can spawn a CLI). */
 const RECHECK_MS = 5_000;
 
@@ -29,8 +38,9 @@ const factories: Record<string, (config: ServerConfig) => HarnessAdapter> = {
   grok: (config) => new GrokAdapter({ home: config.home, ...config.launch.grok }),
   dsh: (config) => new DshAdapter({ home: config.home, stateDir: config.stateDir, ...config.launch.dsh }),
   // A locked-down pi child: chat-style, read-only (web search + read tools + read-only MCP), its own agent dir.
-  awui: (config) => new AwuiAdapter(config.stateDir, config.launch.pi?.command),
-  // Test-only adapters, selected with AWUI_HARNESSES=fake,fake-b.
+  awui: (config) => (fakeAwuiEnabled() ? new FakeAwuiAdapter() : new AwuiAdapter(config.stateDir, config.launch.pi?.command)),
+  // Test-only adapters, selected with AWUI_HARNESSES=fake,fake-b. The awui entry above becomes a
+  // stand-in of its own only under AWUI_FAKE_AWUI=1 (see fakeAwuiEnabled).
   fake: () => new FakeAdapter({ chunkDelayMs: fakeDelay(), resumeDelayMs: fakeResumeDelay() }),
   "fake-b": () =>
     new FakeAdapter({ id: "fake-b", displayName: "Fake B", chunkDelayMs: fakeDelay(), capabilities: { supportsSteer: false, supportsRewind: false, supportsPermissionMode: false, supportsResumeCommand: false } }),

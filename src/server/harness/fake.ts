@@ -220,6 +220,8 @@ export interface FakeAdapterOptions {
   lateSessionId?: boolean;
   /** How long renaming a session takes (a real harness writes a file or asks its server): a test stops a handoff while it waits. */
   renameDelayMs?: number;
+  /** A read-only surface (the Awui stand-in): the writing scripts answer with a refusal and never touch the workspace. */
+  refuseWrites?: boolean;
   capabilities?: Partial<HarnessCapabilities>;
 }
 
@@ -254,12 +256,14 @@ export class FakeAdapter implements HarnessAdapter {
   private readonly stopDelayMs: number;
   private readonly lateSessionId: boolean;
   private readonly renameDelayMs: number;
+  private readonly refuseWrites: boolean;
 
   constructor(options: FakeAdapterOptions = {}) {
     this.resumeDelayMs = options.resumeDelayMs ?? 0;
     this.stopDelayMs = options.stopDelayMs ?? 0;
     this.lateSessionId = options.lateSessionId === true;
     this.renameDelayMs = options.renameDelayMs ?? 0;
+    this.refuseWrites = options.refuseWrites === true;
     this.id = asHarnessId(options.id ?? "fake");
     this.displayName = options.displayName ?? "Fake";
     this.chunkDelayMs = options.chunkDelayMs ?? 15;
@@ -416,7 +420,7 @@ export class FakeAdapter implements HarnessAdapter {
       }
     }
     this.seeded.push({ nativeId: session.nativeId, readOnly: req.readOnly === true });
-    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests);
+    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
   }
 
   /** Like the file-backed harnesses: each call's usage, from the stored session. */
@@ -459,7 +463,7 @@ export class FakeAdapter implements HarnessAdapter {
       this.sessions.set(session.nativeId, session);
       this.opened.push({ nativeId: session.nativeId, toolEnv: req.toolEnv, readOnly: req.readOnly === true });
     }
-    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests);
+    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
     if (this.lateSessionId && !req.resumeNativeId) live.withholdSessionId();
     live.renameDelayMs = this.renameDelayMs;
     return live;
@@ -494,6 +498,8 @@ class FakeLiveChat implements LiveChat {
     private readonly toolEnv?: NodeJS.ProcessEnv,
     /** The adapter raises its own permission request before writes (interactive requests). */
     private readonly requests = true,
+    /** A read-only surface: the writing scripts refuse instead of writing (the Awui stand-in). */
+    private readonly refuseWrites = false,
   ) {}
 
   /** False until the first prompt, for an adapter with `lateSessionId`. */
@@ -1347,6 +1353,8 @@ class FakeLiveChat implements LiveChat {
 
   /** A true file write kept beside the tool's deterministic diff scenarios. */
   private async editScenario(): Promise<FakeCall> {
+    // A read-only surface refuses in words: the same tool result, without the write.
+    if (this.refuseWrites) return { name: "edit", args: { path: "src/app.ts" }, output: "This chat only reads: editing src/app.ts is refused.", isError: true };
     const file = path.join(this.session.cwd, "src", "app.ts");
     await fs.mkdir(path.dirname(file), { recursive: true });
     const before = await fs.readFile(file, "utf8").catch(() => null);
@@ -1366,6 +1374,8 @@ class FakeLiveChat implements LiveChat {
    * the tool runs, and an incapable one's detection sees the landed row.
    */
   private async unsafeScenario(signal: AbortSignal): Promise<FakeCall> {
+    // A read-only surface refuses before the write ask, so no approval can lead to a file.
+    if (this.refuseWrites) return { name: "write", args: { path: "unsafe-outside.ts", content: "outside" }, output: "This chat only reads: writing unsafe-outside.ts is refused.", isError: true };
     const approved = await this.ask(signal, "write");
     if (!approved) return { name: "write", args: { path: "unsafe-outside.ts", content: "outside" }, output: "Write denied outside the scope", isError: true };
     const file = path.join(this.session.cwd, "unsafe-outside.ts");
