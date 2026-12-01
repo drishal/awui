@@ -472,9 +472,6 @@ function workItem(item: ChatItem, cx: ConversationCx): Node | Node[] | null {
   }
 }
 
-/** How many of a stretch's calls failed. */
-const failedCalls = (items: ChatItem[]) => items.filter((item) => item.kind === "tool" && item.status === "error").length;
-
 /**
  * The first failed call of the latest turn that has one, for "Show failed calls": the index of its turn, the key
  * of the fold holding it (the folds map's), and its row's node id under the conversation's column `page`. The
@@ -522,9 +519,9 @@ export function foldTitle(segment: WorkSegment): string {
 }
 
 /**
- * The fold line with what the web UI's header adds to it: the turn's +/− on the first stretch (unless the
- * "Changed N files" row under the answer says it already), and a tally of failed calls (a settled turn opens
- * nothing, so the tally is how a failure is found; C-x f goes to it).
+ * The fold line with what the web UI's header adds to it: the turn's +/− on the first stretch, unless the
+ * "Changed N files" row under the answer says it already. A failed call is not tallied here: the row keeps its
+ * own small mark, and C-x f (Show failed calls) jumps to it when the user asks.
  */
 export function foldHeadSpans(turn: Turn, segment: WorkSegment, place: "first" | "middle" | "last" | "only", waiting = false): Span[] {
   const spans: Span[] = [span(foldHead(turn, segment, place, waiting), "muted")];
@@ -535,8 +532,6 @@ export function foldHeadSpans(turn: Turn, segment: WorkSegment, place: "first" |
     if (stat.added > 0) spans.push(span(`  +${stat.added}${more}`, "ins"));
     if (stat.removed > 0) spans.push(span(`${stat.added > 0 ? " " : "  "}−${stat.removed}${more}`, "del"));
   }
-  const failed = failedCalls(segment.items);
-  if (failed > 0) spans.push(span(`  ${failed} failed`, "error"));
   return spans;
 }
 
@@ -706,8 +701,8 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
     const answerThought = segment.answerAt >= 0 && turn.answer?.thinking.trim() ? turn.answer : null;
     if (work.length > 0 || answerThought) {
       const key = segment.key;
-      // The web UI's rule: a stretch nobody touched is open while it runs, and a live failure keeps it open.
-      const open = cx.folds.get(key) ?? segmentStartsOpen(turn.live, segment, failedCalls(segment.items));
+      // The web UI's rule: a stretch nobody touched is open while it runs.
+      const open = cx.folds.get(key) ?? segmentStartsOpen(turn.live, segment);
       if (live) liveOpen = open;
       const children = work.flatMap((item) => {
         const n = workItem(item, cx);
@@ -757,7 +752,7 @@ function turnNode(turn: Turn, cx: ConversationCx, latest = true): Node {
   // Work the agent did after writing its reply: its own fold below it.
   const after = workAfterSegment(turn);
   if (after) {
-    const open = cx.folds.get(after.key) ?? segmentStartsOpen(turn.live, after, failedCalls(after.items));
+    const open = cx.folds.get(after.key) ?? segmentStartsOpen(turn.live, after);
     if (turn.live) liveOpen = open;
     const children = after.items.flatMap((item) => {
       const n = workItem(item, cx);

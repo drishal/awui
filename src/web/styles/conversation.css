@@ -1895,6 +1895,25 @@
   font-size: var(--chat-small);
 }
 
+/* The one Retry after a run that ended in error: a quiet button under the error line, aligned with the answer's
+   left edge. Neutral ink, because the line above it already carries the danger colour, and a finger-sized
+   target on touch. Only the shared press motion (the icon's half turn) plays, which reduced motion stops. */
+.turn-retry {
+  min-height: 32px;
+  margin: 6px 0 0;
+  color: var(--text-2);
+}
+
+.turn-retry:disabled {
+  color: var(--muted-text);
+}
+
+@media (pointer: coarse) {
+  .turn-retry {
+    min-height: 44px;
+  }
+}
+
 .stopped-pill {
   display: inline-block;
   margin-top: 4px;

@@ -506,14 +506,15 @@ describe("the Tern conversation", () => {
     const twoStretches = (first: Partial<ToolItem>): ChatItem[] => [prompt, tool({ id: "t1", ...first }), tool({ id: "t1b" }), reply("a1", "Found it."), tool({ id: "t2", status: "running" })];
     const folds = (cx: ConversationCx) => conversation(cx).flatMap(all).filter((n) => n.kind === "section" && String(n.props.role).startsWith("awui.fold"));
 
-    it("starts open while it runs, and a stretch that already ended in a reply folds unless a call in it failed", () => {
+    it("starts open while it runs, and a stretch that already ended in a reply folds even when a call in it failed", () => {
       const quiet = folds(cxOf(chatOf(twoStretches({}), "running")));
       expect(quiet.map((n) => n.props.collapsed)).toEqual([true, false]);
+      // A failed call does not hold the stretch open: the row keeps its own mark, as it does in the browser.
       const failed = folds(cxOf(chatOf(twoStretches({ status: "error" }), "running")));
-      expect(failed.map((n) => n.props.collapsed)).toEqual([false, false]);
+      expect(failed.map((n) => n.props.collapsed)).toEqual([true, false]);
       // The head is a node of its own (the icon stack, the words, the +/−), sent as the fold's child keyed `head`.
       const head = failed[0]?.children.find((c) => c.props.key === "head");
-      expect(JSON.stringify(head)).toContain("1 failed");
+      expect(JSON.stringify(head)).not.toContain("failed");
     });
 
     it("lets a fold the user toggled stay as they left it, and opens nothing in a settled turn", () => {
@@ -598,17 +599,17 @@ describe("the Tern conversation", () => {
     expect(planBody("## Planning notes\n- a")).toBe("## Planning notes\n- a");
   });
 
-  it("adds the turn's +/− to the first stretch and a tally of failed calls", () => {
+  it("adds the turn's +/− to the first stretch, and never tallies failed calls", () => {
     const turn = { live: false, startedAt: 0, endedAt: 27_000, changeStat: { added: 12, removed: 3, files: 2, partial: false } } as Turn;
     const items = [tool({ status: "error" }), tool({ id: "t2" }), tool({ id: "t3", status: "error" })];
     const seg = { counts: { command: 3 }, items } as unknown as WorkSegment;
     const text = (place: "first" | "last") => foldHeadSpans(turn, seg, place).map((s) => s.t).join("");
-    expect(text("first")).toBe("Worked for 27s · Used 3 tools  +12 −3  2 failed");
-    expect(text("last")).toBe("Used 3 tools  2 failed");
+    expect(text("first")).toBe("Worked for 27s · Used 3 tools  +12 −3");
+    expect(text("last")).toBe("Used 3 tools");
     expect(foldHeadSpans(turn, { counts: { command: 1 }, items: [tool({})] } as unknown as WorkSegment, "only").map((s) => s.t).join("")).toBe("Worked for 27s · Used 1 tool  +12 −3");
     // A settled turn's "Changed N files" row under the answer carries the +/−, so the head does not repeat it.
     const changed = { ...turn, changedFiles: ["/w/a.ts"] } as Turn;
-    expect(foldHeadSpans(changed, seg, "first").map((s) => s.t).join("")).toBe("Worked for 27s · Used 3 tools  2 failed");
+    expect(foldHeadSpans(changed, seg, "first").map((s) => s.t).join("")).toBe("Worked for 27s · Used 3 tools");
   });
   describe("the prompt's row", () => {
     const noop = () => undefined;

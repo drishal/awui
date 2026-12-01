@@ -10,7 +10,7 @@ import type { ChatSnapshot, DelegatedTaskView, RaceSummary, ReviewThread, Second
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
 import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
-import { chapters } from "../chapters.js";
+import { chapters, type ChapterMark } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
 import { Dialog } from "./Dialog.js";
@@ -19,7 +19,7 @@ import { ContextGroup, ContextList, ContextRow, ContextRowButton, ContextStatus 
 import { ContextPie } from "./ContextRing.js";
 import { contextTone } from "../context-tone.js";
 import { delegatedUsage } from "../context-insight.js";
-import { jobEntries, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
+import { jobEntries, jobInLatestTurn, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
 
 export interface ContextActions {
   onOpenChat: (chatId: string) => void;
@@ -58,6 +58,19 @@ type OpenState = Record<ContextSectionId, boolean>;
 // seeing the group at all is what notes work.
 const DEFAULT_OPEN: OpenState = { chapters: true, agents: false, tasks: false, jobs: false, sideChats: true, questions: true, races: false, opinions: false, review: false, memory: true };
 const labels: Record<ContextSectionId, string> = { chapters: "Chapters", agents: "Agents and lineage", tasks: "Delegated work", jobs: "Background jobs", sideChats: "Side chats", questions: "Questions and permissions", races: "Comparisons and races", opinions: "Second opinions", review: "Review comments", memory: "Context and usage" };
+/**
+ * A chapter's one mark. The box is fixed, so a row never moves when a run ends, and each kind has its own
+ * shape: a waiting turn is an amber dot with a halo, a run that ended in error a solid red one, and one the
+ * user stopped a hollow ring. The words are the hover text and the accessible name; the shape is not colour
+ * alone. Nothing here animates, so reduced motion needs no rule.
+ */
+function ChapterMarkView({ mark }: { mark: ChapterMark }) {
+  return (
+    <span className={`chapter-mark is-${mark.kind}`} role="img" aria-label={mark.text} title={mark.text}>
+      <span className="chapter-mark-dot" />
+    </span>
+  );
+}
 
 export function ContextPanel({ chat, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
   // The rail is always there, being 240–280px wide is a choice: its rows are the reason for the width, so an
@@ -78,7 +91,8 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
   const runs = useMemo(() => runEntries(chat.items), [chat.items]);
   // The same outline the transcript's own prompt turns make, computed here because the card draws it:
   // no second summary and no second store. Three prompts is the threshold both this and the rail keep.
-  const chapterItems = useMemo(() => chapters(buildTurns(chat.items, chat.status, chat.runStartedAt ?? null)), [chat.items, chat.status, chat.runStartedAt]);
+  const turns = useMemo(() => buildTurns(chat.items, chat.status, chat.runStartedAt ?? null), [chat.items, chat.status, chat.runStartedAt]);
+  const chapterItems = useMemo(() => chapters(turns), [turns]);
   const hasChapters = chapterItems.length >= MIN_PROMPTS;
   const jobs = useMemo(() => jobEntries(chat.items), [chat.items]);
   const tasks = chat.delegated ?? [];
@@ -138,15 +152,17 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
     if (!idle) setAsked((value) => (value === false ? null : value));
   }, [idle]);
 
-  // A group's count is what announces pending, running, or failed work: it opens once, when the
-  // group appears. A person's fold of it afterwards is a choice, so the group's being there (not
-  // the work's state) is what opens it; the effect also runs when the panel is folded away.
+  // A group's count is what announces work waiting on the person: it opens once, when the group
+  // appears. A person's fold of it afterwards is a choice, so the group's being there (not the
+  // work's state) is what opens it; the effect also runs when the panel is folded away. A failed
+  // agent run is the parent call's own error, so it opens nothing; a failed job can fail after the
+  // turn that started it settled, so it opens the group only while that call is the latest work.
   useEffect(() => {
     const hasLive = {
       chapters: false,
-      agents: runs.some((run) => run.status === "pending" || run.status === "running" || run.status === "failed"),
+      agents: runs.some((run) => run.status === "pending" || run.status === "running"),
       tasks: tasks.some((task) => task.state !== "result_available" || task.outcome === "failed"),
-      jobs: jobs.some((job) => job.status === "running" || job.status === "failed"),
+      jobs: jobs.some((job) => job.status === "running" || (job.status === "failed" && jobInLatestTurn(job, turns))),
       sideChats: sides.some(sideChatWantsAttention),
       questions: hasQuestions,
       races: false,
@@ -172,7 +188,7 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
       }
     }
     if (next) setOpen(next);
-  }, [runs, tasks, jobs, sides, hasQuestions, hasChapters, chat.lineage, chat.context, open]);
+  }, [runs, tasks, jobs, sides, hasQuestions, hasChapters, chat.lineage, chat.context, turns, open]);
 
   const toggle = (id: ContextSectionId) => {
     const next = { ...open, [id]: !open[id] };
@@ -195,13 +211,13 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
           The list is the readable outline (the most recent 80); the transcript's tick rail reaches the rest. */}
       {hasChapters ? <ContextGroup id="chapters" label={labels.chapters} count={chapterItems.length} open={open.chapters} onToggle={toggle}>
         <ContextList>
-          {chapterItems.map((chapter) => <ContextRow key={chapter.id} className="is-chapter" anchorId={chapter.id} icon={<span className="chapter-ordinal">{String(chapter.ordinal).padStart(2, "0")}</span>} title={chapter.label} current={chapter.id === activeChapterId} {...(onChapter ? { onClick: () => onChapter(chapter.id) } : {})} aside={<ContextStatus tone={chapter.status === "live" ? "working" : chapter.status === "failed" ? "failed" : "quiet"}>{chapter.detail}</ContextStatus>} />)}
+          {chapterItems.map((chapter) => <ContextRow key={chapter.id} className="is-chapter" anchorId={chapter.id} icon={<span className="chapter-ordinal">{String(chapter.ordinal).padStart(2, "0")}</span>} title={chapter.label} current={chapter.id === activeChapterId} {...(onChapter ? { onClick: () => onChapter(chapter.id) } : {})} aside={chapter.mark ? <ChapterMarkView mark={chapter.mark} /> : undefined} />)}
         </ContextList>
       </ContextGroup> : null}
 
       {idle ? <p className="context-idle">No agents, jobs or comments.</p> : null}
 
-      {runs.length > 0 || chat.lineage ? <ContextGroup id="agents" label={labels.agents} count={runs.length || undefined} open={open.agents} attention={runs.some((run) => run.status === "failed") ? "accent" : false} onToggle={toggle}>
+      {runs.length > 0 || chat.lineage ? <ContextGroup id="agents" label={labels.agents} count={runs.length || undefined} open={open.agents} attention={false} onToggle={toggle}>
         <ContextList>
           {chat.lineage ? <ContextRow icon={<IconFork size={13} />} title={`Delegated from ${chat.lineage.parentTitle ?? "another chat"}`} meta={`Depth ${chat.lineage.depth}`} actions={<ContextRowButton label="Open parent" onClick={() => onOpenChat(chat.lineage?.parentChatId ?? "")}><IconChevronRight size={13} /></ContextRowButton>} /> : null}
           {runs.slice(-8).map((run) => {
@@ -227,7 +243,7 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
         </ContextList>
       </ContextGroup> : null}
 
-      {jobs.length > 0 ? <ContextGroup id="jobs" label={labels.jobs} count={jobs.length} open={open.jobs} attention={jobs.some((job) => job.status === "failed") ? "accent" : false} onToggle={toggle}>
+      {jobs.length > 0 ? <ContextGroup id="jobs" label={labels.jobs} count={jobs.length} open={open.jobs} attention={jobs.some((job) => job.status === "failed" && jobInLatestTurn(job, turns)) ? "accent" : false} onToggle={toggle}>
         <ContextList>
           {jobs.slice(-8).map((job) => {
             const readout = jobReadout(job.status);

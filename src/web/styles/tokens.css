@@ -225,6 +225,9 @@
   /* Muted as text: 4.5:1 against the page, cards, and chips. `--muted` stays the
      dimmer chrome colour (icons, hairlines); a theme file overrides both. */
   --muted-text: var(--muted);
+  /* A failed tool call's one mark and its failure facts: the danger hue drawn back towards the muted text, so a
+     step the agent has already corrected reads as a fact rather than an alarm. */
+  --tool-fail-ink: color-mix(in srgb, var(--danger) 60%, var(--muted-text));
   --hairline: color-mix(in srgb, var(--text) var(--hairline-mix), transparent);
   --heat-0: color-mix(in srgb, var(--text) 8%, var(--card));
   --heat-1: color-mix(in srgb, var(--accent) 20%, var(--card));

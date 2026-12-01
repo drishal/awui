@@ -3,6 +3,7 @@
 // from DeepSeek Harness (process fold) with OpenCode-style tool counts.
 import type { AssistantItem, ChatItem, ChatStatus, HtmlRenderRef, NoticeItem, ToolCategory, UserItem } from "../shared/protocol.js";
 import { isPlanCall } from "../shared/tool-row.js";
+import { isApproval } from "../shared/approval.js";
 
 /** The lines a turn's edits and writes added and removed, over the files they changed. */
 export interface ChangeStat {
@@ -49,8 +50,18 @@ export interface Turn {
   answerAt: number;
   /** The model that answered (its last model call), when the harness says. */
   model?: string;
+  /** How a settled turn ended, from the order of its own items: null for a live turn and for one that ended cleanly. */
+  ending: TurnEnding | null;
 }
 
+/**
+ * How a run ended, when it ended badly. An error is the provider's, a crash's or a limit's; a stop is
+ * the user's, or a request that timed out or was cancelled with nothing after it. A failed tool call
+ * is neither: the agent reads the error and corrects it in the same turn.
+ */
+export type TurnEnding =
+  | { kind: "error"; reason: string }
+  | { kind: "stopped"; reason: string };
 
 /** The most emoji a reaction-sized prompt may carry: more than that reads as art, not as a reaction. */
 const REACTION_MAX_CHARS = 12;
@@ -73,6 +84,47 @@ export function isEmojiOnly(text: string): boolean {
 function ownsRun(prompt: UserItem | null, runStartedAt: number | null): boolean {
   if (runStartedAt === null) return true;
   return prompt !== null && (prompt.at === undefined || prompt.at >= runStartedAt);
+}
+
+/** A reason as one bounded line: an error's first line says what happened without a wall of stack. */
+const REASON_MAX = 160;
+function reasonLine(text: string): string {
+  const line = text.split("\n")[0]?.trim() ?? "";
+  return (line.length > REASON_MAX ? `${line.slice(0, REASON_MAX - 1)}…` : line) || "The run failed";
+}
+
+/**
+ * How a turn ended, read from its items from the end: the last item that says something about the run
+ * decides. A failed tool says nothing (the agent reads it and carries on), and neither does an answered
+ * request or an unanswered one (a wait, which the chapters mark separately). A notice the run recovered
+ * from sits behind the answer that followed it, so it does not decide either.
+ */
+function turnEnding(rest: readonly ChatItem[], last: boolean, status: ChatStatus): TurnEnding | null {
+  for (let i = rest.length - 1; i >= 0; i--) {
+    const item = rest[i] as ChatItem;
+    if (item.kind === "notice") {
+      if (item.ambient || item.level === "info" || item.level === "warning") continue;
+      return { kind: "error", reason: reasonLine(item.text) };
+    }
+    if (item.kind === "assistant") {
+      // A thought, or a reply that has not said anything yet, is not the end of a run.
+      if (!item.error && !saysSomething(item.text)) continue;
+      if (!item.error) return null;
+      // The Pi family records a user stop as this one word; every other harness leaves no marker at all.
+      if (item.error === "Stopped") return { kind: "stopped", reason: "Stopped" };
+      return { kind: "error", reason: reasonLine(item.error) };
+    }
+    if (item.kind === "request") {
+      const outcome = item.outcome;
+      if (outcome === "Cancelled" || outcome === "Timed out" || outcome === "Dismissed") {
+        return { kind: "stopped", reason: `${isApproval(item.request) ? "approval" : "question"} ${outcome.toLowerCase()}` };
+      }
+      return null;
+    }
+    // A tool, failed or not, and a prompt: neither ends a run.
+    return null;
+  }
+  return last && status === "error" ? { kind: "error", reason: "The run failed" } : null;
 }
 
 /**
@@ -111,6 +163,8 @@ export function buildTurns(items: ChatItem[], status: ChatStatus, runStartedAt: 
     // is the last one, and it must not wear the run's clock or open its fold (it did, for as long
     // as the checkpoint took, and the fold shut again when the prompt arrived).
     const live = busy && index === groups.length - 1 && ownsRun(prompt, runStartedAt);
+    // How the run ended, settled turns only: a live turn is still going, so it has no ending yet.
+    const ending = live ? null : turnEnding(rest, index === groups.length - 1, status);
 
     // The answer is the last assistant message with text. When work follows it,
     // it stays the answer only if it reads as a reply: models write their reply
@@ -221,6 +275,7 @@ export function buildTurns(items: ChatItem[], status: ChatStatus, runStartedAt: 
       errors,
       after,
       live,
+      ending,
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(endedAt !== undefined ? { endedAt } : {}),
       counts,
@@ -316,12 +371,11 @@ export function turnOfTool(turns: Turn[], toolId: string): number | null {
 
 /**
  * Whether a stretch's fold starts open: the one still running is open, while a stretch that already ends in a
- * reply has been read, so it folds away as the reply lands. A live failed call keeps its stretch open (its
- * failure is being seen now); a settled turn opens nothing, and its failures are read from the tally.
+ * reply has been read, so it folds away as the reply lands. A failed call does not hold its stretch open: the
+ * agent reads the error and carries on, and the row keeps its own small mark.
  */
-export function segmentStartsOpen(turnOpen: boolean, segment: WorkSegment, failedCalls: number): boolean {
-  if (!turnOpen) return false;
-  return failedCalls > 0 || segment.reply === null;
+export function segmentStartsOpen(turnOpen: boolean, segment: WorkSegment): boolean {
+  return turnOpen && segment.reply === null;
 }
 
 /** What a stretch of work ran, by kind: the fold's summary line. */

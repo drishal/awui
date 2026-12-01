@@ -77,7 +77,7 @@ describe("recapOf", () => {
     expect(nothing?.tests ?? []).toEqual([]);
   });
 
-  it("lists a failed typecheck once, as the check it is, and keeps a separate issue beside it", () => {
+  it("lists a failed typecheck once, as the check it is, and not as a second issue", () => {
     const recap = recapOfItems(
       "",
       tool("t1", { output: "src/app.ts(4,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\nFound 1 error in src/app.ts:4\n" }),
@@ -85,20 +85,21 @@ describe("recapOf", () => {
     // Its own row states the failure, totals and ink alike; an Issue row repeated it.
     expect(recap?.tests[0]).toMatchObject({ itemId: "t1", failed: true, label: "1 error in 1 file · src/app.ts:4: TS2345: Argument of type 'string' is not assignable to parameter of type 'number'." });
     expect(recap?.issues).toEqual([]);
-    // A real separate failure in the same turn still gets its own Issue row.
+    // A plain failed call beside it is not an issue either: its own row states it, and the agent corrected it.
     const both = recapOfItems(
       "",
       tool("t1", { output: "src/app.ts(4,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\nFound 1 error in src/app.ts:4\n" }),
       tool("t2", { status: "error", output: "" }),
     );
-    expect(both?.issues).toEqual([{ id: "error:t2", kind: "error", label: "command", itemId: "t2" }]);
+    expect(both?.tests).toHaveLength(1);
+    expect(both?.issues).toEqual([]);
   });
 
-  it("marks a declared failure even when the output parsed nothing, and words it with the exit code", () => {
-    const recap = recapOfItems("", tool("t1", { status: "error", output: "" }));
-    expect(recap?.issues[0]).toMatchObject({ itemId: "t1", label: "command" });
-    const exited = recapOfItems("", tool("t2", { exitCode: 1, output: "" }));
-    expect(exited?.issues[0]?.label).toBe("command · exit 1");
+  it("never lists a plain tool-call failure, a nonzero exit or an output error fact as an issue", () => {
+    // "Issues" means the turn ended in error. A failed call is a normal step: the row keeps its own mark.
+    expect(recapOfItems("", tool("t1", { status: "error", output: "" }))).toBeNull();
+    expect(recapOfItems("", tool("t2", { exitCode: 1, output: "" }))).toBeNull();
+    expect(recapOfItems("", tool("t3", { status: "error", output: "fatal: not a git repository\n" }))).toBeNull();
   });
 
   it("carries the answer's error and error notices without a tool row to open", () => {
@@ -111,6 +112,11 @@ describe("recapOf", () => {
       ["Provider timed out", undefined],
       ["stream dropped mid-run", undefined],
     ]);
+  });
+
+  it("keeps a run the user stopped out of the issues: a stop is not a failure", () => {
+    const stopped = recapOfItems("", { kind: "assistant", id: "a1", text: "Stopped", thinking: "", streaming: false, error: "Stopped" });
+    expect(stopped).toBeNull();
   });
 
   it("lists unanswered requests by their native id, the row's own anchor", () => {
@@ -139,7 +145,7 @@ describe("recapOf", () => {
     expect(quiet).toBeNull();
   });
 
-  it("shows three or more changed files, and any test run, failure, or waiting question regardless of count", () => {
+  it("shows three or more changed files, and any test run or waiting question regardless of count", () => {
     const three = recapOfItems(
       "/work",
       tool("t1", { category: "edit", name: "edit", paths: ["/work/a.ts"], diffStat: { added: 1, removed: 0 } }),
@@ -149,8 +155,8 @@ describe("recapOf", () => {
     expect(three?.files).toHaveLength(3);
     const oneTest = recapOfItems("", tool("t1", { output: "Tests  25 passed (25)\n" }));
     expect(oneTest?.tests).toHaveLength(1);
-    const oneFailure = recapOfItems("", tool("t1", { status: "error", output: "boom" }));
-    expect(oneFailure?.issues).toHaveLength(1);
+    // A plain failed call is not evidence the recap needs: its own row says it, at any count.
+    expect(recapOfItems("", tool("t1", { status: "error", output: "boom" }))).toBeNull();
   });
 
   it("keeps a failed check past the six-row cap, and each group's own order inside it", () => {
@@ -185,12 +191,12 @@ describe("recapCounts", () => {
       tool("t2", { category: "edit", name: "edit", paths: ["/work/b.ts"], diffStat: { added: 1, removed: 0 } }),
       tool("t3", { category: "edit", name: "edit", paths: ["/work/c.ts"], diffStat: { added: 1, removed: 0 } }),
       tool("t4", { output: "Tests  1 failed | 25 passed (26)\n" }),
-      // A failed check counts once; the issue is the separate failure beside it, not that check's own words.
-      tool("t5", { status: "error", output: "" }),
+      // An issue is the turn ending in error; a failed call beside the check is not one.
+      { kind: "assistant", id: "a5", text: "", thinking: "", streaming: false, error: "Provider refused" },
     );
     expect(recap).not.toBeNull();
     expect(recapCounts(recap!)).toBe("3 files · 1 check · 1 issue");
     expect(recap!.tests.map(t => t.failed ?? false)).toEqual([true]);
-    expect(recap!.issues.map(i => i.itemId)).toEqual(["t5"]);
+    expect(recap!.issues.map(i => i.itemId)).toEqual([undefined]);
   });
 });

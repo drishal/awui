@@ -128,7 +128,7 @@ import { endPreview, previewTheme, themeModeOf, useTheme } from "./theme.js";
 import { currentThemeKey, entryInfo, optionLook, themeOptions, useThemeList, type ThemeOption } from "./themes.js";
 import { ThemeMenu } from "./components/ThemeMenu.js";
 import { ThemeSwatch } from "./components/ThemeSwatch.js";
-import { retryMode } from "./tool-retry.js";
+import { CONTINUE_TEXT, limitStop } from "../shared/limit-stop.js";
 import { plainTitle } from "./plain-title.js";
 import { agentStatusText } from "./agent-status.js";
 import { ago } from "./turns.js";
@@ -2527,6 +2527,9 @@ export function App() {
       ? (currentHarness.reason ?? `${currentHarness.displayName} is not installed.`)
       : null;
   const chatHarness = chat ? boot.harnesses.find((h) => h.id === chat.harnessId) : undefined;
+  // A run stopped on a usage limit has the composer's own recovery banner ("continue now", "continue at reset"),
+  // so the transcript never offers a second control for the same stop.
+  const turnRetryAllowed = chat ? limitStop(chat.items, chat.status, limits ?? null, chatHarness?.displayName ?? chat.harnessId) === null : false;
   // The agent's own status line comes from the sidebar's row (the overview stream patches it
   // in place), so it shows in the header too without a second request.
   const chatStatusLine = chat
@@ -3164,8 +3167,7 @@ export function App() {
                   checkpoints={chat.checkpoints ?? []}
                   onRestore={setRestoreTurn}
                   onSend={(text) => void send(text, "normal")}
-                  retryMode={retryMode(chat.status, chat.capabilities.supportsFollowUp)}
-                  onRetryCall={(text) => void send(text, chat.status === "idle" || chat.status === "error" ? "normal" : "followUp")}
+                  onRetryTurn={turnRetryAllowed ? () => void send(CONTINUE_TEXT, "normal") : null}
                   asking={chat.pending.length > 0}
                   findRequest={
                     findAsk && (chat.sessionId === findAsk.sessionId || chat.chatId === findAsk.chatId) ? { query: findAsk.query, nonce: findAsk.nonce, chatId: chat.chatId } : null

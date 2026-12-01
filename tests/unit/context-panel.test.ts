@@ -184,3 +184,49 @@ describe("the Side chats card", () => {
     expect(cards.some((card) => card.id === "sideChats")).toBe(false);
   });
 });
+
+describe("a failure that is evidence, not attention", () => {
+  const workspace = { id: "ws-1", name: "alpha", path: "/tmp/alpha" };
+  const user = (id: string, text: string): ChatItem => ({ kind: "user", id, text });
+  const delegated = (id: string, status: "running" | "failed"): ChatItem => ({
+    kind: "tool",
+    id,
+    name: "subagent",
+    args: "",
+    status: "done",
+    category: "agent",
+    output: "",
+    summary: "",
+    truncated: false,
+    paths: [],
+    subagents: { runs: [{ id: "0", agent: "scout", task: "Read code", status }] },
+  });
+  const job = (id: string, status: "running" | "failed"): ChatItem => ({
+    kind: "tool",
+    id,
+    name: "bash",
+    args: "",
+    status: "done",
+    category: "command",
+    output: "",
+    summary: "",
+    truncated: false,
+    paths: [],
+    jobs: [{ id: `${id}-job`, kind: "shell", label: "npm test", title: "Running the suite", status, output: "" }],
+  });
+  const cardsFor = (...items: ChatItem[]) => contextCards({ chat: { items, pending: [], workspace, context: null } as never, races: [], opinions: [], threads: [] });
+  const card = (items: ChatItem[], id: string) => cardsFor(...items).find((c) => c.id === id);
+
+  it("gives a failed subagent run no attention: its own call's result is where the parent reads it", () => {
+    const agents = card([user("u1", "go"), delegated("call-1", "failed")], "agents");
+    expect(agents?.attention).toBe(false);
+    // The row still says "Failed": that is evidence, not a request for the person.
+    expect(agents?.rows[0]?.status).toEqual({ tone: "failed", word: "Failed" });
+  });
+
+  it("gives a failed background job attention only while the call that started it is the latest work", () => {
+    expect(card([user("u1", "go"), job("call-1", "failed")], "jobs")?.attention).toBe("accent");
+    // An old failed job must not keep the dot for the life of the chat.
+    expect(card([user("u1", "go"), job("call-1", "failed"), user("u2", "next"), job("call-2", "running")], "jobs")?.attention).toBe(false);
+  });
+});

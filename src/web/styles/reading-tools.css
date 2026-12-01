@@ -51,6 +51,47 @@ button.context-row {
   margin-top: 0;
 }
 
+/* The chapter is its number and its prompt: one line, since the right-hand status word that pushed rows to two
+   is gone. The whole prompt stays in the title's `title` attribute. */
+.context-row.is-chapter .context-row-title {
+  -webkit-line-clamp: 1;
+}
+
+/* A chapter's one mark: a fixed 16px box on the row's centre line, so nothing moves when a run ends, holding a
+   6px dot. Each kind has its own shape, so the three never differ by colour alone. The box carries the words as
+   its accessible name and hover text. It never animates, so reduced motion needs no rule for it. */
+.chapter-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.chapter-mark-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+/* Waiting for you: the amber "needs you" dot with the halo the attention dots wear. */
+.chapter-mark.is-waiting .chapter-mark-dot {
+  background: var(--warn);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 20%, transparent);
+}
+
+/* The run ended in an error: one solid danger dot, no halo. */
+.chapter-mark.is-error .chapter-mark-dot {
+  background: var(--danger);
+}
+
+/* Stopped, and nothing failed: a hollow ring, which reads as an ending the person chose rather than a breakage. */
+.chapter-mark.is-stopped .chapter-mark-dot {
+  border: 1.5px solid var(--muted-text);
+  background: transparent;
+}
+
 /* A chapter's number, in the row's icon column: tabular, quiet, never the title's voice. */
 .chapter-ordinal {
   color: var(--muted-text);

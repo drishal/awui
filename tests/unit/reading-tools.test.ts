@@ -10,24 +10,25 @@ const tool = (id: string, over: Record<string, unknown>): ChatItem => ({ kind: "
 const answer = (id: string, over: Record<string, unknown> = {}): ChatItem => ({ kind: "assistant", id, text: "done", thinking: "", streaming: false, ...over });
 
 describe("conversation chapters", () => {
-  it("keeps genuine prompt turns ordered with a truthful live/failure badge", () => {
+  it("keeps genuine prompt turns ordered, with no invented status for work in flight", () => {
     const t = buildTurns([
       prompt("u1", "  First request\n> quoted context"),
       prompt("u2", "Second request"), tool("t1", { status: "error" }),
       prompt("u3", "third latest follow up"), tool("t2", { status: "running" }),
     ], "running");
     const list = chapters(t);
-    expect(list.map(c => [c.ordinal, c.label, c.status])).toEqual([
-      [1, "First request", "done"],
-      [2, "Second request", "failed"],
-      [3, "third latest follow up", "live"],
+    expect(list.map(c => [c.ordinal, c.label])).toEqual([
+      [1, "First request"],
+      [2, "Second request"],
+      [3, "third latest follow up"],
     ]);
-    expect(list.every(c => c.id && c.detail)).toBe(true);
+    // Running work and a failed call are not chapter states: only a wait on the person, or an ending, marks a row.
+    expect(list.map(c => c.mark)).toEqual([null, null, null]);
+    expect(list.every(c => c.id)).toBe(true);
   });
   it("caps a long label without suffocating the timeline", () => {
     const t = buildTurns([prompt("u1", "a".repeat(130)), answer("a", { endedAt: 1234 })], "idle");
     expect(chapters(t)[0]?.label).toHaveLength(80);
-    expect(chapters(t)[0]?.status).toBe("done");
     expect(t).toHaveLength(1);
   });
 });

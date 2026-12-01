@@ -257,13 +257,14 @@ describe("a stretch's fold", () => {
   expect(running?.reply).toBeNull();
 
   it("is open while its work still runs, and folds away once a reply lands after it", () => {
-    expect(segmentStartsOpen(true, running as WorkSegment, 0)).toBe(true);
-    expect(segmentStartsOpen(true, replied as WorkSegment, 0)).toBe(false);
+    expect(segmentStartsOpen(true, running as WorkSegment)).toBe(true);
+    expect(segmentStartsOpen(true, replied as WorkSegment)).toBe(false);
   });
-  it("is shut on a settled turn, even around a failure, and stays open around a live one", () => {
-    expect(segmentStartsOpen(false, running as WorkSegment, 0)).toBe(false);
-    expect(segmentStartsOpen(false, replied as WorkSegment, 1)).toBe(false);
-    expect(segmentStartsOpen(true, replied as WorkSegment, 1)).toBe(true);
+  it("is shut on a settled turn, and a failed call does not hold a stretch open", () => {
+    expect(segmentStartsOpen(false, running as WorkSegment)).toBe(false);
+    expect(segmentStartsOpen(false, replied as WorkSegment)).toBe(false);
+    // The stretch after a reply stays folded even while one of its calls has failed.
+    expect(segmentStartsOpen(true, replied as WorkSegment)).toBe(false);
   });
 });
 describe("a message streaming after a reply", () => {
@@ -394,5 +395,63 @@ describe("finding the call a rail row came from", () => {
     // Work the agent did after writing its answer is still that turn's.
     expect(turnOfTool(turns, "t3")).toBe(1);
     expect(turnOfTool(turns, "gone")).toBeNull();
+  });
+});
+
+describe("how a turn ended", () => {
+  const request = (id: string, outcome?: string): ChatItem => ({
+    kind: "request",
+    id: `r:${id}`,
+    request: { id, kind: "confirm", title: `Allow ${id}?`, createdAt: 1 },
+    ...(outcome !== undefined ? { outcome } : {}),
+  });
+  const answer = (id: string, extra: Record<string, unknown> = {}): ChatItem => ({ kind: "assistant", id, text: "", thinking: "", streaming: false, ...extra });
+  const endingOf = (items: ChatItem[], status: "idle" | "running" | "error" = "idle") =>
+    buildTurns([{ kind: "user", id: "u1", text: "go" }, ...items], status)[0]?.ending ?? null;
+
+  it("is null for a turn that ended cleanly, and for a notice the run recovered from", () => {
+    expect(endingOf([tool("t1", "command"), answer("a1", { text: "done" })])).toBeNull();
+    // "Compaction failed" is an error notice, but the run answered after it: the order decides, not the presence.
+    expect(endingOf([{ kind: "notice", id: "n1", level: "error", text: "Compaction failed" }, tool("t1", "command"), answer("a1", { text: "carried on" })])).toBeNull();
+    expect(endingOf([answer("a1", { text: "done" }), { kind: "notice", id: "n2", level: "info", text: "capped" }])).toBeNull();
+  });
+
+  it("is null for a failed tool call, because the agent reads it and carries on in the same turn", () => {
+    expect(endingOf([tool("t1", "command", { status: "error" })])).toBeNull();
+    expect(endingOf([tool("t1", "command", { status: "error", exitCode: 1 })])).toBeNull();
+  });
+
+  it("is an error for the provider's own failure, worded by its first line and bounded", () => {
+    expect(endingOf([answer("a1", { error: "Provider refused\nthe request" })])).toEqual({ kind: "error", reason: "Provider refused" });
+    expect(endingOf([{ kind: "notice", id: "n1", level: "error", text: "stream dropped\nmid-run" }])).toEqual({ kind: "error", reason: "stream dropped" });
+    const long = endingOf([answer("a1", { error: "x".repeat(400) })]);
+    expect(long?.kind).toBe("error");
+    expect((long as { reason: string }).reason.length).toBe(160);
+  });
+
+  it("is a stop for a run the user stopped, and for a request that timed out with nothing after it", () => {
+    expect(endingOf([answer("a1", { text: "Stopped", error: "Stopped" })])).toEqual({ kind: "stopped", reason: "Stopped" });
+    expect(endingOf([request("perm-1", "Timed out")])).toEqual({ kind: "stopped", reason: "approval timed out" });
+    expect(endingOf([request("perm-2", "Cancelled")])).toEqual({ kind: "stopped", reason: "approval cancelled" });
+  });
+
+  it("is null for an answered or still unanswered request (that wait is the chapter's own mark)", () => {
+    expect(endingOf([request("perm-1", "Approved")])).toBeNull();
+    expect(endingOf([request("perm-1")])).toBeNull();
+  });
+
+  it("falls back to a plain error when the chat says it failed and no item says why", () => {
+    expect(endingOf([], "error")).toEqual({ kind: "error", reason: "The run failed" });
+    // A notice it always skips leaves the turn with nothing to decide on either.
+    expect(endingOf([{ kind: "notice", id: "n1", level: "info", text: "capped" }], "error")).toEqual({ kind: "error", reason: "The run failed" });
+    // Only the last turn takes the fallback: an earlier one is not what the chat's status is about.
+    const earlier = buildTurns([{ kind: "user", id: "u1", text: "one" }, { kind: "user", id: "u2", text: "two" }], "error");
+    expect(earlier[0]?.ending).toBeNull();
+    expect(earlier[1]?.ending).toEqual({ kind: "error", reason: "The run failed" });
+  });
+
+  it("is null while the turn is live", () => {
+    expect(endingOf([tool("t1", "command", { status: "running" })], "running")).toBeNull();
+    expect(endingOf([answer("a1", { error: "Provider refused" })], "running")).toBeNull();
   });
 });

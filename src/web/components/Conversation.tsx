@@ -38,7 +38,6 @@ import { TestMeter } from "./TestMeter.js";
 import { JobCard } from "./JobCard.js";
 import { chatJobs } from "../jobs.js";
 import { phaseDelay, waitingOnYou, workingPhase } from "../working-phase.js";
-import { retryLabel, retryPrompt, type RetryMode } from "../tool-retry.js";
 import { iconStack, monogram, rowMark, serverHue, toolKind, toolKinds, usedLabel, type ToolKindChip } from "../tool-kinds.js";
 import { SecondOpinionCard } from "./SecondOpinionCard.js";
 import { Rolling } from "./Rolling.js";
@@ -216,9 +215,6 @@ function KindChip({ kind, running = false }: { kind: ToolKindChip; running?: boo
   );
 }
 
-/** What "Ask to retry" does in the latest turn: its mode and how to send. Absent elsewhere (older turns get no button). */
-const RetryContext = createContext<{ mode: RetryMode; send: (text: string) => void } | null>(null);
-
 const STATUS_WORD = { running: "running", done: "done", error: "failed" } as const;
 
 const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; workspace: string }) {
@@ -249,8 +245,6 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   }, [toggled, running, item.subagents]);
   // The full-output sheet, which follows the item as its output streams in.
   const [full, setFull] = useState(false);
-  const retry = useContext(RetryContext);
-  const [asked, setAsked] = useState(false);
   const factText = sentence.facts.join(" · ");
   // A call fails two ways: the harness reports an error, or the result itself did (a test run with a failure).
   const outcomeFailed = failed || sentence.failed === true;
@@ -263,11 +257,6 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   const progress = useMemo(() => (running && item.category === "command" && item.output ? testProgress(item.output) : null), [running, item.category, item.output]);
   // The reason rides inside the row, where the label would otherwise hide it from a screen reader.
   const label = `${sentence.text}${factText ? `, ${factText}` : ""}${sentence.error ? `, ${sentence.error}` : ""}${time ? `, ${time}` : ""}, ${status}`;
-  // The face is just the mark: after a click the mark becomes a check and the button disables, and the words stay in its hover text and accessible name.
-  const retryFace =
-    failed && retry ? (
-      asked ? <IconCheck size={13} /> : <IconRefresh size={13} />
-    ) : null;
   return (
     <div className={`tool-row${arrival}${live ? " is-live" : ""}${failed ? " is-failed" : ""}${open ? " is-open" : ""}`} id={`tool-${item.id}`} data-tool-id={item.id} data-testid="tool-row" data-outcome={sentence.failed ? "fail" : undefined} data-category={item.category} data-tool={item.name} data-status={item.status}>
       <div className="drow tool-line">
@@ -282,7 +271,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
             {lines ? (
               // The line skin: the icon alone, no chip around it, as the flat list drew it.
               <span className="tool-plain-lead" aria-hidden="true">
-                {running ? <Spinner size={13} /> : failed ? <IconAlertCircle size={14} /> : <ToolIcon {...rowMark(kind)} size={14} />}
+                {running ? <Spinner size={13} /> : <ToolIcon {...rowMark(kind)} size={14} />}
               </span>
             ) : (
               <KindChip kind={kind} running={lines && running} />
@@ -304,42 +293,15 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
               {item.diffStat ? <span className="drow-aside"><DiffBadge added={item.diffStat.added} removed={item.diffStat.removed} /></span> : sentence.facts.length > 0 ? <span className="tool-fact">{sentence.facts.map((fact, i) => <Fragment key={i}><span className={sentence.failed && /\bfailed\b/i.test(fact) ? "is-failed" : /^exit \d+$/i.test(fact) ? "tool-exit" : undefined}>{fact}</span>{i < sentence.facts.length - 1 ? " · " : null}</Fragment>)}</span> : null}
               {time ? <span className="tool-time"><Rolling text={time} /></span> : null}
             </span>
-            {/* Ask to retry cannot sit inside this button, so its twin holds its place here, unseen: the status mark and
-                chevron keep the rows' column whatever the label's width, and the real button is laid over it. */}
-            {retryFace ? <span className="btn btn-small btn-ghost tool-retry-room" aria-hidden="true">{retryFace}</span> : null}
-            {/* One mark at the row's end, and only while it matters. A settled call keeps the column but draws
-                nothing there: the card's header marks the run, a failed row's chip says what happened, and a
-                check on every row was the second of two marks per row. The slot stays, so nothing moves. */}
-            <span className="tool-status" role="img" aria-label={status}>
-              {running ? <Spinner size={14} /> : null}
+            {/* One mark at the row's end, and only while it matters. A running call spins; a failed one keeps one
+                small muted mark, because the agent reads the error and corrects it in the same turn, so the row
+                states the fact without asking for anything. A call that finished cleanly draws nothing, but the
+                slot stays, so the rows' columns never move. */}
+            <span className="tool-status" role="img" aria-label={outcomeFailed ? "failed" : status}>
+              {running ? <Spinner size={14} /> : outcomeFailed ? <IconAlertCircle size={12} /> : null}
             </span>
             <IconChevronDown size={14} className="tool-chevron" />
           </button>
-          {failed && retry ? (
-            <button
-              type="button"
-              className="btn btn-small btn-ghost tool-retry"
-              aria-label={asked ? (retry.mode === "queue" ? "Retry queued" : "Retry asked") : retryLabel(item, workspace)}
-              disabled={retry.mode === "blocked" || asked}
-              title={
-                asked
-                  ? retry.mode === "queue"
-                    ? "Queued as a follow-up for when the agent is free"
-                    : "Asked the agent to run this call again"
-                  : retry.mode === "blocked"
-                    ? "This agent cannot take a message while it works"
-                    : retry.mode === "queue"
-                      ? "Ask to retry (queued as a follow-up for when the agent is free)"
-                      : "Ask to retry"
-              }
-              onClick={() => {
-                setAsked(true);
-                retry.send(retryPrompt(item, workspace));
-              }}
-            >
-              {retryFace}
-            </button>
-          ) : null}
         </div>
         {progress ? <TestMeter progress={progress} /> : null}
         <Collapse open={open} unfurl>
@@ -1157,10 +1119,9 @@ function ProcessFold({
   // Keyed by the stretch of work it holds; a turn's only fold is the turn (Find opens it by that id).
   const foldId = segment?.key ?? turn.id;
   const items = segment?.items ?? turn.process;
-  const failedCalls = items.filter((item) => item.kind === "tool" && item.status === "error").length;
   // A fold nobody touched follows its turn: the stretch still running is open, one that ended in a reply folds
-  // away as the reply lands, and a failed call keeps its stretch open so the failure is seen.
-  const open = segment === undefined ? turnOpen : (folds[foldId] ?? segmentStartsOpen(turnOpen, segment, failedCalls));
+  // away as the reply lands. A failed call does not hold it open: the agent reads the error and carries on.
+  const open = segment === undefined ? turnOpen : (folds[foldId] ?? segmentStartsOpen(turnOpen, segment));
   const live = turn.live && (place === undefined || place === "last");
   const now = useNow(live);
   const phase = useSteadyPhase(live ? workingPhase(turn, workspace) : "");
@@ -1181,28 +1142,6 @@ function ProcessFold({
   const answerThinking = answerAt >= 0 && turn.answer?.thinking ? turn.answer : null;
   // The pill is for a folded fold: a one-call card is open, and its own thought row is in the body.
   const thought = live && !open && !single ? latestThought(turn) : null;
-  const root = useRef<HTMLDivElement>(null);
-  const wantFailed = useRef(false);
-  // Goes to the first failed row once it is drawn. A body that had fully left after closing mounts its rows a
-  // frame or two into reopening, so the row is waited for rather than missed (the card is still open meanwhile).
-  const showFailed = (frames = 12) => {
-    const card = root.current;
-    if (!card?.classList.contains("is-open")) return;
-    const row = card.querySelector<HTMLElement>(".tool-row.is-failed .tool-head");
-    if (row) {
-      row.scrollIntoView({ block: "center" });
-      row.focus();
-      return;
-    }
-    if (frames > 0) requestAnimationFrame(() => showFailed(frames - 1));
-  };
-  // The tally opens the card, then goes to the first failed row once it is drawn.
-  useEffect(() => {
-    if (open && wantFailed.current) {
-      wantFailed.current = false;
-      showFailed();
-    }
-  }, [open]);
   const bodyId = `fold-${foldId}`;
   // A stretch with no tool and no header to show (a middle stretch of notices between replies)
   // fold keeps its card — its header says "Worked", and Find opens it by that id.
@@ -1221,7 +1160,7 @@ function ProcessFold({
     );
   }
   return (
-    <div ref={root} className={`process process-card${open || single ? " is-open" : ""}${single ? " is-single" : ""}${live ? " is-live" : ""}${failedCalls > 0 ? " has-failed" : ""}`}>
+    <div className={`process process-card${open || single ? " is-open" : ""}${single ? " is-single" : ""}${live ? " is-live" : ""}`}>
       {single ? null : <div className="process-bar">
         <button type="button" className="process-head" aria-expanded={open} aria-controls={bodyId} onClick={() => onToggle(foldId, open)} data-testid="process-toggle">
           {!lines && stack.shown.length > 0 ? (
@@ -1268,23 +1207,6 @@ function ProcessFold({
           ) : null}
           <IconChevronDown size={14} className="process-chevron" />
         </button>
-        {failedCalls > 0 ? (
-          <button
-            type="button"
-            className="process-failed"
-            data-testid="failed-tally"
-            aria-label={`${failedCalls} failed, show ${failedCalls === 1 ? "it" : "the first"}`}
-            onClick={() => {
-              if (open) showFailed();
-              else {
-                wantFailed.current = true;
-                onToggle(foldId, open);
-              }
-            }}
-          >
-            {failedCalls} failed
-          </button>
-        ) : null}
       </div>}
       {thought ? (
         <div className="process-thought" data-testid="live-thought">
@@ -1382,6 +1304,8 @@ function turnUnchanged(a: Turn, b: Turn): boolean {
     a.index === b.index &&
     a.through === b.through &&
     a.live === b.live &&
+    a.ending?.kind === b.ending?.kind &&
+    a.ending?.reason === b.ending?.reason &&
     a.startedAt === b.startedAt &&
     a.endedAt === b.endedAt &&
     a.model === b.model &&
@@ -1395,6 +1319,35 @@ function turnUnchanged(a: Turn, b: Turn): boolean {
     sameChangeStat(a.changeStat, b.changeStat) &&
     countKeys.length === Object.keys(b.counts).length &&
     countKeys.every((key) => a.counts[key] === b.counts[key])
+  );
+}
+
+/**
+ * The one Retry a chat offers after a run ended in error. It sends "Continue from where you stopped." as an
+ * ordinary prompt, so the work the run already did is kept: re-running the prompt would throw a good partial
+ * patch away. It sends once, and enables again only if the send is refused; the button goes away when the new
+ * prompt arrives, because the turn is then no longer the last one. A usage limit is the composer's banner.
+ */
+function TurnEndRetry({ onRetry }: { onRetry: () => void | Promise<void> }) {
+  const [sent, setSent] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn btn-small btn-ghost turn-retry"
+      aria-label="Retry: continue after the error"
+      title="Ask the agent to continue from where it stopped"
+      disabled={sent}
+      onClick={() => {
+        setSent(true);
+        void Promise.resolve(onRetry()).catch(() => setSent(false));
+      }}
+    >
+      {/* Keyed by the press, so each press starts the half turn over. */}
+      <span key={sent ? "sent" : "idle"} className={sent ? "turn-once" : undefined} aria-hidden="true">
+        <IconRefresh size={13} />
+      </span>
+      Retry
+    </button>
   );
 }
 
@@ -1419,6 +1372,8 @@ const TurnBody = function TurnBody({
   onSideThread,
   onOpenOpinion,
   onReview,
+  canRetryTurn = false,
+  onRetryTurn = null,
 }: {
   turn: Turn;
   open: boolean;
@@ -1445,6 +1400,9 @@ const TurnBody = function TurnBody({
   onReview?: (() => void) | undefined;
   /** Replaces the answer row's quiet timing line (a room's run puts its usage there); absent, the turn's own timing. */
   timing?: string | null;
+  /** This turn is the last one and it ended in an error the user can continue past: one Retry at its end. */
+  canRetryTurn?: boolean;
+  onRetryTurn?: (() => void) | null;
 }) {
   const hasProcess = turn.process.length > 0 || Boolean(turn.answer?.thinking);
   const chatId = useContext(ChatIdContext);
@@ -1499,6 +1457,7 @@ const TurnBody = function TurnBody({
       {turn.errors.map((item) => (
         <NoticeRow key={item.id} item={item} />
       ))}
+      {canRetryTurn && onRetryTurn ? <TurnEndRetry onRetry={onRetryTurn} /> : null}
       {turn.changedFiles.length > 0 && !turn.live ? <ChangedFiles id={`changed-${turn.id}`} files={turn.changedFiles} workspace={workspace} stat={turn.changeStat} lines={turn.changedLines} {...(onReview ? { onReview } : {})} /> : null}
       {turn.after.length > 0 ? (
         <div className="turn-after">
@@ -1524,7 +1483,8 @@ const TurnView = memo(function TurnView({
   hasCheckpoint,
   promptActions,
   onImplement,
-  retry,
+  canRetryTurn = false,
+  onRetryTurn = null,
   opinions,
   nameOfHarness,
   onOpinion,
@@ -1553,8 +1513,9 @@ const TurnView = memo(function TurnView({
   onReview?: (() => void) | undefined;
   /** The latest turn's plan can be acted on (idle, nothing asked): Implement sends it on. */
   onImplement: (() => void) | null;
-  /** What "Ask to retry" does, for the latest turn only (null: no button). */
-  retry: { mode: RetryMode; send: (text: string) => void } | null;
+  /** The latest turn ended in an error nothing else is handling: it offers one Retry. */
+  canRetryTurn?: boolean;
+  onRetryTurn?: (() => void) | null;
 }) {
   const [timingOpen, setTimingOpen] = useState(false);
   const openTiming = () => setTimingOpen(true);
@@ -1576,13 +1537,11 @@ const TurnView = memo(function TurnView({
     );
   }
   return (
-    <RetryContext.Provider value={retry}>
     <section className="turn" id={`turn-${turn.id}`} data-turn-id={turn.id} data-testid="turn">
       <UserPrompt item={turn.prompt} through={turn.through} canBranch={canBranch} hasCheckpoint={hasCheckpoint} actions={promptActions} />
-      <TurnBody turn={turn} open={open} onToggle={onToggle} workspace={workspace} canFork={canFork} onFork={onFork} canRestore={canRestore} onRestore={onRestore} onImplement={onImplement} onTiming={openTiming} {...(opinions ? { opinions } : {})} {...(nameOfHarness ? { nameOfHarness } : {})} {...(onOpinion ? { onOpinion } : {})} {...(onSideThread ? { onSideThread } : {})} {...(onOpenOpinion ? { onOpenOpinion } : {})} {...(onReview ? { onReview } : {})} />
+      <TurnBody turn={turn} open={open} onToggle={onToggle} workspace={workspace} canFork={canFork} onFork={onFork} canRestore={canRestore} onRestore={onRestore} onImplement={onImplement} onTiming={openTiming} canRetryTurn={canRetryTurn} onRetryTurn={onRetryTurn} {...(opinions ? { opinions } : {})} {...(nameOfHarness ? { nameOfHarness } : {})} {...(onOpinion ? { onOpinion } : {})} {...(onSideThread ? { onSideThread } : {})} {...(onOpenOpinion ? { onOpenOpinion } : {})} {...(onReview ? { onReview } : {})} />
       {timingDialog}
     </section>
-    </RetryContext.Provider>
   );
 });
 
@@ -1641,8 +1600,7 @@ export function Conversation({
   models,
   onSend,
   asking = false,
-  retryMode: retryModeNow = null,
-  onRetryCall,
+  onRetryTurn = null,
   findRequest = null,
   pane = "main",
   onOpinion,
@@ -1673,9 +1631,9 @@ export function Conversation({
   onSend?: (text: string) => void;
   /** The harness is asking something (an approval, a question): a plan's buttons wait. */
   asking?: boolean;
-  /** What "Ask to retry" on a failed call does in the latest turn (null: no button); `onRetryCall` sends or queues its prompt. */
-  retryMode?: RetryMode | null;
-  onRetryCall?: (text: string) => void;
+  /** Continue a run that ended in an error, from where it stopped. Absent where the composer already handles it
+   *  (a usage limit) and where the chat cannot send; the conversation adds the rest of the conditions. */
+  onRetryTurn?: (() => void) | null;
   /** Open Find with this word (a chat opened from Search every chat); each new `nonce` asks again. */
   findRequest?: { query: string; nonce: number; chatId: string } | null;
   /** Which pane it is in, with a chat beside the main one: Ctrl+F finds in the pane that has the focus (the main one otherwise). */
@@ -1793,10 +1751,10 @@ export function Conversation({
   const sendRef = useRef(onSend);
   sendRef.current = onSend;
   const implement = useCallback(() => sendRef.current?.(IMPLEMENT_TEXT), []);
-  const retryRef = useRef(onRetryCall);
-  retryRef.current = onRetryCall;
-  const retry = useMemo(() => (retryModeNow && onRetryCall ? { mode: retryModeNow, send: (text: string) => retryRef.current?.(text) } : null), [retryModeNow, Boolean(onRetryCall)]);
   const lastTurn = turns[turns.length - 1];
+  // One Retry, at the end of the last turn, and only when that turn ended in an error: a user stop, a timed-out
+  // request and a failed call all leave it out, and so does an earlier turn, whose next prompt already answered it.
+  const retryTurn = Boolean(onRetryTurn) && idle && !asking && lastTurn !== undefined && lastTurn.prompt !== null && lastTurn.ending?.kind === "error";
   const canImplement = Boolean(onSend) && idle && !asking;
 
   // A smooth scroll aims at the scrollHeight of the moment it starts, and the
@@ -2170,7 +2128,7 @@ export function Conversation({
                       hasCheckpoint={turn.through > 0 && checkpoints.includes(turn.through)}
                       promptActions={actions}
                       onImplement={canImplement && turn === lastTurn && turn.plans.length > 0 ? implement : null}
-                      retry={turn === lastTurn ? retry : null}
+                      {...(turn === lastTurn && retryTurn && onRetryTurn ? { canRetryTurn: true, onRetryTurn } : {})}
                       {...(opinionsFor ? { opinions: opinionsFor(turn.through) } : {})}
                       {...(nameOfHarness ? { nameOfHarness } : {})}
                       {...(onOpinion ? { onOpinion } : {})}

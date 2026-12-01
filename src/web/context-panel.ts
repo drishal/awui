@@ -1,5 +1,6 @@
 // Pure selectors for the right panel: the harness snapshot and current records decide what exists.
 import type { ChatSnapshot, DelegatedTaskView, GitStatus, InteractionKind, RaceSummary, ReviewThread, SecondOpinion, SideChatStatus, SideChatSummary } from "../shared/protocol.js";
+import { buildTurns, turnOfTool, type Turn } from "./turns.js";
 
 export type ContextSectionId = "chapters" | "agents" | "tasks" | "jobs" | "sideChats" | "questions" | "races" | "opinions" | "review" | "memory";
 
@@ -43,6 +44,19 @@ export function jobEntries(items: ChatSnapshot["items"]): JobSummary[] {
   }
   return [...out.values()];
 }
+
+/**
+ * Whether a row's call is in the chat's latest turn. A failed background job outlives the call that started
+ * it and can fail after the turn settled, so it is attention only while that call is the newest work: an old
+ * failed job must not keep a dot for the life of the chat.
+ */
+export function jobInLatestTurn(job: JobSummary, turns: readonly Turn[]): boolean {
+  const list = turns as Turn[];
+  return list.length > 0 && turnOfTool(list, job.toolId) === list.length - 1;
+}
+
+/** The turns a chat's items make, for a caller that needs to place a row's call (the job rule above). */
+export const turnsOfItems = (items: ChatSnapshot["items"]): Turn[] => buildTurns(items, "idle");
 
 export function taskAttention(tasks: DelegatedTaskView[]): number {
   return tasks.filter((task) => task.state !== "result_available").length;
@@ -235,6 +249,8 @@ export function contextCards(input: ContextCardsInput): ContextCard[] {
   const cards: ContextCard[] = [];
   const runs = runEntries(chat.items);
   const jobs = jobEntries(chat.items);
+  // Only a failed job in the latest turn is attention; the turns are built for that read alone.
+  const jobTurns = jobs.some((job) => job.status === "failed") ? turnsOfItems(chat.items) : [];
   const tasks = chat.delegated ?? [];
   const inWorkspace = (input.races ?? []).filter((race) => race.workspaceId === chat.workspace.id);
 
@@ -257,7 +273,7 @@ export function contextCards(input: ContextCardsInput): ContextCard[] {
       target: { kind: "tool", toolId: run.toolId },
     });
   }
-  if (agents.length > 0) cards.push({ id: "agents", label: CONTEXT_LABELS.agents, count: agents.length, attention: runs.some((run) => run.status === "failed") ? "accent" : false, rows: agents });
+  if (agents.length > 0) cards.push({ id: "agents", label: CONTEXT_LABELS.agents, count: agents.length, attention: false, rows: agents });
 
   if (tasks.length > 0) {
     cards.push({
@@ -283,7 +299,7 @@ export function contextCards(input: ContextCardsInput): ContextCard[] {
       id: "jobs",
       label: CONTEXT_LABELS.jobs,
       count: jobs.length,
-      attention: jobs.some((job) => job.status === "failed") ? "accent" : false,
+      attention: jobs.some((job) => job.status === "failed" && jobInLatestTurn(job, jobTurns)) ? "accent" : false,
       rows: jobs.slice(-CARD_ROWS).map((job) => ({
         key: `job:${job.key}`,
         title: job.label,

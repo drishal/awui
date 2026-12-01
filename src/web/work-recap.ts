@@ -1,7 +1,6 @@
 // A Work recap is an evidence index, not an AI summary. The server's ToolItem
 // items (facts from output-facts, diffs, actual pending requests) are its only sources.
 import { toolFacts, type ToolFacts } from "../shared/output-facts.js";
-import { errorLine } from "../shared/tool-row.js";
 import type { RequestItem, ToolItem } from "../shared/protocol.js";
 import { relativePath, type Turn } from "./turns.js";
 
@@ -66,16 +65,12 @@ export function recapOf(turn: Turn, workspace: string): WorkRecap | null {
     // A failed check states its own failure: its row is in the failure ink, and its words carry the totals ("1 passed
     // · 1 failed"). An Issue row for the same call only repeated it — a failing test's name sat under both rows.
     if (kind && facts.failed) continue;
-    if (facts.error) issues.push({ id: `output-error:${item.id}`, kind: "error", label: firstLine(facts.error), itemId: item.id });
-    // A call fails two ways: the harness reports an error, or a finished call left a nonzero exit. The row's own
-    // error line (shared/tool-row) words it; without one, the outcome itself does.
-    const failed = item.status === "error" || (item.exitCode !== undefined && item.exitCode !== 0);
-    if (failed && !issues.some(issue => issue.itemId === item.id)) {
-      issues.push({ id: `error:${item.id}`, kind: "error", label: errorLine(item.output) ?? `${item.name}${item.exitCode !== undefined ? ` · exit ${item.exitCode}` : ""}`, itemId: item.id });
-    }
   }
-  // The answer's and a notice's errors have no tool row to open: no itemId, so a click falls back to the turn.
-  if (turn.answer?.error) issues.push({ id: `answer-error:${turn.answer.id}`, kind: "error", label: firstLine(turn.answer.error) });
+  // "Issues" means the turn ended in error, not that a call failed: the agent reads a tool error and corrects it in
+  // the same turn, so its own row is the whole record of it. A failed check stays in `tests` above. The answer's and
+  // a notice's errors have no tool row to open: no itemId, so a click falls back to the turn. A user stop is not a
+  // failure, so the Pi family's "Stopped" answer and the request outcomes that follow it are left out.
+  if (turn.answer?.error && turn.answer.error !== "Stopped") issues.push({ id: `answer-error:${turn.answer.id}`, kind: "error", label: firstLine(turn.answer.error) });
   for (const notice of turn.errors) issues.push({ id: `notice:${notice.id}`, kind: "error", label: firstLine(notice.text) });
   const pending = [...turn.process, ...turn.workAfter]
     .filter((x): x is RequestItem => x.kind === "request" && x.outcome === undefined)

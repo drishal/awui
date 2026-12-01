@@ -192,15 +192,20 @@ test("a test run's summary is read from its output: the counts and the failing t
   await expect(row.locator(".tool-fact")).toHaveText("1 passed · 1 failed");
   await expect(row).toHaveAttribute("data-outcome", "fail");
   await expect(row.locator(".tool-fact .is-failed")).toHaveText("1 failed");
+  // "1 failed" is a fact in the failed call's own muted ink, not the danger colour: the agent reads it and goes on.
   const failureColour = await row.locator(".tool-fact .is-failed").evaluate(el => {
-    const probe = document.createElement("span");
-    probe.style.color = "var(--danger)";
-    el.append(probe);
-    const colour = getComputedStyle(probe).color;
-    probe.remove();
-    return { danger: getComputedStyle(el).color, expected: colour };
+    const probe = (name: string) => {
+      const span = document.createElement("span");
+      span.style.color = `var(${name})`;
+      el.append(span);
+      const colour = getComputedStyle(span).color;
+      span.remove();
+      return colour;
+    };
+    return { fact: getComputedStyle(el).color, failInk: probe("--tool-fail-ink"), danger: probe("--danger") };
   });
-  expect(failureColour.danger).toBe(failureColour.expected);
+  expect(failureColour.fact).toBe(failureColour.failInk);
+  expect(failureColour.fact).not.toBe(failureColour.danger);
   await expect(row.getByTestId("tool-error")).toHaveText("keeps the order of two lists");
   // The counts already say "1 failed", so the row does not repeat it as a word.
   await expect(row.locator(".tool-outcome")).toHaveCount(0);
@@ -335,16 +340,17 @@ test("a thought's code block names a language it has, and one with no language h
   await expect(bare.getByRole("button", { name: "Wrap" })).toBeHidden();
 });
 
-test("a failed call tints its row with the reason, opens its card, and the tally goes to it", async ({ page }) => {
+test("a failed call keeps one muted mark: its card stays shut, with no tally and no Retry", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  // Two calls, so the card has a header and its tally.
+  // Two calls, so the card has a header that could carry a tally.
   await sendAndWait(page, "tool toolfail");
   const toggle = page.getByTestId("process-toggle").last();
-  // Settled, the card is shut like every other one: the failure shows as the tally and the tint...
+  // Settled, the card is shut like every other one: a failed call does not hold it open and has no tally of its own.
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByTestId("failed-tally")).toHaveText("1 failed");
-  await page.getByTestId("failed-tally").click();
+  await expect(page.getByTestId("failed-tally")).toHaveCount(0);
+  await expect(page.locator(".process-card.has-failed")).toHaveCount(0);
+  await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   const row = page.locator('[data-tool="bash"]');
   await expect(row).toHaveAttribute("data-status", "error");
@@ -355,28 +361,24 @@ test("a failed call tints its row with the reason, opens its card, and the tally
   expect(reasonBox!.y).toBeLessThan(sentenceBox!.y + sentenceBox!.height);
   const [rowBox, headBox] = [await row.boundingBox(), await row.locator(".tool-head").boundingBox()];
   expect(rowBox!.height).toBeLessThanOrEqual(headBox!.height + 2);
-  // One danger chip, not three statements: the exit code is the row's verdict, so the word "failed" is not
-  // repeated beside it, and the row's end mark is gone (the chip and the tint already say it).
+  // One small mark at the row's end, in the rows' status column. The reason and the "exit 1" fact are words, so the
+  // word "failed" is not repeated beside them.
+  const mark = row.getByRole("img", { name: "failed" });
+  await expect(mark).toBeVisible();
+  const glyph = (await mark.locator("svg").boundingBox())!;
+  expect(glyph.width).toBeLessThanOrEqual(12);
+  expect(glyph.height).toBeLessThanOrEqual(12);
   await expect(row.locator(".tool-outcome")).toHaveCount(0);
-  await expect(row.locator(".tool-status svg")).toHaveCount(0);
   await expect(row.locator(".tool-fact")).toHaveText("exit 1");
+  // No Retry on a call: a failed call is a step the agent corrects itself, never a request for the person.
+  await expect(row.getByRole("button", { name: /retry/i })).toHaveCount(0);
+  // The row wears no alarm of its own. The background is the plain row, and the mark and the fact share one muted ink.
+  expect(await row.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+  const [markInk, factInk] = await Promise.all([mark.evaluate((el) => getComputedStyle(el).color), row.locator(".tool-fact .tool-exit").evaluate((el) => getComputedStyle(el).color)]);
+  expect(factInk).toBe(markInk);
+  expect(await row.locator(".tool-fact .tool-exit").evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
   // The row's name carries the reason, since the name replaces the text inside it.
   await expect(row.locator(".tool-head")).toHaveAccessibleName(/Couldn't run npm run e2e, exit 1, Error: port 4791 is already in use,\s*(?:[^,]+, )?failed/);
-  const tint = await row.evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(tint).not.toBe("rgba(0, 0, 0, 0)");
-  // Closed, the tally opens the card and puts focus on the failed row.
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await page.getByTestId("failed-tally").click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(row.locator(".tool-head")).toBeFocused();
-  // A body that has fully left after closing (its rows unmount 330 ms later) must still take the focus.
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await page.waitForTimeout(400);
-  await page.getByTestId("failed-tally").click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(row.locator(".tool-head")).toBeFocused();
 });
 
 test("find in chat opens a closed card that holds the match", async ({ page }) => {
@@ -408,38 +410,19 @@ test("a running call reads in the present tense with a spinner, then settles wit
   await expect(row.locator(".tool-status svg")).toHaveCount(0);
 });
 
-test("Ask to retry sends a prompt naming the call when idle, and only the latest turn has it", async ({ page }) => {
+test("a failed call in an earlier turn neither offers a control nor holds the fold open", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "toolfail");
-  const retry = page.getByRole("button", { name: "Ask the agent to retry running npm run e2e" });
-  await expect(retry).toBeVisible();
-  await expect(retry).toHaveAttribute("title", "Ask to retry");
-  // The button shares the call's line: the failed row is one line, not two.
-  const [retryBox, sentenceBox] = [await retry.boundingBox(), await page.locator('[data-tool="bash"] .tool-sentence').last().boundingBox()];
-  expect(retryBox!.y).toBeLessThan(sentenceBox!.y + sentenceBox!.height);
-  // It lies over its unseen twin in the row, which keeps the status mark and chevron in the rows' column.
-  const room = await page.locator('[data-tool="bash"] .tool-retry-room').last().boundingBox();
-  expect(Math.abs(retryBox!.x - room!.x)).toBeLessThan(1);
-  expect(Math.abs(retryBox!.width - room!.width)).toBeLessThan(1);
-  await retry.click();
-  await expect(page.getByTestId("user-prompt").last()).toHaveText("Retry the failed tool call (running npm run e2e). It failed with: Error: port 4791 is already in use");
-  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
-  // The older turn's failed call no longer offers it.
-  await expect(retry).toHaveCount(0);
-});
-
-test("an earlier turn's failed call has no retry while a new turn runs", async ({ page }) => {
-  await signInAndOpen(page);
-  await newChat(page);
-  await sendAndWait(page, "toolfail");
+  // No control anywhere for a failed call, in its own turn or after a later prompt.
+  await expect(page.getByRole("button", { name: /^Ask the agent to retry/ })).toHaveCount(0);
   await send(page, "slow please");
   await expect(page.getByRole("button", { name: /^Ask the agent to retry/ })).toHaveCount(0);
 });
 
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-  test("the counts share a fitting sentence's line and the retry stays on the call's line", async ({ page }) => {
+  test("the counts share a fitting sentence's line, and a failed row keeps the chevron's column", async ({ page }) => {
     await signInAndOpen(page);
     await page.keyboard.press("Escape");
     await newChat(page);
@@ -450,8 +433,8 @@ test.describe("on a phone", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     // Past the grow (motion.css), so the rows are their own height rather than the clip's.
     await page.waitForTimeout(400);
-    // Settled with a tally, the header gives the check's room back to its label, which then fits whole.
-    await expect(toggle.getByTestId("process-status")).toBeHidden();
+    // A settled run draws no header status at all: there is no tally to make room for one.
+    await expect(toggle.getByTestId("process-status")).toHaveCount(0);
     expect(await toggle.locator(".process-label").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     const row = page.locator('[data-tool="bash"]').first();
     const [sentence, facts] = [await row.locator(".tool-sentence").boundingBox(), await row.locator(".tool-facts").boundingBox()];
@@ -463,21 +446,20 @@ test.describe("on a phone", () => {
     const head = await row.locator(".tool-head").boundingBox();
     expect(head!.height).toBeGreaterThanOrEqual(43);
     expect(facts!.x + facts!.width).toBeGreaterThan(sentence!.x + sentence!.width - 1);
+    // The failed row's mark is one 12px glyph in the status column, not a finger-sized control: the whole head is
+    // the row's target, so a failed call needs none of its own.
     const failed = page.locator('[data-status="error"]');
-    // The row's own line, not .tool-row: an opened fold's row boxes only its line, and the button is laid over that.
-    const [button, card] = [await failed.getByRole("button", { name: /^Ask the agent to retry/ }).boundingBox(), await failed.locator(".tool-row-line").boundingBox()];
-    // One line: the button sits inside the call's row, finger-sized, not under it.
-    expect(button!.y).toBeGreaterThanOrEqual(card!.y - 1);
-    expect(button!.y + button!.height).toBeLessThanOrEqual(card!.y + card!.height + 1);
-    expect(button!.width).toBeLessThan(card!.width * 0.7);
-    expect(button!.height).toBeGreaterThanOrEqual(32);
+    const mark = failed.getByRole("img", { name: "failed" });
+    await expect(mark).toBeVisible();
+    const glyph = (await mark.locator("svg").boundingBox())!;
+    expect(glyph.width).toBeLessThanOrEqual(12);
+    expect(glyph.height).toBeLessThanOrEqual(12);
     // Both rows end with the chevron in one column; the failed one adds its mark in the slot before it.
     const [failedChevron, passedChevron] = [await failed.locator(".tool-chevron").boundingBox(), await row.locator(".tool-chevron").boundingBox()];
     expect(Math.abs(failedChevron!.x - passedChevron!.x)).toBeLessThan(1);
-    // The failed row's status slot stays empty now (its chip says what failed), but it keeps the column, so the
-    // retry's room sits where the mark used to and both chevrons land on the same x.
     const failedSlot = await failed.locator(".tool-status").boundingBox();
     expect(failedSlot!.x).toBeLessThan(failedChevron!.x);
+    await expect(page.getByRole("button", { name: /^Retry: continue/ })).toHaveCount(0);
   });
 });
 

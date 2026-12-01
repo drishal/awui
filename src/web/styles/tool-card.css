@@ -113,49 +113,6 @@
   transform: rotate(180deg);
 }
 
-/* "1 failed": a button over the header's right side that opens the card and goes to the first failed row.
-   A button cannot sit inside the head (itself a button), so the head's right end is laid out by hand:
-   tally | status | chevron, at the head's gap, the status in the rows' status column. */
-.process-card.has-failed .process-head {
-  padding-right: 138px;
-}
-
-.process-card.has-failed .process-chevron {
-  position: absolute;
-  top: 50%;
-  right: 12px;
-  translate: 0 -50%;
-}
-
-/* 12px padding + 14px chevron + the 10px gap: where a row's status mark sits. */
-.process-card.has-failed .process-status {
-  position: absolute;
-  top: 50%;
-  right: 36px;
-  translate: 0 -50%;
-}
-
-.process-failed {
-  position: absolute;
-  top: 50%;
-  right: 62px;
-  transform: translateY(-50%);
-  padding: 2px 9px;
-  border: 0;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  color: var(--danger);
-  font-size: var(--chat-small);
-
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  transition: background-color var(--dur-hover) ease;
-}
-
-.process-failed:hover {
-  background: color-mix(in srgb, var(--danger) 18%, transparent);
-}
-
 /* Same flat row grammar as a thought inside the expanded card. */
 .process-card .process-thought {
   align-self: stretch;
@@ -341,10 +298,6 @@
   border-radius: 0;
 }
 
-.tool-row.is-failed {
-  background: color-mix(in srgb, var(--danger) 7%, transparent);
-}
-
 /* A row gets room to breathe: at 3px of vertical padding eight calls stacked into a wall of hairlines, and the eye
    had nowhere to land between them. Compact density keeps its own tighter row (tokens.css). */
 .tool-head {
@@ -421,15 +374,12 @@
   text-align: right;
 }
 
-/* A settled call that failed says so once, in a chip beside its counts: the exit code when there is one, else
-   the word. Both take the same shape, so the row reads as one verdict wherever the harness reports it. */
+/* A call that failed states the fact in the same quiet words and the same muted failure ink as its mark: no chip,
+   no weight. The row says what happened; it does not ask for anything. */
 .tool-outcome,
-.tool-fact .tool-exit {
-  padding: 0 5px;
-  border-radius: var(--r-xs);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
-  font-weight: 600;
+.tool-fact .tool-exit,
+.tool-fact .is-failed {
+  color: var(--tool-fail-ink);
 }
 
 /* An exit code is a value, not a sentence: monospaced and tabular, so two of them line up. */
@@ -457,12 +407,13 @@
   color: var(--muted-text);
 }
 
-.tool-row.is-failed .tool-status {
-  color: var(--danger);
+/* The one mark a failed call wears: a small muted alert in the rows' status column, settled or not. */
+.tool-row.is-failed .tool-status,
+.tool-row[data-outcome="fail"] .tool-status {
+  color: var(--tool-fail-ink);
 }
 
 
-.tool-fact .is-failed,
 .io-text .is-test-failure {
   color: var(--danger);
 }
@@ -520,34 +471,11 @@
   font-weight: 550;
 }
 
-/* A failed call never goes quiet: the reason is the row's one thing to read. */
-.tool-row.is-failed .tool-sentence,
-.tool-row[data-outcome="fail"] .tool-sentence {
-  color: var(--text);
-}
-
-/* Running: a harness rule and tint; failed: a danger one. Done rows stay grey. */
+/* Running: a harness rule and tint. A failed call keeps none: its mark and its reason say it, and a danger rule
+   down the row read as a second alarm. Done rows stay grey. */
 .tool-row[data-status="running"] {
   box-shadow: inset 2px 0 0 var(--harness, var(--accent));
   background: color-mix(in srgb, var(--harness, var(--accent)) 6%, transparent);
-}
-
-.tool-row[data-status="error"] {
-  box-shadow: inset 2px 0 0 var(--danger);
-}
-
-.tool-row[data-outcome="fail"] {
-  background: color-mix(in srgb, var(--danger) 6%, transparent);
-}
-
-/* A failed call carries its outcome on the glyph that names the tool as well as on its rule, so the row says
-   it before the sentence is read. A settled call that worked keeps its category's hue: success is the quiet
-   default, and painting every glyph green would replace the one thing the glyph is for. */
-.tool-row.is-failed .tool-plain-lead,
-.tool-row.is-failed .kind-chip,
-.tool-row[data-outcome="fail"] .tool-plain-lead,
-.tool-row[data-outcome="fail"] .kind-chip {
-  color: var(--danger);
 }
 
 /* The glyph is a 14px mark on the row's centre line. It used to take the head's whole end (a stretched 44px box),
@@ -566,8 +494,8 @@
   transform: rotate(180deg);
 }
 
-/* A failed call is still one row: the reason rides at the end of its sentence, muted, and the retry button
-   shares the row. The reason steps aside while the call is open, since its output says it in full. */
+/* A failed call is still one row: the reason rides at the end of its sentence, muted. The reason steps aside
+   while the call is open, since its output says it in full. */
 .tool-row-line {
   position: relative;
   display: flex;
@@ -579,22 +507,6 @@
 .tool-row-line > .tool-head {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-/* Ask to retry's unseen twin inside the head (the head is a button, and buttons do not nest): it takes the
-   button's width between the facts and the status mark, so a failed row's mark and chevron stay in the column. */
-.tool-retry-room {
-  flex: none;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-/* The real button, laid over its twin: 12px padding + the 14px chevron column + gap + 16px status + gap from the right. */
-.tool-retry {
-  position: absolute;
-  top: 50%;
-  right: 62px;
-  translate: 0 -50%;
 }
 
 
@@ -633,16 +545,6 @@
 
 .tool-row.is-open > .tool-line {
   background: var(--code-bg);
-}
-
-/* A failed call keeps its tint as a tile, and its red edge runs the tile's whole height. */
-.tool-row.is-failed.is-open > .tool-line {
-  background: color-mix(in srgb, var(--danger) 7%, var(--code-bg));
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--danger) 55%, transparent);
-}
-
-.tool-row.is-failed.is-open > .tool-line > .collapse > .collapse-inner > .drow-body > .tool-body {
-  background: transparent;
 }
 
 /* What the body spells out in full (the whole command, the file, the address: ToolBody's .names-target) leaves the
@@ -789,40 +691,6 @@
     font-size: 12px;
     text-align: right;
   }
-  .process-failed {
-    min-height: 32px;
-  }
-
-  /* Settled with a tally, the check only repeats "Worked for …": on a phone its room goes back to the label. */
-  .process-card.has-failed:not(.is-live) .process-status {
-    display: none;
-  }
-
-  .process-card.has-failed:not(.is-live) .process-head {
-    padding-right: 112px;
-  }
-
-  .process-card.has-failed:not(.is-live) .process-failed {
-    right: 34px;
-  }
-
-  /* The retry is a round mark on touch: a finger-sized hit area, and a pill radius to undo the ghost
-     button's wider one, which hides its smaller one. */
-  .tool-retry,
-  .tool-retry-room {
-    width: 40px;
-    min-width: 40px;
-    height: 40px;
-    min-height: 40px;
-    padding: 0;
-    border-radius: 999px;
-  }
-  /* The facts wrap under the sentence, so the head is two lines: the button sits on the first, with its twin. */
-  .tool-retry {
-    top: 3px;
-    translate: none;
-  }
-
 }
 
 /* A phone's header has room for its words or its icons, not both: the rows below still carry each call's icon,
@@ -925,12 +793,6 @@
 
 .process-status.is-done {
   color: color-mix(in srgb, var(--ok) 80%, transparent);
-}
-
-/* A run with a failed call is not a success: the red row and its "failed" count say so, and a check beside them contradicts
-   both (a phone already drops it). */
-.process-card.has-failed .process-status.is-done {
-  display: none;
 }
 
 /* TestMeter.tsx: a running test command's progress under its row (and in a job's card). The fill is the
@@ -1119,12 +981,6 @@
   width: 20px;
   height: 20px;
   color: var(--muted-text);
-}
-
-/* The card places Ask to retry at 62px: 12px of head padding plus the 14px chevron column, the gap, the
-   status, and the gap. Lines padding is 2px, so the same stack sits 10px closer to the edge. */
-:root[data-tool-style="lines"] .tool-retry {
-  right: 52px;
 }
 
 /* An opened call's output keeps its code surface, inset under the sentence it belongs to

@@ -1,9 +1,14 @@
 // Conversation chapters are derived from the transcript's genuine prompt turns.
 // There is no second summary store and no inferred heading for a request that asked none.
+// A chapter is navigation: a number and its prompt, plus one small mark when the turn itself
+// still wants the person or ended badly. A failed tool call is a normal step, not a chapter state.
 import type { Turn } from "./turns.js";
-import { toolFacts } from "../shared/output-facts.js";
+import { waitingOnYou } from "./working-phase.js";
 
-export interface Chapter { id: string; ordinal: number; label: string; status: "live" | "failed" | "done"; detail: string; }
+/** The one thing a row marks, when anything: a wait on the person, a run that ended in error, or one they stopped. */
+export interface ChapterMark { kind: "waiting" | "error" | "stopped"; text: string; }
+
+export interface Chapter { id: string; ordinal: number; label: string; mark: ChapterMark | null; }
 
 /** A chat's outline holds the most recent 80 prompts; the turn rail and Find reach the whole transcript. */
 const MAX_CHAPTERS = 80;
@@ -19,22 +24,30 @@ function chapterLabel(text: string): string {
   return flat.length > LABEL_MAX ? `${flat.slice(0, LABEL_MAX - 1)}…` : flat;
 }
 
-/** Real runs are still live; a failed answer or failed tool is not silently turned into done. A run the user
- *  stopped ("Stopped") was ended on purpose, so it is not a failure needing attention. */
+/** The mark a settled turn wears: only the last prompted one, because a later prompt means the user acted. */
+function endedMark(turn: Turn): ChapterMark | null {
+  if (!turn.ending) return null;
+  if (turn.ending.kind === "error") return { kind: "error", text: `Stopped: ${turn.ending.reason}` };
+  return { kind: "stopped", text: turn.ending.reason === "Stopped" ? "Stopped" : `Stopped: ${turn.ending.reason}` };
+}
+
+/**
+ * A chat's prompt turns as chapters. Only two things mark a row: a turn held by an approval or a
+ * question (live or settled), and the last prompted turn when it ended in an error or a stop. A
+ * failed call, an answered turn and a turn with no answer text all leave the row unmarked.
+ */
 export function chapters(turns: readonly Turn[]): Chapter[] {
   const prompted = turns.filter(t => t.prompt !== null);
+  const lastPrompted = prompted[prompted.length - 1]?.id ?? null;
   return prompted.map((turn, i): Chapter => {
-    const failed =
-      [...turn.process, ...turn.workAfter].some(item =>
-        (item.kind === "tool" && (item.status === "error" || (item.exitCode !== undefined && item.exitCode !== 0) || toolFacts(item).failed === true)) ||
-        (item.kind === "assistant" && item.error !== undefined && item.error !== "Stopped")) ||
-      turn.errors.length > 0;
+    const mark: ChapterMark | null = waitingOnYou(turn)
+      ? { kind: "waiting", text: "Waiting for you" }
+      : turn.id === lastPrompted ? endedMark(turn) : null;
     return {
       id: turn.id,
       ordinal: i + 1,
       label: chapterLabel(turn.prompt?.text ?? ""),
-      status: turn.live ? "live" : failed ? "failed" : "done",
-      detail: turn.live ? "Working now" : failed ? "Needs attention" : turn.answer?.text ? "Answered" : "No answer recorded",
+      mark,
     };
   }).slice(-MAX_CHAPTERS);
 }

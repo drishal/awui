@@ -112,6 +112,58 @@ test("chapters and evidence navigate to actual turn/work results", async ({ page
   await expect(card.locator('.context-row[aria-current="true"]')).toContainText("first chapter");
 });
 
+test("a chapter marks a wait and a bad ending, never a failed call, and clears once you carry on", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  // Two more prompts, so the Chapters card exists (three or more).
+  await sendAndWait(page, "tool toolfail");
+  await sendAndWait(page, "second prompt");
+  const card = await openChapters(page);
+  const rows = card.locator(".context-row");
+  // By the row's own title, exactly: "fail" must not also match the chapter titled "tool toolfail".
+  const rowWith = (text: string) => rows.filter({ has: page.getByText(text, { exact: true }) });
+  // A failed call is a step the agent corrects: its chapter carries no mark at all.
+  await expect(rowWith("tool toolfail").locator(".chapter-mark")).toHaveCount(0);
+  await expect(rowWith("second prompt").locator(".chapter-mark")).toHaveCount(0);
+
+  // A turn waiting on an approval marks its chapter, and only that one.
+  await send(page, "ask");
+  await expect(page.getByTestId("approval-card")).toContainText("Waiting for approval");
+  await expect(rowWith("ask").getByRole("img", { name: "Waiting for you" })).toBeVisible();
+  await expect(rows.getByRole("img", { name: "Waiting for you" })).toHaveCount(1);
+  await page.getByTestId("approval-card").getByRole("button", { name: "Approve" }).click();
+  // Answering it clears the mark: nothing is waiting any more.
+  await expect(rows.getByRole("img", { name: "Waiting for you" })).toHaveCount(0);
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+
+  // A run that ended in error marks the last chapter, and offers exactly one Retry for the whole transcript.
+  await sendAndWait(page, "fail");
+  await expect(rowWith("fail").getByRole("img", { name: /^Stopped: / })).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry: continue after the error" });
+  await expect(retry).toHaveCount(1);
+  await expect(retry).toHaveText("Retry");
+  await expect(retry).toHaveAttribute("title", "Ask the agent to continue from where it stopped");
+  await retry.click();
+  await expect(page.getByTestId("user-prompt").last()).toHaveText("Continue from where you stopped.");
+  // The new prompt makes a new chapter, so the stopped one loses its mark and the button goes with it.
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+  await expect(rowWith("fail").locator(".chapter-mark")).toHaveCount(0);
+
+  // A run the user stopped wears the hollow ring, and never the Retry: nothing failed.
+  await send(page, "slow");
+  const stop = page.getByRole("button", { name: "Stop the agent" });
+  await expect(stop).toBeVisible();
+  await stop.click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+  await expect(rowWith("slow").getByRole("img", { name: "Stopped" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry: continue after the error" })).toHaveCount(0);
+
+  // Carrying on is a later prompt: the stop's mark goes away with it.
+  await sendAndWait(page, "carry on then");
+  await expect(rowWith("slow").locator(".chapter-mark")).toHaveCount(0);
+});
+
 test("compare view favorites preserves the current model and real capabilities", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
@@ -191,9 +243,9 @@ test("context detail and usage projector state what was measured and what is a p
 test("Work recap evidence rows sit on the card, carry severity on their mark, and still recall their call", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
-  // A long answer first, so recalling an issue has to scroll to reach it.
+  // A long answer first, so recalling an evidence row has to scroll to reach it.
   await sendAndWait(page, "longcode");
-  // A passing check, a failing check, and a failed call in one turn (the fake's own summaries).
+  // A passing check, a failing check and a failed call in one turn (the fake's own summaries).
   await sendAndWait(page, "ticking testrun toolfail edit");
   const recap = page.locator(".work-recap").last();
   const head = recap.locator(".stack-group-head");
@@ -201,15 +253,14 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
   const rows = recap.locator(".work-evidence");
   const failed = recap.locator(".work-evidence.is-test.is-failed");
   const passed = recap.locator(".work-evidence.is-test:not(.is-failed)");
-  const issue = recap.getByRole("button", { name: "Issue: Error: port 4791 is already in use" });
-  await expect(issue).toBeVisible();
   await expect(passed).toHaveCount(1);
+  // A failed call is not an Issue: the agent reads the error and corrects it, so its own row is the record.
+  await expect(recap.getByRole("button", { name: "Issue: Error: port 4791 is already in use" })).toHaveCount(0);
+  await expect(recap.locator(".work-evidence.is-error")).toHaveCount(0);
   // The failed check names the failing test after its totals, so the row says what broke and not only that something did.
   await expect(failed.locator(".stack-text")).toContainText("1 passed · 1 failed · keeps the order of two lists");
-  // The failed check states its own failure: its words are not listed again as an Issue row (the same sentence sat
-  // under both rows), and the separate failure keeps its Issue.
+  // The failed check states its own failure: an Issue row for it only repeated the same sentence.
   await expect(recap.getByRole("button", { name: /^Issue: keeps the order of two lists/ })).toHaveCount(0);
-  await expect(recap.locator(".work-evidence.is-error")).toHaveCount(1);
   // The kind is the row's own accessible word, not a column of labels repeated under the count.
   await expect(recap.locator(".stack-kind")).toHaveCount(0);
   // A row's name holds its kind word and the whole of the words it shows, counts included.
@@ -232,24 +283,23 @@ test("Work recap evidence rows sit on the card, carry severity on their mark, an
     const rest = await rows.evaluateAll((els) => els.map((el) => `${getComputedStyle(el).backgroundColor} ${getComputedStyle(el).appearance}`));
     expect(rest).toEqual(rest.map(() => "rgba(0, 0, 0, 0) none"));
     // Hover replaces that face with the one hover token, never a wash over a browser face.
-    await issue.hover();
-    await expect(issue).toHaveCSS("background-color", await tokenColor(page, "--hover"));
-    await expect(issue).toHaveCSS("background-image", "none");
+    await failed.hover();
+    await expect(failed).toHaveCSS("background-color", await tokenColor(page, "--hover"));
+    await expect(failed).toHaveCSS("background-image", "none");
     await page.mouse.move(2, 2);
     // Severity is the mark's, in this scheme's own token.
-    await expect(issue.locator(".stack-icon")).toHaveCSS("color", await tokenColor(page, "--danger"));
-    await expect(issue.locator(".stack-icon svg")).toBeVisible();
     await expect(failed.locator(".stack-icon")).toHaveCSS("color", await tokenColor(page, "--danger"));
+    await expect(failed.locator(".stack-icon svg")).toBeVisible();
     await expect(passed.locator(".stack-icon")).toHaveCSS("color", await tokenColor(page, "--ok"));
     // The message is legible on the card it sits on, in either scheme.
-    for (const row of [issue, failed, passed]) {
+    for (const row of [failed, passed]) {
       const colour = await row.locator(".stack-text").evaluate((el) => getComputedStyle(el).color);
       expect(contrastRatio(colour, await backgroundBehind(row))).toBeGreaterThanOrEqual(4.5);
     }
   }
   // A click recalls the call itself: its row unfolds and comes into view up the transcript.
-  await issue.click();
-  await expect(page.locator("[data-tool-id]").filter({ hasText: "port 4791" }).first()).toBeInViewport();
+  await failed.click();
+  await expect(page.locator("[data-tool-id]").filter({ hasText: "keeps the order of two lists" }).first()).toBeInViewport();
 });
 
 test("Work recap keeps amber on the asking dot and its message in the text token", async ({ page }) => {
