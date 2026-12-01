@@ -11,6 +11,13 @@ import { createGunzip, gunzipSync, brotliDecompressSync } from "node:zlib";
 import { compressApi, compressible, negotiate } from "../../src/server/compress.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 
+/** supertest's parser for a binary body (it would otherwise leave an unknown type unread). */
+const binary = (res: request.Response, done: (err: Error | null, body: Buffer) => void) => {
+  const chunks: Buffer[] = [];
+  res.on("data", (c: Buffer) => chunks.push(c));
+  res.on("end", () => done(null, Buffer.concat(chunks)));
+};
+
 describe("negotiate", () => {
   it("prefers brotli, then gzip, and honours a refusal", () => {
     expect(negotiate("gzip, deflate, br")).toBe("br");
@@ -25,6 +32,7 @@ describe("negotiate", () => {
     expect(compressible("text/css; charset=utf-8", 5000)).toBe(true);
     expect(compressible("text/javascript; charset=utf-8", 5000)).toBe(true);
     expect(compressible("application/json; charset=utf-8", 5000)).toBe(true);
+    expect(compressible("application/wasm", 5000)).toBe(true);
     expect(compressible("image/png", 5000)).toBe(false);
     expect(compressible("text/css", 100)).toBe(false);
   });
@@ -34,6 +42,8 @@ describe("static assets", () => {
   let web: string;
   let t: TestApp;
   const script = `export const x = ${JSON.stringify("awui ".repeat(2000))};\n`;
+  // The magic number and version, then padding: a module the browser's instantiateStreaming would accept the type of.
+  const wasm = Buffer.concat([Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), Buffer.alloc(8000, 1)]);
   beforeEach(async () => {
     web = mkdtempSync(path.join(os.tmpdir(), "awui-web-"));
     mkdirSync(path.join(web, "assets"));
@@ -41,6 +51,7 @@ describe("static assets", () => {
     writeFileSync(path.join(web, "assets", "main-abc123.js"), script);
     writeFileSync(path.join(web, "assets", "tiny.js"), "x=1");
     writeFileSync(path.join(web, "icon.png"), Buffer.alloc(4000, 7));
+    writeFileSync(path.join(web, "assets", "term-abc123.wasm"), wasm);
     t = await makeTestApp({ webDir: web });
   });
   afterEach(async () => {
@@ -79,6 +90,19 @@ describe("static assets", () => {
     expect(png.headers["cache-control"]).toBe("public, max-age=3600");
   });
 
+  // instantiateStreaming rejects a module served under any other type, so the type must survive compression.
+  it("serves a wasm module as application/wasm, compressed or not, with its bytes intact", async () => {
+    const br = await request(t.server).get("/assets/term-abc123.wasm").set("Accept-Encoding", "br").buffer(true).parse(binary);
+    expect(br.headers["content-type"]).toBe("application/wasm");
+    expect(br.headers["content-encoding"]).toBe("br");
+    expect(Number(br.headers["content-length"])).toBeLessThan(wasm.length / 4);
+    expect(Buffer.compare(br.body as Buffer, wasm)).toBe(0);
+    const raw = await request(t.server).get("/assets/term-abc123.wasm").set("Accept-Encoding", "identity").buffer(true).parse(binary);
+    expect(raw.headers["content-type"]).toBe("application/wasm");
+    expect(raw.headers["content-encoding"]).toBeUndefined();
+    expect(Buffer.compare(raw.body as Buffer, wasm)).toBe(0);
+  });
+
   it("keeps index.html uncached and cannot be steered out of the folder", async () => {
     const index = await request(t.server).get("/");
     expect(index.headers["cache-control"]).toBe("no-store");
@@ -97,6 +121,7 @@ describe("the binary's embedded bundle", () => {
       ["/index.html", { text: "<!doctype html><title>awui</title>", contentType: "text/html; charset=utf-8" }],
       ["/assets/main-xyz.js", { text: script, contentType: "text/javascript; charset=utf-8" }],
       ["/icon.png", { text: Buffer.alloc(4000, 3), contentType: "image/png" }],
+      ["/assets/term-xyz.wasm", { text: Buffer.concat([Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), Buffer.alloc(8000, 1)]), contentType: "application/wasm" }],
     ]);
     const app = express();
     app.get(/^\/(?!api\/).*/, embeddedHandler(files));
@@ -113,6 +138,10 @@ describe("the binary's embedded bundle", () => {
     expect(shell.text).toContain("<title>awui</title>");
     const png = await request(app).get("/icon.png").set("Accept-Encoding", "br");
     expect(png.headers["content-encoding"]).toBeUndefined();
+    const wasm = await request(app).get("/assets/term-xyz.wasm").set("Accept-Encoding", "br").buffer(true).parse(binary);
+    expect(wasm.headers["content-type"]).toBe("application/wasm");
+    expect(wasm.headers["content-encoding"]).toBe("br");
+    expect(Number(wasm.headers["content-length"])).toBeLessThan(2000);
   });
 });
 

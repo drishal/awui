@@ -12,8 +12,8 @@ const deflate = promisify(gzip);
 
 export type Encoding = "br" | "gzip";
 
-/** Text types worth compressing; images, fonts, and anything already compressed stay as they are. */
-const TEXT_TYPE = /^(?:text\/|application\/(?:javascript|json|manifest\+json)|image\/svg\+xml)/;
+/** Text types (and WebAssembly modules, which compress to about a third) worth compressing; images, fonts, and anything already compressed stay as they are. */
+const TEXT_TYPE = /^(?:text\/|application\/(?:javascript|json|manifest\+json|wasm)|image\/svg\+xml)/;
 /** Below this the headers outweigh the saving. */
 const MIN_BYTES = 1024;
 /** What is kept compressed, so the cache cannot grow with a long-lived process. */
