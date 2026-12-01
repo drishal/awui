@@ -16,6 +16,7 @@ import {
   HANDOFF_LABELS,
   HANDOFF_STOP,
   HANDOFF_STOPPING,
+  HANDOFF_TOO_LATE,
   handoffStopPath,
   handoffWriting,
   howFor,
@@ -73,6 +74,8 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
   const [since, setSince] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [stopping, setStopping] = useState(false);
+  /** Stop came too late: the request in flight is already making the new chat, and the note says so. */
+  const [late, setLate] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The new chat is gone already, so a retry would help nobody. */
   const [gone, setGone] = useState(false);
@@ -164,8 +167,17 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
   const stop = async () => {
     if (stopping) return;
     setStopping(true);
+    setLate(false);
     // The handoff's own request answers 409 handoff_stopped; this only asks.
-    await api(handoffStopPath(source.chatId), { method: "DELETE" }).catch(() => undefined);
+    const refused = await api(handoffStopPath(source.chatId), { method: "DELETE" }).then(
+      () => false,
+      (e: unknown) => e instanceof ApiError && e.code === "no_handoff_writer",
+    );
+    // Nothing was left to stop: the handoff is already making the new chat, and its own answer says how that went.
+    if (refused && alive.current) {
+      setStopping(false);
+      setLate(true);
+    }
   };
 
   const confirm = async () => {
@@ -179,6 +191,7 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
     onBusy?.(true);
     setError(null);
     setStopping(false);
+    setLate(false);
     setSince(Date.now());
     setNow(Date.now());
     try {
@@ -308,8 +321,11 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
           {error}
         </p>
       ) : null}
+      {late ? (
+        <p className="handoff-note">{HANDOFF_TOO_LATE}</p>
+      ) : null}
       <p className="visually-hidden" role="status" aria-live="polite">
-        {busy ? (writing ? (stopping ? HANDOFF_STOPPING : handoffWriting(now - (since ?? now))) : HANDOFF_BUSY) : ""}
+        {late ? HANDOFF_TOO_LATE : busy ? (writing ? (stopping ? HANDOFF_STOPPING : handoffWriting(now - (since ?? now))) : HANDOFF_BUSY) : ""}
       </p>
       <div className="dialog-actions handoff-actions">
         {pane ? null : (

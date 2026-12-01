@@ -42,7 +42,7 @@ import { collectChanges } from "../web/review.js";
 import { pinMoves } from "../shared/review.js";
 import { newsBetween, type News } from "./assist.js";
 import { imageModeFrom, imageProtocol, type ImageMode } from "./images.js";
-import { handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, handoffRequestBody, handoffStopPath, handoffWritingTo, type HandoffOptions } from "../shared/handoff.js";
+import { HANDOFF_TOO_LATE, handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, handoffRequestBody, handoffStopPath, handoffWritingTo, type HandoffOptions } from "../shared/handoff.js";
 import { followChat, idempotencyKey, Server, ServerError, type Connection } from "./client.js";
 import { themeFrom, type Theme } from "./theme.js";
 import { parsePresets, presetName, withPreset, withPresetAt, withoutPreset, type Preset } from "./presets.js";
@@ -906,11 +906,16 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     const timer = setInterval(() => setTick(Date.now()), 1000);
     onCleanup(() => clearInterval(timer));
   });
-  /** Cancels the writer: the handoff then answers "stopped" and no chat is made. */
+  /** Cancels the writer: the handoff then answers "stopped" and no chat is made. A 404 says the Stop was too late. */
   const stopHandoff = async (): Promise<void> => {
     const h = handing();
     if (!h || h.writingSince === null) return;
-    await server.call(handoffStopPath(h.chatId), { method: "DELETE" }).catch(() => undefined);
+    const refused = await server.call(handoffStopPath(h.chatId), { method: "DELETE" }).then(
+      () => false,
+      (error: unknown) => error instanceof ServerError && error.code === "no_handoff_writer",
+    );
+    // The handoff is already making the new chat: say why nothing was cancelled, and let its own answer finish the story.
+    if (refused) setBanner({ level: "info", text: HANDOFF_TOO_LATE });
   };
   /** The confirmation in flight: a retry of the same one keeps its key, so a lost answer cannot make a second chat. */
   let handoffAttempt: { signature: string; key: string } | null = null;

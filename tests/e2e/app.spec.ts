@@ -1913,6 +1913,32 @@ test("Stop cancels a writer: no new chat, the reason in the dialog, and the dial
   await expect(dialog.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
 });
 
+test("a Stop that comes too late says so, and the handoff it could not cancel still opens its chat", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // The new chat is already being made, so the Stop has nothing left to cancel; the request goes on to finish.
+  await page.route("**/api/chats/*/handoff", async (route) => {
+    if (route.request().method() === "DELETE") {
+      return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "No handoff writer is waiting to be stopped for this chat", code: "no_handoff_writer" }) });
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+    return route.continue();
+  });
+  const dialog = await openHandoffToFakeB(page);
+  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+  // The 404 is not swallowed: the button is off "Stopping…", and the note says what happened (and is announced).
+  await expect(dialog.locator("p.handoff-note")).toHaveText("Too late to stop: the new chat is being made.");
+  await expect(dialog.getByRole("status")).toHaveText("Too late to stop: the new chat is being made.");
+  await expect(dialog.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
+  // The handoff still completes, as the server's own answer says.
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn written by Fake/)).toBeVisible();
+});
+
 test("a limited chat hands the writing to the target, and says so", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

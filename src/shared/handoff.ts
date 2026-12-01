@@ -163,6 +163,9 @@ export const handoffAnswered = (failure: Pick<HandoffFailure, "status" | "code">
 export const HANDOFF_STOP = "Stop";
 export const HANDOFF_STOPPING = "Stopping…";
 
+/** Why a Stop answered 404: the writer was already done, or the new chat is being made, and it is kept. */
+export const HANDOFF_TOO_LATE = "Too late to stop: the new chat is being made.";
+
 /** "0:42": elapsed milliseconds as minutes and seconds. */
 export function elapsedClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
