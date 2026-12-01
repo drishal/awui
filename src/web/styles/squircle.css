@@ -18,7 +18,10 @@
   .usage-card::before,
   .is-glass::before,
   .composer-card::before,
-  .command-menu::before {
+  .command-menu::before,
+  .harness-menu::before,
+  .usage-pop::before,
+  .model-pop::before {
     corner-shape: inherit;
   }
 

@@ -191,6 +191,26 @@
   animation: pop-down-leave var(--dur-hover) var(--ease-out) forwards;
 }
 
+/* Growing from the trigger (R5): a list that opens upward unclips from its bottom edge, the one nearest the
+   control that opened it, and furls back down into it. The stash and "Then" menus rise from the composer and a
+   reply's ⋯ list rises from its row. Only the direction and the anchor change: the spring and both durations
+   stay the list's own. */
+.menu-list.stash-menu,
+.menu-list.then-menu,
+.menu-list.answer-menu-list {
+  animation-name: pop-up;
+}
+
+.menu-list.answer-menu-list {
+  transform-origin: bottom left;
+}
+
+.menu-list.stash-menu.is-leaving,
+.menu-list.then-menu.is-leaving,
+.menu-list.answer-menu-list.is-leaving {
+  animation-name: pop-up-leave;
+}
+
 /* A form's menu opens on the measured path (model-morph.ts, from Select.tsx): that placement and travel own the
    open and the leave, so the corner spring above must not also run. Scoped to the field's own menu: the detached
    harness menus keep their clip. */

@@ -9,6 +9,7 @@ import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp
 import { promptLink } from "../prompt-link.js";
 import { findOffsets, foldsToOpen, stepMatch } from "../find.js";
 import { useToolStyle } from "../tool-style.js";
+import { setBackdropSource } from "../backdrop-live.js";
 import {
   buildTurns,
   changeStatLabel,
@@ -1741,6 +1742,15 @@ export function Conversation({
   onRestoreRef.current = onRestore;
   const restore = useCallback((through: number) => onRestoreRef.current(through), []);
   const idle = status === "idle" || status === "error";
+  // A run changes the transcript under every open menu, so the page's frosted menus drop to their solid face for
+  // as long as it lasts (backdrop-live.ts). The status is the app state both a streaming answer and a live process
+  // row read, so it is the one fact to watch; it is named per pane, because a split view holds two conversations
+  // and either of them may be the one moving.
+  useEffect(() => {
+    const name = `thread:${pane}`;
+    setBackdropSource(name, status === "running" || status === "stopping" || status === "compacting" || status === "starting");
+    return () => setBackdropSource(name, false);
+  }, [pane, status]);
   const actionsRef = useRef(promptActions);
   actionsRef.current = promptActions;
   const inPlace = promptActions.inPlace;

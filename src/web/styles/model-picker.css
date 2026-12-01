@@ -69,7 +69,6 @@
   width: min(440px, calc(100vw - 32px));
   max-height: var(--pop-max-h, 520px);
   border-radius: var(--r-lg);
-  background: var(--dock-face);
   box-shadow: var(--shadow-float), 0 0 0 1px var(--hairline-strong);
   overflow: hidden;
 }
@@ -724,7 +723,6 @@ button.harness-chip:disabled {
   overscroll-behavior: contain;
   padding: 4px 6px 6px;
   border-radius: var(--r-lg);
-  background: var(--dock-face);
   box-shadow: var(--shadow-float), 0 0 0 1px var(--hairline);
   outline: none;
 }

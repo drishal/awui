@@ -153,15 +153,16 @@ test("a lone branch lane wears the composer's face, with no frame of its own", a
     // it), so their channels agree to rounding. Before, the lane painted --surface-2: 0.008 off here, and above
     // the composer in one scheme and below the page in the other.
     const faces = await page.evaluate(() => {
-      const channels = (el: Element) => {
-        const nums = (getComputedStyle(el).backgroundColor.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+      const channels = (el: Element, pseudo?: string) => {
+        const nums = (getComputedStyle(el, pseudo).backgroundColor.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
         return nums.map((n) => (n > 1 ? n / 255 : n));
       };
       const stack = document.querySelector(".status-stack.is-base-only") as HTMLElement;
       const lane = document.querySelector('[data-testid="git-row"]') as Element;
       return {
         lane: channels(lane),
-        composer: channels(document.querySelector(".composer-card") as Element),
+        // The composer's face is its backing layer's (glass.css), never the card's own background.
+        composer: channels(document.querySelector(".composer-card") as Element, "::before"),
         frame: getComputedStyle(stack).borderTopWidth,
         stackFace: getComputedStyle(stack).backgroundColor,
         // The lane is a card of its own now: its own hairline and radius, not a foot of the stack's frame.

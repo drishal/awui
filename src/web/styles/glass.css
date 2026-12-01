@@ -1,11 +1,14 @@
 /* ---- glass: the surfaces that sit over moving content ---------------------- */
 
 /* Frost, not opacity. A surface gets a translucent face and a backdrop blur, so what passes under it
-   reads as light through wet glass rather than as ghosts of the rows behind. Only the composer card, the
-   status stack's two fixed dock cards (the environment and git), and the command menu take it, and none of
-   them is inside a scrolling list (a blur there would repaint on every frame of a streaming run): the
-   stack's other cards take the same face and specular without the blur. The sticky prompt is an opaque
-   page-coloured label: it covers otherwise empty page space, so it takes no frost at all.
+   reads as light through wet glass rather than as ghosts of the rows behind. The composer card, the status
+   stack's two fixed dock cards (the environment and git), and the menus take it, and none of them is inside a
+   scrolling list (a blur there would repaint on every frame of a streaming run): the stack's other cards take
+   the same face and specular without the blur. The composer's face and frost sit on a backing layer, never on
+   the card itself — a card with a backdrop-filter is a backdrop root, and the menus it holds could then only
+   blur the card's own paint. A menu gives its blur up while the page under it moves (the menu faces below).
+   The sticky prompt is an opaque page-coloured label: it covers otherwise empty page space, so it takes no
+   frost at all.
    `.is-glass` is the same recipe for a surface that wants it (the notice stack) without a second copy.
 
    Three edges make it read as glass rather than as a faded card: the frost, one specular hairline inside
@@ -44,10 +47,15 @@
   --glass-saturate: 1.6;
   /* A dimmed backdrop behind a dialog: full-page, so smaller than a card's frost, and never a second material. */
   --glass-blur-overlay: 6px;
+  /* Which material a menu wears right now, read by the one menu face rule below. backdrop-live.ts, the Simple
+     motion preference, a phone's width, a browser without backdrop-filter and the reader's reduced-transparency
+     request all switch these two; the menus themselves never restate their face. */
+  --menu-tint: var(--glass-tint-menu);
+  --menu-frost: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
-.composer-card,
-.command-menu,
+/* The one recipe for a surface that asks for the frost by hand (the notice stack): the same face and blur the
+   composer wears, at the lightest tint. */
 .is-glass {
   background: color-mix(in srgb, var(--glass-face, var(--dock-face)) var(--glass-tint), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
@@ -55,17 +63,37 @@
 }
 
 /* The composer is the one face the transcript lifts rather than recesses, so its frost keeps that face
-   (the same mix its own rule draws) instead of dropping to the page's surface tone. */
+   (the same mix its own rule draws) instead of dropping to the page's surface tone.
+   Its face and its frost are on `::before`, the layer that also draws the rim — never on the card: a card with
+   a backdrop-filter is a backdrop root for everything inside it, so the command menu and the pickers it holds
+   could only ever blur the card's own paint and the transcript would show sharp through their faces.
+   `isolation` keeps the backing layer inside the card's own stacking order; the card paints no background of
+   its own. Every box-shadow (the focus ring, the cast, the drag and approval states) stays on the card. The
+   start screen's beam (hero.css) owns the card's `::after`, so `::before` is the free layer. */
 .composer-card {
   --glass-tint: var(--glass-tint-dock);
   --glass-saturate: 1;
+  isolation: isolate;
+  background: transparent;
+}
+
+.composer-card::before {
+  background: color-mix(in srgb, var(--glass-face, var(--dock-face)) var(--glass-tint), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  /* Behind the card's content, above the card's own (transparent) background. */
+  z-index: -1;
 }
 
 /* The rim: the top edge's light plus the fainter leading-edge light, following the surface's own radius. Positioned
    rather than a second box-shadow, because these surfaces already use box-shadow for state (focus, float, drag). */
 .composer-card::before,
 .command-menu::before,
-.is-glass::before {
+.is-glass::before,
+.harness-menu::before,
+.permission-menu:not(.is-pane)::before,
+.usage-pop::before,
+.menu-list::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -74,10 +102,22 @@
   pointer-events: none;
 }
 
+/* A phone's model sheet draws its grab handle on this pseudo (phones.css), so the rim waits for the popover the
+   same pseudo is above that breakpoint. */
+@media (min-width: 820px) {
+  .model-pop::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: var(--glass-rim);
+    pointer-events: none;
+  }
+}
+
 /* No blur to draw: keep the face (its own shadow and border still separate it) and drop the work. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .composer-card,
-  .command-menu,
+  .composer-card::before,
   .is-glass {
     background: color-mix(in srgb, var(--glass-face, var(--card)) var(--glass-tint-solid), transparent);
   }
@@ -86,13 +126,63 @@
 /* Frost is the one thing a reader can ask not to have: the face goes back to nearly opaque card tone,
    and the hairline edges carry the shape. */
 @media (prefers-reduced-transparency: reduce) {
-  .composer-card,
-  .command-menu,
+  .composer-card::before,
   .is-glass {
     background: color-mix(in srgb, var(--glass-face, var(--card)) var(--glass-tint-solid), transparent);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
+
+/* ---- menu faces -------------------------------------------------------------- */
+
+/* A menu is the one surface that changes material while it is open. Settled, it frosts 84% of the dock's face
+   behind a 12px blur, so the page still reads as light behind its rows. While the page under it moves — a run
+   streaming, a session working, any scroller moving (backdrop-live.ts sets `data-backdrop-live`) — or in Simple
+   mode, or in a phone's width, or when the reader asks for no transparency, it takes the solid face and drops
+   the blur: a blur under a changing page is re-rendered every frame, and the menu's own words are what is being
+   read. Those four switch `--menu-tint` and `--menu-frost`, which the one face rule below reads, so every menu's
+   material is declared in one place. The face's own colour transition carries the swap; the blur cuts. */
+:root[data-backdrop-live],
+:root:not([data-fluid-effects]) {
+  --menu-tint: var(--glass-tint-solid);
+  --menu-frost: none;
+}
+
+/* A phone's menus are sheets over a list that is scrolling under them. */
+@media (max-width: 819px) {
+  :root {
+    --menu-tint: var(--glass-tint-solid);
+    --menu-frost: none;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --menu-tint: var(--glass-tint-solid);
+    --menu-frost: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --menu-tint: var(--glass-tint-solid);
+    --menu-frost: none;
+  }
+}
+
+/* The one face: the command menu, every picker a composer chip opens, and every list menu the header, the tabs
+   and the sidebar open. Each file that places one keeps only its position, its ring and its float. */
+.command-menu,
+.model-pop,
+.harness-menu,
+.permission-menu:not(.is-pane),
+.usage-pop,
+.menu-list {
+  background: color-mix(in srgb, var(--dock-face) var(--menu-tint), transparent);
+  -webkit-backdrop-filter: var(--menu-frost);
+  backdrop-filter: var(--menu-frost);
+  transition: background-color var(--dur-hover) ease;
 }
 
 /* A dialog's dim is a full-page wash, not a card: it keeps the smaller overlay blur, and gives it up the same

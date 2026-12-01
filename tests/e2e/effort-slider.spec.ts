@@ -159,7 +159,8 @@ test("the thumb, eye cues and the full text caption clear 3:1 against the track 
       expect(ratio(parsed(unlit), parsed(trackFill)), `${theme}: unlit stop ${unlit} vs track ${trackFill}`).toBeGreaterThanOrEqual(3);
     }
     const hint = await page.locator(".composer-input").evaluate((el) => getComputedStyle(el, "::before").color);
-    const face = await page.locator(".composer-card").evaluate((el) => getComputedStyle(el).backgroundColor);
+    // The composer card's face is drawn on its backing layer (glass.css), so the card itself is transparent.
+    const face = await page.locator(".composer-card").evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
     expect(ratio(parsed(hint), parsed(face)), `${theme}: prompt hint ${hint} vs composer ${face}`).toBeGreaterThanOrEqual(4.5);
   }
 });

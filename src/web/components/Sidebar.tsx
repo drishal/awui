@@ -45,6 +45,7 @@ import { drawsMarkColumn, rowState, rowSubline, rowTitle, runElapsed, type TagFa
 import { matchSpan } from "../sidebar-filter.js";
 import { type Box, firstLineBox, glide, handoff, MORPH_IN_MS } from "../morph.js";
 import { boxOf } from "../measure.js";
+import { setBackdropSource } from "../backdrop-live.js";
 
 /** A folder's first page: the current one gets a fuller preview than the others (each adds SHOW_MORE). */
 const VISIBLE_CURRENT = 8;
@@ -1428,6 +1429,14 @@ export function Sidebar(props: {
     (props.activeSessionId !== null && s.id === props.activeSessionId) || (s.liveChatId !== undefined && s.liveChatId === props.activeChatId);
   // What each session is doing now: the open chat's live status beats the listing's.
   const isWorking = (s: ProjectSession) => (isActiveSession(s) ? statusWorking(props.activeStatus) : statusWorking(s.status));
+  // The working ring keeps animating under any menu the sidebar opens, so every frosted menu on the page drops to
+  // its solid face while a session runs (backdrop-live.ts). A row's status is this listing's, the open chat's is the
+  // live one, which is the same pair isWorking already reads.
+  const anyWorking = props.overview.sessions.some(isWorking);
+  useEffect(() => {
+    setBackdropSource("runs", anyWorking);
+    return () => setBackdropSource("runs", false);
+  }, [anyWorking]);
   // The quick filter (Running, Needs you, Today), kept per device; it narrows the overview before anything groups it.
   const [quick, setQuick] = useState<QuickFilter | null>(() => asQuickFilter(load<unknown>("sidebarFilter", null)));
   const pickQuick = (next: QuickFilter | null) => {

@@ -421,7 +421,6 @@
   margin: 0;
   padding: 5px;
   list-style: none;
-  background: var(--card);
   border: 1px solid var(--hairline-strong);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-float);
