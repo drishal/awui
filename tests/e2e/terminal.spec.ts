@@ -82,10 +82,9 @@ test("the shell has a real controlling terminal: tty names a pty and ^C interrup
   await expectScreen(frame, /^STATUS_130$/m);
 });
 
-test.fixme("the pty starts at the grid the frame reported", async ({ page }) => {
-  // Today's panel can drop the frame's first resize message: it arrives before React has stored the terminal id
-  // from the "created" message, so the pty stays 80x24 while xterm is already fitted (seen as SIZE_24 80 against a
-  // 43x31 frame, about one run in four). The new renderer must pass this (GRO-32 commit 5).
+test("the pty starts at the grid the frame reported", async ({ page }) => {
+  // The frame's first resize used to reach the panel before it had stored the terminal id, so the pty stayed
+  // 80x24 while xterm was already fitted (SIZE_24 80 against a 31x43 frame, about one run in four).
   const frame = await openTerminal(page);
   const grid = await page.evaluate(() => window.__ptyResizes?.at(-1) ?? null);
   expect(grid).not.toBeNull();

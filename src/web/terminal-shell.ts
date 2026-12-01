@@ -85,6 +85,8 @@ window.addEventListener("message", async (event) => {
       // The create body names the peer only when the start message did: the
       // local terminal and a peer terminal share the one route, and the fields
       // are the only thing that tells them apart.
+      // Fit first, so the pty is created at the grid the frame will show instead of xterm's 80x24 default.
+      fit.fit();
       const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/terminal`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cols: term.cols, rows: term.rows, ...(value.peer ? { peer: value.peer, ...(value.peerCwd ? { peerCwd: value.peerCwd } : {}) } : {}) }) });
       if (!response.ok) throw new Error((await response.json()) as string);
       const created = (await response.json()) as Created;

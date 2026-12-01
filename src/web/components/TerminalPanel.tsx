@@ -80,6 +80,9 @@ export function TerminalPanel({ workspace, onClose }: { workspace: WorkspaceInfo
       const method = "method" in event.data ? event.data.method : undefined;
       if (typeof method !== "string") return;
       if (method === "created" && "id" in event.data && typeof event.data.id === "string") {
+        // The frame posts its first resize right behind `created`, in the same task; React renders the state below
+        // later, so the id the resize needs is stored now rather than at the next render.
+        id.current = event.data.id;
         setState((current) => reduceTerminal(current, { type: "created", id: event.data.id as string }));
         return;
       }
