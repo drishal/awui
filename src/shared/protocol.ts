@@ -612,10 +612,54 @@ export interface SecondOpinion {
   report: string | null;
 }
 
-/** A side thread just opened: the chat it runs in, and whether that chat was read-only by construction (the Awui harness). */
+/**
+ * How a side chat was given its parent's context: a native fork of the parent session, a
+ * portable seed written by an adapter that can write one, or a bounded first-prompt brief.
+ */
+export type SideChatContextMode = "fork" | "seed" | "brief";
+
+/**
+ * A side chat's state, as every client reads it: the run in progress, a finished run, a
+ * failed one, or one waiting on the person (a pending approval, or a run this server no
+ * longer knows the outcome of). It carries no transcript, digest, output, or path.
+ */
+export type SideChatStatus = "running" | "done" | "error" | "needs_attention";
+
+/**
+ * One side chat's bounded metadata: what a parent's Side chats list and a side chat's own
+ * header show. No parent chat id (the parent's native session is the durable link), no
+ * question, no answer, and nothing the harness wrote.
+ */
+export interface SideChatSummary {
+  /** The durable id: how a side chat is reopened, and discarded, by its parent. */
+  id: string;
+  /** The live chat id while it is open, else null; never the durable key. */
+  chatId: string | null;
+  /** The namespaced native session id, once the harness assigned one. */
+  sessionId: string | null;
+  /** One line: the question's opening words, or the side chat's own title. */
+  title: string;
+  status: SideChatStatus;
+  /** The parent turn this side chat was opened on (Ask about this turn); null for a slash-created one. */
+  anchorTurn: number | null;
+  /** How far into the parent it reads, as a fork counts user turns: display, and the fork cut. */
+  throughTurn: number;
+  contextMode: SideChatContextMode;
+  /** True only when the harness enforces read-only; a chat asked to change nothing says false. */
+  readOnly: boolean;
+  /** A prompt-only chat's first tool call: evidence the instruction was not enough to trust. */
+  toolActivity: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A side thread just opened: the chat it runs in, whether read-only was enforced, and its own summary. */
 export interface SideThreadResult {
   snapshot: ChatSnapshot;
   readOnly: boolean;
+  side: SideChatSummary;
+  /** False for a new side chat, true for either open form (latest, or a side id). */
+  reused: boolean;
 }
 
 /** Open a side thread on one block: which turn, and the question it asks. */
@@ -1431,6 +1475,8 @@ export interface ChatSnapshot {
   lineage?: ChatLineage;
   /** The current lead/worker proposal, when this chat coordinates one. */
   plan?: Plan | undefined;
+  /** Set on a side chat: its own bounded metadata, so its pane can label and badge it. Never the parent's content. */
+  side?: SideChatSummary;
 }
 
 /** How many context readings a chat keeps (server) and a client mirrors. */

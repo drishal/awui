@@ -846,7 +846,7 @@ export class OmpAdapter implements HarnessAdapter {
    * is omp's call, so a fresh child names the path and id it would use; it
    * writes nothing before a first prompt, so the file is ours to create.
    */
-  async seedChat(req: { cwd: string; seed: HandoffSeed }): Promise<LiveChat> {
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
     const fresh = new OmpRpc(this.cliCommand, ["--mode", "rpc-ui", ...rewindExtensionArgs(), "--cwd", req.cwd], this.env(), req.cwd, () => undefined, () => undefined);
     let state: Obj | null;
     try {
@@ -863,8 +863,8 @@ export class OmpAdapter implements HarnessAdapter {
     const tmp = `${file}.${process.pid}.tmp`;
     await fs.writeFile(tmp, body, { mode: 0o600, flag: "wx" });
     await fs.link(tmp, file).finally(() => fs.unlink(tmp).catch(() => undefined));
-    const chat = new OmpLiveChat(this.cliCommand, () => this.env(), req.cwd, undefined, this.options.args);
-    await chat.start(id);
+    // The same open path as any resumed session, so a read-only seed gets OMP_READ_ONLY_ARGS and no extensions.
+    const chat = await this.openChat({ cwd: req.cwd, resumeNativeId: id, ...(req.readOnly ? { readOnly: true } : {}) });
     if (req.seed.title) await chat.rename(req.seed.title).catch(() => undefined);
     return chat;
   }

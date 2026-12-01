@@ -620,7 +620,7 @@ export class PiAdapter implements HarnessAdapter {
    * pi's own v3 shape (see seedSessionText), then opened like any resumed
    * session; the title goes through pi's set_session_name.
    */
-  async seedChat(req: { cwd: string; seed: HandoffSeed }): Promise<LiveChat> {
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
     const dir = this.sessionDirFor(req.cwd, await this.resolveAgentDir());
     await fs.mkdir(dir, { recursive: true });
     const now = new Date();
@@ -629,7 +629,8 @@ export class PiAdapter implements HarnessAdapter {
     const tmp = `${targetPath}.${process.pid}.tmp`;
     await fs.writeFile(tmp, seedSessionText({ id, cwd: path.resolve(req.cwd), now, entries: seedTranscript(req.seed) }), { mode: 0o600 });
     await fs.rename(tmp, targetPath);
-    const chat = await this.openChat({ cwd: req.cwd, resumeNativeId: id });
+    // Read-only rides on the open that follows, so the seeded chat has pi's reading tools only.
+    const chat = await this.openChat({ cwd: req.cwd, resumeNativeId: id, ...(req.readOnly ? { readOnly: true } : {}) });
     if (req.seed.title) await chat.rename(req.seed.title).catch(() => undefined);
     return chat;
   }

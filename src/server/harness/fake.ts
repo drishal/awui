@@ -393,7 +393,7 @@ export class FakeAdapter implements HarnessAdapter {
   }
 
   /** Fresh in-memory session with the seed's turns recorded as transcript messages. */
-  async seedChat(req: { cwd: string; seed: HandoffSeed }): Promise<LiveChat> {
+  async seedChat(req: { cwd: string; seed: HandoffSeed; readOnly?: boolean }): Promise<LiveChat> {
     const session: FakeSession = { nativeId: randomUUID(), cwd: req.cwd, title: req.seed.title ?? "", messages: [], updatedAt: new Date() };
     this.sessions.set(session.nativeId, session);
     const push = (message: Record<string, unknown>) => {
@@ -415,6 +415,7 @@ export class FakeAdapter implements HarnessAdapter {
         push({ role: "toolResult", toolCallId: id, toolName: entry.name, content: [{ type: "text", text: toolRecordText(entry) }], isError: false });
       }
     }
+    this.seeded.push({ nativeId: session.nativeId, readOnly: req.readOnly === true });
     return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests);
   }
 
@@ -440,12 +441,19 @@ export class FakeAdapter implements HarnessAdapter {
   /** What each chat was opened with, for a test: a chat the server drives itself (a handoff's writer) gets no tool env. */
   readonly opened: Array<{ nativeId: string; toolEnv: NodeJS.ProcessEnv | undefined; readOnly: boolean }> = [];
 
+  /** What each resumed session was opened with: `opened` counts the new ones only, so a test can read these apart. */
+  readonly resumed: Array<{ nativeId: string; toolEnv: NodeJS.ProcessEnv | undefined; readOnly: boolean }> = [];
+
+  /** What each seeded chat was opened with (a side chat's seed carries read-only); `opened` covers openChat. */
+  readonly seeded: Array<{ nativeId: string; readOnly: boolean }> = [];
+
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
     let session: FakeSession | undefined;
     if (req.resumeNativeId) {
       if (this.resumeDelayMs > 0) await new Promise((r) => setTimeout(r, this.resumeDelayMs));
       session = this.sessions.get(req.resumeNativeId);
       if (!session || session.cwd !== req.cwd) throw new Error("Unknown session");
+      this.resumed.push({ nativeId: req.resumeNativeId, toolEnv: req.toolEnv, readOnly: req.readOnly === true });
     } else {
       session = { nativeId: randomUUID(), cwd: req.cwd, title: "", messages: [], updatedAt: new Date() };
       this.sessions.set(session.nativeId, session);

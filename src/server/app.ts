@@ -126,7 +126,7 @@ import {
   type WorkspaceInfo,
 } from "../shared/protocol.js";
 import { approvalAnswers } from "../shared/approval.js";
-import { ChatError, errorMessage, type Chat } from "./chats/chat.js";
+import { ChatError, errorMessage, type Chat, type SideAttachment } from "./chats/chat.js";
 import type { BoardManager } from "./boards/types.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
@@ -756,8 +756,8 @@ export async function createApp(deps: AppDeps) {
     const token = req.get("x-awui-orch-token") ?? "";
     const chat = token !== "" ? manager.chatForOrchToken(token) : undefined;
     if (!chat) throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
-    // Board-owned chats never get a token, and must not borrow one through this route either.
-    if (chat.owner) throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
+    // Board-owned and side chats never get a token, and must not borrow one through this route either.
+    if (chat.owner || chat.side) throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
     // A token is good for 12 hours; a chat restart (a resume) mints a fresh one.
     if ((chat.orchestration?.expiresAt ?? 0) <= Date.now()) throw denial(401, "orch_token_expired", "This chat's tool token expired; restart the chat to get a new one");
     return chat;
@@ -842,7 +842,7 @@ export async function createApp(deps: AppDeps) {
     if (token === "") throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
     const chat = manager.chatForOrchToken(token);
     if (chat) {
-      if (chat.owner) throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
+      if (chat.owner || chat.side) throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
       if ((chat.orchestration?.expiresAt ?? 0) <= Date.now()) throw denial(401, "orch_token_expired", "This chat's tool token expired; restart the chat to get a new one");
       return chat;
     }
@@ -3331,35 +3331,51 @@ export async function createApp(deps: AppDeps) {
   });
 
   /**
-   * A side thread: a question about one block of this chat's transcript, asked in a
-   * chat of its own so the main one is never touched. Read-only where awui's own
-   * harness is installed (it has no write or exec tools); otherwise a fork of this
-   * chat at that turn, which is as capable as the chat it came from and says so.
-   * Either way it is hidden from every session list: it is a look, not a session.
+   * A side chat: a question about one block of this chat's transcript, asked in a chat of its
+   * own so the main one is never touched. Read-only where awui's own harness is installed (it
+   * has no write or exec tools); otherwise a fork of this chat at that turn, which is as capable
+   * as the chat it came from and says so. Either way it carries a side attachment: hidden from
+   * every session list, given none of awui's tools, and linked to this chat by its native session.
    */
   app.post("/api/chats/:id/side", requireGrant("chat.write"), async (req, res) => {
     const chat = manager.get(req.params.id);
     const { turn, question } = body(sideThreadSchema, req);
     const turns = chat.userTurns();
+    if (turns.length === 0) throw new ChatError(400, "no_turn", "Send a message first.");
     if (turn > turns.length) throw new ChatError(400, "no_turn", `This chat has ${turns.length} turn${turns.length === 1 ? "" : "s"}`);
+    // The parent link is its native session, which outlives this chat's random id; a turn that is
+    // stored proves one exists, but a first turn still being saved does not.
+    const parentSessionId = chat.sessionId;
+    if (!parentSessionId) throw new ChatError(409, "parent_not_saved", "Try again when the parent session is ready.");
     const snap = chat.snapshot();
     const seed = toSeed(snap.items, { throughTurns: turn });
     const picked = seed.turns[seed.turns.length - 1];
     if (!picked) throw new ChatError(400, "no_turn", "That turn has nothing to ask about");
     const prompt = sideThreadPrompt(picked, { from: chat.adapter.displayName, project: chat.workspace.name, question });
+    const attachment = (contextMode: SideAttachment["contextMode"], readOnly: boolean): SideAttachment => ({
+      id: randomUUID(),
+      parentSessionId,
+      parentChatId: chat.chatId,
+      readOnly,
+      contextMode,
+      anchorTurn: turn,
+      throughTurn: turn,
+      createdAt: Date.now(),
+      toolActivity: false,
+    });
     const awui = registry.get("awui");
     let side: Chat;
     let readOnly = false;
     if (awui && registry.isAvailable(awui.id)) {
       // awui's own harness reads, searches, and computes; it can neither edit nor run anything.
       readOnly = true;
-      side = await manager.create(awui, chat.workspace);
+      side = await manager.create(awui, chat.workspace, undefined, { side: attachment("brief", true) });
       await side.send(prompt, "normal").catch(() => undefined);
     } else if (chat.adapter.capabilities.supportsFork && chat.nativeId) {
       if (chat.status === "idle" || chat.status === "error") {
         // A fork copies the turns up to this one: the question is its first new turn, and this chat keeps its own.
         const forked = await chat.adapter.forkSession({ cwd: chat.workspace.path, nativeId: chat.nativeId, throughTurns: turn });
-        side = await manager.resume(chat.adapter, chat.workspace, forked.nativeId);
+        side = await manager.resume(chat.adapter, chat.workspace, forked.nativeId, undefined, { side: attachment("fork", false) });
         await side.send(question, "normal").catch(() => undefined);
       } else {
         throw new ChatError(409, "chat_busy", "Wait until the agent is idle, or install the Awui harness for a side thread while it works");
@@ -3367,9 +3383,9 @@ export async function createApp(deps: AppDeps) {
     } else {
       throw new ChatError(400, "no_side_thread", "A side thread needs awui's own harness (read-only), or a harness that can fork a session");
     }
-    side.side = chat.chatId;
-    if (side.adapter.capabilities.supportsRename) await side.rename(`Side thread · ${chat.title || chat.workspace.name}`).catch(() => undefined);
-    res.status(201).json({ snapshot: side.snapshot(), readOnly } satisfies SideThreadResult);
+    if (side.adapter.capabilities.supportsRename) await side.rename(`Side chat · ${chat.title || chat.workspace.name}`).catch(() => undefined);
+    const snapshot = side.snapshot();
+    res.status(201).json({ snapshot, readOnly, side: snapshot.side!, reused: false } satisfies SideThreadResult);
   });
   // The chain: what a chat runs after its run settles, kept here so it goes on with no browser open.
   manager.onChainHandoff = async (chat, step, rest) => {

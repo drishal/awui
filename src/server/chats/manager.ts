@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { ChatConfig, ChatLineage, DelegatedTaskView, InteractionRequest, LimitAccount, Plan, PushNote, WorkspaceInfo } from "../../shared/protocol.js";
 import { DeferredLiveChat } from "../harness/deferred.js";
 import type { HarnessAdapter, LiveChat } from "../harness/types.js";
-import { Chat, ChatError, errorMessage, type ChatOwner } from "./chat.js";
+import { Chat, ChatError, errorMessage, type ChatOwner, type SideAttachment } from "./chat.js";
 import { ChatCheckpoints, type Checkpoints } from "../checkpoints.js";
 import { prepareSpawnEnv } from "../direnv.js";
 import { noteChatDisposed, noteSessionOfChat } from "../overview-events.js";
@@ -255,21 +255,24 @@ export class ChatManager {
     for (const [k, id] of this.bySession) if (id === chat.chatId) this.bySession.delete(k);
   }
 
-  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean }): Promise<Chat> {
+  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     // A board-owned chat gets neither token: a room's scope for these tools is its own question. A bare chat (a
-    // handoff's writer) neither: it must not be able to call delegate_task or publish a page.
-    const tools = owner || spawn?.bare ? undefined : this.toolsFor(adapter);
+    // handoff's writer) neither: it must not be able to call delegate_task or publish a page. A side chat is the
+    // same: a Read-only badge it could delegate_task around would be a lie.
+    const tools = owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter);
+    // Read-only is a harness's own mode, so only an adapter that declares it is ever opened with it.
+    const readOnly = (spawn?.readOnly === true || spawn?.side?.readOnly === true) && adapter.capabilities.supportsReadOnlyOpen;
     let live;
     try {
       // The project's .envrc is evaluated off the event loop first; the spawn then finds it cached.
       await prepareSpawnEnv(workspace.path);
-      live = await adapter.openChat({ cwd: workspace.path, toolEnv: toolEnvFor(tools), ...(spawn?.delegated ? { delegated: true } : {}), ...(spawn?.readOnly ? { readOnly: true } : {}) });
+      live = await adapter.openChat({ cwd: workspace.path, toolEnv: toolEnvFor(tools), ...(spawn?.delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) });
     } catch (error) {
       throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to start: ${errorMessage(error)}`);
     }
-    const chat = await this.load(adapter, workspace, live, owner);
+    const chat = await this.load(adapter, workspace, live, owner, spawn?.side);
     this.stampTools(chat, tools);
     if (spawn?.purpose) chat.purpose = spawn.purpose;
     this.register(chat);
@@ -277,13 +280,14 @@ export class ChatManager {
   }
 
   /**
-   * Register an already-open seeded chat (handoff target). Unlike create, the
-   * LiveChat arrives started; load still attaches history/config the same way.
+   * Register an already-open seeded chat (handoff target, or a side chat's seed). Unlike
+   * create, the LiveChat arrives started; load still attaches history/config the same way.
+   * A side attachment is set before register, so no list or checkpoint rule sees it free.
    */
-  async seedOpen(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat): Promise<Chat> {
+  async seedOpen(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, options?: { side?: SideAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
-    const chat = await this.load(adapter, workspace, live);
+    const chat = await this.load(adapter, workspace, live, undefined, options?.side);
     this.register(chat);
     return chat;
   }
@@ -293,9 +297,9 @@ export class ChatManager {
    * big for the transport, say), the session is closed again rather than left
    * running with nothing attached to it.
    */
-  private async load(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, owner?: ChatOwner): Promise<Chat> {
+  private async load(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, owner?: ChatOwner, side?: SideAttachment): Promise<Chat> {
     try {
-      return await Chat.open(randomUUID(), adapter, workspace, live, owner);
+      return await Chat.open(randomUUID(), adapter, workspace, live, owner, side);
     } catch (error) {
       await live.dispose().catch(() => undefined);
       throw new ChatError(502, "harness_load_failed", `${adapter.displayName} could not load this session: ${errorMessage(error)}`);
@@ -307,7 +311,7 @@ export class ChatManager {
    * locked by a handover is refused here rather than in each caller: `reclaim` is the
    * owner's own resume after taking the lock, and nothing else passes it.
    */
-  async resume(adapter: HarnessAdapter, workspace: WorkspaceInfo, nativeId: string, owner?: ChatOwner, options?: { reclaim?: boolean }): Promise<Chat> {
+  async resume(adapter: HarnessAdapter, workspace: WorkspaceInfo, nativeId: string, owner?: ChatOwner, options?: { reclaim?: boolean; /** No awui tools, as for a chat the server opened bare and is reopening. */ bare?: boolean; /** The session is a side chat's: attached before it is registered, and never given awui's tools. */ side?: SideAttachment }): Promise<Chat> {
     const k = key(adapter.id, nativeId);
     const existing = this.liveChatFor(adapter.id, nativeId);
     if (existing) return existing;
@@ -322,14 +326,16 @@ export class ChatManager {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     const open = (async () => {
-      // A board-owned chat gets no render token: room-scoped HTML render needs its own ownership route first.
-      // A board-owned chat gets neither token: a room's scope for these tools is its own question.
-      const tools = owner ? undefined : this.toolsFor(adapter);
+      // A board-owned chat gets neither token: a room's scope for these tools is its own question. A side
+      // chat gets neither either: the read-only badge it carries must hold when the chat is reopened.
+      const tools = owner || options?.bare || options?.side ? undefined : this.toolsFor(adapter);
       // A resume is a chat restart, so its orchestration token is minted afresh with a new lifetime.
       // A delegated child's session is still one (the orchestrator's record names it), so the child
       // respawns the way it was spawned.
       const delegated = this.delegatedSession?.(adapter.id, nativeId) === true;
-      const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools), ...(delegated ? { delegated: true } : {}) };
+      // Read-only is re-applied on every open, deferred included: only an adapter that declares it gets it.
+      const readOnly = options?.side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
+      const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools), ...(delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) };
       // From the file when the adapter can read it: the chat shows now and the
       // harness starts behind it; the file read also proves the session is this project's.
       const transcript = adapter.readTranscript ? await adapter.readTranscript({ cwd: workspace.path, nativeId }).catch(() => null) : null;
@@ -354,7 +360,7 @@ export class ChatManager {
           throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to resume: ${errorMessage(error)}`);
         }
       }
-      const chat = await this.load(adapter, workspace, live, owner);
+      const chat = await this.load(adapter, workspace, live, owner, options?.side);
       this.stampTools(chat, tools);
       this.register(chat);
       return chat;

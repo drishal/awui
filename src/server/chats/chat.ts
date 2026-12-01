@@ -26,6 +26,9 @@ import type {
   QueueState,
   SendMode,
   SessionUsage,
+  SideChatContextMode,
+  SideChatStatus,
+  SideChatSummary,
   SlashCommand,
   SubagentRun,
   TodoItem,
@@ -98,6 +101,39 @@ export interface ChatSubscriber {
 export type ChatOwner =
   | { kind: "room"; roomId: string; membershipId: string }
   | { kind: "peer"; peerId: string; peerName: string; remoteTaskId: string };
+
+/**
+ * What makes a chat a side chat, kept server-only: its own durable id, the parent's stable
+ * native session, and how it was given that parent's context. The parent's live chat id is
+ * here too, as a convenience that changes; the native session is the link that outlives it.
+ */
+export interface SideAttachment {
+  /** The durable side id: the store's key, and what a discard names. */
+  id: string;
+  /** The parent's stable native session (`harnessId:nativeId`), which outlives the parent's chat id. */
+  parentSessionId: string;
+  /** The parent's live chat id while the parent is open; null once it is closed. */
+  parentChatId: string | null;
+  /** True only when the harness enforces read-only; a chat merely asked to change nothing says false. */
+  readOnly: boolean;
+  contextMode: SideChatContextMode;
+  /** The parent turn this side chat was opened on (Ask about this turn); null for a slash-created one. */
+  anchorTurn: number | null;
+  /** How far into the parent it reads, as a fork counts user turns. */
+  throughTurn: number;
+  createdAt: number;
+  /** A prompt-only chat's first tool call: its instruction alone no longer holds the worktree still. */
+  toolActivity: boolean;
+}
+
+/** What a side chat's own status says: a pending request first, then the live run, then what it settled to. */
+function sideStatusOf(status: ChatStatus, asking: boolean): SideChatStatus {
+  if (asking) return "needs_attention";
+  if (status === "starting" || status === "running" || status === "stopping" || status === "compacting") return "running";
+  if (status === "error") return "error";
+  // Idle is the only other live state, and a closed chat cannot answer: both wait on the person.
+  return status === "idle" ? "done" : "needs_attention";
+}
 
 /** Past this, a subagent transcript is read as its first and last halves. */
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
@@ -927,12 +963,11 @@ export class Chat implements CheckpointHost {
    */
   lineage?: ChatLineage;
   /**
-   * Set when this chat is a side thread: a throwaway conversation about one block of
-   * another chat's transcript, and this is that chat's id. Like `owner`, it keeps the chat
-   * out of every session list; unlike it, the chat is the user's own, opened beside its
-   * parent and left to be reaped when they move on. Server-only, never serialized.
+   * Set when this chat is a side chat: a conversation asked beside another one, hidden from
+   * every session list and never given awui's own tools. Server-only; the snapshot carries the
+   * safe summary (`SideChatSummary`) instead.
    */
-  side?: string;
+  side?: SideAttachment;
   /**
    * Set when the server opened this chat for its own work and the user never sees it: today a handoff's briefing
    * writer. It is out of every list and quiet like a side thread, but is no one's side thread (that has its own UI),
@@ -1024,7 +1059,7 @@ export class Chat implements CheckpointHost {
     this.reducer.patchTool(id, apply);
   }
 
-  static async open(chatId: string, adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, owner?: ChatOwner): Promise<Chat> {
+  static async open(chatId: string, adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, owner?: ChatOwner, side?: SideAttachment): Promise<Chat> {
     const [items, config, context, usage, todos] = await Promise.all([
       live.history(),
       live.getConfig(),
@@ -1033,6 +1068,8 @@ export class Chat implements CheckpointHost {
       live.getTodos().catch(() => []),
     ]);
     const chat = new Chat(chatId, adapter, workspace, live, config, owner);
+    // Set before anything can see the chat: an event folded while it loads, the checkpoint rule, and every list.
+    if (side) chat.side = side;
     if (live.starting) chat.status = "starting";
     chat.context = context;
     chat.noteContext(context);
@@ -1143,6 +1180,30 @@ export class Chat implements CheckpointHost {
       ...(this.plan ? { plan: this.plan() ?? undefined } : {}),
       limitedAccounts: [...this.limitedAccounts],
       ...(this.lineage ? { lineage: this.lineage } : {}),
+      ...(this.side ? { side: this.sideSummary() } : {}),
+    };
+  }
+
+  /**
+   * This side chat as a client reads it: its own id and title, how it was given context,
+   * whether read-only is enforced, and its status. Never the parent's content, and never a
+   * path or a question.
+   */
+  private sideSummary(): SideChatSummary {
+    const side = this.side!;
+    return {
+      id: side.id,
+      chatId: this.chatId,
+      sessionId: this.sessionId,
+      title: this.title,
+      status: sideStatusOf(this.status, this.pendingCount > 0),
+      anchorTurn: side.anchorTurn,
+      throughTurn: side.throughTurn,
+      contextMode: side.contextMode,
+      readOnly: side.readOnly,
+      toolActivity: side.toolActivity,
+      createdAt: side.createdAt,
+      updatedAt: this.lastActivity,
     };
   }
 

@@ -282,7 +282,7 @@ export interface HarnessAdapter {
    * chat directly (unlike forkSession, the session is already open). Callers
    * gate on capabilities.supportsHandoff.
    */
-  seedChat(req: { cwd: string; seed: HandoffSeed }): Promise<LiveChat>;
+  seedChat(req: { cwd: string; seed: HandoffSeed; /** Open the seeded chat so it cannot change anything (a side chat that must not touch the shared tree); said only to an adapter that declares supportsReadOnlyOpen. */ readOnly?: boolean }): Promise<LiveChat>;
   openChat(req: OpenChatRequest): Promise<LiveChat>;
   /**
    * The session's transcript read straight from its file, without starting
