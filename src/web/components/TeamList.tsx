@@ -2,7 +2,8 @@
 // draws it (sidebar-view.ts says what a scope shows). A bot's card names what the harness itself reports — the
 // mark, the model, the thinking level, the capability words, the spend — and its threads are the ordinary
 // session rows: the same classes, the same mark column, the agent's own status under the title. Opening a
-// thread is the sidebar's own open path, with the scope switched to the thread's harness first.
+// thread is the sidebar's own open path, with the scope switched to the thread's harness first. The card's one
+// action starts a task as that bot: it hands the profile's id back to the app, which owns scopes and projects.
 import { useEffect, useRef } from "react";
 import type { BotProfile, HarnessStatus, ProjectSession, RoomSummary } from "../../shared/protocol.js";
 import { IconAgents, IconChevronDown, IconPlus } from "../icons.js";
@@ -33,6 +34,7 @@ export function TeamList({
   onNewRoom,
   onRefreshRooms,
   onNewBot,
+  onStartTask,
   focusBot,
 }: {
   /** The profiles, null until the list arrives. */
@@ -51,6 +53,8 @@ export function TeamList({
   onNewRoom: () => void;
   onRefreshRooms: () => void;
   onNewBot: () => void;
+  /** Start a task as this bot, on the bot's own harness (the deleted group has no profile to start). */
+  onStartTask: (botId: string) => void;
   /** The card to bring into view — what a bot thread's mark lands on — with the moment it was asked for. */
   focusBot: { id: string; at: number } | null;
 }) {
@@ -95,6 +99,7 @@ export function TeamList({
               isActive={isActive}
               isWorking={isWorking}
               onOpenThread={onOpenThread}
+              onStartTask={onStartTask}
               focusAt={focusBot !== null && bot.id !== "" && focusBot.id === bot.id ? focusBot.at : null}
             />
           ))}
@@ -105,13 +110,15 @@ export function TeamList({
   );
 }
 
-function BotCard({ bot, isActive, isWorking, onOpenThread, focusAt }: {
+function BotCard({ bot, isActive, isWorking, onOpenThread, onStartTask, focusAt }: {
   bot: TeamBot;
   isActive: (s: ProjectSession) => boolean;
   isWorking: (s: ProjectSession) => boolean;
   onOpenThread: (s: ProjectSession, newTab: boolean) => void;
   /** When this card was asked for (a bot thread's mark, the palette's Open Team): it comes into view then. */
   focusAt: number | null;
+  /** Start a task as this bot: the card's one action, and nothing for the deleted group. */
+  onStartTask: (botId: string) => void;
 }) {
   const ref = useRef<HTMLLIElement>(null);
   // The card is drawn after the switch, so this runs on the render that lands in Team: `nearest` keeps the
@@ -148,6 +155,14 @@ function BotCard({ bot, isActive, isWorking, onOpenThread, focusAt }: {
         </span>
       </div>
       {bot.capability ? <p className="team-bot-words">{bot.capability}</p> : null}
+      {/* The card's one action, under the words and on the threads' left edge: quiet until the pointer or the
+          keyboard reaches it, so the card reads as a card first. A deleted profile has nothing to start. */}
+      {bot.id ? (
+        <button type="button" className="team-bot-start" aria-label={`Start a task with ${bot.name}`} onClick={() => onStartTask(bot.id)}>
+          <IconPlus size={11} />
+          Start a task
+        </button>
+      ) : null}
       {bot.threads.length > 0 ? (
         <ul className="session-sublist team-threads" aria-label={`${bot.name}'s threads`}>
           {bot.threads.map((thread) => (

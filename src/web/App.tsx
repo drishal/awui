@@ -18,6 +18,8 @@ import {
 } from "./rooms.js";
 import { isLiveTurn, liveInvocations, oldestSeq } from "./room-state.js";
 import { BotEditor } from "./components/BotEditor.js";
+import { ActionSheet } from "./components/ActionSheet.js";
+import { HarnessMark } from "./components/HarnessMark.js";
 import { RoomEditor } from "./components/RoomEditor.js";
 import { RoomHeadActions, RoomHeadSub } from "./components/RoomHeader.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -34,6 +36,7 @@ import type {
   ImageAttachment,
   InteractionAnswer,
   RoomInfo,
+  BotProfile,
   AgentInfo, ModelInfo,
   ProjectSession,
   PushNote,
@@ -199,6 +202,10 @@ export function App() {
   /** The bot's card Team brings into view, with the moment it was asked for: the mark a bot thread wears,
    *  and the palette's Open Team, are the way back to a bot. */
   const [teamFocus, setTeamFocus] = useState<{ id: string; at: number } | null>(null);
+  /** The palette's bot chooser: one row per profile, since a palette entry cannot ask "which bot". */
+  const [botTaskOpen, setBotTaskOpen] = useState(false);
+  /** A bot whose task is waiting for a project: the folder picker is open, and its answer starts the chat. */
+  const pendingBot = useRef<BotProfile | null>(null);
   const {
     sidebarWidth,
     setSidebarWidth,
@@ -817,6 +824,94 @@ export function App() {
     setTeamFocus((last) => (botId ? { id: botId, at: Math.max(Date.now(), (last?.at ?? 0) + 1) } : last));
   };
 
+  /**
+   * The project a bot's task starts in: a harness without projects (Awui) has its home folder, and a coding
+   * harness takes the project on screen, else the most recent one used with that harness, else the most
+   * recent project this device opened. Null when none of those answers, and the caller opens the folder picker.
+   */
+  const projectForBot = async (bot: BotProfile): Promise<WorkspaceInfo | null> => {
+    if (!projectScoped(boot?.harnesses ?? [], bot.harnessId)) {
+      const home = boot?.home;
+      return home ? await api<WorkspaceInfo>("/api/workspaces/open", { body: { path: home } }).catch(() => null) : null;
+    }
+    if (workspace) return workspace;
+    const used = overview.sessions.find((s) => s.harnessId === bot.harnessId);
+    const last = recent[0];
+    const known = (used ? overview.workspaces.find((w) => w.id === used.workspaceId) : null) ?? (last ? overview.workspaces.find((w) => w.path === last) : null);
+    if (known) return known;
+    return last ? await api<WorkspaceInfo>("/api/workspaces/open", { body: { path: last } }).catch(() => null) : null;
+  };
+
+  /**
+   * The keyboard in the composer of the chat that just opened. A sheet that asked for the chat hands the focus
+   * back on its own, a moment after it unmounts, so this waits for that dialog to be gone first — and leaves
+   * the keyboard alone when the dialog on screen is one the person opened. Bounded, so nothing waits forever.
+   */
+  const focusComposer = (tries = 12): void => {
+    const open = document.querySelector("dialog[open]");
+    if (open) {
+      if (tries > 0) window.setTimeout(() => focusComposer(tries - 1), 40);
+      return;
+    }
+    document.querySelector<HTMLElement>(".composer-card .composer-input")?.focus();
+  };
+  /**
+   * A bot's new chat in `project` (the caller has switched the scope to the bot's harness): the server creates
+   * the chat as that bot, so the session is tagged and the profile's model and mode are set, and the composer
+   * takes the focus because the first prompt goes there.
+   */
+  const openBotChat = async (bot: BotProfile, project: WorkspaceInfo): Promise<void> => {
+    const token = beginOpen(null);
+    setOpening(true);
+    setBanner(null);
+    try {
+      const ws = await enterWorkspace(project);
+      const snapshot = await api<ChatSnapshot>("/api/chats", { body: { harnessId: bot.harnessId, workspaceId: ws.id, botId: bot.id } });
+      // A person who went elsewhere while the harness started keeps their screen: the chat takes its own tab.
+      if (token === nav.current) showChat(snapshot);
+      else setTabState((st) => placeChat(st, snapshot, { newTab: true, background: true }));
+      void refreshSessions();
+      window.requestAnimationFrame(() => focusComposer());
+    } catch (e) {
+      if (token === nav.current) fail(e);
+      setDrawerOpen(false);
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  /**
+   * Start a task as `bot`, from Team's card or the palette's chooser: its harness becomes the scope, its
+   * project is resolved (or picked, when this device knows of none), and the chat opens ready to type in.
+   */
+  const startBotTask = async (bot: BotProfile): Promise<void> => {
+    const harness = boot?.harnesses.find((h) => h.id === bot.harnessId) ?? null;
+    if (harness && !harness.available) {
+      fail(new Error(`${harness.displayName} is not available${harness.reason ? `: ${harness.reason}` : ""}`));
+      return;
+    }
+    chooseHarness(bot.harnessId);
+    const project = await projectForBot(bot);
+    if (project) {
+      await openBotChat(bot, project);
+      return;
+    }
+    if (!projectScoped(boot?.harnesses ?? [], bot.harnessId)) {
+      fail(new Error("The Awui harness has no home folder to start a task in"));
+      return;
+    }
+    // Nothing known to start in: the existing folder picker decides, and the bot's task follows its answer.
+    pendingBot.current = bot;
+    setPickerError(null);
+    setPickerOpen(true);
+  };
+
+  /** The by-id form the sidebar uses, so a card hands over its bot's id and not a profile copy. */
+  const startBotTaskById = (botId: string): void => {
+    const bot = botsList?.find((b) => b.id === botId);
+    if (bot) void startBotTask(bot);
+  };
+
   const openWorkspace = async (path: string): Promise<boolean> => {
     setPickerError(null);
     try {
@@ -829,6 +924,12 @@ export function App() {
       if (!chatRef.current) {
         setDrawerOpen(false);
         setStartFocus((n) => n + 1);
+      }
+      // A bot's task that was waiting for a project starts in the one just chosen.
+      const bot = pendingBot.current;
+      if (bot) {
+        pendingBot.current = null;
+        void openBotChat(bot, ws);
       }
       return true;
     } catch (e) {
@@ -2195,8 +2296,17 @@ export function App() {
     // The command palette keeps New room reachable when the empty section is hidden.
     items.push({ id: "new-room", section: "Work", label: "New room", run: () => setRoomEditor({ mode: "create" }) });
     items.push({ id: "dashboard", section: "Work", label: "Agent dashboard…", hint: "needs you · working · done", keywords: "board kanban overview agents progress", run: () => surfaceSwap(() => setDashboardOpen(true)) });
-    // "New task with a bot…" waits for P0.6's Start-a-task card (pick a bot, then start): a palette entry
-    // that only switched scope would promise a form this build does not have. Open Team is the way across.
+    // A task started as a bot: the Team card's own action, reached from the keyboard. It asks which bot
+    // because one palette entry cannot; the chooser is the sheet drawn at the app's end.
+    items.push({
+      id: "new-task-with-bot",
+      section: "Work",
+      label: "New task with a bot…",
+      hint: "pick a bot",
+      keywords: "bot agents team start task new chat",
+      disabled: botsList === null ? "Loading bots…" : botsList.length === 0 ? "Create a bot in Team first" : undefined,
+      run: () => setBotTaskOpen(true),
+    });
     const awui = boot.harnesses.find((h) => h.id === "awui");
     items.push({
       id: "open-team",
@@ -2540,6 +2650,7 @@ export function App() {
         onRefreshRooms={() => void refreshRooms()}
         bots={botsList}
         onNewBot={() => setBotEditor({ botId: null })}
+        onStartTask={startBotTaskById}
         onOpenBot={(botId) => openTeam(botId)}
         focusBot={teamFocus}
         onOpenSession={(s, newTab) => {
@@ -3278,6 +3389,18 @@ export function App() {
           onDeleted={() => void refreshBots()}
           onNotice={(text) => setBanner({ level: "info", text })}
           onClose={() => setBotEditor(null)}
+        />
+      ) : null}
+      {/* Which bot starts the task the palette asked for: one row per profile, with its harness's mark. */}
+      {botTaskOpen ? (
+        <ActionSheet
+          title="New task with a bot"
+          actions={(botsList ?? []).map((bot) => ({
+            label: bot.name,
+            icon: <HarnessMark harness={bot.harnessId} size={14} />,
+            run: () => void startBotTask(bot),
+          }))}
+          onClose={() => setBotTaskOpen(false)}
         />
       ) : null}
       {renameOpen && chat ? (

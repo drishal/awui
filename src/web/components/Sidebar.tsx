@@ -1354,6 +1354,8 @@ export function Sidebar(props: {
   bots: BotProfile[] | null;
   /** Open the bot profile dialog for a new bot (Team's own entry, and its empty state's). */
   onNewBot: () => void;
+  /** Start a task as a bot from its Team card: that bot's harness and project, then the new chat. */
+  onStartTask: (botId: string) => void;
   /** The way back to a bot from its thread's mark: the Awui scope, the saved Team view, that card in view. */
   onOpenBot: (botId: string) => void;
   /** The bot Team brings into view, with a counter so asking for the same bot twice scrolls there twice. */
@@ -1820,6 +1822,7 @@ export function Sidebar(props: {
               onNewRoom={props.onNewRoom}
               onRefreshRooms={props.onRefreshRooms}
               onNewBot={props.onNewBot}
+              onStartTask={props.onStartTask}
               focusBot={props.focusBot}
             />
           ) : null}
