@@ -2568,3 +2568,165 @@ body.is-resizing {
 :root[data-sidebar="compact"] .session-item + .session-item {
   margin-top: 1px;
 }
+
+/* ---- Team: the Awui scope's third list ---- */
+/* A bot's card sits between the group head and the rows it holds: its own name on the card line, the harness's
+   settings beside it, and its threads as ordinary session rows under it. Only the card's own line is new; the
+   rows, the sublist and the sub line keep their ordinary rules. */
+.team-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  color: var(--text-2);
+  font: inherit;
+}
+
+.team-group-head .section-name {
+  font-weight: 600;
+}
+
+/* The card's actions take the head's right end, as a Rooms head's do; a pointer keeps them off the head until
+   it is on it, and a thumb always sees them. */
+.team-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding-right: 4px;
+  opacity: 0;
+  transition: opacity 0.12s ease-out;
+}
+
+.team-bots-group .project-head:hover .team-group-actions,
+.team-bots-group .project-head:focus-within .team-group-actions,
+.team-group-actions:focus-within {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .team-group-actions {
+    opacity: 1;
+  }
+}
+
+.team-group-actions .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.team-bot {
+  padding: 3px 8px 4px;
+  border-radius: var(--r-sm);
+}
+
+.team-bot:hover {
+  background: var(--hover);
+}
+
+.team-bot-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.team-bot-head .harness-mark {
+  flex: none;
+  opacity: 0.85;
+}
+
+.team-bot-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-bot-role {
+  flex: none;
+  color: var(--muted-text);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.team-bot-facts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.team-bot-fact {
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* The spend ends the card's line on the rows' own right edge, as a row's age ends its line. */
+.team-bot-spend {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted-text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The capability words hang under the name's left edge (the mark is 16px and the gap 6px), so the card reads as
+   one column with its threads. */
+.team-bot-words,
+.team-bot-quiet {
+  margin: 0 0 0 22px;
+  color: var(--muted-text);
+  font-size: 11.5px;
+  line-height: 15px;
+}
+
+.team-bot-quiet {
+  font-style: italic;
+}
+
+.team-threads {
+  margin-top: 2px;
+}
+
+/* The harness and model, then the agent's own line: one muted line, each part clipped rather than wrapped. */
+.team-thread .session-sub {
+  gap: 6px;
+}
+
+.team-thread-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.is-deleted .team-bot-name {
+  color: var(--text-2);
+  font-style: italic;
+}
+
+.team-empty {
+  padding: 2px 8px 8px;
+}
+
+.team-empty-words {
+  margin: 0 0 8px;
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.team-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

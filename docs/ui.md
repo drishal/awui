@@ -39,7 +39,7 @@ banners-dialogs.css), so search rather than guess.
 | Region | Components | Main styles | Covered by |
 |---|---|---|---|
 | Page frame, header (one 44px row: project / title, then the state word, harness, lineage, agent status and device count on one baseline; four action groups set apart by space: Review; Terminal, GitHub; context, split; Commands, ⋯; the agent status, then the harness, give way as it narrows; two lines on a phone, where the actions keep 4px steps and the folded tools leave no gaps; the offline status word), the optional status bar | `App.tsx`, `StatusBar.tsx` | `app-frame.css`, `header.css` | `app.spec.ts`, `context-and-viewers.spec.ts` |
-| Sidebar: harness title, projects, sessions, the filter disclosure (`sidebar-filter.ts`), its two views (`sidebar-view.ts`, and the flat list's model in `recent-view.ts`), its menus and keyboard (`menu-focus.ts`, `focus-trap.ts`), the collapsed rail | `Sidebar.tsx`, `SidebarFilters.tsx`, `SidebarViewMenu.tsx`, `SidebarRail.tsx`, `HarnessMenu.tsx`, `SessionCard.tsx`, `SidebarResizer.tsx`, `WorkingRing.tsx`, `project-path.ts` | `sidebar.css`, `session-card.css`, `app-frame.css`, `responsive.css` | `app.spec.ts`, `tabs.spec.ts`, `sidebar-filter.spec.ts`, `sidebar-recent.spec.ts`, `sidebar-separation.spec.ts`, `sidebar-keys.spec.ts`, `sidebar-chrome.spec.ts`, `phone.spec.ts` |
+| Sidebar: harness title, projects, sessions, the filter disclosure (`sidebar-filter.ts`), its three views (`sidebar-view.ts`, the flat list's model in `recent-view.ts`, Team's in `team.ts`), its menus and keyboard (`menu-focus.ts`, `focus-trap.ts`), the collapsed rail | `Sidebar.tsx`, `SidebarFilters.tsx`, `SidebarViewMenu.tsx`, `SidebarRail.tsx`, `HarnessMenu.tsx`, `SessionCard.tsx`, `TeamList.tsx`, `SidebarResizer.tsx`, `WorkingRing.tsx`, `project-path.ts` | `sidebar.css`, `session-card.css`, `app-frame.css`, `responsive.css` | `app.spec.ts`, `tabs.spec.ts`, `sidebar-filter.spec.ts`, `sidebar-recent.spec.ts`, `sidebar-separation.spec.ts`, `sidebar-keys.spec.ts`, `sidebar-chrome.spec.ts`, `phone.spec.ts`, `team.spec.ts` |
 | Session tabs: chats and rooms (drag to reorder, pin) | `TabStrip.tsx` (order logic: `tab-order.ts`) | `session-tabs.css` | `tabs.spec.ts`, `board.spec.ts` |
 | Timing: a turn's time as a waterfall (opened from the answer's row, and by the context chip's **Show more**) | `TurnTiming.tsx` (over `Dialog.tsx`) and `TimingView.tsx`, which the chip's full view draws too; rows and axis in `waterfall.ts` | `timing.css` (and `usage-details.css` inside the chip's dialog) | `turn-timing.spec.ts`, `context-and-viewers.spec.ts` |
 | Conversation: turns, the current-chapter spy (`turn-spy.ts`, shared with the Active work panel's Chapters card), evidence recaps | `Conversation.tsx`, `chapters.ts`, `turn-spy.ts`, `work-recap.ts`, `CodeBlock.tsx`, `TurnRail.tsx`, `StickyPrompt.tsx` | `conversation.css`, `reading-tools.css` | `app.spec.ts`, `usage-and-actions.spec.ts`, `reading-tools.spec.ts` |
@@ -213,8 +213,13 @@ a literal colour.
   has 116 (was 96) with no suffix, and a branch row keeps `test` where it used to show 12px of nothing.
   It changes the row look only: heads, chips, hover cards, and the wash keep
   their own rules, and a phone's row is still at least 44px tall.
-- **Sidebar list:** the sidebar draws one of two views (`sidebar-view.ts`, saved
-  per browser; the view menu beside search (or a narrow phone's View radios) writes it). Recent, the default, is one
+- **Sidebar list:** the sidebar draws one of three views (`sidebar-view.ts`, saved
+  per browser; the view menu beside search (or a narrow phone's View radios) writes it). Team is the third: bots
+  with their threads from every harness, then the rooms, and it is a view mode, not a home screen. It belongs to
+  the Awui scope alone, because that is the scope Board lives in; `effectiveSidebarView` draws Recent in any other
+  scope without overwriting the saved choice, so returning to Awui shows Team again (`team.ts` builds the model
+  and the card's words — the harness's capability, the mode, the spend — and `TeamList.tsx` draws it with the
+  ordinary row classes). Recent, the default, is one
   flat list across the shown harness's projects: the needs-you, working and
   pinned sections above, then `recent-view.ts`'s page — calendar headings from
   `session-groups.ts`'s `dateGroup`, rows newest first, each with the project it

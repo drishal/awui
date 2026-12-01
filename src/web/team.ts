@@ -1,0 +1,191 @@
+// The Team sidebar mode as one model: the bots in the order a person put them (leads first), each with the
+// threads it started on any harness, then the rooms. The words a card needs — what the bot may do, what it
+// spent — are read from the harness's own capabilities and usage, never from the bot's role. Pure: the
+// component draws this, and the fixture tests call it directly.
+import type { BotProfile, HarnessCapabilities, HarnessStatus, ProjectSession, RoomSummary, SessionUsage } from "../shared/protocol.js";
+import { dollars, shortTokens, tokensOf } from "./usage.js";
+
+/** The name the group of threads whose bot profile was deleted wears (the session keeps its bot tag). */
+export const DELETED_BOT_NAME = "Deleted bot";
+
+/**
+ * A session as Team reads it: an ordinary summary, plus the usage a later summary may carry beside it. No
+ * listing carries one today, so a bot's spend reads "cost unavailable" rather than inventing a second request.
+ */
+export type TeamSession = ProjectSession & { usage?: SessionUsage | null };
+
+export interface TeamThread {
+  session: TeamSession;
+  /** The harness's display name, else its id. */
+  harnessName: string;
+  /** The bot's model as its profile states it (`provider/id`), the same on every thread of that bot. */
+  model: string | null;
+}
+
+export interface TeamBot {
+  /** The profile's id; "" for the deleted-bot group. */
+  id: string;
+  name: string;
+  /** The profile's label, when it has one that is not just its name again. */
+  role: string | null;
+  harnessId: string | null;
+  model: string | null;
+  thinkingLevel: string | null;
+  permissionMode: string | null;
+  /** Its harness's status for the mark and its words; null for the deleted group and an uninstalled harness. */
+  harness: HarnessStatus | null;
+  deleted: boolean;
+  /** "Read-only", "Can edit · read-only", "Can edit · no permission modes"; null when there is no harness. */
+  capability: string | null;
+  /** "12.4k tokens · $0.04", and "cost unavailable" where nothing was priced. */
+  spend: string;
+  /** Newest first, from every harness. */
+  threads: TeamThread[];
+}
+
+export interface TeamModel {
+  bots: TeamBot[];
+  rooms: RoomSummary[];
+}
+
+/** What a bot's words need from a harness: the mark is the component's business. */
+type Capable = { capabilities: Pick<HarnessCapabilities, "readOnlyHarness" | "supportsPermissionMode"> };
+
+/** A mode id that says the mode itself reads: the mode is a setting on a writable harness, not its limit. */
+const READ_ONLY_MODE = /^read[-_]?only$/i;
+
+/** The mode's own id, with the one id that reads as a limit spelled out ("Read-only mode"). */
+export function modeWords(mode: string): string {
+  return READ_ONLY_MODE.test(mode) ? "Read-only mode" : mode;
+}
+
+/**
+ * What the bot may do, from the harness's declared capabilities: an Awui bot only reads, a coding bot edits.
+ * Its permission mode is a setting on top of that, so a writable harness's read-only mode still says Can edit.
+ */
+export function capabilityWords(harness: Capable | null | undefined, permissionMode: string | null): string | null {
+  const caps = harness?.capabilities;
+  if (!caps) return null;
+  if (caps.readOnlyHarness) return "Read-only";
+  if (!caps.supportsPermissionMode) return "Can edit · no permission modes";
+  return permissionMode ? `Can edit · ${modeWords(permissionMode)}` : "Can edit";
+}
+
+/** Which thread an earlier one sorts before: its last activity, newest first, then its id so the order is stable. */
+function when(session: TeamSession): number {
+  const at = session.updatedAt ? Date.parse(session.updatedAt) : Number.NaN;
+  return Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
+}
+
+export function newestFirst(a: TeamThread, b: TeamThread): number {
+  const diff = when(b.session) - when(a.session);
+  return diff === 0 || !Number.isFinite(diff) ? a.session.id.localeCompare(b.session.id) : diff;
+}
+
+/**
+ * A bot's spend as one line: the tokens its threads moved and the dollars the harnesses priced, or "cost
+ * unavailable" when none of them did (null is not zero). Worded as a room's run line words it.
+ */
+export function spendWords(usages: ReadonlyArray<SessionUsage | null | undefined>): string {
+  let tokens = 0;
+  let cost: number | null = null;
+  let unpriced = 0;
+  for (const usage of usages) {
+    if (!usage) continue;
+    tokens += tokensOf(usage);
+    if (usage.cost === null || usage.cost === undefined) unpriced++;
+    else cost = (cost ?? 0) + usage.cost;
+  }
+  if (tokens === 0 && cost === null) return "cost unavailable";
+  return [`${shortTokens(tokens)} tokens`, unpriced > 0 || cost === null ? "cost unavailable" : dollars(cost, true)].join(" · ");
+}
+
+/** Bot profiles in the order they are listed: leads first, and the person's own order kept within each rank. */
+export function orderBots(bots: readonly BotProfile[]): BotProfile[] {
+  const lead = (bot: BotProfile) => (bot.role.trim().toLowerCase() === "lead" ? 1 : 0);
+  // Array#sort is stable, so the input's order stands among equals.
+  return [...bots].sort((a, b) => lead(b) - lead(a));
+}
+
+/** The hidden envelope's own markers: a bot's prompt carries how the bot works inside them (server/envelope.ts). */
+const ENVELOPE_START = "<<<AWUI_BOARD_CONTROL";
+const ENVELOPE_END = "AWUI_BOARD_CONTROL";
+
+/**
+ * A thread's title as the person wrote it. A harness names a session after its first prompt, and a bot's first
+ * prompt carries the hidden envelope, so the marker and what it wraps are dropped for display (the stored title
+ * is untouched). A title cut off inside the envelope leaves nothing, which the caller words itself.
+ */
+export function threadTitle(title: string): string {
+  let text = title;
+  for (let at = text.indexOf(ENVELOPE_START); at >= 0; at = text.indexOf(ENVELOPE_START)) {
+    const end = text.indexOf(ENVELOPE_END, at + ENVELOPE_START.length);
+    text = end < 0 ? text.slice(0, at) : `${text.slice(0, at)} ${text.slice(end + ENVELOPE_END.length)}`;
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** `provider/id` shown as the id alone, as a chat's speaker line shows it (the whole id stays on hover). */
+export function shortModel(model: string): string {
+  return model.split("/").pop() ?? model;
+}
+
+export function buildTeam({ bots, sessions, rooms, harnesses }: {
+  /** null until the list arrives: no bot group is drawn from an empty answer that has not come. */
+  bots: readonly BotProfile[] | null;
+  sessions: readonly TeamSession[];
+  rooms: RoomSummary[];
+  harnesses: readonly HarnessStatus[];
+}): TeamModel {
+  if (bots === null) return { bots: [], rooms };
+  const known = new Map<string, HarnessStatus>(harnesses.map((h) => [h.id as string, h]));
+  const profiles = new Map<string, BotProfile>(bots.map((b) => [b.id, b]));
+  const byBot = new Map<string, TeamThread[]>();
+  const orphaned: TeamThread[] = [];
+  for (const session of sessions) {
+    const botId = session.bot;
+    if (!botId) continue;
+    const profile = profiles.get(botId) ?? null;
+    const harness = known.get(session.harnessId) ?? null;
+    const thread: TeamThread = { session, harnessName: harness?.displayName ?? session.harnessId, model: profile?.model ?? null };
+    if (profile) byBot.set(botId, [...(byBot.get(botId) ?? []), thread]);
+    else orphaned.push(thread);
+  }
+  const cards: TeamBot[] = orderBots(bots).map((bot) => {
+    const harness = known.get(bot.harnessId) ?? null;
+    const threads = (byBot.get(bot.id) ?? []).sort(newestFirst);
+    return {
+      id: bot.id,
+      name: bot.name,
+      role: bot.role.trim() || null,
+      harnessId: bot.harnessId,
+      model: bot.model,
+      thinkingLevel: bot.thinkingLevel,
+      permissionMode: bot.permissionMode,
+      harness,
+      deleted: false,
+      capability: capabilityWords(harness, bot.permissionMode),
+      spend: spendWords(threads.map((thread) => thread.session.usage)),
+      threads,
+    };
+  });
+  // A deleted profile's thread keeps its tag: it is still a bot's chat, so it is listed rather than dropped.
+  if (orphaned.length > 0) {
+    const threads = orphaned.sort(newestFirst);
+    cards.push({
+      id: "",
+      name: DELETED_BOT_NAME,
+      role: null,
+      harnessId: null,
+      model: null,
+      thinkingLevel: null,
+      permissionMode: null,
+      harness: null,
+      deleted: true,
+      capability: null,
+      spend: spendWords(threads.map((thread) => thread.session.usage)),
+      threads,
+    });
+  }
+  return { bots: cards, rooms };
+}

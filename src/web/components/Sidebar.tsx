@@ -1,12 +1,13 @@
 // The sessions sidebar: two rows of chrome (the harness as its title with New chat and collapse; search with the filter
-// inside it) above the sessions in one of two views — Recent, one flat
-// list across projects under date headings, or Projects, grouped by folder with focus mode ("Show N
-// more" past a page), from the server's sessions overview. Rows warm their chat on hover, show a hover
+// inside it) above the sessions in one of three views — Recent, one flat
+// list across projects under date headings, Projects, grouped by folder with focus mode ("Show N
+// more" past a page), or Team, bots and rooms in the Awui scope alone — from the server's sessions overview. Rows warm their chat on hover, show a hover
 // card, carry a menu (new tab, resume command, pin, snooze, archive, move), and, in the Projects view,
 // drag to a new place inside their date section. On phones it is the drawer.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { ChatStatus, Checkout, HarnessStatus, ProjectSession, RoomSummary, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
+import type { BotProfile, ChatStatus, Checkout, HarnessStatus, ProjectSession, RoomSummary, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
 import { RoomList } from "./RoomList.js";
+import { TeamList } from "./TeamList.js";
 import { useDismiss, useLeave, useNow, useViewSlide } from "../hooks.js";
 import { projectScoped } from "../harness-policy.js";
 import { useHoverCard, type CardSide } from "../hover-card.js";
@@ -21,7 +22,7 @@ import { limitResetAt } from "../../shared/limit-stop.js";
 import { coarse, useRowSwipe } from "../gestures.js";
 import { focusProject, groupByProject, isWorking as statusWorking, localeWeekStart, isTrunkBranch, movedOrder, projectRows, sidebarSections, snoozeOptions, wakeLabel, type ProjectGroup } from "../session-groups.js";
 import { RECENT_PAGE, SHOW_MORE, projectTag, recentRows, type ProjectTag } from "../recent-view.js";
-import { useSidebarView } from "../sidebar-view.js";
+import { effectiveSidebarView, useSidebarView } from "../sidebar-view.js";
 import { applyHidden, applyQuick, asHideGroups, asQuickFilter, chipsShown, escapeClears, hideCounts, provenanceOf, quickCounts, QUICK_LABELS, type HideGroup, type QuickFilter } from "../sidebar-filter.js";
 import { load, save } from "../storage.js";
 import { harnessColor } from "../harness-colors.js";
@@ -1316,6 +1317,10 @@ export function Sidebar(props: {
   onOpenRoom: (roomId: string) => void;
   onNewRoom: () => void;
   onRefreshRooms: () => void;
+  /** The bot profiles Team lists; null until the list arrives. */
+  bots: BotProfile[] | null;
+  /** Open the bot profile dialog for a new bot (Team's own entry, and its empty state's). */
+  onNewBot: () => void;
   harnesses: HarnessStatus[];
   harnessId: string | null;
   onHarness: (id: string) => void;
@@ -1433,8 +1438,11 @@ export function Sidebar(props: {
   );
   // The Recent view (sidebar-view.ts, whose switch is beside search) is one flat list across the
   // projects; the Projects view is the grouped list below. A harness with no projects has no grouping
-  // to show, so there both views are the flat list.
-  const [view] = useSidebarView();
+  // to show, so there both views are the flat list. Team belongs to the Awui scope, so any other scope
+  // draws Recent while the saved view stays Team for the way back (effectiveSidebarView).
+  const [savedView, setView] = useSidebarView();
+  const view = effectiveSidebarView(savedView, props.harnessId, props.harnesses);
+  const team = view === "team";
   const weekStart = useMemo(localeWeekStart, []);
   const [recentLimit, setRecentLimit] = useState(RECENT_PAGE);
   const flat = view === "recent" || !projectScoped(props.harnesses, props.harnessId ?? "");
@@ -1720,8 +1728,8 @@ export function Sidebar(props: {
                     }}
                     aria-label="Search sessions"
                   />
-                  <SidebarViewMenu />
-                  <SidebarFilters quick={quick} quickCounts={quickCount} onQuickChange={pickQuick} hide={hide} counts={hideCount} onChange={pickHide} onRefresh={props.onRefresh} onNewRoom={props.onNewRoom} roomsAvailable={props.harnessId === "awui" || !props.harnesses.some((h) => h.id === "awui")} />
+                  <SidebarViewMenu harnessId={props.harnessId} harnesses={props.harnesses} />
+                  <SidebarFilters quick={quick} quickCounts={quickCount} onQuickChange={pickQuick} hide={hide} counts={hideCount} onChange={pickHide} onRefresh={props.onRefresh} onNewRoom={props.onNewRoom} roomsAvailable={props.harnessId === "awui" || !props.harnesses.some((h) => h.id === "awui")} teamAvailable={props.harnessId === "awui"} view={view} onView={setView} />
                 </div>
               </>
             )}
@@ -1753,6 +1761,30 @@ export function Sidebar(props: {
             </button>
           ) : null}
           {props.sessionsError ? <p className="sidebar-note is-warning">{props.sessionsError}</p> : null}
+          {team ? (
+            <TeamList
+              bots={props.bots}
+              sessions={props.overview.sessions}
+              harnesses={props.harnesses}
+              rooms={props.rooms}
+              roomsLoading={props.roomsLoading}
+              roomsError={props.roomsError}
+              activeRoomId={props.activeRoomId}
+              isActive={isActiveSession}
+              isWorking={isWorking}
+              onOpenThread={(s, newTab) => {
+                // Team reaches every harness, so the scope follows the thread it opens: the same harness switch the
+                // menu above and the room rows use, then the sidebar's own open path (which never changes the scope).
+                if (s.harnessId !== props.harnessId) props.onHarness(s.harnessId);
+                props.onOpenSession(s, newTab);
+              }}
+              onOpenRoom={props.onOpenRoom}
+              onNewRoom={props.onNewRoom}
+              onRefreshRooms={props.onRefreshRooms}
+              onNewBot={props.onNewBot}
+            />
+          ) : null}
+          {team ? null : (
           <ul
             ref={sessionList}
             className={`session-list${listScrolled ? " is-scrolled" : ""}`}
@@ -1898,9 +1930,10 @@ export function Sidebar(props: {
                 here, never a mask on the scroller (see .list-tray in sidebar.css). */}
             <li className="list-tray" role="presentation" aria-hidden="true" />
           </ul>
+          )}
         </div>
 
-        {!searching && (sections.counts.snoozed > 0 || sections.counts.settled > 0 || sections.counts.archived > 0) ? (
+        {!team && !searching && (sections.counts.snoozed > 0 || sections.counts.settled > 0 || sections.counts.archived > 0) ? (
           <div className="list-toggles">
             {sections.counts.snoozed > 0 ? (
               <button type="button" className="show-more" aria-pressed={showSnoozed} onClick={() => setShowSnoozed((v) => !v)}>
@@ -1919,7 +1952,7 @@ export function Sidebar(props: {
             ) : null}
           </div>
         ) : null}
-        {!selection.on && needs.length > 0 ? (
+        {!team && !selection.on && needs.length > 0 ? (
           // A scrolled phone list has no rail: keep its one action that needs a person within reach.
           <button
             type="button"

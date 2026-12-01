@@ -1,10 +1,11 @@
 // The sidebar's filter disclosure: quick filters and the kinds of session to hide.
-// Native Tab and radio keys keep their form semantics; view selection lives beside search.
+// Native Tab and radio keys keep their form semantics; view selection lives beside search (and here, as the
+// radios a narrow phone gets instead of it — Team joins them only in the Awui scope, which is the one it lists).
 import { useLayoutEffect, useRef, useState } from "react";
 import { HIDE_GROUPS, HIDE_HINTS, HIDE_LABELS, QUICK_FILTERS, QUICK_LABELS, type HideGroup, type QuickFilter } from "../sidebar-filter.js";
 import { IconFilter, IconPlus, IconRefresh } from "../icons.js";
-import { useSidebarView } from "../sidebar-view.js";
-export function SidebarFilters({ quick, quickCounts, onQuickChange, hide, counts, onChange, onRefresh, onNewRoom, roomsAvailable }: {
+import type { SidebarView } from "../sidebar-view.js";
+export function SidebarFilters({ quick, quickCounts, onQuickChange, hide, counts, onChange, onRefresh, onNewRoom, roomsAvailable, teamAvailable, view, onView }: {
   quick: QuickFilter | null;
   quickCounts: Record<QuickFilter, number>;
   onQuickChange: (next: QuickFilter | null) => void;
@@ -14,12 +15,16 @@ export function SidebarFilters({ quick, quickCounts, onQuickChange, hide, counts
   onRefresh: () => void;
   onNewRoom: () => void;
   roomsAvailable: boolean;
+  /** The Awui scope draws here: Team joins the View radios there, as it joins the menu beside search. */
+  teamAvailable: boolean;
+  /** The view the list draws (the sidebar resolves it: a coding scope falls back to Recent) and its setter. */
+  view: SidebarView;
+  onView: (view: SidebarView) => void;
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<DOMRect | null>(null);
-  const [view, setView] = useSidebarView();
   const active = hide.length + (quick ? 1 : 0);
   const toggle = (group: HideGroup) => onChange(hide.includes(group) ? hide.filter((g) => g !== group) : [...hide, group]);
   const clear = () => onChange([]);
@@ -69,10 +74,10 @@ export function SidebarFilters({ quick, quickCounts, onQuickChange, hide, counts
           >
             <div className="filter-view" role="radiogroup" aria-label="View">
               <span className="filter-heading">View</span>
-              {(["recent", "projects"] as const).map((option) => (
+              {(teamAvailable ? (["recent", "projects", "team"] as const) : (["recent", "projects"] as const)).map((option) => (
                 <label key={option} className="filter-row">
-                  <input type="radio" name="sidebar-view" checked={view === option} onChange={() => setView(option)} />
-                  <span className="filter-label">{option === "recent" ? "Recent" : "Projects"}</span>
+                  <input type="radio" name="sidebar-view" checked={view === option} onChange={() => onView(option)} />
+                  <span className="filter-label">{option === "recent" ? "Recent" : option === "projects" ? "Projects" : "Team"}</span>
                 </label>
               ))}
             </div>

@@ -2505,6 +2505,8 @@ export function App() {
         onOpenRoom={openRoom}
         onNewRoom={() => setRoomEditor({ mode: "create" })}
         onRefreshRooms={() => void refreshRooms()}
+        bots={botsList}
+        onNewBot={() => setBotEditor({ botId: null })}
         onOpenSession={(s, newTab) => {
           leaveRoom();
           void openSession(s, { newTab });

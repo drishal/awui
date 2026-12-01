@@ -1,0 +1,189 @@
+// The sidebar's Team mode: bots with their threads from every harness, then the rooms. Only the Awui scope
+// draws it (sidebar-view.ts says what a scope shows). A bot's card names what the harness itself reports — the
+// mark, the model, the thinking level, the capability words, the spend — and its threads are the ordinary
+// session rows: the same classes, the same mark column, the agent's own status under the title. Opening a
+// thread is the sidebar's own open path, with the scope switched to the thread's harness first.
+import type { BotProfile, HarnessStatus, ProjectSession, RoomSummary } from "../../shared/protocol.js";
+import { IconAgents, IconChevronDown, IconPlus } from "../icons.js";
+import { harnessColor } from "../harness-colors.js";
+import { isModKey } from "../shortcuts.js";
+import { plainTitle } from "../plain-title.js";
+import { rowState, rowSubline } from "../session-state.js";
+import { shortAgo } from "../turns.js";
+import { buildTeam, shortModel, threadTitle, type TeamBot, type TeamThread } from "../team.js";
+import { HarnessMark } from "./HarnessMark.js";
+import { RoomList } from "./RoomList.js";
+import { WorkingRing } from "./WorkingRing.js";
+
+const EMPTY_WORDS = "Bots are named agents on any of your harnesses. Bots on the Awui harness only read; bots on coding harnesses can edit.";
+
+export function TeamList({
+  bots,
+  sessions,
+  harnesses,
+  rooms,
+  roomsLoading,
+  roomsError,
+  activeRoomId,
+  isActive,
+  isWorking,
+  onOpenThread,
+  onOpenRoom,
+  onNewRoom,
+  onRefreshRooms,
+  onNewBot,
+}: {
+  /** The profiles, null until the list arrives. */
+  bots: BotProfile[] | null;
+  /** Every harness's sessions: a bot's threads are not narrowed to the scope that draws this list. */
+  sessions: readonly ProjectSession[];
+  harnesses: HarnessStatus[];
+  rooms: RoomSummary[] | null;
+  roomsLoading: boolean;
+  roomsError: string | null;
+  activeRoomId: string | null;
+  isActive: (s: ProjectSession) => boolean;
+  isWorking: (s: ProjectSession) => boolean;
+  onOpenThread: (s: ProjectSession, newTab: boolean) => void;
+  onOpenRoom: (roomId: string) => void;
+  onNewRoom: () => void;
+  onRefreshRooms: () => void;
+  onNewBot: () => void;
+}) {
+  const team = buildTeam({ bots, sessions, rooms: rooms ?? [], harnesses });
+  return (
+    <ul className="session-list team-list" aria-label="Team">
+      <li className="project-group section-group is-open team-bots-group" data-testid="team-bots-group">
+        <div className="project-head" role="group" aria-label="Bots">
+          <span className="project-toggle team-group-head">
+            <IconChevronDown size={12} className="group-chevron" />
+            <IconAgents size={14} />
+            <span className="project-name section-name">Bots</span>
+            {team.bots.length > 0 ? <span className="group-count">{team.bots.length}</span> : null}
+          </span>
+          <span className="team-group-actions">
+            <button type="button" className="icon-btn" aria-label="New bot" title="New bot" onClick={onNewBot}>
+              <IconPlus size={14} />
+            </button>
+          </span>
+        </div>
+        <ul className="session-sublist" aria-label="Bots">
+          {bots === null ? <li className="sidebar-note">Loading bots…</li> : null}
+          {bots !== null && team.bots.length === 0 ? (
+            <li className="team-empty" data-testid="team-empty">
+              <p className="team-empty-words">{EMPTY_WORDS}</p>
+              <span className="team-empty-actions">
+                {/* The starter team is P0.7's template form: the entry is here so the empty state names it, and
+                    it stays disabled rather than opening a flow that does not exist yet. */}
+                <button type="button" className="btn btn-small btn-ghost" disabled title="Starter teams are not built yet">
+                  Set up a starter team
+                </button>
+                <button type="button" className="btn btn-small" onClick={onNewBot}>
+                  New bot
+                </button>
+              </span>
+            </li>
+          ) : null}
+          {team.bots.map((bot) => (
+            <BotCard key={bot.id || "deleted"} bot={bot} isActive={isActive} isWorking={isWorking} onOpenThread={onOpenThread} />
+          ))}
+        </ul>
+      </li>
+      <RoomList rooms={rooms} activeRoomId={activeRoomId} loading={roomsLoading} error={roomsError} onOpen={onOpenRoom} onNew={onNewRoom} onRefresh={onRefreshRooms} />
+    </ul>
+  );
+}
+
+function BotCard({ bot, isActive, isWorking, onOpenThread }: {
+  bot: TeamBot;
+  isActive: (s: ProjectSession) => boolean;
+  isWorking: (s: ProjectSession) => boolean;
+  onOpenThread: (s: ProjectSession, newTab: boolean) => void;
+}) {
+  return (
+    <li className={`team-bot${bot.deleted ? " is-deleted" : ""}`} data-testid="team-bot" data-bot={bot.name}>
+      <div className="team-bot-head">
+        {bot.harness ? <HarnessMark harness={bot.harness} size={16} /> : null}
+        <span className="team-bot-name">{bot.name}</span>
+        {bot.role ? <span className="team-bot-role">{bot.role}</span> : null}
+        <span className="team-bot-facts">
+          {bot.model ? (
+            <span className="team-bot-fact" title={`Model: ${bot.model}`}>
+              {shortModel(bot.model)}
+            </span>
+          ) : null}
+          {bot.thinkingLevel ? (
+            <span className="team-bot-fact" title="Thinking level">
+              {bot.thinkingLevel}
+            </span>
+          ) : null}
+        </span>
+        <span className="team-bot-spend" title="What this bot's threads moved and cost">
+          {bot.spend}
+        </span>
+      </div>
+      {bot.capability ? <p className="team-bot-words">{bot.capability}</p> : null}
+      {bot.threads.length > 0 ? (
+        <ul className="session-sublist team-threads" aria-label={`${bot.name}'s threads`}>
+          {bot.threads.map((thread) => (
+            <ThreadRow key={thread.session.id} thread={thread} active={isActive(thread.session)} working={isWorking(thread.session)} onOpen={onOpenThread} />
+          ))}
+        </ul>
+      ) : (
+        <p className="team-bot-quiet">No threads yet</p>
+      )}
+    </li>
+  );
+}
+
+/** An ordinary session row: the harness's mark in the mark column (a run's ring while it works), the title,
+ *  then the harness and model it runs on and whatever the agent's own status line says. */
+function ThreadRow({ thread, active, working, onOpen }: {
+  thread: TeamThread;
+  active: boolean;
+  working: boolean;
+  onOpen: (s: ProjectSession, newTab: boolean) => void;
+}) {
+  const s = thread.session;
+  const state = rowState(s, { working, showHarness: false });
+  // A thread's tag line is the harness and model above, so only the session's own fact rides beside it.
+  const line = rowSubline(s, {});
+  const sub = line && line.kind !== "tag" ? line : null;
+  const age = s.updatedAt ? shortAgo(Date.parse(s.updatedAt)) : "";
+  const harnessName = thread.harnessName;
+  // A bot's first prompt carries the hidden envelope and the harness named the session after it: the row shows
+  // what the person wrote, and names the chat itself when that leaves nothing to read.
+  const title = plainTitle(threadTitle(s.title)) || "Bot chat";
+  return (
+    <li className="session-item team-thread">
+      <button
+        type="button"
+        className={`session${active ? " is-active" : ""}${working ? " is-working" : ""}${state.unread ? " is-unread" : ""}`}
+        aria-current={active ? "true" : undefined}
+        title={sub ? `${title} · ${sub.text}` : title}
+        onClick={(e) => onOpen(s, isModKey(e))}
+      >
+        {working ? <WorkingRing harnessId={s.harnessId} colored /> : <span className="harness-dot" style={harnessColor(s.harnessId)} role="img" aria-label={harnessName} title={harnessName} />}
+        <span className="session-body has-sub">
+          <span className="session-title-line">
+            <span className="session-title">{title}</span>
+            <span className="session-slot">
+              {state.word ? (
+                <span className={`session-state is-${state.word.tone}`}>{state.word.text}</span>
+              ) : (
+                <span className="session-time">{age}</span>
+              )}
+            </span>
+          </span>
+          <span className={`session-sub${sub?.kind === "agent" ? ` session-agent is-${sub.state}` : ""}`}>
+            <span className="session-sub-name">
+              {harnessName}
+              {thread.model ? ` · ${shortModel(thread.model)}` : ""}
+            </span>
+            {sub ? <span className="team-thread-status">{sub.text}</span> : null}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+}
