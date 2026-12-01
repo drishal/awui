@@ -217,3 +217,147 @@ describe("lifetime", () => {
     }
   });
 });
+
+describe("theme colours", () => {
+  it("answers OSC 10 and OSC 11 colour queries with the theme's colours", () => {
+    const replies: string[] = [];
+    const term = vt.createTerminal({ cols: 20, rows: 5, onReply: (b) => replies.push(str(b)), theme: { foreground: 0xaabbcc, background: 0x112233, cursor: 0xff8800 } });
+    term.write("\x1b]10;?\x07");
+    expect(replies.at(-1)).toMatch(/^\x1b\]10;rgb:aaaa\/bbbb\/cccc(\x07|\x1b\\)$/);
+    term.write("\x1b]11;?\x1b\\");
+    expect(replies.at(-1)).toMatch(/^\x1b\]11;rgb:1111\/2222\/3333(\x07|\x1b\\)$/);
+    term.update();
+    expect(term.colors()).toMatchObject({ foreground: 0xaabbcc, background: 0x112233, cursor: 0xff8800 });
+    term.dispose();
+  });
+
+  it("takes a 16-colour palette and keeps the engine's own for the rest", () => {
+    const { term } = make();
+    const base = (term.update(), term.colors().palette[200] as number);
+    term.setTheme({ foreground: 0xffffff, background: 0x000000, palette: [0x010203, 0x0a0b0c] });
+    term.update();
+    const palette = term.colors().palette;
+    expect(palette[0]).toBe(0x010203);
+    expect(palette[1]).toBe(0x0a0b0c);
+    expect(palette[200]).toBe(base);
+    term.dispose();
+  });
+});
+
+describe("title and bell", () => {
+  it("calls back with the title a program set, and rings the bell", () => {
+    const titles: string[] = [];
+    let bells = 0;
+    const term = vt.createTerminal({ cols: 20, rows: 5, onTitle: (t) => titles.push(t), onBell: () => { bells++; } });
+    term.write("\x1b]2;make test — awui\x07");
+    expect(titles).toEqual(["make test — awui"]);
+    expect(term.title).toBe("make test — awui");
+    term.write("\x07");
+    expect(bells).toBe(1);
+    term.dispose();
+  });
+});
+
+describe("mouse and focus", () => {
+  const cell = { cellWidthPx: 10, cellHeightPx: 20 };
+  it("reports nothing until the program asks, then an SGR click at the cell under the pointer", () => {
+    const term = vt.createTerminal({ cols: 40, rows: 10, ...cell });
+    // A pointer at the 5th column (x 45) of the 3rd row (y 45).
+    expect(term.encodeMouse({ action: "press", button: "left", x: 45, y: 45 }).length).toBe(0);
+    term.write("\x1b[?1000h\x1b[?1006h"); // normal tracking, SGR coordinates
+    expect(term.mouseTracking).toBe(true);
+    expect(str(term.encodeMouse({ action: "press", button: "left", x: 45, y: 45 }))).toBe("\x1b[<0;5;3M");
+    expect(str(term.encodeMouse({ action: "release", button: "left", x: 45, y: 45 }))).toBe("\x1b[<0;5;3m");
+    expect(str(term.encodeMouse({ action: "press", button: "right", x: 5, y: 5 }))).toBe("\x1b[<2;1;1M");
+    expect(str(term.encodeMouse({ action: "press", button: "wheel-up", x: 5, y: 5 }))).toBe("\x1b[<64;1;1M");
+    term.dispose();
+  });
+
+  it("reports motion only in the tracking modes that include it", () => {
+    const term = vt.createTerminal({ cols: 40, rows: 10, ...cell });
+    term.write("\x1b[?1000h\x1b[?1006h");
+    expect(term.encodeMouse({ action: "motion", x: 45, y: 45 }).length).toBe(0);
+    term.write("\x1b[?1003h"); // any-motion tracking
+    expect(str(term.encodeMouse({ action: "motion", x: 45, y: 45 }))).toBe("\x1b[<35;5;3M");
+    term.dispose();
+  });
+
+  it("needs the cell size to place a pointer", () => {
+    const term = vt.createTerminal({ cols: 40, rows: 10 });
+    expect(() => term.encodeMouse({ action: "press", button: "left", x: 1, y: 1 })).toThrow(/cell size/);
+    term.dispose();
+  });
+
+  it("reports focus in and out only when the program asked (mode 1004)", () => {
+    const { term } = make();
+    expect(term.encodeFocus(true).length).toBe(0);
+    term.write("\x1b[?1004h");
+    expect(term.focusReporting).toBe(true);
+    expect(str(term.encodeFocus(true))).toBe("\x1b[I");
+    expect(str(term.encodeFocus(false))).toBe("\x1b[O");
+    term.dispose();
+  });
+
+  it("hands the real cell size to the engine's size reports", () => {
+    const replies: string[] = [];
+    const term = vt.createTerminal({ cols: 20, rows: 5, onReply: (b) => replies.push(str(b)) });
+    term.write("\x1b[?2048h");
+    term.resize(30, 6, 8, 16);
+    expect(replies.at(-1)).toBe("\x1b[48;6;30;96;240t"); // rows;cols;height px;width px
+    term.dispose();
+  });
+});
+
+describe("selection", () => {
+  it("selects a run of cells, marks them for drawing, and extracts their text", () => {
+    const { term } = make(30, 4);
+    term.write("alpha beta\r\ngamma delta");
+    term.update();
+    expect(term.hasSelection).toBe(false);
+    expect(term.selectionText()).toBe("");
+    term.select({ x: 6, y: 0 }, { x: 4, y: 1 });
+    expect(term.hasSelection).toBe(true);
+    expect(term.selectionText()).toBe("beta\ngamma");
+    term.update();
+    const marked: Record<number, number[]> = {};
+    term.forEachRow((y, c) => { marked[y] = [...c.selected.subarray(0, 12)]; }, true);
+    expect(marked[0]).toEqual([0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]); // a selection that continues on the next row runs to the end of this one
+    expect(marked[1]?.slice(0, 7)).toEqual([1, 1, 1, 1, 1, 0, 0]);
+    term.clearSelection();
+    expect(term.hasSelection).toBe(false);
+    expect(term.selectionText()).toBe("");
+    term.dispose();
+  });
+
+  it("selects a word on a double click and a line on a triple click", () => {
+    const { term } = make(30, 4);
+    term.write("alpha beta\r\ngamma delta");
+    expect(term.selectWord({ x: 7, y: 0 })).toBe(true);
+    expect(term.selectionText()).toBe("beta");
+    expect(term.selectLine({ x: 3, y: 1 })).toBe(true);
+    expect(term.selectionText()).toBe("gamma delta");
+    term.dispose();
+  });
+
+  it("can select a block", () => {
+    const { term } = make(30, 4);
+    term.write("abcdef\r\nghijkl");
+    term.select({ x: 1, y: 0 }, { x: 3, y: 1 }, true);
+    expect(term.selectionText()).toBe("bcd\nhij");
+    term.dispose();
+  });
+});
+
+describe("what a program in the terminal may not do", () => {
+  it("cannot write or read the clipboard: OSC 52 is ignored and the engine's clipboard callbacks are never installed", () => {
+    const { term, replies } = make();
+    term.write("before\x1b]52;c;aGVsbG8gY2xpcGJvYXJk\x07after");
+    term.write("\x1b]52;c;?\x07"); // a read request
+    expect(replies).toEqual([]);
+    expect(term.text()).toBe("beforeafter");
+    // The rule is also pinned at its source: no option for the engine's clipboard callbacks appears in the bindings.
+    const source = readFileSync(path.join(import.meta.dirname, "..", "..", "src", "web", "terminal", "vt.ts"), "utf8");
+    expect(source).not.toMatch(/option\(\s*"CLIPBOARD_(WRITE|READ)"/);
+    term.dispose();
+  });
+});

@@ -242,6 +242,43 @@ export interface TerminalOptions {
    * Alt as an ESC prefix is always on; this only decides what Option means.
    */
   optionAsAlt?: boolean;
+  /** The colours the terminal reports to programs that ask (OSC 10/11/4 queries) and draws by default. */
+  theme?: TerminalTheme;
+  /** The title a program set (OSC 0 / OSC 2). */
+  onTitle?: (title: string) => void;
+  /** A program rang the bell (BEL). */
+  onBell?: () => void;
+  // Clipboard access by programs (OSC 52 and its kin) is deliberately not an option: a program in the terminal must
+  // not be able to write to, or read, the user's clipboard. The engine's clipboard callbacks are never installed.
+}
+
+/** Colours as 0x00RRGGBB. */
+export interface TerminalTheme {
+  foreground: number;
+  background: number;
+  /** The cursor colour; omitted, the cursor takes the foreground. */
+  cursor?: number;
+  /** Palette entries from 0: a theme usually gives the first 16, the rest keep the engine's 6x6x6 cube and greys. */
+  palette?: ArrayLike<number>;
+}
+
+/** A cell in the viewport. */
+export interface CellPos {
+  x: number;
+  y: number;
+}
+
+export type MouseButtonName = "left" | "middle" | "right" | "wheel-up" | "wheel-down" | "wheel-left" | "wheel-right";
+
+/** A pointer event for the program, when it asked to hear about the mouse. */
+export interface MouseInput {
+  action: "press" | "release" | "motion";
+  /** Omitted for motion with no button down. */
+  button?: MouseButtonName;
+  /** Position in device pixels from the top-left of the grid (the surface the cell size was measured on). */
+  x: number;
+  y: number;
+  mods?: number;
 }
 
 /** Whether this browser is on a Mac (the only place Option composes characters). */
@@ -449,6 +486,9 @@ export class Terminal {
   private readonly replies: Uint8Array[] = [];
   private readonly onReply: ((bytes: Uint8Array) => void) | undefined;
   private readonly optionAsAlt: boolean;
+  private readonly mouseEncoder: number;
+  private readonly callbacks: number[] = [];
+  private readonly held = new Set<string>();
   private _cols: number;
   private _rows: number;
   private cellPx: [number, number];
@@ -471,7 +511,18 @@ export class Terminal {
     // write_pty(terminal, userdata, data, len): the reply is copied out now (the engine reuses the memory) and
     // delivered once the write that caused it has returned, so a handler can safely write back to the terminal.
     this.writePty = abi.callback(4, (_t, _u, ptr, len) => { this.replies.push(abi.u8().slice(ptr, ptr + len)); });
+    this.mouseEncoder = abi.handle("ghostty_mouse_encoder_new", (slot) => abi.call("ghostty_mouse_encoder_new", 0, slot));
     this.option("WRITE_PTY", this.writePty);
+    if (options.onTitle) {
+      const onTitle = options.onTitle;
+      this.callbacks.push(abi.callback(2, () => onTitle(this.title)));
+      this.option("TITLE_CHANGED", this.callbacks.at(-1) as number);
+    }
+    if (options.onBell) {
+      const onBell = options.onBell;
+      this.callbacks.push(abi.callback(2, () => onBell()));
+      this.option("BELL", this.callbacks.at(-1) as number);
+    }
     this.u32Option("SCROLLBACK_MAX_LINES", options.scrollbackLines ?? DEFAULT_SCROLLBACK_LINES);
     this.u32Option("SCROLLBACK_MAX_BYTES", SCROLLBACK_MAX_BYTES);
     // Grapheme clustering (mode 2027) on by default, so emoji sequences and combining marks share one cell.
@@ -482,6 +533,7 @@ export class Terminal {
       flags: new Uint16Array(n), wide: new Uint8Array(n), selected: new Uint8Array(n),
     };
     if (this.cellPx[0] > 0 && this.cellPx[1] > 0) this.resize(this._cols, this._rows);
+    if (options.theme) this.setTheme(options.theme);
   }
 
   get cols(): number { return this._cols; }
@@ -778,11 +830,16 @@ export class Terminal {
 
   /** The screen as plain text: wrapped lines joined, trailing blanks and empty rows trimmed. `viewport` is just what shows. */
   text(scope: "all" | "viewport" = "all"): string {
+    return this.format(scope === "viewport" ? (formatter) => this.selectViewport(formatter) : undefined);
+  }
+
+  /** Runs the plain-text formatter, after `configure` has set its options. */
+  private format(configure?: (formatter: number) => void): string {
     this.alive();
     const abi = this.abi;
     const formatter = abi.handle("ghostty_formatter_terminal_new", (slot) => abi.call("ghostty_formatter_terminal_new", 0, slot, this.handle));
     try {
-      if (scope === "viewport") this.selectViewport(formatter);
+      configure?.(formatter);
       const written = abi.alloc(4);
       try {
         const probe = abi.call("ghostty_formatter_format_buf", formatter, 0, 0, written);
@@ -799,23 +856,194 @@ export class Terminal {
 
   private selectViewport(formatter: number): void {
     const abi = this.abi;
-    const pointSize = abi.sizeOf("GhosttyPoint");
-    const selSize = abi.sizeOf("GhosttySelection");
-    abi.with(pointSize + selSize, (base) => {
-      const sel = base + pointSize;
-      const ref = (field: string, x: number, y: number) => {
-        const v = abi.view();
-        v.setInt32(base + abi.offset("GhosttyPoint", "tag"), abi.enumValue("GhosttyPointTag", "VIEWPORT"), true);
-        const coord = base + abi.offset("GhosttyPoint", "value");
-        v.setUint16(coord + abi.offset("GhosttyPointCoordinate", "x"), x, true);
-        v.setUint32(coord + abi.offset("GhosttyPointCoordinate", "y"), y, true);
-        const out = sel + abi.offset("GhosttySelection", field);
-        abi.check("ghostty_terminal_grid_ref", this.handle, base, out);
-      };
-      ref("start", 0, 0);
-      ref("end", this._cols - 1, this._rows - 1);
+    abi.with(abi.sizeOf("GhosttySelection"), (sel) => {
+      this.viewportRef({ x: 0, y: 0 }, sel + abi.offset("GhosttySelection", "start"));
+      this.viewportRef({ x: this._cols - 1, y: this._rows - 1 }, sel + abi.offset("GhosttySelection", "end"));
       abi.u8()[sel + abi.offset("GhosttySelection", "rectangle")] = 0;
       abi.check("ghostty_formatter_set", formatter, abi.enumValue("GhosttyFormatterOption", "SELECTION"), sel);
+    });
+  }
+
+  // -- colours, title ---------------------------------------------------------------------------------------------
+
+  /** The colours the terminal reports and draws by default; a program's own OSC 4/10/11 changes still apply on top. */
+  setTheme(theme: TerminalTheme): void {
+    this.alive();
+    const abi = this.abi;
+    const rgb = (n: number) => [(n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const setColor = (name: string, color: number | undefined) => {
+      if (color === undefined) { this.option(name, 0); return; }
+      abi.with(3, (p) => { abi.u8().set(rgb(color), p); this.option(name, p); });
+    };
+    setColor("COLOR_FOREGROUND", theme.foreground);
+    setColor("COLOR_BACKGROUND", theme.background);
+    setColor("COLOR_CURSOR", theme.cursor);
+    if (theme.palette) {
+      abi.with(768, (p) => {
+        // Start from the engine's own default palette so a 16-colour theme keeps the colour cube and the greys.
+        abi.check("ghostty_terminal_get", this.handle, abi.enumValue("GhosttyTerminalData", "COLOR_PALETTE_DEFAULT"), p);
+        for (let i = 0; i < Math.min(256, theme.palette?.length ?? 0); i++) abi.u8().set(rgb(theme.palette?.[i] as number), p + i * 3);
+        this.option("COLOR_PALETTE", p);
+      });
+    } else this.option("COLOR_PALETTE", 0);
+  }
+
+  /** The title a program set with OSC 0 / OSC 2, or "". */
+  get title(): string {
+    this.alive();
+    const abi = this.abi;
+    return abi.with(abi.sizeOf("GhosttyString"), (out) => {
+      if (abi.call("ghostty_terminal_get", this.handle, abi.enumValue("GhosttyTerminalData", "TITLE"), out) !== SUCCESS) return "";
+      const v = abi.view();
+      const len = v.getUint32(out + abi.offset("GhosttyString", "len"), true);
+      return len === 0 ? "" : decoder.decode(abi.u8().subarray(v.getUint32(out + abi.offset("GhosttyString", "ptr"), true), v.getUint32(out + abi.offset("GhosttyString", "ptr"), true) + len));
+    });
+  }
+
+  // -- mouse and focus --------------------------------------------------------------------------------------------
+
+  /**
+   * The bytes that tell a program about a pointer event, in the format and for the events it asked for (X10, normal,
+   * button, any-motion tracking; legacy, UTF-8, SGR (1006) or pixel coordinates). Empty when it asked for none, so the
+   * caller keeps the event (a scroll, a selection).
+   */
+  encodeMouse(input: MouseInput): Uint8Array {
+    this.alive();
+    const abi = this.abi;
+    if (this.cellPx[0] <= 0 || this.cellPx[1] <= 0) throw new Error("encodeMouse needs the cell size in pixels (cellWidthPx / cellHeightPx, or resize with them)");
+    const names = { left: "LEFT", middle: "MIDDLE", right: "RIGHT", "wheel-up": "FOUR", "wheel-down": "FIVE", "wheel-left": "SIX", "wheel-right": "SEVEN" } as const;
+    if (input.button !== undefined && input.action !== "motion") {
+      if (input.action === "press") this.held.add(input.button); else this.held.delete(input.button);
+    }
+    abi.check("ghostty_mouse_encoder_set_from_terminal", this.mouseEncoder, this.handle);
+    const sizeType = "GhosttyMouseEncoderSize";
+    abi.with(abi.sizeOf(sizeType) + 4, (mem) => {
+      const v = abi.view();
+      v.setUint32(mem, abi.sizeOf(sizeType), true);
+      const set = (field: string, n: number) => v.setUint32(mem + abi.offset(sizeType, field), n, true);
+      set("screen_width", this._cols * this.cellPx[0]);
+      set("screen_height", this._rows * this.cellPx[1]);
+      set("cell_width", this.cellPx[0]);
+      set("cell_height", this.cellPx[1]);
+      abi.check("ghostty_mouse_encoder_set", this.mouseEncoder, abi.enumValue("GhosttyMouseEncoderOption", "SIZE"), mem);
+      const flag = mem + abi.sizeOf(sizeType);
+      abi.u8()[flag] = this.held.size > 0 ? 1 : 0;
+      abi.check("ghostty_mouse_encoder_set", this.mouseEncoder, abi.enumValue("GhosttyMouseEncoderOption", "ANY_BUTTON_PRESSED"), flag);
+      abi.u8()[flag] = 1;
+      abi.check("ghostty_mouse_encoder_set", this.mouseEncoder, abi.enumValue("GhosttyMouseEncoderOption", "TRACK_LAST_CELL"), flag);
+    });
+    const event = abi.handle("ghostty_mouse_event_new", (slot) => abi.call("ghostty_mouse_event_new", 0, slot));
+    try {
+      abi.check("ghostty_mouse_event_set_action", event, abi.enumValue("GhosttyMouseAction", { press: "PRESS", release: "RELEASE", motion: "MOTION" }[input.action]));
+      if (input.button === undefined) abi.check("ghostty_mouse_event_clear_button", event);
+      else abi.check("ghostty_mouse_event_set_button", event, abi.enumValue("GhosttyMouseButton", names[input.button]));
+      abi.check("ghostty_mouse_event_set_mods", event, input.mods ?? 0);
+      // The position is a GhosttyMousePosition (two f32) passed by pointer.
+      abi.with(8, (pos) => {
+        abi.view().setFloat32(pos, input.x, true);
+        abi.view().setFloat32(pos + 4, input.y, true);
+        abi.check("ghostty_mouse_event_set_position", event, pos);
+      });
+      return abi.with(64 + 4, (buf) => {
+        const written = buf + 64;
+        const result = abi.call("ghostty_mouse_encoder_encode", this.mouseEncoder, event, buf, 64, written);
+        if (result !== SUCCESS) throw new VtError("ghostty_mouse_encoder_encode", result);
+        return abi.u8().slice(buf, buf + abi.view().getUint32(written, true));
+      });
+    } finally { abi.call("ghostty_mouse_event_free", event); }
+  }
+
+  /** The focus-in / focus-out report (CSI I / CSI O) a program asked for with mode 1004; empty when it did not. */
+  encodeFocus(gained: boolean): Uint8Array {
+    this.alive();
+    if (!this.focusReporting) return new Uint8Array();
+    const abi = this.abi;
+    return abi.with(16 + 4, (buf) => {
+      const written = buf + 16;
+      abi.check("ghostty_focus_encode", abi.enumValue("GhosttyFocusEvent", gained ? "GAINED" : "LOST"), buf, 16, written);
+      return abi.u8().slice(buf, buf + abi.view().getUint32(written, true));
+    });
+  }
+
+  // -- selection --------------------------------------------------------------------------------------------------
+
+  /** Selects from one viewport cell to another (inclusive, either order); `rectangle` selects a block instead of a run of lines. */
+  select(start: CellPos, end: CellPos, rectangle = false): void {
+    this.alive();
+    const abi = this.abi;
+    abi.with(abi.sizeOf("GhosttySelection"), (sel) => {
+      this.viewportRef(start, sel + abi.offset("GhosttySelection", "start"));
+      this.viewportRef(end, sel + abi.offset("GhosttySelection", "end"));
+      abi.u8()[sel + abi.offset("GhosttySelection", "rectangle")] = rectangle ? 1 : 0;
+      this.option("SELECTION", sel);
+    });
+  }
+
+  /** Selects the word under a viewport cell (double click); false when there is none. */
+  selectWord(at: CellPos): boolean {
+    this.alive();
+    const abi = this.abi;
+    const type = "GhosttyTerminalSelectWordOptions";
+    return abi.with(abi.sizeOf(type) + abi.sizeOf("GhosttySelection"), (mem) => {
+      abi.view().setUint32(mem, abi.sizeOf(type), true);
+      this.viewportRef(at, mem + abi.offset(type, "ref"));
+      const out = mem + abi.sizeOf(type);
+      if (abi.call("ghostty_terminal_select_word", this.handle, mem, out) !== SUCCESS) return false;
+      this.option("SELECTION", out);
+      return true;
+    });
+  }
+
+  /** Selects the line under a viewport cell (triple click); false when there is none. */
+  selectLine(at: CellPos): boolean {
+    this.alive();
+    const abi = this.abi;
+    const type = "GhosttyTerminalSelectLineOptions";
+    return abi.with(abi.sizeOf(type) + abi.sizeOf("GhosttySelection"), (mem) => {
+      abi.view().setUint32(mem, abi.sizeOf(type), true);
+      this.viewportRef(at, mem + abi.offset(type, "ref"));
+      const out = mem + abi.sizeOf(type);
+      if (abi.call("ghostty_terminal_select_line", this.handle, mem, out) !== SUCCESS) return false;
+      this.option("SELECTION", out);
+      return true;
+    });
+  }
+
+  clearSelection(): void {
+    this.alive();
+    this.option("SELECTION", 0);
+  }
+
+  /** Whether anything is selected. */
+  get hasSelection(): boolean {
+    return this.withSelection(() => true) ?? false;
+  }
+
+  /** The selected text as it should be copied: wrapped lines joined, trailing blanks trimmed. Empty when nothing is selected. */
+  selectionText(): string {
+    return this.withSelection((sel) => this.format((formatter) => this.abi.check("ghostty_formatter_set", formatter, this.abi.enumValue("GhosttyFormatterOption", "SELECTION"), sel))) ?? "";
+  }
+
+  /** Runs `use` with a pointer to the current selection, or returns undefined when there is none. */
+  private withSelection<T>(use: (sel: number) => T): T | undefined {
+    this.alive();
+    const abi = this.abi;
+    return abi.with(abi.sizeOf("GhosttySelection"), (sel) => {
+      const result = abi.call("ghostty_terminal_get", this.handle, abi.enumValue("GhosttyTerminalData", "SELECTION"), sel);
+      return result === SUCCESS ? use(sel) : undefined;
+    });
+  }
+
+  /** Fills a grid reference for a viewport cell at `out`. */
+  private viewportRef(at: CellPos, out: number): void {
+    const abi = this.abi;
+    abi.with(abi.sizeOf("GhosttyPoint"), (point) => {
+      const v = abi.view();
+      v.setInt32(point + abi.offset("GhosttyPoint", "tag"), abi.enumValue("GhosttyPointTag", "VIEWPORT"), true);
+      const coord = point + abi.offset("GhosttyPoint", "value");
+      v.setUint16(coord + abi.offset("GhosttyPointCoordinate", "x"), Math.max(0, Math.min(this._cols - 1, at.x)), true);
+      v.setUint32(coord + abi.offset("GhosttyPointCoordinate", "y"), Math.max(0, Math.min(this._rows - 1, at.y)), true);
+      abi.check("ghostty_terminal_grid_ref", this.handle, point, out);
     });
   }
 
@@ -827,11 +1055,13 @@ export class Terminal {
     this.freed = true;
     const abi = this.abi;
     abi.call("ghostty_key_encoder_free", this.keyEncoder);
+    abi.call("ghostty_mouse_encoder_free", this.mouseEncoder);
     abi.call("ghostty_render_state_row_cells_free", this.rowCellsHandle);
     abi.call("ghostty_render_state_row_iterator_free", this.rowIterator);
     abi.call("ghostty_render_state_free", this.renderState);
     abi.call("ghostty_terminal_free", this.handle);
     abi.dropCallback(this.writePty);
+    for (const index of this.callbacks) abi.dropCallback(index);
   }
 
   // -- helpers ----------------------------------------------------------------------------------------------------
