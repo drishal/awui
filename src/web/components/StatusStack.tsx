@@ -253,6 +253,7 @@ export function StatusStack({
     if (!hidden || !fine) {
       // Open (or on a finger, where the chip never fades): shown, and no clock running.
       setPeek(true);
+      setCountPeek(false);
       window.clearTimeout(idle.current);
       return;
     }
@@ -260,9 +261,13 @@ export function StatusStack({
     return () => window.clearTimeout(idle.current);
   }, [hidden, fine, showChip]);
   // The count is the dock's own news: a todo, a recap row, a finished job. A change is a reason to look again.
+  // Firm the face only when the count itself changed, not when the dock is first folded or the effect remounts.
+  const lastCount = useRef(count);
   useEffect(() => {
+    const changed = lastCount.current !== count;
+    lastCount.current = count;
     if (hidden && fine) {
-      setCountPeek(true);
+      if (changed) setCountPeek(true);
       showChip();
     }
   }, [count, hidden, fine, showChip]);
