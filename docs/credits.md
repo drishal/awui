@@ -15,7 +15,7 @@ The interface borrows patterns, not code, from five MIT-licensed projects:
 - **[Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/main/apps/desktop)** (© 2025 Nous Research):
   - "flat, not boxed";
   - the model picker's "Current" line;
-  - the composer status stack with its ridge;
+  - the composer status stack, which awui folds with its own chip;
   - stacked approval cards;
   - red reserved for real failures;
   - chat text size separate from page zoom;

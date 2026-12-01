@@ -205,7 +205,7 @@ export function StatusStack({
   const jobsById = useMemo(() => new Map(allJobs.map((j) => [j.id, j])), [allJobs]);
   const runningJobs = background.filter((j) => j.status === "running").length;
   // A chat with no room for its tasks' rows (a pane beside the main one) still counts them, so the
-  // ridge does not hide what is running.
+  // dock does not hide what is running.
   const showTasks = tasks.length > 0 && onOpenTask !== undefined && onCancelTask !== undefined;
   const count = (background.length > 0 ? 1 : 0) + (jobs ? 1 : 0) + (notice ? 1 : 0) + queued.length + (todos.length > 0 ? 1 : 0) + (lost ? 1 : 0) + chain.length + (tasks.length > 0 ? 1 : 0) + (recap ? 1 : 0);
   const empty = count === 0;
@@ -245,21 +245,32 @@ export function StatusStack({
     }
   };
 
+  // The dock's one hide/show control: a chip in its own row above the first card. The same chip is the lone lane's
+  // and the folded row's, so the dock always has the same way back. The chevron points up while the dock is open
+  // (put it away) and down while it is folded, where the words beside it name what it does.
+  const chip = (
+    <button
+      type="button"
+      className="stack-chip"
+      aria-expanded={!hidden}
+      aria-label={hidden ? "Show status" : "Hide status"}
+      title={hidden ? "Show status" : "Hide status"}
+      onClick={() => {
+        setHidden(!hidden);
+        save(key, !hidden);
+      }}
+    >
+      <span className="chip-face">
+        <IconChevronDown size={12} className="chip-chevron" aria-hidden="true" />
+        {hidden ? <span className="chip-label">Show status</span> : null}
+        {hidden && count > 0 ? <span className="chip-count">{count}</span> : null}
+      </span>
+    </button>
+  );
+
   const card = empty ? null : (
     <>
-      <button
-        type="button"
-        className="stack-ridge"
-        aria-expanded={!hidden}
-        aria-label={hidden ? "Show status" : "Hide status"}
-        onClick={() => {
-          setHidden(!hidden);
-          save(key, !hidden);
-        }}
-      >
-        <span className="ridge-bar" aria-hidden="true" />
-        {hidden ? <span className="ridge-count">{count}</span> : null}
-      </button>
+      {chip}
       <Collapse open={!hidden}>
         {top ? <div className="stack-top">{top}</div> : null}
         <div className="stack-body">
@@ -422,21 +433,10 @@ export function StatusStack({
           <div className="stack-panel">{card ?? lastCard.current}</div>
         </Collapse>
       ) : base || top ? (
-        /* The git row alone (base-only): the ridge hides it too. */
-        <button
-          type="button"
-          className="stack-ridge"
-          aria-expanded={!hidden}
-          aria-label={hidden ? "Show status" : "Hide status"}
-          onClick={() => {
-            setHidden(!hidden);
-            save(key, !hidden);
-          }}
-        >
-          <span className="ridge-bar" aria-hidden="true" />
-        </button>
+        /* The git row alone (base-only): the same chip above it, and it folds the lane too. */
+        <div className="stack-panel">{chip}</div>
       ) : null}
-      {/* The git row folds with the rest on the ridge. */}
+      {/* The git row folds with the rest on the chip. */}
       {base || (empty && top) ? (
         <Collapse open={!hidden}>
           {empty && top ? <div className="stack-top">{top}</div> : null}

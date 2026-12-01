@@ -38,7 +38,7 @@ test("the git panel stages a file, commits it, and unstages another", async ({ p
   await expect(panel.getByRole("heading", { name: "Untracked" })).toBeVisible();
 });
 
-test("the status stack's ridge folds the git row too, and brings it back", async ({ page, request }) => {
+test("the status stack's chip folds the git row too, and brings it back", async ({ page, request }) => {
   const root = process.env.AWUI_E2E_ROOT as string;
   const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/gamma` } })).json()) as { id: string };
   const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
@@ -46,24 +46,33 @@ test("the status stack's ridge folds the git row too, and brings it back", async
 
   const row = page.getByTestId("git-row");
   await expect(row).toBeVisible();
-  // The stack holds the git row alone (base-only): its ridge is the one pill above it.
-  // With a pointer the grip is out of flow on the dock's top edge, so the lone lane sits at the dock's edge
-  // instead of under a 14px empty ridge row of its own (round 7: a navy band over "master not pushed").
+  // The stack holds the git row alone (base-only), and the chip sits in a row of its own above it: the lane keeps
+  // its whole face, hairline and corner, and the chip never lies on them nor over the lane's own presses.
   const geometry = await page.locator(".status-stack").evaluate((stack) => {
     const top = stack.getBoundingClientRect().top;
-    const grip = stack.querySelector(".stack-ridge") as HTMLElement;
+    const chip = stack.querySelector(".stack-chip") as HTMLElement;
     const lane = stack.querySelector('[data-testid="git-row"]') as HTMLElement;
+    const chipBox = chip.getBoundingClientRect();
+    const laneBox = lane.getBoundingClientRect();
+    const onLane = { x: laneBox.left + laneBox.width / 2, y: laneBox.top + laneBox.height / 2 };
     return {
-      position: getComputedStyle(grip).position,
-      gripTop: Math.round(grip.getBoundingClientRect().top - top),
-      laneTop: lane.getBoundingClientRect().top - top,
+      position: getComputedStyle(chip).position,
+      chipTop: Math.round(chipBox.top - top),
+      chipBottom: Math.round(chipBox.bottom - top),
+      laneTop: Math.round(laneBox.top - top),
+      chipHeight: Math.round(chipBox.height),
+      // The lane's own middle is the lane, not the chip that sits above it.
+      overLane: (document.elementFromPoint(onLane.x, onLane.y) as Element | null)?.closest('[data-testid="git-row"]') !== null,
     };
   });
-  expect(geometry.position).toBe("absolute");
-  expect(geometry.gripTop).toBe(0);
-  expect(geometry.laneTop).toBeLessThanOrEqual(2);
-  // The grip starts at the dock's edge, not over the prompt's resize strip: a press on the strip's centre is the
-  // strip's, or the prompt could not be dragged taller in a chat whose dock is one lane.
+  expect(geometry.position).toBe("static");
+  // In flow, above the lane, and a mouse's target of at least 24px.
+  expect(geometry.chipTop).toBe(0);
+  expect(geometry.chipBottom).toBeLessThanOrEqual(geometry.laneTop);
+  expect(geometry.chipHeight).toBeGreaterThanOrEqual(24);
+  expect(geometry.overLane).toBe(true);
+  // The chip starts below the dock's top edge, not over the prompt's resize strip: a press on the strip's centre is
+  // the strip's, or the prompt could not be dragged taller in a chat whose dock is one lane.
   const strip = page.getByRole("separator", { name: "Resize the prompt box" });
   const stripBox = (await strip.boundingBox()) as { x: number; y: number; width: number; height: number };
   const underStrip = await page.evaluate(
@@ -71,8 +80,8 @@ test("the status stack's ridge folds the git row too, and brings it back", async
     [stripBox.x + stripBox.width / 2, stripBox.y + stripBox.height / 2],
   );
   expect(underStrip).toBe("Resize the prompt box");
-  const ridge = page.getByRole("button", { name: "Hide status" });
-  await ridge.click();
+  const chipButton = page.getByRole("button", { name: "Hide status" });
+  await chipButton.click();
   await expect(row).toBeHidden();
   await page.getByRole("button", { name: "Show status" }).click();
   await expect(row).toBeVisible();
@@ -136,21 +145,32 @@ test("a lone branch lane wears the composer's face, with no frame of its own", a
   }
 });
 
-test("while an approval waits, a lone lane's grip bar hides and its button stays", async ({ page, request }) => {
+test("while an approval waits, the lane's chip stays its own card and the button stays", async ({ page, request }) => {
   const root = process.env.AWUI_E2E_ROOT as string;
   const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/gamma` } })).json()) as { id: string };
   const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
   await page.goto(`/#chat=${chat.chatId}`);
   await expect(page.getByTestId("git-row")).toBeVisible();
-  const bar = page.locator(".status-stack.is-base-only .ridge-bar");
-  // Idle, the bar is there (hover reveals it on a pointer device); the lane is the edge it sits on.
-  expect(await bar.evaluate((el) => getComputedStyle(el).visibility)).toBe("visible");
+  // The chip is a card of its own above the lane, not a bar hanging off the lane's edge: there is no capsule any
+  // more, and folding the dock does not depend on the lane having a face.
+  const chip = page.locator(".status-stack .chip-face");
+  await expect(page.locator(".ridge-bar")).toHaveCount(0);
+  await expect(chip).toBeVisible();
   await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "ask gamma", mode: "normal" } });
   await expect(page.getByTestId("approval-card")).toBeVisible();
-  // The lane has no box under an approval (the card is the one surface), so a bar on its edge would hang over
-  // nothing; the button is still the keyboard's "Hide status".
-  expect(await bar.evaluate((el) => getComputedStyle(el).visibility)).toBe("hidden");
-  await expect(page.getByRole("button", { name: "Hide status" })).toBeAttached();
+  // The wait's own recap row takes the dock to its cards; the chip is a unit of the dock either way, with its own
+  // face and nothing hanging off the lane, and it stays the real "Hide status" control for a keyboard.
+  await expect(chip).toBeVisible();
+  const button = page.getByRole("button", { name: "Hide status" });
+  await expect(button).toBeAttached();
+  await expect(button).toHaveCSS("cursor", "pointer");
+  // Enter folds the dock, the lane with it, and "Show status" brings both back.
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Show status" })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByTestId("git-row")).toBeHidden();
+  await page.getByRole("button", { name: "Show status" }).click();
+  await expect(page.getByTestId("git-row")).toBeVisible();
 });
 
 test("a chat switch lands with the dock whole, its branch lane already in place", async ({ page, request }) => {

@@ -404,12 +404,21 @@ test("a status group keeps its touch grip row", async ({ page }) => {
   await sendAndWait(page, "make a todo list");
   const stack = page.getByTestId("status-stack");
   await expect(stack.getByRole("button", { name: /^Todos/, exact: false })).toHaveAttribute("aria-expanded", "false");
-  // Unlike a mouse's overlaid grip, a finger cannot discover an invisible edge: it keeps its row.
-  await expect(stack.locator(".stack-ridge")).toHaveCSS("position", "static");
-  expect(await stack.locator(".stack-body").evaluate((el) => el.getBoundingClientRect().top - el.closest(".status-stack")!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(14);
+  // A finger cannot find a chip that waits for a hover, so it is always in view and keeps a row of its own.
+  const chip = stack.locator(".stack-chip");
+  await expect(chip).toHaveCSS("position", "static");
+  await expect(chip).toHaveCSS("opacity", "1");
+  const geometry = await stack.evaluate((el) => {
+    const button = el.querySelector(".stack-chip") as HTMLElement;
+    const body = el.querySelector(".stack-body") as HTMLElement;
+    return { height: button.getBoundingClientRect().height, reserved: body.getBoundingClientRect().top - el.getBoundingClientRect().top };
+  });
+  // The row it takes is a finger's target, not the mouse's 24px: the pill inside it stays as tight as it is.
+  expect(geometry.height).toBeGreaterThanOrEqual(44);
+  expect(geometry.reserved).toBeGreaterThanOrEqual(44);
 });
 
-test("a lone branch lane's grip sits on the lane's top edge, not above it", async ({ page, request }) => {
+test("a lone branch lane's chip sits above the lane, not on its hairline", async ({ page, request }) => {
   const root = process.env.AWUI_E2E_ROOT as string;
   const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/gamma` } })).json()) as { id: string };
   const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
@@ -417,15 +426,29 @@ test("a lone branch lane's grip sits on the lane's top edge, not above it", asyn
   const lane = page.getByTestId("git-row");
   await expect(lane).toBeVisible();
   const geometry = await page.evaluate(() => {
-    const ridge = document.querySelector(".status-stack.is-base-only .stack-ridge") as HTMLElement;
+    const chip = document.querySelector(".status-stack.is-base-only .stack-chip") as HTMLElement;
     const row = document.querySelector('[data-testid="git-row"]') as HTMLElement;
-    const r = ridge.getBoundingClientRect();
-    return { position: getComputedStyle(ridge).position, ridgeMid: r.top + r.height / 2, laneTop: row.getBoundingClientRect().top };
+    const chipBox = chip.getBoundingClientRect();
+    const laneBox = row.getBoundingClientRect();
+    return {
+      position: getComputedStyle(chip).position,
+      chipBottom: chipBox.bottom,
+      chipHeight: chipBox.height,
+      laneTop: laneBox.top,
+      // The lane's own middle is the lane's: the chip above it never takes the tap.
+      overLane: (document.elementFromPoint(laneBox.left + laneBox.width / 2, laneBox.top + laneBox.height / 2) as Element | null)?.closest('[data-testid="git-row"]') !== null,
+    };
   });
-  // Out of flow, its bar straddling the lane's top edge: before, the 14 px row hung above the lane (about 20 px
-  // above it under an approval, where the lane has no surface at all).
-  expect(geometry.position).toBe("absolute");
-  expect(Math.abs(geometry.ridgeMid - geometry.laneTop)).toBeLessThanOrEqual(2);
+  // In flow above the lane, so the lane's hairline and corner stay whole and the chip is a finger's target.
+  expect(geometry.position).toBe("static");
+  expect(geometry.chipBottom).toBeLessThanOrEqual(geometry.laneTop);
+  expect(geometry.chipHeight).toBeGreaterThanOrEqual(44);
+  expect(geometry.overLane).toBe(true);
+  // The chip itself takes a tap, and the lane comes back with it.
+  await page.locator(".status-stack.is-base-only .stack-chip").click();
+  await expect(lane).toBeHidden();
+  await page.getByRole("button", { name: "Show status" }).click();
+  await expect(lane).toBeVisible();
 });
 
 test("the drawer is a modal: the chat behind it is inert, Tab stays inside, and it hands the focus back", async ({ page }) => {

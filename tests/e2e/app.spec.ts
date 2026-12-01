@@ -1248,24 +1248,50 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   // user's own call from there.
   await expect(stack.getByRole("button", { name: /^Todos/ })).toHaveAttribute("aria-expanded", "false");
   await expect(stack).toContainText("1/3");
-  // One group's invisible grip overlays the start of the first head instead of reserving a 14px row on a mouse.
-  await expect(stack.locator(".stack-ridge")).toHaveCSS("position", "absolute");
+  // The dock's hide/show control is a chip in a row of its own above the first card. Nothing lies over the card's
+  // head: its chevron, title and count belong to the head's own button. On a mouse the chip is out of sight until
+  // the pointer comes to it.
+  const chip = stack.locator(".stack-chip");
+  await expect(chip).toHaveCSS("position", "static");
+  await expect(chip).toHaveCSS("cursor", "pointer");
   expect(await stack.locator(".stack-body").evaluate((el) => getComputedStyle(el).paddingTop)).toBe("0px");
+  const head = stack.getByRole("button", { name: /^Todos/ });
+  const chipBox = await settledBox(chip);
+  const cardBox = await settledBox(head.locator("xpath=.."));
+  // Above the card, not straddling its hairline or its corner, and a mouse's target: 24px at least.
+  expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(cardBox.y);
+  expect(chipBox.height).toBeGreaterThanOrEqual(24);
+  expect(chipBox.width).toBeLessThan(cardBox.width);
+  await expect(chip).toHaveCSS("opacity", "0");
+  // The chip's own row reveals it; the head's title does not, and the head is still what a press lands on.
+  await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
+  await expect(chip).toHaveCSS("opacity", "1");
+  await page.mouse.move(4, 4);
+  await expect(chip).toHaveCSS("opacity", "0");
   // A folded group is the family's pill, not a bare label: the card keeps its face, hairline, and radius, and
   // the pointer tints the card itself.
-  const head = stack.getByRole("button", { name: /^Todos/ });
   const group = head.locator("xpath=..");
   const face = () => group.evaluate((el) => getComputedStyle(el).backgroundColor);
   const resting = await face();
   expect(resting).not.toBe("rgba(0, 0, 0, 0)");
-  // Pointed at past the grip that overlays the head's start (the ridge above), so the pointer is on the card itself.
-  // The card it was a moment ago is still folding on its spring, so the point is taken once the head has stopped.
+  // The pointer sits on the head's own title. The head it was a moment ago is still folding on its spring, so the
+  // point is taken once it has stopped.
   const headBox = await settledBox(head);
-  await page.mouse.move(headBox.x + headBox.width - 40, headBox.y + headBox.height / 2);
+  const onTitle = { x: headBox.x + 90, y: headBox.y + headBox.height / 2 };
+  const overTitle = await page.evaluate(([x, y]) => (document.elementFromPoint(x as number, y as number) as Element | null)?.closest(".stack-group-head") !== null, [onTitle.x, onTitle.y]);
+  expect(overTitle).toBe(true);
+  await page.mouse.move(onTitle.x, onTitle.y);
   await expect.poll(face).not.toBe(resting);
+  await expect(chip).toHaveCSS("opacity", "0");
   await page.mouse.move(4, 4);
   await expect.poll(face).toBe(resting);
   expect(await group.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("12px");
+  // A keyboard reaches the chip from the head: it comes into view while the dock is open, and says so.
+  await head.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(chip).toBeFocused();
+  await expect(chip).toHaveCSS("opacity", "1");
+  await expect(chip).toHaveAttribute("aria-expanded", "true");
   await head.click();
   await expect(stack.locator(".stack-row")).toHaveCount(3);
   // The phased tree's last task hangs under its phase's branch: it keeps the card's foot too (both phases open).
@@ -1282,10 +1308,27 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   // The run has settled: the step left in progress shows a still mark, not a spinner.
   await expect(stack.getByRole("img", { name: "Started, not running now" })).toHaveCount(1);
   await expect(stack.locator(".todo-in_progress .spinner")).toHaveCount(0);
+  // Folding the dock: the chip stays, pointing down at the dock, and names what it does. The words sit beside the
+  // count with a gap, so the number reads as a count and not as part of "Show status".
   await stack.getByRole("button", { name: "Hide status" }).click();
   await expect(stack.locator(".stack-row")).toHaveCount(0);
+  const folded = stack.getByRole("button", { name: "Show status" });
+  await expect(folded).toHaveAttribute("aria-expanded", "false");
+  await expect(stack.locator(".chip-label")).toHaveText("Show status");
+  await expect(stack.locator(".chip-label")).toBeVisible();
+  const gapBetween = await stack.evaluate((el) => {
+    const label = el.querySelector(".chip-label")!.getBoundingClientRect();
+    const count = el.querySelector(".chip-count")!.getBoundingClientRect();
+    return count.left - label.right;
+  });
+  expect(gapBetween).toBeGreaterThanOrEqual(6);
+  // Folded, it is in view on a mouse too, without any hover: this is the way back.
+  await expect(stack.locator(".stack-chip")).toHaveCSS("opacity", "1");
+  await expect(stack.locator(".chip-chevron")).toHaveCSS("transform", "none");
   await page.reload();
   await expect(page.getByTestId("status-stack").getByRole("button", { name: "Show status" })).toBeVisible();
+  await page.mouse.move(4, 4);
+  await expect(page.getByTestId("status-stack").locator(".stack-chip")).toHaveCSS("opacity", "1");
 });
 
 test("a rpiv-todo list shows in the status stack, and its call reads as the action it took", async ({ page }) => {

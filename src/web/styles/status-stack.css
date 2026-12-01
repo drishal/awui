@@ -1,7 +1,7 @@
 /* ---- status stack (Hermes Desktop) ---------------------------------------------- */
 
 /* The dock grows open when something arrives and shrinks away when the last thing goes (Collapse.tsx, on
-   the spring), its cards fading in and out with it; hiding it with the ridge folds its body the same way. */
+   the spring), its cards fading in and out with it; hiding it with the chip folds its body the same way. */
 /* The dock is a column of cards, not one card: each top-level unit in it (the environment, a group, the
    branch lane) wears its own face, hairline, and radius, with one small gap between them. The column keeps
    the composer's width and edges, so the two still read as one dock rather than a narrower card perched on
@@ -11,124 +11,108 @@
      amber out of the blur. The custom properties override glass.css's :root regardless of import order. */
   --glass-tint: 92%;
   --glass-saturate: 1;
-  /* The gap between the cards, and between the last card and the prompt. */
+  /* The gap between the cards, and between the last card and the prompt. The seam to the prompt keeps its width
+     when the dock is folded: the chip is a card of its own there, and it must not sit welded to the prompt box. */
   --stack-gap: 6px;
+  --stack-seam: 6px;
   display: flex;
   flex-direction: column;
   gap: var(--stack-gap);
-  margin: 0 0 var(--stack-gap);
-  /* The ridge is placed against the dock's own edge. */
-  position: relative;
+  margin: 0 0 var(--stack-seam);
 }
 
-/* Folded away, the stack is its ridge row alone: no gap where the cards were. */
+/* Folded away, the stack is its chip row alone: no gap where the cards were. */
 .status-stack.is-hidden {
   --stack-gap: 0px;
 }
 
-/* The panel holds the ridge and the body's cards, laid out as the same column. */
+/* The panel holds the chip and the body's cards, laid out as the same column. */
 .stack-panel {
   display: flex;
   flex-direction: column;
   gap: var(--stack-gap);
 }
 
-.stack-ridge {
+/* The hide/show control: a chip in a row of its own above the first card, so nothing is drawn on a card's hairline
+   or across its corner. The button carries the chip's face inside a padding ring: the ring is the pointer's target
+   (24px on a mouse, 44px on a finger, below), and it is where the hover that reveals the chip lives. */
+.stack-chip {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  width: 100%;
-  height: 14px;
-  padding: 0;
+  align-self: center;
+  min-height: 28px;
+  padding: 2px 10px;
   border: 0;
   background: none;
   color: var(--muted-text);
   font-size: 11px;
+  /* A pointer says this is a button, never `row-resize`: the prompt's height sash is the resizer, not this. */
+  cursor: pointer;
 }
 
-.ridge-bar {
-  width: 34px;
-  height: 4px;
-  border-radius: 4px;
-  background: var(--hairline-strong);
-  /* Decoration only: the ridge is the control, so its bar never takes a press meant for what it straddles. */
-  pointer-events: none;
+/* The chip's own face and hairline, a unit of the dock's family rather than a break in a card's border. */
+.chip-face {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
+  white-space: nowrap;
 }
 
-.stack-ridge:hover .ridge-bar,
-.stack-ridge:focus-visible .ridge-bar {
-  background: var(--muted);
+/* Up while the dock is open (put it away), down while it is folded (bring it back). */
+.chip-chevron {
+  transition: transform var(--dur-hover) ease;
 }
 
-/* With a mouse the grip shows only when it is wanted: always on, a bar centred on the dock's top edge read as
-   a break in its border. A finger keeps the row, since it has no hover to find the grip by. */
+.status-stack:not(.is-hidden) .chip-chevron {
+  transform: rotate(180deg);
+}
+
+/* Folded, the chip names what it does and keeps the count in it, with a gap that reads as a count and not as part
+   of the words. */
+.chip-label {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chip-count {
+  color: var(--muted-text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The pointer's wash over the chip's face, the family's own hover, and never a change of the cursor. */
+.stack-chip:hover .chip-face,
+.stack-chip:focus-visible .chip-face {
+  background-image: linear-gradient(var(--hover), var(--hover));
+  color: var(--text-2);
+}
+
+/* With a mouse the chip is a quiet control: the dock's cards are what the pointer is for. It stays out of sight
+   until the pointer comes to its own row — the chip's box and its padding, never the first card's head, so Work
+   recap keeps every press it had — or a keyboard reaches it. A finger keeps it in view, below. */
 @media (hover: hover) {
-  .ridge-bar {
+  .status-stack:not(.is-hidden) .stack-chip {
     opacity: 0;
     transition: opacity var(--dur-hover) ease;
   }
 
-  .stack-ridge:hover .ridge-bar,
-  .stack-ridge:focus-visible .ridge-bar,
-  .status-stack:hover .ridge-bar {
+  .status-stack:not(.is-hidden) .stack-chip:hover,
+  .status-stack:not(.is-hidden) .stack-chip:focus-visible {
     opacity: 1;
-  }
-
-  /* The grip is decoration at rest, so it takes no row of its own on a mouse. On a lone lane or a full card,
-     its target overlays the dock's top edge; its bar straddles the border. A base-only grip starts on the edge,
-     leaving the composer's resize strip along that same edge free. On a full card it extends below the border into
-     the otherwise empty centre of the first group head. A hidden card keeps the whole ridge row for its count;
-     a finger keeps the row too, since it has no hover to reveal an overlaid grip. */
-  .status-stack.is-base-only:not(.is-hidden) {
-    position: relative;
-  }
-
-  .status-stack.is-base-only:not(.is-hidden) .stack-ridge {
-    position: absolute;
-    top: 0;
-    right: 0;
-    left: 0;
-    /* Above the lane's own card: the card is positioned (its specular), so tree order alone would put it on top. */
-    z-index: 1;
-  }
-
-  /* The bar keeps the place it had when its row was in flow: centred on the dock's top edge. */
-  .status-stack.is-base-only:not(.is-hidden) .ridge-bar {
-    position: absolute;
-    top: -2px;
-    left: calc(50% - 17px);
-  }
-
-  .status-stack:not(.is-base-only):not(.is-hidden) .stack-ridge {
-    position: absolute;
-    /* Below the border: the first head's blank centre carries the target, not the group's text or chevron. */
-    inset: 0 8px auto;
-    width: auto;
-    z-index: 1;
-  }
-
-  .status-stack:not(.is-base-only):not(.is-hidden) .ridge-bar {
-    position: absolute;
-    top: -2px;
-    left: calc(50% - 17px);
   }
 }
 
-/* A finger keeps the grip's row, but a lone lane has no card for the row to be the top of: the grip would hang 14px
-   above the lane (or above nothing, under an approval). It comes out of flow and its bar sits on the lane's top
-   edge, half above it, so only the lane's top 7px belong to the grip. */
-@media (hover: none) and (pointer: coarse) {
-  .status-stack.is-base-only:not(.is-hidden) {
-    position: relative;
-  }
-
-  .status-stack.is-base-only:not(.is-hidden) .stack-ridge {
-    position: absolute;
-    top: -7px;
-    right: 0;
-    left: 0;
-    z-index: 1;
+/* A finger has no hover to find the chip by, so it is always in view and its row is a finger's height: the pill
+   stays as tight as it is on a mouse, and the padding ring around it carries the 44px. */
+@media (hover: none), (pointer: coarse) {
+  .stack-chip {
+    min-height: 44px;
   }
 }
 
@@ -152,7 +136,7 @@
     mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
   }
 
-  /* The pad is the fade's height, so only a body that can overflow takes it: shut group heads are a ridge each, and
+  /* The pad is the fade's height, so only a body that can overflow takes it: shut group heads are one card each, and
      the card ends on its last head instead of leaving an empty band under a list that is not there. Any row of its
      own (a job, a notice, the queue, the chain) keeps the fade, since those can still scroll past the cap. */
   .stack-body:not(:has(.stack-group.is-open)):not(:has(> .stack-row, > .stack-queue, > .stack-chain)) {
@@ -354,14 +338,9 @@
   background: color-mix(in srgb, var(--dock-face), var(--text) 6%);
 }
 
-/* While an approval waits the lane has no box to be the edge of (below), so its grip would hang over nothing: the bar
-   hides and its button stays, since it is still the real "Hide status" control for a keyboard. */
-.composer:has(.approval-card) .status-stack.is-base-only .ridge-bar {
-  visibility: hidden;
-}
-
 /* While an approval waits, its card is the column's one surface above the composer: the git row drops its
-   bubble and reads as the status line it is, instead of a second bar stacked on the card. */
+   bubble and reads as the status line it is, instead of a second bar stacked on the card. Nothing decorative
+   hangs off the lane then (the chip above it is a card of its own), and the chip stays the keyboard's control. */
 .composer:has(.approval-card) .status-stack.is-base-only .git-row {
   /* Shorter, and its icon on the card's 14px content edge, so it sits on the card as its caption, not loose above it. */
   min-height: 24px;
@@ -382,7 +361,7 @@
    The shape is the shared card's above; this is only what the row itself adds: its tint is its own face, so
    it fills the card completely instead of sitting inset in a frame. */
 
-/* Led first in the dock, under the ridge and above the body. The wrapper is here for the gap, so a row that
+/* Led first in the dock, under the chip and above the body. The wrapper is here for the gap, so a row that
    draws nothing (direnv absent, or an .envrc not allowed yet) must not leave the gap behind. */
 .stack-top:not(:last-child) {
   margin-bottom: var(--stack-gap);
