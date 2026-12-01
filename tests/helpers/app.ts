@@ -21,6 +21,7 @@ import { ThemeStore } from "../../src/server/theme.js";
 import { ThemeLibrary } from "../../src/server/theme-library.js";
 import { readUserConfig, THEMES_DIR, uiSettings } from "../../src/server/user-config.js";
 import { Workspaces } from "../../src/server/workspaces.js";
+import { SessionMarks } from "../../src/server/session-marks.js";
 import { TerminalManager } from "../../src/server/terminal.js";
 import { Limits } from "../../src/server/limits.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "../../src/server/orchestration/limits.js";
@@ -64,6 +65,8 @@ export interface TestApp {
   limits: Limits;
   stateDir: string;
   workspaces: Workspaces;
+  /** The session marks (in memory unless a test passes its own): a test tags a session here, as the server's wiring would. */
+  marks: SessionMarks;
   boardNotes: Array<{ kind: PushNote["kind"]; roomId: string; title: string; body: string; request?: InteractionRequest }>;
   /** The side-chat records this app runs over (a test can restart the app over the same store). */
   sideChats: SideChats;
@@ -124,6 +127,8 @@ export async function makeTestApp(options: {
   routineRuns?: RoutineRuns;
   /** The side-chat records, when a test reopens the app over the same store (this app's own state folder otherwise). */
   sideChats?: SideChats;
+  /** The session marks, when a test tags a session itself (in memory otherwise). */
+  marks?: SessionMarks;
   /** A temporary settings folder whose config.yml this server alone reads; absent stays isolated. */
   configDir?: string;
   /** The sessions a previous process left running, when a test drives the resume itself. */
@@ -182,6 +187,7 @@ export async function makeTestApp(options: {
   const manager = new ChatManager();
   const stateDir = path.join(root, ".state");
   const sideChats = options.sideChats ?? (await SideChats.open(stateDir));
+  const marks = options.marks ?? SessionMarks.inMemory();
   const terminals = options.withTerminal ? new TerminalManager() : undefined;
   const boardNotes: TestApp["boardNotes"] = [];
   const boards = new RoomManager({
@@ -266,6 +272,7 @@ export async function makeTestApp(options: {
     stateDir,
     secondOpinions: await SecondOpinions.open(stateDir),
     sideChats,
+    marks,
     orchestrationLimits,
     limits,
     ...(options.handoffWriterTimeoutMs !== undefined ? { handoffWriterTimeoutMs: options.handoffWriterTimeoutMs } : {}),
@@ -308,7 +315,7 @@ export async function makeTestApp(options: {
     // The root was created by this fixture. Its resources are closed before removal; other agents' roots are untouched.
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   };
-  return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, boardNotes, sideChats, ...(mesh ? { mesh } : {}) };
+  return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, marks, boardNotes, sideChats, ...(mesh ? { mesh } : {}) };
 }
 
 /** A supertest agent on this machine: local requests need no sign-in. */

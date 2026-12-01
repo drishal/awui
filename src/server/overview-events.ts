@@ -9,7 +9,8 @@ type Listener = { send(id: number, event: OverviewEvent): void; close(): void };
 export function sessionEvent(overview: SessionsOverview, nativeId: string, harnessId: string): OverviewEvent | null {
   const saved = overview.sessions.find((s) => s.id === `${harnessId}:${nativeId}`);
   if (!saved || saved.harnessId !== harnessId) return null;
-  return { type: "session", nativeId, harnessId: saved.harnessId, workspaceId: saved.workspaceId, title: saved.title, updatedAt: saved.updatedAt, messageCount: saved.messageCount, liveChatId: saved.liveChatId, status: saved.status, asking: saved.asking, ...(saved.status === "disposed" ? { disposed: true as const } : {}) };
+  // The mark a session carries travels with its row: the bot tag is one of them.
+  return { type: "session", nativeId, harnessId: saved.harnessId, workspaceId: saved.workspaceId, title: saved.title, updatedAt: saved.updatedAt, messageCount: saved.messageCount, liveChatId: saved.liveChatId, status: saved.status, asking: saved.asking, ...(saved.bot ? { bot: saved.bot } : {}), ...(saved.status === "disposed" ? { disposed: true as const } : {}) };
 }
 
 class OverviewLog {

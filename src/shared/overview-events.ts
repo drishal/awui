@@ -27,6 +27,7 @@ export function mergeSessionOverview(overview: SessionsOverview, event: Overview
     updatedAt: event.updatedAt,
     ...(event.messageCount !== undefined ? { messageCount: event.messageCount } : {}),
     ...(event.disposed ? { status: "disposed" as const } : { liveChatId: event.liveChatId, status: event.status }),
+    ...(event.bot ? { bot: event.bot } : {}),
   };
   // A non-disposal update always includes waiting state, including its absence.
   delete next.asking;

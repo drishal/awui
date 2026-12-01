@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mergeRoomOverview, mergeSessionOverview } from "../../src/shared/overview-events.js";
+import { sessionEvent } from "../../src/server/overview-events.js";
 import type { OverviewEvent, ProjectSession, RoomSummary, SessionsOverview } from "../../src/shared/protocol.js";
 
 import { asHarnessId } from "../../src/shared/protocol.js";
@@ -32,6 +33,16 @@ describe("lightweight overview reconciliation", () => {
     const next = mergeSessionOverview(both, { type: "session", nativeId: "abc", harnessId: asHarnessId("omp"), workspaceId: "w1", title: "Other", updatedAt: null, status: "running" });
     expect(next.overview.sessions[0]?.title).toBe("Old");
     expect(next.overview.sessions[1]?.title).toBe("Other");
+  });
+
+  it("carries a session's bot tag into a delta, and a later delta without it keeps the row's tag", () => {
+    const tagged: SessionsOverview = { ...base, sessions: [{ ...session, bot: "bot-1" }] };
+    const delta = sessionEvent(tagged, "abc", "fake");
+    expect(delta).toMatchObject({ type: "session", bot: "bot-1" });
+    const merged = mergeSessionOverview(tagged, delta as OverviewEvent);
+    expect(merged.overview.sessions[0]?.bot).toBe("bot-1");
+    const later = mergeSessionOverview(merged.overview, { type: "session", nativeId: "abc", harnessId: "fake", workspaceId: "w1", title: "Working", updatedAt: null, status: "running" });
+    expect(later.overview.sessions[0]?.bot).toBe("bot-1");
   });
 
   it("adds only the actually archived room to the archive fold projection", () => {

@@ -150,6 +150,12 @@ export interface SessionSummary {
    */
   origin?: SessionOrigin;
   /**
+   * The bot profile this session belongs to, when a bot started it. A mark this server
+   * keeps and no client sets, so it works for any harness; a bot that was deleted leaves
+   * the tag in place.
+   */
+  bot?: string;
+  /**
    * For a delegated child with a live chat: whose it is, as its chat carries it (listed or not
    * yet listed on disk). A child whose chat has been reaped has none, so only a delegation
    * with a live chat nests under its parent.
@@ -398,6 +404,8 @@ export interface SessionOverviewEvent {
   liveChatId?: string;
   status?: ChatStatus;
   asking?: true;
+  /** The bot profile this session belongs to, when a delta was built from a session that carries one. */
+  bot?: string;
   disposed?: true;
 }
 /** One session's agent-set status line, and null when the line was cleared or expired. */
@@ -2374,11 +2382,16 @@ const hasMark = (v: { pinned?: unknown; archived?: unknown; settled?: unknown; s
   v.replace === true || v.pinned !== undefined || v.archived !== undefined || v.settled !== undefined || v.snoozedUntil !== undefined || v.unread !== undefined;
 
 /**
- * A parked mark is the server's own (the hibernation scheduler sets it, and only a
- * reopen or a run clears it), so the marks route does not take one: a client that
- * could set it could hide a live chat's harness without the conditions that gate it.
+ * A mark only the server sets: the hibernation scheduler's `parked`, how a session began,
+ * and the bot it belongs to. The marks route takes none of them, so a client that could
+ * set one could hide a live chat's harness, claim an origin, or tag a session with a bot
+ * that is not its own.
  */
-export const SERVER_MARK_KEYS = ["parked"] as const;
+export const SERVER_MARK_KEYS = ["parked", "origin", "bot"] as const;
+
+/** The server-only mark a request names, if any: the marks routes refuse it instead of stripping it. */
+export const serverMarkKeyIn = (raw: unknown): (typeof SERVER_MARK_KEYS)[number] | undefined =>
+  raw && typeof raw === "object" ? SERVER_MARK_KEYS.find((key) => key in raw) : undefined;
 
 /** Pin or archive a session; pinning unarchives it and archiving unpins it. */
 export const sessionMarkSchema = z.object({ sessionId: z.string().min(1).max(512), ...markChangeShape }).refine(hasMark, { message: "empty mark" });

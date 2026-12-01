@@ -16,6 +16,8 @@ import { isObj, readJson, writeJson } from "./state-file.js";
 export interface SessionMark extends SessionMarkState {
   /** Set by the server, never by a client: the marks route does not accept it. */
   origin?: SessionOrigin;
+  /** The bot profile this session belongs to, also server-set only: a tag beside the place, for any harness. */
+  bot?: string;
 }
 
 export interface MarkChange {
@@ -40,10 +42,11 @@ function clean(raw: Record<string, unknown>): SessionMark {
     ...(raw.unread === true ? { unread: true } : {}),
     ...(raw.parked === true ? { parked: true } : {}),
     ...(raw.origin === "routine" || raw.origin === "agent" ? { origin: raw.origin } : {}),
+    ...(typeof raw.bot === "string" && raw.bot ? { bot: raw.bot } : {}),
   };
 }
 
-const empty = (m: SessionMark) => !m.pinned && !m.archived && !m.settled && !m.snoozedUntil && !m.unread && !m.parked && !m.origin;
+const empty = (m: SessionMark) => !m.pinned && !m.archived && !m.settled && !m.snoozedUntil && !m.unread && !m.parked && !m.origin && !m.bot;
 
 /** A session as the sweep sees it: its id and the harness's own last-activity time. */
 export interface SweepCandidate {
@@ -97,10 +100,10 @@ export class SessionMarks {
 
   /** What a change makes of one session's current mark: replace wins, else the new place clears the others. */
   private merged(sessionId: string, change: MarkChange): SessionMark {
-    // An undo replaces the places, not where the session came from.
+    // An undo replaces the places, not where the session came from or whose it is.
     if (change.replace) {
-      const origin = this.marks.get(sessionId)?.origin;
-      return { ...clean(change as Record<string, unknown>), ...(origin ? { origin } : {}) };
+      const { origin, bot } = this.marks.get(sessionId) ?? {};
+      return { ...clean(change as Record<string, unknown>), ...(origin ? { origin } : {}), ...(bot ? { bot } : {}) };
     }
     const next: SessionMark = { ...this.marks.get(sessionId) };
     const only = (keep: keyof SessionMark) => {
@@ -145,6 +148,21 @@ export class SessionMarks {
     const current = this.marks.get(sessionId) ?? {};
     return this.store(sessionId, { ...current, origin });
   }
+
+  /**
+   * Tag a session with the bot profile it belongs to, for any harness. The server's own
+   * wiring sets it (the marks route never takes a bot), and a later call keeps the first
+   * tag: the work stays with the bot that started it. The id is the board's own shape, a
+   * uuid today, 1 to 64 characters.
+   */
+  setBot(sessionId: string, botId: string): Promise<SessionMark> {
+    const bot = botId.trim();
+    // Server-only, so an unusable id is a wiring bug, not a request to refuse quietly.
+    if (!bot || bot.length > 64) throw new RangeError(`a bot id is 1 to 64 characters, not ${JSON.stringify(botId)}`);
+    const current = this.marks.get(sessionId) ?? {};
+    return this.store(sessionId, { ...current, bot: current.bot ?? bot });
+  }
+
   /**
    * One change applied to a whole selection, with one write: a loop of `set`
    * would rewrite the file per row and race its own snapshots.

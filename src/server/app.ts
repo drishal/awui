@@ -83,6 +83,7 @@ import {
   savedPromptSchema,
   agentPresetsSchema,
   sessionMarkSchema,
+  serverMarkKeyIn,
   routineSchema,
   routineRunsQuerySchema,
   sessionBulkMarkSchema,
@@ -2245,9 +2246,11 @@ export async function createApp(deps: AppDeps) {
       // A routine's origin is the mark; a delegated child's is in the orchestrator's records,
       // so it survives a reap. Either one is metadata only: the sidebar hides by it.
       const origin = mark?.origin ?? (manager.delegatedSession?.(s.harnessId, s.id.slice(s.harnessId.length + 1)) ? "agent" : undefined);
+      // The bot a session belongs to is the mark's alone, and it reads the same on any harness.
+      const bot = mark?.bot;
       // The line its own agent set (the orchestration tool surface's set_status).
       const agentStatus = agentStatuses.get(id);
-      if (mark || pane || origin || agentStatus || handed) sessions.set(id, { ...s, ...mark, ...(origin ? { origin } : {}), ...(agentStatus ? { agentStatus } : {}), ...(pane ? { herdr: { paneId: pane.paneId, status: pane.status } } : {}), ...(handed ? { handover: true as const, handoverCommand: handovers.get(id) ?? undefined } : {}) });
+      if (mark || pane || origin || agentStatus || handed) sessions.set(id, { ...s, ...mark, ...(origin ? { origin } : {}), ...(bot ? { bot } : {}), ...(agentStatus ? { agentStatus } : {}), ...(pane ? { herdr: { paneId: pane.paneId, status: pane.status } } : {}), ...(handed ? { handover: true as const, handoverCommand: handovers.get(id) ?? undefined } : {}) });
     }
     const checkouts: Record<string, Checkout> = {};
     await Promise.all(
@@ -2362,13 +2365,24 @@ export async function createApp(deps: AppDeps) {
     res.json(await limits.get(req.query.refresh === "1"));
   });
 
+  /**
+   * A mark only the server keeps, named in a client's body: refused with 400, never silently
+   * stripped, since a client that sent one meant it to take effect.
+   */
+  const refuseServerMark = (req: Request): void => {
+    const named = serverMarkKeyIn(req.body);
+    if (named) throw new ChatError(400, "server_mark", `\`${named}\` is the server's own mark; a client cannot set it`);
+  };
+
   app.post("/api/sessions/marks", requireGrant("chat.write"), async (req, res) => {
+    refuseServerMark(req);
     const { sessionId, ...change } = body(sessionMarkSchema, req);
     if (change.snoozedUntil !== undefined && change.snoozedUntil !== null && change.snoozedUntil <= Date.now()) throw new ChatError(400, "bad_snooze", "Snooze until a time to come");
     res.json(await marks.set(sessionId, change));
   });
   /** The same change for several sessions at once: one write, and one undo for the selection. */
   app.post("/api/sessions/marks/bulk", requireGrant("chat.write"), async (req, res) => {
+    refuseServerMark(req);
     const { ids, ...change } = body(sessionBulkMarkSchema, req);
     if (change.snoozedUntil !== undefined && change.snoozedUntil !== null && change.snoozedUntil <= Date.now()) throw new ChatError(400, "bad_snooze", "Snooze until a time to come");
     res.json({ marks: await marks.setMany(ids, change) });
@@ -2462,6 +2476,8 @@ export async function createApp(deps: AppDeps) {
   app.patch("/api/bots/:id", requireGrant("boards.manage"), async (req, res) => {
     res.json(await board().patchBot(req.params.id, body(botPatchSchema, req)));
   });
+  // The sessions a bot started keep their `bot` tag after it is deleted: the tag is a fact
+  // about the work, and the client words one whose profile is gone.
   app.delete("/api/bots/:id", requireGrant("boards.manage"), async (req, res) => {
     await board().deleteBot(req.params.id);
     res.json({ ok: true });

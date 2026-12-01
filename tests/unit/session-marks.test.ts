@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { SessionMarks, staleSessions } from "../../src/server/session-marks.js";
 import { asHarnessId, type ProjectSession, type SessionsOverview } from "../../src/shared/protocol.js";
 import { focusProject, groupByProject, placeOf, sidebarSections, snoozeInputAt, snoozeInputDefault, snoozeOptions } from "../../src/web/session-groups.js";
@@ -89,6 +92,28 @@ describe("session marks", () => {
     m.wake("r");
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(m.get("r")).toEqual({ origin: "routine" });
+  });
+
+  it("tags a session with its bot, and the tag survives a restart and an undo", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "awui-marks-"));
+    const m = await SessionMarks.open(dir);
+    expect(await m.setBot("fake:s", "bot-1")).toEqual({ bot: "bot-1" });
+    // A tag alone is a mark: it is written, and read back as one.
+    expect((await SessionMarks.open(dir)).get("fake:s")).toEqual({ bot: "bot-1" });
+    // A place sits beside the tag; an undo replaces the place, not whose the session is.
+    expect(await m.set("fake:s", { settled: true })).toEqual({ settled: true, bot: "bot-1" });
+    expect(await m.set("fake:s", { replace: true })).toEqual({ bot: "bot-1" });
+    // The work stays with the bot that started it, and an unusable id is a wiring bug.
+    expect(await m.setBot("fake:s", "bot-2")).toEqual({ bot: "bot-1" });
+    expect(() => m.setBot("fake:s", " ")).toThrow(RangeError);
+    expect(() => m.setBot("fake:s", "b".repeat(65))).toThrow(RangeError);
+  });
+
+  it("drops a bot tag the state file made unusable", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "awui-marks-"));
+    writeFileSync(path.join(dir, "session-marks.json"), JSON.stringify({ "fake:number": { bot: 7 }, "fake:blank": { bot: "" } }));
+    const m = await SessionMarks.open(dir);
+    expect([m.get("fake:number"), m.get("fake:blank")]).toEqual([undefined, undefined]);
   });
 
   it("wakes a settled or snoozed session, and leaves pins alone", async () => {

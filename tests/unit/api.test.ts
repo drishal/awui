@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { approvalAnswers } from "../../src/shared/approval.js";
 import { MAX_MESSAGE_CHARS, type ChatSnapshot, type HandoffResult, type PushNote, type SessionsOverview } from "../../src/shared/protocol.js";
 import { makeTestApp, openSse, signedIn, tempDir, type TestApp } from "../helpers/app.js";
+import type { FakeAdapter } from "../../src/server/harness/fake.js";
 
 let t: TestApp | null = null;
 afterEach(async () => {
@@ -860,6 +861,33 @@ describe("sessions across projects", () => {
     expect((await agent.post("/api/sessions/marks").send({ sessionId: "fake:a1", archived: false }).expect(200)).body).toEqual({});
     expect(await marks()).toEqual([["fake:a1", undefined, undefined]]);
     await agent.post("/api/sessions/marks").send({ sessionId: "fake:a1" }).expect(400);
+  });
+
+  it("tags a session with the bot it belongs to on any harness, and a client cannot set the tag", async () => {
+    const { agent, t } = await setup();
+    t.fake.sessions.set("a1", { nativeId: "a1", cwd: t.project, title: "Fix the build", messages: [{}], updatedAt: new Date() });
+    const fakeB = t.registry.get("fake-b") as unknown as FakeAdapter;
+    fakeB.sessions.set("b1", { nativeId: "b1", cwd: t.project, title: "Ship it", messages: [{}], updatedAt: new Date() });
+    const tags = async () => ((await agent.get("/api/sessions").expect(200)).body as SessionsOverview).sessions.map((s) => [s.id, s.bot]).sort();
+
+    // The server's own wiring sets it, and the tag reads the same on either harness.
+    await t.marks.setBot("fake:a1", "bot-1");
+    await t.marks.setBot("fake-b:b1", "bot-1");
+    expect(await tags()).toEqual([["fake-b:b1", "bot-1"], ["fake:a1", "bot-1"]]);
+
+    // A mark only the server keeps is refused by name, never silently stripped.
+    for (const change of [{ bot: "bot-2" }, { parked: true }, { origin: "routine" }]) {
+      expect((await agent.post("/api/sessions/marks").send({ sessionId: "fake:a1", ...change }).expect(400)).body.code).toBe("server_mark");
+      expect((await agent.post("/api/sessions/marks/bulk").send({ ids: ["fake:a1"], ...change }).expect(400)).body.code).toBe("server_mark");
+    }
+    expect(await tags()).toEqual([["fake-b:b1", "bot-1"], ["fake:a1", "bot-1"]]);
+
+    // Deleting the profile leaves the tag: it is a fact about the work, and the client words it.
+    const bot = (await agent.post("/api/bots").send({ name: "Atlas", harnessId: "fake" }).expect(201)).body;
+    t.fake.sessions.set("a2", { nativeId: "a2", cwd: t.project, title: "Tagged", messages: [{}], updatedAt: new Date() });
+    await t.marks.setBot("fake:a2", bot.id);
+    await agent.delete(`/api/bots/${bot.id}`).expect(200);
+    expect((await tags()).find(([id]) => id === "fake:a2")).toEqual(["fake:a2", bot.id]);
   });
 
   it("applies one mark to a selection, and puts the whole selection back", async () => {
