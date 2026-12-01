@@ -137,15 +137,16 @@ test("the dock's cards stack with one gap, each with its own radius and face", a
     };
   });
 
-  // Each card is its own rounded surface with a hairline of its own. A group folded to its head is a row
-  // instead (status-stack.css): no face, no frame, only its words and its count.
-  for (const card of [facts.direnv, facts.lane]) {
+  // Each card is its own rounded surface with a hairline and a face of its own — a group folded to its head
+  // included, since that head is the whole card.
+  for (const card of [facts.direnv, facts.todos, facts.lane]) {
     expect(card.edge).toBe("1px");
+    expect(card.face).not.toBe("rgba(0, 0, 0, 0)");
     for (const corner of card.corners) expect(corner).toBeGreaterThan(0);
   }
-  expect(facts.todos.edge).toBe("1px");
-  expect(facts.todos.face).toBe("rgba(0, 0, 0, 0)");
-  for (const corner of facts.todos.corners) expect(corner).toBeGreaterThan(0);
+  // One height for the family: the folded Todos card is the git lane's 32px, not a shorter label between rows.
+  expect(facts.lane.height).toBe(32);
+  expect(facts.todos.height).toBe(facts.lane.height);
   // The stack, and the row's wrapper, are layout only: the frame and the face belong to the cards.
   expect(facts.dock.frame).toBe("0px");
   expect(facts.dock.face).toBe("rgba(0, 0, 0, 0)");

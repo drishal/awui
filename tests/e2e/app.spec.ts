@@ -1187,16 +1187,20 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   // One group's invisible grip overlays the start of the first head instead of reserving a 14px row on a mouse.
   await expect(stack.locator(".stack-ridge")).toHaveCSS("position", "absolute");
   expect(await stack.locator(".stack-body").evaluate((el) => getComputedStyle(el).paddingTop)).toBe("0px");
-  // A folded head is a row, not a slab: the group carries no face of its own, and the head takes the shared hover
-  // fill on the card family's radius.
+  // A folded group is the family's pill, not a bare label: the card keeps its face, hairline, and radius, and
+  // the pointer tints the card itself.
   const head = stack.getByRole("button", { name: /^Todos/ });
-  expect(await head.locator("xpath=..").evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
-  // Pointed at past the grip that overlays the head's start (the ridge above), so the pointer is on the row itself.
+  const group = head.locator("xpath=..");
+  const face = () => group.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const resting = await face();
+  expect(resting).not.toBe("rgba(0, 0, 0, 0)");
+  // Pointed at past the grip that overlays the head's start (the ridge above), so the pointer is on the card itself.
   const headBox = (await head.boundingBox())!;
   await page.mouse.move(headBox.x + headBox.width - 40, headBox.y + headBox.height / 2);
-  await expect(head).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect.poll(face).not.toBe(resting);
   await page.mouse.move(4, 4);
-  expect(await head.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("12px");
+  await expect.poll(face).toBe(resting);
+  expect(await group.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("12px");
   await head.click();
   await expect(stack.locator(".stack-row")).toHaveCount(3);
   // The harness's phases are a tree: a numbered row with its count, the tasks under it.

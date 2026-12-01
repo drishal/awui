@@ -96,8 +96,10 @@ a literal colour.
   face that sits above its track, like a segmented control's chosen pill: the
   surface on a light page, lightened on a dark one); `--dock-face` (glass.css) is
   the composer's own face, shared by every card in the status dock (the environment,
-  a group, the branch lane) so the dock stands at one height in every scheme. A harness's colour
-  is `--harness`, set per element by `harnessColor()` from its `accent`.
+  a group, the branch lane) so the dock stands at one height in every scheme. A
+  group folded to its head keeps that face and height: the head is the card, not a
+  bare label between the lanes. A harness's colour is `--harness`, set per element
+  by `harnessColor()` from its `accent`.
 - **Radii:** `--r-xs` 4, `--r-sm` 8, `--r-control` 8, `--r-md` 10, `--r-lg` 12,
   `--r-xl` 14, `--r-panel` 16 (px). A radius says what a thing is: controls
   (buttons, chips, segmented choices, pickers) take `--r-control`, in-page tiles

@@ -240,17 +240,20 @@
   color: var(--muted-text);
 }
 
+/* The head of every group card: one header recipe, so a folded group's head and the dock's two lanes read as the
+   same row. The card's own hairline is part of the family's 32px (see .git-row below), so the head's row is that
+   32px less the two 1px edges. */
 .stack-group-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
-  height: 26px;
+  min-height: calc(32px - 2px);
   padding: 0 8px;
   border: 0;
   background: none;
-  color: var(--muted-text);
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -283,10 +286,11 @@
   pointer-events: none;
 }
 
-/* A card that holds rows of its own (the queue, the chain) clips them to its radius, so a hovered row's
-   fill does not square off a corner. */
+/* A card that holds rows of its own (the queue, the chain, an open group) clips them to its radius, so a
+   hovered row's fill does not square off a corner. A folded group is its head alone and needs no clip. */
 .stack-body > .stack-queue,
-.stack-body > .stack-chain {
+.stack-body > .stack-chain,
+.stack-body > .stack-group.is-open {
   overflow: hidden;
 }
 
@@ -294,26 +298,11 @@
   transform: rotate(-90deg);
 }
 
-/* A group folded to its head is a row, not a card: a 26 px label wearing the dock's face read as a grey slab
-   standing on the page (dark, where --dock-face is lighter than --bg). The face is the content's, so it comes
-   with the body; the folded head keeps only its words and its count. */
-.stack-body > .stack-group:not(.is-open) {
-  border-color: transparent;
-  background: none;
-}
-
-.stack-body > .stack-group:not(.is-open)::before {
-  content: none;
-}
-
-/* A folded head is still a control: it takes the family's hover fill, drawn on the card's own radius so the wash
-   reads as the row the head is, not as a highlight squeezed inside a frame. */
-.stack-body > .stack-group:not(.is-open) .stack-group-head {
-  border-radius: var(--r-lg);
-}
-
-.stack-body > .stack-group:not(.is-open) .stack-group-head:hover {
-  background: var(--hover);
+/* A folded group is the same card as an open one: face, hairline, radius, and specular, one row tall. The
+   pointer is on the card whenever it is on the head (the head is the button that fills it), so the hover is the
+   card's, matching the git lane's. */
+.stack-body > .stack-group:not(.is-open):hover {
+  background: color-mix(in srgb, var(--dock-face), var(--text) 6%);
 }
 
 /* The dock's two fixed lanes — the project's environment at the top of it and git at its base — are one
