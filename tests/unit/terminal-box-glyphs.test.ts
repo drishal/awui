@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxRects, lineThickness, type BoxRect } from "../../src/web/terminal/box-glyphs.js";
+import { boxArc, boxRects, lineThickness, type BoxRect } from "../../src/web/terminal/box-glyphs.js";
 
 const W = 10;
 const H = 20;
@@ -64,8 +64,39 @@ describe("box-drawing glyphs as rectangles", () => {
     expect(boxRects(0x2561, W, H, 1)).toBeNull(); // ╡
     expect(boxRects(0x41, W, H, 1)).toBeNull(); // A
   });
-  it("draws a rounded corner as a light corner", () => {
-    expect(picture(rects(0x256d))).toEqual(picture(rects(0x250c)));
+  it("draws the rounded corners as arcs, not rectangles", () => {
+    for (const cp of [0x256d, 0x256e, 0x256f, 0x2570]) {
+      expect(boxRects(cp, W, H, 1)).toBeNull();
+      expect(boxArc(cp, W, H, 1)).not.toBeNull();
+    }
+    expect(boxArc(0x250c, W, H, 1)).toBeNull();
+    expect(boxArc(0x41, W, H, 1)).toBeNull();
+  });
+  it("joins a rounded corner's arc to the neighbours' straight lines at the middles of the cell's edges", () => {
+    // Where the arc's two ends are, from its centre, radii and angles.
+    const ends = (cp: number, w = W, h = H, light = 1) => {
+      const a = boxArc(cp, w, h, light)!;
+      const at = (t: number) => [a.cx + a.rx * Math.cos(t), a.cy + a.ry * Math.sin(t)].map((n) => Math.round(n * 1000) / 1000);
+      return [at(a.start), at(a.end)];
+    };
+    // The straight lines are centred at x = 4.5 (a 1 px stroke at 4..5 in a 10 px cell) and y = 9.5 (9..10 in 20).
+    expect(ends(0x256d)).toEqual([[4.5, 20], [10, 9.5]]); // ╭: bottom edge middle to right edge middle
+    expect(ends(0x256e)).toEqual([[4.5, 20], [0, 9.5]]); // ╮: bottom to left
+    expect(ends(0x256f)).toEqual([[4.5, 0], [0, 9.5]]); // ╯: top to left
+    expect(ends(0x2570)).toEqual([[4.5, 0], [10, 9.5]]); // ╰: top to right
+    // The same centres the lines themselves use, at any thickness: a 2 px stroke is centred at 5.
+    expect(ends(0x256d, 20, 40, 2)[0]).toEqual([10, 40]);
+    // Each is a quarter turn, the short way round.
+    for (const cp of [0x256d, 0x256e, 0x256f, 0x2570]) {
+      const a = boxArc(cp, W, H, 1)!;
+      let sweep = a.end - a.start;
+      if (a.anticlockwise) while (sweep > 0) sweep -= 2 * Math.PI; else while (sweep < 0) sweep += 2 * Math.PI;
+      expect(Math.abs(sweep)).toBeCloseTo(Math.PI / 2, 6);
+    }
+  });
+  it("strokes an arc with the light line's thickness", () => {
+    expect(boxArc(0x256d, W, H, 1)?.lineWidth).toBe(1);
+    expect(boxArc(0x256d, 20, 40, 2)?.lineWidth).toBe(2);
   });
   it("draws the half arms", () => {
     expect(rects(0x2574)).toEqual([[0, 9, 5, 1]]); // ╴ left, to the middle of the vertical band

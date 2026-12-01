@@ -4,7 +4,7 @@
 // glyphs sit on the grid at any display scale. The cursor is not drawn here (it is a CSS element, so blinking costs no
 // script), but the painter remembers what character each cell holds so the cursor can show it inverted.
 
-import { boxRects, lineThickness } from "./box-glyphs.js";
+import { boxArc, boxRects, lineThickness } from "./box-glyphs.js";
 import type { CellMetrics } from "./metrics.js";
 import type { CellFlags, RowCells } from "./vt.js";
 
@@ -164,8 +164,22 @@ export class Painter {
       if (text !== "" && text !== " " && !(flags & f.invisible)) {
         if (flags & f.faint) ctx.globalAlpha = 0.6;
         // Lines and blocks are rectangles that run to the cell's edges, so a border joins between rows whatever the font does.
-        const rects = cp >= 0x2500 && cp <= 0x259f && !cells.graphemes.has(x) ? boxRects(cp, cellW, cellH, lineThickness(dpr)) : null;
-        if (rects) {
+        const boxed = cp >= 0x2500 && cp <= 0x259f && !cells.graphemes.has(x);
+        const rects = boxed ? boxRects(cp, cellW, cellH, lineThickness(dpr)) : null;
+        const arc = boxed && !rects ? boxArc(cp, cellW, cellH, lineThickness(dpr)) : null;
+        if (arc) {
+          // A rounded corner: a quarter arc from edge middle to edge middle, clipped to the cell so nothing bleeds.
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x * cellW, top, cellW, cellH);
+          ctx.clip();
+          ctx.strokeStyle = hex(fg);
+          ctx.lineWidth = arc.lineWidth;
+          ctx.beginPath();
+          ctx.ellipse(x * cellW + arc.cx, top + arc.cy, arc.rx, arc.ry, 0, arc.start, arc.end, arc.anticlockwise);
+          ctx.stroke();
+          ctx.restore();
+        } else if (rects) {
           this.fill(hex(fg));
           const faint = flags & f.faint ? 0.6 : 1;
           for (const [rx, ry, rw, rh, alpha] of rects) {

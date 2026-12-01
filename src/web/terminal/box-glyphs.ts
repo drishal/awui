@@ -33,8 +33,9 @@ export function lineThickness(dpr: number): number {
   return Math.max(1, Math.round(dpr));
 }
 
-/** The rectangles that draw `cp` in a cell of `cellW` x `cellH` device pixels, or null when the font should. */
+/** The rectangles that draw `cp` in a cell of `cellW` x `cellH` device pixels, or null when the font should (or `boxArc` draws it). */
 export function boxRects(cp: number, cellW: number, cellH: number, light: number): BoxRect[] | null {
+  if (cp >= 0x256d && cp <= 0x2570) return null; // the rounded corners are arcs
   if (cp >= 0x2500 && cp <= 0x257f) return lineRects(LINES.slice((cp - 0x2500) * 4, (cp - 0x2500) * 4 + 4), cellW, cellH, light);
   if (cp >= 0x2580 && cp <= 0x259f) return blockRects(cp, cellW, cellH);
   return null;
@@ -112,4 +113,43 @@ function blockRects(cp: number, w: number, h: number): BoxRect[] | null {
   if (q[2] === "x") out.push([0, halfH, halfW, h - halfH]);
   if (q[3] === "x") out.push([halfW, halfH, w - halfW, h - halfH]);
   return out;
+}
+
+/** A quarter of an ellipse to stroke with `lineWidth`: ctx.ellipse(cx, cy, rx, ry, 0, start, end, anticlockwise). */
+export interface BoxArc {
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  start: number;
+  end: number;
+  anticlockwise: boolean;
+  lineWidth: number;
+}
+
+/**
+ * A rounded corner (U+256D to U+2570) as a quarter arc, or null for any other character. It runs from the middle of the
+ * cell's vertical edge to the middle of its horizontal one, where the neighbouring cells' straight lines (drawn by
+ * boxRects, centred the same way) meet it, so a rounded box is one unbroken line. The endpoints sit on the lines' centres
+ * (a whole-pixel stroke is centred half a pixel in), and the stroke is the light line's thickness. The ellipse is
+ * centred on the cell's far corner, so the curve bulges toward the cell's outside corner, as ╭ does.
+ */
+export function boxArc(cp: number, cellW: number, cellH: number, light: number): BoxArc | null {
+  if (cp < 0x256d || cp > 0x2570) return null;
+  // ╭ down and right, ╮ down and left, ╯ up and left, ╰ up and right.
+  const down = cp === 0x256d || cp === 0x256e;
+  const right = cp === 0x256d || cp === 0x2570;
+  const midX = Math.floor((cellW - light) / 2) + light / 2;
+  const midY = Math.floor((cellH - light) / 2) + light / 2;
+  const cx = right ? cellW : 0;
+  const cy = down ? cellH : 0;
+  const rx = Math.abs(cx - midX);
+  const ry = Math.abs(cy - midY);
+  // Parametric angles of the two endpoints: the vertical edge's (midX, cy-edge) and the horizontal edge's (cx-edge, midY).
+  const start = Math.atan2(0, midX - cx);
+  const end = Math.atan2(midY - cy, 0);
+  let sweep = end - start;
+  while (sweep > Math.PI) sweep -= 2 * Math.PI;
+  while (sweep <= -Math.PI) sweep += 2 * Math.PI;
+  return { cx, cy, rx, ry, start, end, anticlockwise: sweep < 0, lineWidth: light };
 }
