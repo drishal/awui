@@ -7,7 +7,7 @@
 // Reduced motion and low-end coarse pointers have no independent tail: their wash follows the bead.
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { levelTitle } from "../config-summary.js";
-import { assessOf, orderDescOf, titleOf as defaultTitleOf } from "../effort-assess.js";
+import { assessOf, orderDescOf } from "../effort-assess.js";
 import { motionOff } from "../morph.js";
 import { fluidEffectsOn } from "../capillary.js";
 import { startSprings, type SpringLoop } from "../effort-spring.js";
@@ -288,8 +288,8 @@ export function EffortSlider({
   const shown = levels[value] ?? current ?? "default";
   // The inline assessment and the ordered keyboard description, hidden from the screen but kept
   // for assistive tech (aria-describedby). Wording lives in effort-assess.ts.
-  const assess = assessOf(levels, value);
-  const orderDesc = orderDescOf(levels);
+  const assess = assessOf(levels, value, titleOf);
+  const orderDesc = orderDescOf(levels, titleOf);
   const orderDescId = useId();
   const assessId = useId();
   const describedBy =

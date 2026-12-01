@@ -43,3 +43,17 @@ describe("the slider's ordered keyboard description", () => {
     expect(orderDescOf([])).toBeUndefined();
   });
 });
+
+
+describe("a custom title helper is honoured", () => {
+  const titleOf = (level: string): string => (level === "" ? "Default" : level.toUpperCase());
+  it("assess uses it", () => {
+    expect(assessOf(["", "low", "high"], 0, titleOf)).toBe("Default");
+    expect(assessOf(["", "low", "high"], 1, titleOf)).toBe("1 of 2");
+  });
+  it("orderDesc uses it", () => {
+    expect(orderDescOf(["", "low"], titleOf)).toBe(
+      "Stops, weakest to strongest: Default, LOW. Arrow keys move one stop; Home to the first stop, End to the last; Page Up and Page Down move two.",
+    );
+  });
+});
