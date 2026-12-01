@@ -15,7 +15,7 @@
 
    A blur is the most expensive thing on this page after the transcript itself, so it is never repeated:
    the face fades to plain card tone under `prefers-reduced-transparency: reduce`, and a browser without
-   backdrop-filter gets a 98% face and the hairline instead of a blur that does nothing.
+   backdrop-filter gets the solid face and the hairline instead of a blur that does nothing.
 
    This is the one liquid surface recipe. A later author adding static chrome (a dock, a floating bar, a
    sheet) uses `.is-glass`, or copies these tokens and the two rules below, and never puts frost on a row
@@ -27,10 +27,17 @@
      composer chip opens (the model, effort, agent, permission and usage panels): one dock, one face. Its frost
      keeps the hue of what passes below where the frost is drawn. */
   --dock-face: color-mix(in srgb, var(--raised) 70%, var(--card));
-  /* A notice card's face: the dock's own face at the composer's tint, and no frost. A notice can hang over a
+  /* The frost tiers: how much of its face each kind of glass keeps. A menu and the resting status chip keep
+     less of it, so what passes under still reads; the solid tier is the no-blur fallback every frosted surface
+     falls back to. --glass-tint stays the lightest and is for `.is-glass` alone. */
+  --glass-tint-dock: 92%;
+  --glass-tint-menu: 84%;
+  --glass-tint-clear: 84%;
+  --glass-tint-solid: 98%;
+  /* A notice card's face: the dock's own face at the dock's tint, and no frost. A notice can hang over a
      moving transcript, and a blur there would repaint on every streaming frame; the hairline and the float
      shadow carry the edge instead. */
-  --notice-face: color-mix(in srgb, var(--dock-face) 92%, transparent);
+  --notice-face: color-mix(in srgb, var(--dock-face) var(--glass-tint-dock), transparent);
   /* How much of its face a glass surface keeps over the page. */
   --glass-tint: 76%;
   --glass-blur: 12px;
@@ -50,7 +57,7 @@
 /* The composer is the one face the transcript lifts rather than recesses, so its frost keeps that face
    (the same mix its own rule draws) instead of dropping to the page's surface tone. */
 .composer-card {
-  --glass-tint: 92%;
+  --glass-tint: var(--glass-tint-dock);
   --glass-saturate: 1;
 }
 
@@ -72,7 +79,7 @@
   .composer-card,
   .command-menu,
   .is-glass {
-    background: color-mix(in srgb, var(--glass-face, var(--card)) 98%, transparent);
+    background: color-mix(in srgb, var(--glass-face, var(--card)) var(--glass-tint-solid), transparent);
   }
 }
 
@@ -82,7 +89,7 @@
   .composer-card,
   .command-menu,
   .is-glass {
-    background: color-mix(in srgb, var(--glass-face, var(--card)) 98%, transparent);
+    background: color-mix(in srgb, var(--glass-face, var(--card)) var(--glass-tint-solid), transparent);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

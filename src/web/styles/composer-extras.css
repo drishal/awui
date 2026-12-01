@@ -120,7 +120,7 @@
 .cold-resume,
 .rotation-hint {
   /* The dock's own tint and rhythm, since .status-stack's are not in scope above it. */
-  --glass-tint: 92%;
+  --glass-tint: var(--glass-tint-dock);
   --stack-gap: 6px;
   position: relative;
   display: flex;

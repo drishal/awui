@@ -122,6 +122,11 @@
   /* The one bright pixel inside a glass surface's top edge (glass.css). A white line is light on a dark
      page and almost nothing on a light one, where the shadow and the hairline carry the edge instead. */
   --glass-specular: rgb(255 255 255 / 0.45);
+  /* How much of the top light the rim's leading edge takes: a light face's white line is already at about
+     half the contrast a dark one has, so its lead is fainter still. A light page also needs less of a
+     control's ink for a press wash to read as a press. */
+  --glass-rim-lead-mix: 30%;
+  --press-wash-mix: 12%;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -158,11 +163,13 @@
     /* Today's recipe, kept: in a dark scheme --dock-face already lifts off --card, so the stack's cards do
        not move. --dock-face is glass.css's, resolved on this same element at computed-value time. */
     --inset-well: var(--card);
-    --inset-face: color-mix(in srgb, var(--dock-face) 92%, transparent);
+    --inset-face: color-mix(in srgb, var(--dock-face) var(--glass-tint-dock), transparent);
     --card-mix: 62%;
     --hero-wash: 6%;
     --hero-grid: color-mix(in srgb, var(--text) calc(var(--hairline-mix) + 6%), transparent);
     --glass-specular: rgb(255 255 255 / 0.07);
+    --glass-rim-lead-mix: 50%;
+    --press-wash-mix: 16%;
     --card-edge: none;
   }
 }
@@ -201,11 +208,13 @@
   /* Today's recipe, kept: in a dark scheme --dock-face already lifts off --card, so the stack's cards do
      not move. --dock-face is glass.css's, resolved on this same element at computed-value time. */
   --inset-well: var(--card);
-  --inset-face: color-mix(in srgb, var(--dock-face) 92%, transparent);
+  --inset-face: color-mix(in srgb, var(--dock-face) var(--glass-tint-dock), transparent);
   --card-mix: 62%;
   --hero-wash: 6%;
   --hero-grid: color-mix(in srgb, var(--text) calc(var(--hairline-mix) + 6%), transparent);
   --glass-specular: rgb(255 255 255 / 0.07);
+  --glass-rim-lead-mix: 50%;
+  --press-wash-mix: 16%;
   --card-edge: none;
 }
 
@@ -292,6 +301,20 @@
      A filled control takes the fainter --sheen-filled, so its label keeps its contrast through the sweep. */
   --sheen: rgb(255 255 255 / 0.34);
   --sheen-filled: rgb(255 255 255 / 0.16);
+  /* The rim a glass surface wears (glass.css, status-stack.css, tool-card.css): one light pixel inside the top
+     edge and a fainter one down the leading edge, as an inset box-shadow so it follows the surface's own radius
+     and its `corner-shape`. --glass-rim-top is an alias of the scheme's specular, so the tuned top light stays
+     the one source. --rim-lead-x is the side the lead sits on: 1px for a left-to-right page, and the rule under
+     this block flips it for `dir="rtl"`. */
+  --glass-rim-top: var(--glass-specular);
+  --glass-rim-lead: color-mix(in srgb, var(--glass-rim-top) var(--glass-rim-lead-mix), transparent);
+  --rim-lead-x: 1px;
+  --glass-rim: inset 0 1px 0 var(--glass-rim-top), inset var(--rim-lead-x) 0 0 var(--glass-rim-lead);
+  /* A press wash (ripple.css): the control's own ink at a fixed spot at the press point, on a 36px radius so a
+     wide row gets a local mark rather than a flood of its whole width. The filled share is one value in both
+     schemes, because there the ink is already the accent's label colour. */
+  --press-wash-mix-filled: 22%;
+  --press-wash-r: 36px;
   --col: 960px;
   /* The conversation's own width (Settings → Chat width); drawers keep --col. */
   --chat-col: var(--col);
@@ -300,6 +323,9 @@
      measures from the top of the page, where the tab strip (--tab-h) sits above the header. */
   --header-h: 44px;
   --top-chrome-h: calc(var(--tab-h) + 1px + var(--header-h));
+  /* The height of the sticky fade a scroller parks under its fixed header (the right panel's scrim). The
+     sidebar's .list-scrim states its own 12px; this is the token the later edges measure from. */
+  --edge-scrim: 12px;
   --chat-scale: 1;
   --chat-font: calc(14.5px * var(--chat-scale));
   --chat-small: calc(13px * var(--chat-scale));
@@ -317,6 +343,11 @@
   --tab-h: 36px;
   /* The header and tabs share one left edge for their first glyphs. */
   --chrome-gutter: 12px;
+}
+
+/* Right to left: the leading edge is the right one, so the rim's side light sits on that side. */
+:root[dir="rtl"] {
+  --rim-lead-x: -1px;
 }
 
 /* Muted as text takes one step darker on a light page: --muted measures 5.3:1 on the page but 4.9:1 on

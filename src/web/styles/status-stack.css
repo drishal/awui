@@ -9,7 +9,7 @@
 .status-stack {
   /* The dock shares the composer's opaque face. More of that face and no saturation keep the approval card's
      amber out of the blur. The custom properties override glass.css's :root regardless of import order. */
-  --glass-tint: 92%;
+  --glass-tint: var(--glass-tint-dock);
   --glass-saturate: 1;
   /* The gap between the cards, and between the last card and the prompt. The seam to the prompt keeps its width
      when the dock is folded: the folded chip floats over it on a desk (below), and on a finger its row sits there, so
@@ -388,7 +388,7 @@
   color: var(--text-2);
   font-size: 13px;
   text-align: left;
-  /* The two static dock cards keep the dock's frost: 92% of its face and no saturation boost, so an
+  /* The two static dock cards keep the dock's frost: --glass-tint-dock of its face and no saturation boost, so an
      approval card's amber does not stain them. The body's cards take no blur (they can sit in a list that
      scrolls, where a blur would repaint on every frame). */
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
@@ -398,7 +398,7 @@
 /* No blur to draw: the lane keeps its face, nearly opaque, and the hairline carries the shape. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .git-row {
-    background: color-mix(in srgb, var(--dock-face) 98%, transparent);
+    background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
   }
 }
 
@@ -412,7 +412,7 @@
   }
 
   .git-row {
-    background: color-mix(in srgb, var(--dock-face) 98%, transparent);
+    background: color-mix(in srgb, var(--dock-face) var(--glass-tint-solid), transparent);
   }
 }
 
