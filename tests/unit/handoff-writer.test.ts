@@ -298,6 +298,43 @@ describe("a writer is read-only", () => {
 });
 
 describe("stopping a handoff that waits on its writer", () => {
+  it("takes a Stop pressed while the source is still stopping, before the writer starts, and makes no chat", async () => {
+    // The source's own stop is slow (as a real harness settling is): the window between the request and the writer.
+    t = await makeTestApp({ fakeStopDelayMs: 600 });
+    const app = t;
+    const agent = await signedIn(app);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const sse = openSse(app, chat.chatId, agent.cookie);
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "slow work" });
+    await sse.waitFor(() => app.manager.get(chat.chatId).status === "running");
+    const first = agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "summary", writer: {}, prompt: "carry on" }).then((r) => r);
+    // The handoff is waiting out the source's stop, and no writer has been opened yet.
+    await sse.waitFor(() => app.manager.get(chat.chatId).status === "stopping");
+    expect(app.fake.opened).toHaveLength(1);
+    const stop = await agent.delete(`/api/chats/${chat.chatId}/handoff`);
+    expect(stop.status).toBe(202);
+    const res = await first;
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("handoff_stopped");
+    // No new chat, no writer left running, and the source is free again.
+    expect(app.manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
+    expect(app.fake.opened).toHaveLength(1);
+    expect(app.manager.get(chat.chatId).status).toBe("idle");
+    // A handoff that asked for no writer is still nothing to stop, at the same point in its own run (a new chat,
+    // as the fake's stop delay is spent once per chat).
+    const other = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    await agent.post(`/api/chats/${other.chatId}/messages`).send({ text: "slow work" });
+    await until(() => app.manager.get(other.chatId).status === "running");
+    const copy = agent.post(`/api/chats/${other.chatId}/handoff`).send({ harness: "fake-b", how: "copy" }).then((r) => r);
+    await until(() => app.manager.get(other.chatId).status === "stopping");
+    expect((await agent.delete(`/api/chats/${other.chatId}/handoff`)).status).toBe(404);
+    expect((await copy).status).toBe(201);
+    sse.close();
+  });
+
   it("stops the writer and makes no chat, no summary, and no second writer, and answers the handoff 409", async () => {
     const { app, agent, chat, handoff } = await sourceChat({ handoffWriterTimeoutMs: 60_000 }, "briefslow please");
     const first = handoff({ prompt: "carry on" }).then((r) => r);

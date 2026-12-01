@@ -3078,16 +3078,10 @@ export async function createApp(deps: AppDeps) {
     chat: Chat,
     target: HarnessAdapter,
     snap: ChatSnapshot,
-    o: { seed: HandoffSeed; draft: string | null; through: number | undefined; model: string | undefined; writer: { harness?: string | undefined; model?: string | undefined }; running: { stop: AbortController; writing: boolean } },
+    o: { seed: HandoffSeed; draft: string | null; through: number | undefined; model: string | undefined; writer: { harness?: string | undefined; model?: string | undefined }; running: { stop: AbortController } },
   ): Promise<{ ok: true; text: string; writer: WriterChoice; /** The new chat exists: the briefing is spent. */ claim: () => void } | { ok: false; reason: string; stopped?: true }> => {
     if (isEmptySeed(o.seed)) return { ok: false, reason: "There is nothing in this chat to summarise" };
-    // From here until the briefing is in, a Stop (DELETE …/handoff) cancels this handoff.
-    o.running.writing = true;
-    try {
-      return await writeSummaryWithin(chat, target, snap, o);
-    } finally {
-      o.running.writing = false;
-    }
+    return await writeSummaryWithin(chat, target, snap, o);
   };
   const writeSummaryWithin = async (
     chat: Chat,
@@ -3134,7 +3128,7 @@ export async function createApp(deps: AppDeps) {
   };
   const tooLong = () => new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
   /** Source chats with a handoff under way: a second one (another tab, another key) is refused until the first ends. */
-  const handingOff = new Map<string, { stop: AbortController; /** A briefing writer is being waited for: the one phase a Stop can cancel. */ writing: boolean }>();
+  const handingOff = new Map<string, { stop: AbortController; /** Still inside the phase a Stop can cancel: a writer was asked for and the new chat is not being made yet. */ cancellable: boolean }>();
   /**
    * Continue `chat` in `harness`: a copy of its turns where the harness keeps them, else a fresh chat briefed
    * with a summary. `how` picks one (absent: copy where the target can; a chain step never says, and never
@@ -3159,7 +3153,9 @@ export async function createApp(deps: AppDeps) {
     if (handingOff.has(chat.chatId)) throw new ChatError(409, "handoff_running", "This chat is already being handed off");
     // A draft that cannot fit beside the briefing's frame is refused before the source is stopped: the stop cannot be undone.
     if (chosen === "summary" && prompt?.trim() && briefFrameChars({ from: chat.adapter.displayName, project: chat.workspace.name, draft: prompt, todos: chat.snapshot().todos }) > MAX_MESSAGE_CHARS) throw tooLong();
-    const running = { stop: new AbortController(), writing: false };
+    // Recorded before the source is stopped, so a Stop pressed while the abort settles still reaches this handoff:
+    // a writer is the only phase it can cancel, and that phase starts with the request.
+    const running = { stop: new AbortController(), cancellable: writer !== undefined };
     handingOff.set(chat.chatId, running);
     try {
       // Busy chats stop first (stop-here-continue-there); the source stays open
@@ -3201,6 +3197,8 @@ export async function createApp(deps: AppDeps) {
             claim = outcome.claim;
           } else fallback = outcome.reason;
         }
+        // Past this line a Stop is too late: the new chat is being made, and it is kept.
+        running.cancellable = false;
         let moved: Chat;
         try {
           moved = await manager.create(target, chat.workspace);
@@ -3237,14 +3235,16 @@ export async function createApp(deps: AppDeps) {
     }
   };
   /**
-   * Stop a handoff that is waiting on its briefing writer: the writer is stopped and closed, no summary is sent, and no
-   * new chat is made (the handoff's own request answers 409 `handoff_stopped`). 404 when no writer is being waited for:
-   * nothing is running, or the handoff has passed that point (a copy has no writer, and a new chat that exists is kept).
+   * Stop a handoff that asked for a briefing writer: from the moment the request is recorded, even while the source
+   * is still stopping, up to the moment the new chat is made. The writer is stopped and closed, no summary is sent,
+   * and no new chat is made (the handoff's own request answers 409 `handoff_stopped`). 404 when there is nothing to
+   * cancel: nothing is running, a copy or a summary from code has no writer, or the new chat is already being made
+   * (an existing new chat is kept).
    */
   app.delete("/api/chats/:id/handoff", requireGrant("chat.write"), (req, res) => {
     const chat = manager.get(req.params.id);
     const running = handingOff.get(chat.chatId);
-    if (!running?.writing) throw new ChatError(404, "no_handoff_writer", "No handoff writer is running for this chat");
+    if (!running?.cancellable) throw new ChatError(404, "no_handoff_writer", "No handoff writer is waiting to be stopped for this chat");
     running.stop.abort();
     res.status(202).json({ stopping: true });
   });
