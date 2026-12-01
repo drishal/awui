@@ -16,17 +16,21 @@ import { errorMessage } from "./chats/chat.js";
 /** How long a writer may take, in all: two minutes, then it is stopped and the code-built summary goes instead. */
 export const WRITER_TIMEOUT_MS = 120_000;
 
-export type WriterOutcome = { ok: true; briefing: string; writer: WriterChoice; cut: boolean } | { ok: false; reason: string };
+/** `stopped`: the user cancelled it, which is not a failure to fall back from: no summary goes and no chat is made. */
+export type WriterOutcome = { ok: true; briefing: string; writer: WriterChoice; cut: boolean } | { ok: false; reason: string; stopped?: true };
+
+const STOPPED: WriterOutcome = { ok: false, reason: "The handoff was stopped", stopped: true };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function writeBriefing(
   deps: { chats: ChatManager; /** Keeps a session out of the user's lists. */ hide: (sessionId: string) => Promise<void>; timeoutMs: number },
-  o: { adapter: HarnessAdapter; model: string | null; workspace: WorkspaceInfo; prompt: string; title: string },
+  o: { adapter: HarnessAdapter; model: string | null; workspace: WorkspaceInfo; prompt: string; title: string; /** Aborted by a Stop: the writer is stopped and closed, and nothing else follows. */ signal?: AbortSignal },
 ): Promise<WriterOutcome> {
   const name = o.adapter.displayName;
   // Unattended and fed a transcript that may quote anything: never in a harness that cannot be told to change nothing.
   if (!o.adapter.capabilities.supportsReadOnlyOpen) return { ok: false, reason: `${name} cannot write a summary read-only` };
+  if (o.signal?.aborted) return STOPPED;
   let chat;
   try {
     chat = await deps.chats.create(o.adapter, o.workspace, undefined, { bare: true, purpose: "handoff-writer", readOnly: true });
@@ -36,6 +40,7 @@ export async function writeBriefing(
   const hide = () => (chat.sessionId ? deps.hide(chat.sessionId).catch(() => undefined) : Promise.resolve());
   try {
     await hide();
+    if (o.signal?.aborted) return STOPPED;
     // A model the harness refuses leaves the writer on its default; the answer says which one wrote it.
     if (o.model && o.adapter.capabilities.supportsModelSelection) await chat.setConfig({ model: o.model }).catch(() => undefined);
     const deadline = Date.now() + deps.timeoutMs;
@@ -45,6 +50,10 @@ export async function writeBriefing(
       return { ok: false, reason: `${name} refused the request: ${errorMessage(error)}` };
     }
     for (;;) {
+      if (o.signal?.aborted) {
+        await chat.abort().catch(() => undefined);
+        return STOPPED;
+      }
       const status = chat.status;
       if (status === "idle" || status === "error" || status === "disposed") break;
       // A writer that stops to ask for something will never be answered: nobody sees it.

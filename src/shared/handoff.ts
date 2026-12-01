@@ -128,6 +128,7 @@ export interface HandoffFailure {
  */
 export function handoffFailureText(target: string, failure: HandoffFailure, running: boolean): string {
   if (failure.code === "handoff_running") return "A handoff of this chat is already in progress. This chat is unchanged.";
+  if (failure.code === "handoff_stopped") return `The handoff was stopped and no new chat was made. This chat is unchanged${running ? ", but its run was already stopped" : ""}.`;
   if (failure.code === "handoff_chat_gone") return `The handoff to ${target} went through, but its new chat has since been closed; find it in the session list. This chat is unchanged.`;
   if (failure.code === "message_too_long") return `Your draft is too long to carry into ${target}. Shorten it and try again. This chat is unchanged.`;
   const stopped = running && (failure.status >= 500 || failure.code === "empty_handoff");

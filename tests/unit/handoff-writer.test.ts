@@ -297,6 +297,36 @@ describe("a writer is read-only", () => {
   });
 });
 
+describe("stopping a handoff that waits on its writer", () => {
+  it("stops the writer and makes no chat, no summary, and no second writer, and answers the handoff 409", async () => {
+    const { app, agent, chat, handoff } = await sourceChat({ handoffWriterTimeoutMs: 60_000 }, "briefslow please");
+    const first = handoff({ prompt: "carry on" }).then((r) => r);
+    await until(() => app.fake.opened.length === 2);
+    const stop = await agent.delete(`/api/chats/${chat.chatId}/handoff`);
+    expect(stop.status).toBe(202);
+    const res = await first;
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("handoff_stopped");
+    // No new chat, no summary sent anywhere, the writer closed, the source as it was.
+    expect(app.manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
+    expect(app.fake.opened).toHaveLength(2);
+    expect(app.manager.get(chat.chatId).status).toBe("idle");
+    // Nothing is running now.
+    expect((await agent.delete(`/api/chats/${chat.chatId}/handoff`)).status).toBe(404);
+    // The stop left no guard behind: the chat can be handed off again (a copy here, which needs no writer).
+    expect((await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "copy" })).status).toBe(201);
+  });
+
+  it("is a 404 when nothing is running, and for a handoff that has no writer to stop", async () => {
+    const { agent, chat } = await sourceChat();
+    expect((await agent.delete(`/api/chats/${chat.chatId}/handoff`)).status).toBe(404);
+    const done = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "copy" });
+    expect(done.status).toBe(201);
+    expect((await agent.delete(`/api/chats/${chat.chatId}/handoff`)).status).toBe(404);
+  });
+});
+
 describe("a writer's session is hidden on every path", () => {
   it("hides one whose id came only with its prompt, though the writer timed out", async () => {
     const late = new FakeAdapter({ id: "fake-late", displayName: "Fake Late", lateSessionId: true, chunkDelayMs: 2 });

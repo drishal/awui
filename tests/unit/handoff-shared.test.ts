@@ -59,6 +59,8 @@ describe("handoff choices", () => {
     expect(handoffFailureText("Fake B", bad(413, "message_too_long"), true)).toMatch(/too long.*unchanged/);
     expect(handoffFailureText("Fake B", bad(409, "handoff_running"), true)).toMatch(/already in progress/);
     expect(handoffFailureText("Fake B", bad(409, "handoff_chat_gone"), false)).toMatch(/went through/);
+    expect(handoffFailureText("Fake B", bad(409, "handoff_stopped"), true)).toBe("The handoff was stopped and no new chat was made. This chat is unchanged, but its run was already stopped.");
+    expect(handoffFailureText("Fake B", bad(409, "handoff_stopped"), false)).toBe("The handoff was stopped and no new chat was made. This chat is unchanged.");
   });
 
   it("keeps a key for a request whose answer is unknown and drops it once the server answered", () => {
