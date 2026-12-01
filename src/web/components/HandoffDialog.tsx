@@ -25,11 +25,11 @@ import {
   writerHarnesses,
   type HandoffHow,
   type HandoffOptions,
+  type HandoffSource,
 } from "../../shared/handoff.js";
 import type { HarnessStatus, ModelInfo, UsageLimits } from "../../shared/protocol.js";
 import { api, ApiError, errorText, idempotencyKey } from "../api.js";
 import { load, save } from "../storage.js";
-import type { HandoffSource } from "../handoff.js";
 import { Dialog } from "./Dialog.js";
 import { ModelPicker } from "./ModelPicker.js";
 
@@ -125,14 +125,13 @@ export function HandoffForm({ target, source, harnesses, workspaceId, running, d
     };
   }, []);
 
-  const limited = limitedHarnessNames(limits);
-  const sourceLimited = source.limitedAccounts.length > 0 || limited.has(source.displayName);
+  // The target has no run of its own here, so only the limits report can say it is limited.
   const plan = planWriter({
-    source: { id: source.harnessId, displayName: source.displayName, model: source.model, limited: sourceLimited },
-    target: { id: target.id, displayName: target.displayName, model, limited: limited.has(target.displayName) },
+    source,
+    limits,
+    target: { id: target.id, displayName: target.displayName, model, limited: limitedHarnessNames(limits).has(target.displayName) },
     harnesses,
     includeWebOnly: true,
-    turns: source.turns,
   });
   const writers = writerHarnesses(harnesses, { includeWebOnly: true });
   /** The writer in force: the user's pick, else the default (null when no one can write). */

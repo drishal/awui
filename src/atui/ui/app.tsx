@@ -44,7 +44,7 @@ import { findTurns } from "../../web/find.js";
 import { turnMarkdown } from "../../web/turn-markdown.js";
 import { SwitchGhost } from "./ghost.js";
 import { Picker, type PickerItem, type PreviewText } from "./picker.js";
-import { canCopy, cannotCopyReason, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, howFor, limitedHarnessNames, planWriter, writerHarnesses, type HandoffHow } from "../../shared/handoff.js";
+import { canCopy, cannotCopyReason, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, handoffSource, howFor, limitedHarnessNames, planWriter, writerHarnesses, type HandoffHow } from "../../shared/handoff.js";
 import { presetName, presetWords, type Preset } from "../presets.js";
 import { CLEANUP_WORD, STATUS_WORD, loserState } from "../../web/race-words.js";
 import { RequestCard } from "./request.js";
@@ -901,14 +901,12 @@ export function App(p: {
     const target = handoffTo();
     const harnesses = app.boot()?.harnesses ?? [];
     if (!c || !target) return null;
-    const limited = limitedHarnessNames(app.limits());
-    const sourceName = harnesses.find((h) => h.id === c.harnessId)?.displayName ?? c.harnessId;
     return planWriter({
-      source: { id: c.harnessId, displayName: sourceName, model: c.config.model, limited: c.limitedAccounts.length > 0 || limited.has(sourceName) },
-      target: { id: target.id, displayName: target.displayName, model: handoffModel(), limited: limited.has(target.displayName) },
+      source: handoffSource(c, harnesses),
+      limits: app.limits(),
+      target: { id: target.id, displayName: target.displayName, model: handoffModel(), limited: limitedHarnessNames(app.limits()).has(target.displayName) },
       harnesses,
       includeWebOnly: false,
-      turns: c.items.filter((i) => i.kind === "user" && !i.command).length,
     });
   };
   /** The writer in force: the user's pick, else the default (null when no one can write). */

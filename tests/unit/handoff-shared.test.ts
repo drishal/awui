@@ -1,7 +1,7 @@
 // The handoff choices every client and the server share: the labels, the default way, and what is allowed.
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { elapsedClock, handoffBlocked, handoffRequestBody, handoffWriting, handoffWritingTo, handoffWrittenRow, HANDOFF_WRITTEN_CHOOSE, limitedHarnessNames, planWriter, writerHarnesses } from "../../src/shared/handoff.js";
+import { elapsedClock, handoffBlocked, handoffLimited, handoffRequestBody, handoffSource, handoffWhere, handoffWriting, handoffWritingTo, handoffWrittenRow, HANDOFF_WRITTEN_CHOOSE, limitedHarnessNames, planWriter, writerHarnesses, type HandoffSource } from "../../src/shared/handoff.js";
 import { BRIEFING_HEADINGS, BRIEFING_MAX_CHARS, defaultWriter, HANDOFF_BUSY, handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, HANDOFF_HINTS, HANDOFF_LABELS, HANDOFF_NOTES, HANDOFF_SHORT_HINTS, cannotCopyReason, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
 
 const keeps = { capabilities: { supportsHandoff: true } };
@@ -34,17 +34,20 @@ describe("handoff choices", () => {
     expect(cannotCopyReason("Claude Code")).toBe("Claude Code cannot take past turns.");
   });
 
-  it("words the notice a new chat opens with", () => {
-    expect(handoffNotice({ target: "Fake B", how: "copied", turns: 1, model: "Fake Echo" })).toBe("Continued in Fake B · copied 1 turn · Fake Echo");
-    expect(handoffNotice({ target: "Claude Code", how: "summary", turns: 12 })).toBe("Continued in Claude Code · summary of 12 turns");
-    expect(handoffNotice({ target: "Claude Code", how: "summary", turns: 2, model: null })).not.toContain("null");
+  it("words the notice a new chat opens with, and the one the chat it left keeps", () => {
+    // The new chat names where it came from; the chat that was left names where it went. Never "Continued in" twice.
+    expect(handoffNotice({ source: "Fake", how: "copied", turns: 1, model: "Fake Echo" })).toBe("Continued from Fake · copied 1 turn · Fake Echo");
+    expect(handoffNotice({ source: "Fake", how: "summary", turns: 12 })).toBe("Continued from Fake · summary of 12 turns");
+    expect(handoffNotice({ source: "Fake", how: "summary", turns: 2, model: null })).not.toContain("null");
     // Copy and a plain summary read as before, with a fallback of null or nothing said.
-    expect(handoffNotice({ target: "Fake B", how: "copied", turns: 1, fallback: null, writer: null })).toBe("Continued in Fake B · copied 1 turn");
+    expect(handoffNotice({ source: "Fake", how: "copied", turns: 1, fallback: null, writer: null })).toBe("Continued from Fake · copied 1 turn");
     // A summary a model wrote says who, and the model the new chat runs on follows.
-    expect(handoffNotice({ target: "Fake B", how: "written", turns: 12, writer: "Claude Code", model: "Fake Echo", fallback: null })).toBe("Continued in Fake B · summary of 12 turns written by Claude Code · Fake Echo");
-    expect(handoffNotice({ target: "Fake B", how: "written", turns: 1, writer: null })).toBe("Continued in Fake B · summary of 1 turn written by a model");
+    expect(handoffNotice({ source: "Fake", how: "written", turns: 12, writer: "Claude Code", model: "Fake Echo", fallback: null })).toBe("Continued from Fake · summary of 12 turns written by Claude Code · Fake Echo");
+    expect(handoffNotice({ source: "Fake", how: "written", turns: 1, writer: null })).toBe("Continued from Fake · summary of 1 turn written by a model");
     // One that was asked for and fell back to the summary from code says why.
-    expect(handoffNotice({ target: "Fake B", how: "summary", turns: 3, fallback: "Fake stopped to ask a question." })).toBe("Continued in Fake B · summary of 3 turns · no written summary (Fake stopped to ask a question)");
+    expect(handoffNotice({ source: "Fake", how: "summary", turns: 3, fallback: "Fake stopped to ask a question." })).toBe("Continued from Fake · summary of 3 turns · no written summary (Fake stopped to ask a question)");
+    expect(handoffWhere("Fake B")).toBe("Continued in Fake B");
+    expect(handoffWhere("Claude Code")).not.toContain("from");
     expect(handoffModelName({ model: "a/b", models: [{ key: "a/b", name: "B" }] })).toBe("B");
     expect(handoffModelName({ model: "x/y", models: [] })).toBe("x/y");
     expect(handoffModelName({ model: null, models: [] })).toBeNull();
@@ -118,19 +121,36 @@ describe("handoff choices", () => {
       expect(limitedHarnessNames(null).size).toBe(0);
     });
 
+    const source = (over: Partial<HandoffSource> = {}): HandoffSource => ({ chatId: "c1", harnessId: "pi", displayName: "Pi", model: "m/sonnet", limitedAccounts: [], turns: 3, hasSession: true, ...over });
     const plan = (over: Record<string, unknown> = {}) =>
-      planWriter({ source: { id: "pi", displayName: "Pi", model: "m/sonnet", limited: false }, target: { id: "claude", displayName: "Claude Code", model: null, limited: false }, harnesses: all, includeWebOnly: true, turns: 3, ...over } as never);
+      planWriter({ source: source(), target: { id: "claude", displayName: "Claude Code", model: null, limited: false }, harnesses: all, includeWebOnly: true, ...over } as never);
     it("picks the source and its model, the target once the source is limited, and no one when neither can", () => {
       expect(plan()).toMatchObject({ ok: true, writer: { harness: "pi", model: "m/sonnet" }, note: null });
-      expect(plan({ source: { id: "pi", displayName: "Pi", model: "m/sonnet", limited: true } })).toMatchObject({ ok: true, writer: { harness: "claude", model: null }, writerName: "CLAUDE", note: "Pi is limited. CLAUDE writes it." });
-      const both = plan({ source: { id: "pi", displayName: "Pi", model: null, limited: true }, target: { id: "claude", displayName: "Claude Code", model: null, limited: true } });
+      // A limit its own run was stopped on, or one the report already named: both move the writing to the target.
+      expect(plan({ source: source({ limitedAccounts: ["pi-acct"] }) })).toMatchObject({ ok: true, writer: { harness: "claude", model: null }, writerName: "CLAUDE", note: "Pi is limited. CLAUDE writes it." });
+      expect(plan({ source: source({ limitedAccounts: [] }), limits: { accounts: [{ limited: true, source: "Pi" }] } })).toMatchObject({ ok: true, writer: { harness: "claude" } });
+      const both = plan({ source: source({ limitedAccounts: ["pi-acct"], model: null }), target: { id: "claude", displayName: "Claude Code", model: null, limited: true } });
       expect(both).toEqual({ ok: false, reason: "Pi and Claude Code have both reached a usage limit." });
     });
     it("is off for a chat with no turns, and when the harness that would write cannot be read-only", () => {
-      expect(plan({ turns: 0 })).toEqual({ ok: false, reason: "There is nothing in this chat to summarise yet." });
+      expect(plan({ source: source({ turns: 0 }) })).toEqual({ ok: false, reason: "There is nothing in this chat to summarise yet." });
       // A source that cannot be opened read-only is never the default: the target stands in, with no limit to blame.
-      expect(plan({ source: { id: "opencode", displayName: "OpenCode", model: null, limited: false } })).toMatchObject({ ok: true, writer: { harness: "claude" }, note: null });
-      expect(plan({ source: { id: "opencode", displayName: "OpenCode", model: null, limited: false }, target: { id: "off", displayName: "Off", model: null, limited: false } })).toMatchObject({ ok: false, reason: "No harness is available to write the summary." });
+      expect(plan({ source: source({ harnessId: "opencode", displayName: "OpenCode", model: null }) })).toMatchObject({ ok: true, writer: { harness: "claude" }, note: null });
+      expect(plan({ source: source({ harnessId: "opencode", displayName: "OpenCode", model: null }), target: { id: "off", displayName: "Off", model: null, limited: false } })).toMatchObject({ ok: false, reason: "No harness is available to write the summary." });
+    });
+
+    it("reads the chat being handed off in one place: its name, its prompts, its limit, and whether it has a session", () => {
+      const chat = { chatId: "c1", harnessId: "pi", sessionId: "pi:abc", config: { model: "m/sonnet" }, limitedAccounts: ["acct-1"], items: [{ kind: "user" }, { kind: "user", command: true }, { kind: "assistant" }] };
+      const read = handoffSource(chat, [{ id: "pi", displayName: "Pi" }]);
+      expect(read).toEqual({ chatId: "c1", harnessId: "pi", displayName: "Pi", model: "m/sonnet", limitedAccounts: ["acct-1"], turns: 1, hasSession: true });
+      expect(handoffSource({ ...chat, harnessId: "elsewhere", sessionId: null }, []).displayName).toBe("elsewhere");
+      expect(handoffSource({ ...chat, sessionId: null }, []).hasSession).toBe(false);
+      // The limit rule: the chat's own account first, then a report naming its harness, by the name the user knows.
+      expect(handoffLimited(read, null)).toBe(true);
+      expect(handoffLimited(read, { accounts: [{ limited: true, source: "Pi" }] })).toBe(true);
+      expect(handoffLimited({ limitedAccounts: [], displayName: "Pi" }, { accounts: [{ limited: true, source: "Pi" }] })).toBe(true);
+      expect(handoffLimited({ limitedAccounts: [], displayName: "Pi" }, null)).toBe(false);
+      expect(handoffLimited({ limitedAccounts: [], displayName: "Pi" }, { accounts: [{ limited: false, source: "Pi" }] })).toBe(false);
     });
 
     it("words the progress, the rows, and a chat with nothing to hand over", () => {

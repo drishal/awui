@@ -112,17 +112,24 @@ export const HANDOFF_BUSY = "Handing off…";
 export const handoffBusyFor = (displayName: string): string => `Handing off to ${displayName}…`;
 
 /**
- * The line a new chat opens with, from what the server said it did: "Continued in Fake B · copied 1 turn · Fake Echo".
- * A summary a model wrote says who ("summary of 12 turns written by Claude Code"); one that was asked for and fell
- * back to the summary built from code says why, after the rest ("… · no written summary (Fake stopped to ask a
- * question)"). `writer` is the writer's display name; `fallback` is the result's own reason, as the server worded it.
+ * The line the new chat opens with, from what the server said it did: "Continued from Fake · copied 1 turn · Fake
+ * Echo". A summary a model wrote says who ("summary of 12 turns written by Claude Code"); one that was asked for and
+ * fell back to the summary built from code says why, after the rest ("… · no written summary (Fake stopped to ask a
+ * question)"). `source` is the chat it came from, as the user knows it; `writer` is the writer's display name;
+ * `fallback` is the result's own reason, as the server worded it.
  */
-export function handoffNotice(done: { target: string; how: HandoffDone; turns: number; model?: string | null; writer?: string | null; fallback?: string | null }): string {
+export function handoffNotice(done: { source: string; how: HandoffDone; turns: number; model?: string | null; writer?: string | null; fallback?: string | null }): string {
   const turns = `${done.turns} ${done.turns === 1 ? "turn" : "turns"}`;
   const what = done.how === "copied" ? `copied ${turns}` : done.how === "written" ? `summary of ${turns} written by ${done.writer || "a model"}` : `summary of ${turns}`;
   const fallback = done.fallback ? ` · no written summary (${done.fallback.replace(/[.\s]+$/, "")})` : "";
-  return `Continued in ${done.target} · ${what}${done.model ? ` · ${done.model}` : ""}${fallback}`;
+  return `Continued from ${done.source} · ${what}${done.model ? ` · ${done.model}` : ""}${fallback}`;
 }
+
+/**
+ * The line the chat that was left keeps: "Continued in Claude Code". It names the new chat too (the notice's
+ * `chatId`), so a client can open it from there; the pair reads one way round each, not "Continued in" twice.
+ */
+export const handoffWhere = (target: string): string => `Continued in ${target}`;
 
 /** A model's name as the user knows it: the catalog's name for the key, else the key itself, or null for none. */
 export function handoffModelName(config: { model: string | null; models: Array<{ key: string; name: string }> }): string | null {
@@ -206,27 +213,70 @@ export function limitedHarnessNames(limits: { accounts: Array<{ limited: boolean
   return new Set((limits?.accounts ?? []).filter((a) => a.limited).map((a) => a.source));
 }
 
+/** A chat's own side of a handoff, as every rule reads it: who it is, its model, the limit its harness stated while it ran, and its prompts. */
+export interface HandoffSource {
+  chatId: string;
+  harnessId: string;
+  /** The harness's name as the user knows it (its id when the list has none). */
+  displayName: string;
+  model: string | null;
+  /** The accounts a usage limit was read from while this chat ran (`ChatSnapshot.limitedAccounts`). */
+  limitedAccounts: string[];
+  /** Its prompts: a command the harness answered itself is not one, and neither is a draft. */
+  turns: number;
+  hasSession: boolean;
+}
+
+/**
+ * The chat being handed off, read once for the rules and the form. Every client built these three separately — the
+ * harness's display name, its prompts, and whether it is limited — so they live here, and `handoffLimited` finishes
+ * the limit rule with the limits report each client has.
+ */
+export function handoffSource(
+  chat: { chatId: string; harnessId: string; sessionId: string | null; config: { model: string | null }; limitedAccounts: readonly string[]; items: ReadonlyArray<{ kind: string; command?: boolean }> },
+  harnesses: ReadonlyArray<{ id: string; displayName: string }>,
+): HandoffSource {
+  return {
+    chatId: chat.chatId,
+    harnessId: chat.harnessId,
+    displayName: harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId,
+    model: chat.config.model,
+    limitedAccounts: [...chat.limitedAccounts],
+    turns: chat.items.filter((i) => i.kind === "user" && i.command !== true).length,
+    hasSession: chat.sessionId !== null,
+  };
+}
+
+/**
+ * Whether the source's harness is limited: an account its own run was stopped on, or one a limits report names
+ * (the harness was limited before this chat ever ran). A report that could not be read limits nothing.
+ */
+export const handoffLimited = (source: Pick<HandoffSource, "limitedAccounts" | "displayName">, limits: { accounts: Array<{ limited: boolean; source: string }> } | null | undefined): boolean =>
+  source.limitedAccounts.length > 0 || limitedHarnessNames(limits).has(source.displayName);
+
 export type WriterPlan = { ok: true; writer: WriterChoice; writerName: string; /** Said beside the writer when the source's limit moved it to the target. */ note: string | null } | { ok: false; reason: string };
 
 /**
  * Whether a model can write the summary here, and who by default: nothing to summarise, or no one to write it, is a
  * reason the checkbox is off; otherwise `defaultWriter` over the harnesses that may write (a limited source hands the
- * writing to the target, and the note says so). `targetModel` is the model picked for the target, if any.
+ * writing to the target, and the note says so). `source` is `handoffSource`'s read of the chat; `target.model` is the
+ * model picked for the target, if any.
  */
 export function planWriter(o: {
-  source: { id: string; displayName: string; model: string | null; limited: boolean };
+  source: HandoffSource;
+  /** The limits report the client read (`/api/limits`), when it has one: the rest of the limit rule (`handoffLimited`). */
+  limits?: { accounts: Array<{ limited: boolean; source: string }> } | null;
   target: { id: string; displayName: string; model: string | null; limited: boolean };
   harnesses: readonly WriterCandidate[];
   includeWebOnly: boolean;
-  /** Turns in the chat: with none there is nothing to summarise, even when there is a draft. */
-  turns: number;
 }): WriterPlan {
-  if (o.turns === 0) return { ok: false, reason: "There is nothing in this chat to summarise yet." };
+  if (o.source.turns === 0) return { ok: false, reason: "There is nothing in this chat to summarise yet." };
   const usable = new Set(writerHarnesses(o.harnesses, { includeWebOnly: o.includeWebOnly }).map((h) => h.id));
-  const writer = defaultWriter({ source: o.source.id, sourceModel: o.source.model, sourceLimited: o.source.limited, target: o.target.id, targetModel: o.target.model, targetLimited: o.target.limited, available: (id) => usable.has(id) });
-  if (!writer) return { ok: false, reason: o.source.limited && o.target.limited ? `${o.source.displayName} and ${o.target.displayName} have both reached a usage limit.` : "No harness is available to write the summary." };
+  const sourceLimited = handoffLimited(o.source, o.limits);
+  const writer = defaultWriter({ source: o.source.harnessId, sourceModel: o.source.model, sourceLimited, target: o.target.id, targetModel: o.target.model, targetLimited: o.target.limited, available: (id) => usable.has(id) });
+  if (!writer) return { ok: false, reason: sourceLimited && o.target.limited ? `${o.source.displayName} and ${o.target.displayName} have both reached a usage limit.` : "No harness is available to write the summary." };
   const writerName = o.harnesses.find((h) => h.id === writer.harness)?.displayName ?? writer.harness;
-  return { ok: true, writer, writerName, note: o.source.limited && writer.harness !== o.source.id ? `${o.source.displayName} is limited. ${writerName} writes it.` : null };
+  return { ok: true, writer, writerName, note: sourceLimited && writer.harness !== o.source.harnessId ? `${o.source.displayName} is limited. ${writerName} writes it.` : null };
 }
 
 /** Why Hand off is off for a chat with nothing to hand over, or null. `turns` counts the chat's prompts; a draft alone can still go. */

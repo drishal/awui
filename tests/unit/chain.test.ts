@@ -73,7 +73,9 @@ describe("the chain", () => {
     }, 15_000);
     const texts = (other() as NonNullable<ReturnType<typeof other>>).snapshot().items.flatMap((i) => (i.kind === "user" ? [i.text] : []));
     expect(texts.slice(-2)).toEqual(["carry on", "then this"]);
-    expect(live().snapshot().items.some((i) => i.kind === "notice" && /handed this chat off/.test(i.text))).toBe(true);
+    // The chat that was left says where it went, and names the new chat for a client to open.
+    const left = live().snapshot().items.find((i) => i.kind === "notice" && i.text === "Continued in Fake B");
+    expect(left).toMatchObject({ kind: "notice", chatId: (other() as NonNullable<ReturnType<typeof other>>).chatId });
     sse.close();
   });
 
@@ -108,7 +110,7 @@ describe("the chain", () => {
   });
 
   it("hands the chat off from a chain even while the source is limited, which a send step still waits out", async () => {
-    const { agent, chat, sse, live } = await setUp();
+    const { agent, chat, sse, live, prompts } = await setUp();
     // The limit is known before the run settles, which is when the chat reads it: an account its own harness named.
     (t as TestApp).limits.report({ id: "fake-acct", source: "Fake", provider: "Fake", windows: [], limited: true, at: Date.now() });
     await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "the work so far" });
@@ -120,6 +122,9 @@ describe("the chain", () => {
     await until(() => Boolean(other()?.snapshot().items.some((i) => i.kind === "user" && i.text === "carry on")), 15_000);
     expect(live().snapshot().chainPaused).toBeNull();
     expect(live().snapshot().chain).toEqual([]);
+    // The chat that was left says where it went, and names the new chat for a client to open.
+    const notice = live().snapshot().items.find((i) => i.kind === "notice" && i.text === "Continued in Fake B");
+    expect(notice).toMatchObject({ kind: "notice", chatId: other()?.chatId });
     sse.close();
   });
 

@@ -147,7 +147,7 @@ import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
 import { briefFrameChars, briefPrompt, isEmptySeed, sideBriefPrompt, sideCut, sideCutThrough, sideDigest, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
 import { writeBriefing, WRITER_TIMEOUT_MS } from "./handoff-writer.js";
-import { BRIEFING_MIN_CHARS, defaultWriter, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
+import { BRIEFING_MIN_CHARS, defaultWriter, handoffModelName, handoffNotice, handoffWhere, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
 import { projectFiles, searchFiles } from "./project-files.js";
@@ -3315,6 +3315,23 @@ export async function createApp(deps: AppDeps) {
       const choose = async (moved: Chat) => {
         if (model) await moved.setConfig({ model }).catch(() => undefined);
       };
+      /**
+       * Say where the chat went, in both chats, before the new one's first message is sent (so the line is not read as
+       * part of that message's work): the new chat names the chat it came from, and the chat that was left keeps a line
+       * naming the new one, with the id a client opens it by. What it says is the result's own account.
+       */
+      const announce = (moved: Chat, done: { how: HandoffDone; turns: number; writer?: WriterChoice; fallback: string | null }): void => {
+        const config = moved.snapshot().config;
+        const modelName = handoffModelName({ model: config.model, models: config.models });
+        const writerName = done.writer ? (registry.get(done.writer.harness)?.displayName ?? done.writer.harness) : null;
+        moved.note(handoffNotice({ source: chat.adapter.displayName, how: done.how, turns: done.turns, model: modelName, writer: writerName, fallback: done.fallback }));
+        // A chat closed under a long handoff has nowhere to say it; the handoff itself still stands.
+        try {
+          chat.note(handoffWhere(target.displayName), { chatId: moved.chatId });
+        } catch {
+          /* the source chat is gone */
+        }
+      };
       if (chosen === "summary") {
         // The record goes as the new chat's first prompt, framed as context.
         const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
@@ -3352,6 +3369,7 @@ export async function createApp(deps: AppDeps) {
         // The briefing has a chat now: a retry is a new handoff, not this one again.
         claim?.();
         await choose(moved);
+        announce(moved, { how: written ? "written" : "summary", turns, ...(written ? { writer: written } : {}), fallback });
         // The pictures ride along; a harness that refuses them still gets the record, without them.
         const sent = await moved.send(text, "normal", images, { origin: "agent" }).then(
           () => true,
@@ -3370,6 +3388,7 @@ export async function createApp(deps: AppDeps) {
       }
       const moved = await manager.seedOpen(target, chat.workspace, live);
       await choose(moved);
+      announce(moved, { how: "copied", turns, fallback: null });
       // The draft is the target's first real turn: sent, not just recorded.
       // A rejected send leaves its notice in the new chat, which still opens.
       if (draft) await moved.send(draft, "normal").catch(() => undefined);

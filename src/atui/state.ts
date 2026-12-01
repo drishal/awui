@@ -42,7 +42,7 @@ import { collectChanges } from "../web/review.js";
 import { pinMoves } from "../shared/review.js";
 import { newsBetween, type News } from "./assist.js";
 import { imageModeFrom, imageProtocol, type ImageMode } from "./images.js";
-import { HANDOFF_TOO_LATE, handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, handoffRequestBody, handoffStopPath, handoffWritingTo, type HandoffOptions } from "../shared/handoff.js";
+import { HANDOFF_TOO_LATE, handoffAnswered, handoffBusyFor, handoffFailureText, handoffRequestBody, handoffStopPath, handoffWritingTo, type HandoffOptions } from "../shared/handoff.js";
 import { followChat, idempotencyKey, Server, ServerError, type Connection } from "./client.js";
 import { themeFrom, type Theme } from "./theme.js";
 import { parsePresets, presetName, withPreset, withPresetAt, withoutPreset, type Preset } from "./presets.js";
@@ -956,8 +956,8 @@ export function createAtui(server: Server, opts: AtuiOptions) {
       });
       handoffAttempt = null;
       setHarnessId(id);
+      // The new chat opens with the server's own notice of where it came from (and this one says where it went).
       show(result.snapshot);
-      setBanner({ level: "info", text: handoffNotice({ target: name, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config), writer: result.writer ? (boot()?.harnesses.find((h) => h.id === result.writer?.harness)?.displayName ?? result.writer.harness) : null, fallback: result.fallback }) });
       void refreshSessions();
     } catch (error) {
       const failure = error instanceof ServerError ? { status: error.status, code: error.code, message: error.message } : { status: 0, code: "network", message: message(error) };

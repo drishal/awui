@@ -4,8 +4,8 @@
 // the main one uses these; the main pane's own versions in App.tsx do more
 // (Edit and Retry by branching, forks, file undo), so it keeps them.
 import type { HandoffOptions } from "../shared/handoff.js";
-import { handoffModelName, handoffNotice, handoffRequestBody } from "../shared/handoff.js";
-import type { ChatSnapshot, ConfigPatch, HandoffResult, HarnessStatus, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
+import { handoffRequestBody } from "../shared/handoff.js";
+import type { ChatSnapshot, ConfigPatch, HandoffResult, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
 import { api, ApiError } from "./api.js";
 import type { ChatState } from "./chat-state.js";
 import { appCommand } from "./commands.js";
@@ -23,7 +23,7 @@ export interface ChatActions {
 export function chatActions(
   chat: ChatState,
   setChat: (update: (prev: ChatState | null) => ChatState | null) => void,
-  { fail, onReplaced, onHandedOff, harnesses }: { fail: (e: unknown) => void; onReplaced: (snapshot: ChatSnapshot) => void; /** The line the new chat opens with ("Continued in Fake B · copied 1 turn"). */ onHandedOff?: (notice: string) => void; /** The names the notice uses. */ harnesses?: HarnessStatus[] },
+  { fail, onReplaced }: { fail: (e: unknown) => void; onReplaced: (snapshot: ChatSnapshot) => void },
 ): ChatActions {
   const id = chat.chatId;
   return {
@@ -79,9 +79,9 @@ export function chatActions(
     },
     handoff: async (harnessId, draft, opts, key) => {
       const prompt = draft.trim() ? draft : undefined;
+      // The new chat opens with the server's own notice of where it came from; nothing is said twice here.
       const result = await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: handoffRequestBody(harnessId, opts, prompt), idempotencyKey: key });
       onReplaced(result.snapshot);
-      onHandedOff?.(handoffNotice({ target: harnesses?.find((h) => h.id === harnessId)?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config), writer: result.writer ? (harnesses?.find((h) => h.id === result.writer?.harness)?.displayName ?? result.writer.harness) : null, fallback: result.fallback }));
     },
   };
 }

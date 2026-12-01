@@ -10,7 +10,7 @@
 import { appendFileSync } from "node:fs";
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { blobId, span, ui, html, type Key, type Node, type PropsOf, type Session, type Surface } from "@stencil-hq/tern";
-import { canCopy, cannotCopyReason, handoffBlocked, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, howFor, limitedHarnessNames, planWriter, writerHarnesses } from "../shared/handoff.js";
+import { canCopy, cannotCopyReason, handoffBlocked, handoffSource, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, howFor, limitedHarnessNames, planWriter, writerHarnesses } from "../shared/handoff.js";
 import type { ChatSnapshot, GitDiffSide, GitFileDiff, GitHubCheckView, HarnessStatus, IntegrationRecord, InteractionRequest, ModelInfo, PrStack, RaceSummary, ReviewThread, SavedPrompt, SecondOpinion, SlashCommand, Tour } from "../shared/protocol.js";
 import type { ChatState } from "../web/chat-state.js";
 import { buildTurns, ago as agoMs, shortAgo } from "../web/turns.js";
@@ -455,14 +455,12 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       const target = handoffTo();
       const harnesses = app.boot()?.harnesses ?? [];
       if (!c || !target) return null;
-      const limited = limitedHarnessNames(app.limits());
-      const sourceName = harnesses.find((h) => h.id === c.harnessId)?.displayName ?? c.harnessId;
       return planWriter({
-        source: { id: c.harnessId, displayName: sourceName, model: c.config.model, limited: c.limitedAccounts.length > 0 || limited.has(sourceName) },
-        target: { id: target.id, displayName: target.displayName, model: handoffModel(), limited: limited.has(target.displayName) },
+        source: handoffSource(c, harnesses),
+        limits: app.limits(),
+        target: { id: target.id, displayName: target.displayName, model: handoffModel(), limited: limitedHarnessNames(app.limits()).has(target.displayName) },
         harnesses,
         includeWebOnly: false,
-        turns: c.items.filter((i) => i.kind === "user" && !i.command).length,
       });
     };
     const effectiveWriter = (): { harness: string; model: string | null } | null => {
@@ -502,7 +500,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       if (target.capabilities.supportsModelSelection) rows.push({ id: "model", label: `Model: ${handoffModelLabel()} ▸`, detail: "pick one" });
       // A chat with no session, or no prompts and no draft, has nothing to hand over: every way is off, with the reason.
       const c = app.chat();
-      const blocked = c ? handoffBlocked({ hasSession: c.sessionId !== null, turns: c.items.filter((i) => i.kind === "user" && !i.command).length, hasDraft: draft().draft.text.trim() !== "" }) : null;
+      const blocked = c ? handoffBlocked({ ...handoffSource(c, app.boot()?.harnesses ?? []), hasDraft: draft().draft.text.trim() !== "" }) : null;
       return blocked ? rows.map((r) => ({ ...r, disabled: blocked })) : rows;
     };
     const handoffModelItems = (): MenuItem[] =>

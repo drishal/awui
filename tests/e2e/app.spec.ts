@@ -1758,8 +1758,37 @@ test("composer harness chip hands the chat off to another harness", async ({ pag
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
   await expect(prompts(page)).toHaveText(["first tool question"]);
   await expect(status(page)).toHaveText("Idle");
-  await expect(page.getByText("Continued in Fake B · copied 1 turn")).toBeVisible();
+  await expect(page.getByText(/^Continued from Fake · copied 1 turn/)).toBeVisible();
   await expect(page.getByText(/model reset to default/)).toHaveCount(0);
+});
+
+test("the chat a handoff left says where it went, and opens it", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // This test names the chat it leaves, so the list cannot offer a same-titled session another test left behind.
+  const source = decodeURIComponent(new URL(page.url()).hash.replace(/^#chat=/, ""));
+  // Hand off by the fast path: the dialog opens on Hand off, and Enter confirms the copy.
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake B", exact: true }).click();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  // The new chat opens by saying where it came from; its first prompt then runs there.
+  await expect(page.getByText(/^Continued from Fake · copied 1 turn/)).toBeVisible();
+  // Name both chats, so the list offers one row each whatever other tests left behind.
+  const carried = decodeURIComponent(new URL(page.url()).hash.replace(/^#chat=/, ""));
+  expect(await page.request.post(`/api/chats/${carried}/rename`, { data: { name: "Carried over" } })).toBeOK();
+  expect(await page.request.post(`/api/chats/${source}/rename`, { data: { name: "Left behind" } })).toBeOK();
+  // The chat that was left is still the server's, and the list reopens it as it is: it names the new chat there.
+  await showSidebar(page);
+  await page.locator(".session", { hasText: "Left behind" }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  await expect(page.getByText("Continued in Fake B", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open the chat this one continued in" }).click();
+  // Beside it, the new chat shows its own opening line.
+  const beside = page.locator("section.side-pane");
+  await expect(beside.locator(".chat-sub .badge")).toHaveText("Fake B");
+  await expect(beside.getByText(/^Continued from Fake · copied 1 turn/)).toBeVisible();
 });
 
 test("the handoff dialog can be cancelled and leaves the chat as it was", async ({ page }) => {
@@ -1779,7 +1808,7 @@ test("the handoff dialog can be cancelled and leaves the chat as it was", async 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
-  await expect(page.getByText(/Continued in/)).toHaveCount(0);
+  await expect(page.getByText(/Continued (?:in|from)/)).toHaveCount(0);
 });
 
 test("the handoff dialog sends a summary and the draft to the model it was told", async ({ page }) => {
@@ -1797,7 +1826,7 @@ test("the handoff dialog sends a summary and the draft to the model it was told"
   await expect(dialog.getByTestId("model-picker")).toContainText("Fake Slow");
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
-  await expect(page.getByText("Continued in Fake B · summary of 1 turn · Fake Slow")).toBeVisible();
+  await expect(page.getByText(/^Continued from Fake · summary of 1 turn · Fake Slow/)).toBeVisible();
   // One prompt, framed as context, ending on the draft; no copied turns.
   await expect(prompts(page)).toHaveCount(1);
   await expect(prompts(page).first()).toContainText("continuing here from Fake");
@@ -1844,7 +1873,7 @@ async function openHandoffToFakeB(page: Page) {
   return dialog;
 }
 
-test("the handoff dialog has a model write the summary, shows the time it takes, and the banner names the writer", async ({ page }) => {
+test("the handoff dialog has a model write the summary, shows the time it takes, and the new chat's line names the writer", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "first tool question");
@@ -1873,14 +1902,14 @@ test("the handoff dialog has a model write the summary, shows the time it takes,
   await expect(dialog.getByRole("status")).toHaveText(/^Writing the summary… 0:0\d$/);
   await expect(dialog.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
-  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn written by Fake/)).toBeVisible();
+  await expect(page.getByText(/^Continued from Fake · summary of 1 turn written by Fake/)).toBeVisible();
   // The target's first message is the written briefing; the box is remembered for next time.
   await expect(prompts(page).first()).toContainText("written by Fake");
   await expect(prompts(page).first()).toContainText("Fake writer briefing");
   expect(await page.evaluate(() => localStorage.getItem("awui.handoffWrite"))).toBe("true");
 });
 
-test("a writer that fails falls back to the summary from code and the banner says why", async ({ page }) => {
+test("a writer that fails falls back to the summary from code and the line says why", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "brieffail please");
@@ -1889,7 +1918,7 @@ test("a writer that fails falls back to the summary from code and the banner say
   await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
-  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn.*no written summary \(Fake failed to write it: The fake writer failed\)/)).toBeVisible();
+  await expect(page.getByText(/^Continued from Fake · summary of 1 turn.*no written summary \(Fake failed to write it: The fake writer failed\)/)).toBeVisible();
   // The code-built record went instead.
   await expect(prompts(page).first()).toContainText("continuing here from Fake");
   await expect(prompts(page).first()).not.toContainText("Fake writer briefing");
@@ -1907,7 +1936,7 @@ test("Stop cancels a writer: no new chat, the reason in the dialog, and the dial
   await dialog.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(dialog.getByRole("alert")).toHaveText("The handoff was stopped and no new chat was made. This chat is unchanged.");
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
-  await expect(page.getByText(/Continued in/)).toHaveCount(0);
+  await expect(page.getByText(/Continued (?:in|from)/)).toHaveCount(0);
   // Ready to go again.
   await expect(dialog.getByRole("button", { name: "Hand off", exact: true })).toBeEnabled();
   await expect(dialog.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
@@ -1936,7 +1965,7 @@ test("a Stop that comes too late says so, and the handoff it could not cancel st
   await expect(dialog.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
   // The handoff still completes, as the server's own answer says.
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
-  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn written by Fake/)).toBeVisible();
+  await expect(page.getByText(/^Continued from Fake · summary of 1 turn written by Fake/)).toBeVisible();
 });
 
 test("a copy handoff carries no writer, and a summary carries only the one that was asked for", async ({ page }) => {
@@ -2023,7 +2052,7 @@ test("a harness that cannot keep past turns offers only the summary, with the re
   await expect(dialog.getByRole("radio", { name: /Send a summary/ })).toBeChecked();
   await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.locator(".chat-sub .badge")).toHaveText("OpenCode");
-  await expect(page.getByText(/^Continued in OpenCode · summary of 1 turn/)).toBeVisible();
+  await expect(page.getByText(/^Continued from Fake · summary of 1 turn/)).toBeVisible();
 });
 
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

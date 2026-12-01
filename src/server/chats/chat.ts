@@ -713,7 +713,7 @@ class EventReducer {
     this.log.record(event);
   }
 
-  notice(level: "info" | "warning" | "error", text: string, ambient?: boolean, more: { title?: string; detail?: string; detailFormat?: "markdown" } = {}): void {
+  notice(level: "info" | "warning" | "error", text: string, ambient?: boolean, more: { title?: string; detail?: string; detailFormat?: "markdown"; chatId?: string } = {}): void {
     const status = this.fx.status();
     const busy = status === "running" || status === "stopping" || status === "compacting";
     const between = ambient ?? !busy;
@@ -725,6 +725,7 @@ class EventReducer {
       ...(more.title ? { title: more.title } : {}),
       ...(more.detail ? { detail: more.detail } : {}),
       ...(more.detailFormat ? { detailFormat: more.detailFormat } : {}),
+      ...(more.chatId ? { chatId: more.chatId } : {}),
       at: Date.now(),
       ...(between ? { ambient: true } : {}),
     });
@@ -1693,13 +1694,13 @@ export class Chat implements CheckpointHost {
       }
       return;
     }
-    // A handoff ends the chain here: the rest goes with the chat to the other harness.
+    // A handoff ends the chain here: the rest goes with the chat to the other harness (which says where this chat
+    // went, in this chat and in the new one).
     this.chain = [];
     this.emitChain();
     try {
       if (!this.onChainHandoff) throw new Error("Handoffs cannot run here");
       await this.onChainHandoff(this, step, rest);
-      this.reducer.notice("info", `The chain handed this chat off to ${step.harness}`);
     } catch (error) {
       this.chain = [step, ...rest];
       this.chainPaused = `Could not hand off: ${errorMessage(error)}`;
@@ -1823,6 +1824,15 @@ export class Chat implements CheckpointHost {
     if (!this.adapter.capabilities.supportsQueueEdit || !this.live.replaceQueue) throw new ChatError(400, "unsupported", "This harness cannot change its queue");
     if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is queued: the run has ended");
     await this.live.replaceQueue(queue);
+  }
+
+  /**
+   * A line in this chat's transcript that no harness said: awui's own record of something that happened to the chat
+   * (the new chat a handoff went to, which a client can open from it). Live state, like every notice.
+   */
+  note(text: string, more: { chatId?: string } = {}): void {
+    this.assertOpen();
+    this.reducer.notice("info", text, undefined, more);
   }
 
   async rename(name: string): Promise<void> {

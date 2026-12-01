@@ -829,14 +829,20 @@ function TreeRow(p: { item: ToolItem; workspace: string; first: boolean; last: b
 }
 
 function Notice(p: { item: NoticeItem }) {
+  const app = useAtui();
   const t = useTheme();
   const color = () => (p.item.level === "error" ? t().danger : p.item.level === "warning" ? t().warn : t().info);
   const text = () => (p.item.detail ? (p.item.title ?? p.item.text) : p.item.text);
+  // A notice that names a chat (where a handoff went) opens it on a click, as the rail's rows do.
+  const chatId = p.item.chatId;
   return (
-    <text selectable={false} fg={color()} wrapMode="word">
+    <text selectable={false} fg={color()} wrapMode="word" onMouseDown={chatId === undefined ? undefined : () => void app.openChat(chatId)}>
       {p.item.level === "info" ? "ℹ " : "! "}
       <Show when={p.item.level === "error"} fallback={<span style={{ fg: p.item.level === "info" ? t().muted : color() }}>{text()}</span>}>
         <u style={{ fg: color() }}>{text()}</u>
+      </Show>
+      <Show when={chatId !== undefined}>
+        <span style={{ fg: t().link }}>{" · open"}</span>
       </Show>
     </text>
   );

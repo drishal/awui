@@ -415,6 +415,7 @@ function CompactionLive() {
 }
 
 function NoticeRow({ item }: { item: NoticeItem }) {
+  const openChat = useContext(OpenChatContext);
   const [dismissed, setDismissed] = useState(false);
   // Hide this row only for the current view; never mutate the harness transcript.
   if (isCompactionNotice(item)) return <CompactionDivider item={item} />;
@@ -437,10 +438,17 @@ function NoticeRow({ item }: { item: NoticeItem }) {
       </div>
     );
   }
+  // A notice that names a chat (where a handoff went) opens it, where there is somewhere to open it.
+  const chatId = item.chatId;
   return (
     <div className={`notice-row notice-${item.level}${arrival}`} role={item.level === "error" ? "alert" : undefined}>
       <span className="notice-icon">{icon}</span>
       <span className="notice-text">{item.text}</span>
+      {openChat !== null && chatId !== undefined ? (
+        <button type="button" className="notice-open" onClick={() => openChat(chatId)} aria-label="Open the chat this one continued in">
+          Open
+        </button>
+      ) : null}
       {!dismissed ? (
         <button type="button" className="icon-btn notice-dismiss" aria-label="Dismiss notice" title="Dismiss notice" onClick={() => setDismissed(true)}>
           <IconX size={12} />
@@ -1069,6 +1077,11 @@ const FoldContext = createContext<Record<string, boolean>>({});
  * thought to a card), and a state kept inside the row would forget the choice and fold the row back up.
  */
 export const RowOpenContext = createContext<{ values: Record<string, boolean>; set: (id: string, open: boolean) => void } | null>(null);
+/**
+ * Showing another chat from a row inside this one: a notice that names a chat (where a handoff went) offers to open
+ * it. Absent where there is no second place to put it, and the row then reads as plain text.
+ */
+const OpenChatContext = createContext<((chatId: string) => void) | null>(null);
 
 /** No choices yet: one object, so a chat that has none keeps the context value it had (and its rows unmoved). */
 const NO_ROWS: Record<string, boolean> = {};
@@ -1638,6 +1651,7 @@ export function Conversation({
   opinionsFor,
   nameOfHarness,
   onOpenOpinion,
+  onOpenChat,
   onReview,
 }: {
   chatId: string;
@@ -1675,6 +1689,8 @@ export function Conversation({
   nameOfHarness?: (harnessId: string) => string;
   /** Open the chat an opinion runs in (the card's Open chat). */
   onOpenOpinion?: (chatId: string) => void;
+  /** Show another chat a row names (the new chat a handoff went to). Absent: the row says it without a way to open it. */
+  onOpenChat?: (chatId: string) => void;
   /** Open the review panel: the files a turn changed lead to it. Absent in a room's run. */
   onReview?: (() => void) | undefined;
 }) {
@@ -2109,45 +2125,47 @@ export function Conversation({
       ) : null}
       <div className="conversation" ref={scroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
         <ChatIdContext.Provider value={chatId}>
-          <ArrivalsContext.Provider value={arrivals}>
-            <RowOpenContext.Provider value={rows}>
-            <FoldContext.Provider value={overrides}>
-            <div className="thread" ref={watchThread}>
-              {(from > 0 ? turns.slice(from) : turns).map((turn) => (
-                <Fragment key={turn.id}>
-                  {switches.has(turn.id) ? (
-                    <div className="model-switch" role="separator" data-testid="model-switch">
-                      <span>Switched to {modelName(switches.get(turn.id) as string, models)}</span>
-                    </div>
-                  ) : null}
-                  <TurnView
-                    turn={turn}
-                    open={overrides[turn.id] ?? turn.live}
-                    onToggle={onToggle}
-                    workspace={workspace}
-                    canFork={canFork}
-                    onFork={fork}
-                    canRestore={idle && turn.through > 0 && checkpoints.includes(turn.through)}
-                    onRestore={restore}
-                    canBranch={idle && turn.through > 0 && (inPlace || turn.through === 1 || canFork)}
-                    hasCheckpoint={turn.through > 0 && checkpoints.includes(turn.through)}
-                    promptActions={actions}
-                    onImplement={canImplement && turn === lastTurn && turn.plans.length > 0 ? implement : null}
-                    retry={turn === lastTurn ? retry : null}
-                    {...(opinionsFor ? { opinions: opinionsFor(turn.through) } : {})}
-                    {...(nameOfHarness ? { nameOfHarness } : {})}
-                    {...(onOpinion ? { onOpinion } : {})}
-                    {...(onSideThread ? { onSideThread } : {})}
-                    {...(onOpenOpinion ? { onOpenOpinion } : {})}
-                    {...(onReview ? { onReview } : {})}
-                  />
-                </Fragment>
-              ))}
-              {status === "compacting" ? <CompactionLive /> : null}
-            </div>
-            </FoldContext.Provider>
-            </RowOpenContext.Provider>
-          </ArrivalsContext.Provider>
+          <OpenChatContext.Provider value={onOpenChat ?? null}>
+            <ArrivalsContext.Provider value={arrivals}>
+              <RowOpenContext.Provider value={rows}>
+              <FoldContext.Provider value={overrides}>
+              <div className="thread" ref={watchThread}>
+                {(from > 0 ? turns.slice(from) : turns).map((turn) => (
+                  <Fragment key={turn.id}>
+                    {switches.has(turn.id) ? (
+                      <div className="model-switch" role="separator" data-testid="model-switch">
+                        <span>Switched to {modelName(switches.get(turn.id) as string, models)}</span>
+                      </div>
+                    ) : null}
+                    <TurnView
+                      turn={turn}
+                      open={overrides[turn.id] ?? turn.live}
+                      onToggle={onToggle}
+                      workspace={workspace}
+                      canFork={canFork}
+                      onFork={fork}
+                      canRestore={idle && turn.through > 0 && checkpoints.includes(turn.through)}
+                      onRestore={restore}
+                      canBranch={idle && turn.through > 0 && (inPlace || turn.through === 1 || canFork)}
+                      hasCheckpoint={turn.through > 0 && checkpoints.includes(turn.through)}
+                      promptActions={actions}
+                      onImplement={canImplement && turn === lastTurn && turn.plans.length > 0 ? implement : null}
+                      retry={turn === lastTurn ? retry : null}
+                      {...(opinionsFor ? { opinions: opinionsFor(turn.through) } : {})}
+                      {...(nameOfHarness ? { nameOfHarness } : {})}
+                      {...(onOpinion ? { onOpinion } : {})}
+                      {...(onSideThread ? { onSideThread } : {})}
+                      {...(onOpenOpinion ? { onOpenOpinion } : {})}
+                      {...(onReview ? { onReview } : {})}
+                    />
+                  </Fragment>
+                ))}
+                {status === "compacting" ? <CompactionLive /> : null}
+              </div>
+              </FoldContext.Provider>
+              </RowOpenContext.Provider>
+            </ArrivalsContext.Provider>
+          </OpenChatContext.Provider>
         </ChatIdContext.Provider>
       </div>
       <ChapterOutline items={chapterItems} onPick={chapter => {

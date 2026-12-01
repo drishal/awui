@@ -768,7 +768,7 @@ describe("atui", () => {
     ui.keys.pressEnter();
     await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
     expect(await ui.until("Fake B ▾")).toContain("remember the harness");
-    expect(await ui.until("Continued in Fake B · summary of 1 turn")).toContain("Continued in Fake B · summary of 1 turn");
+    expect(await ui.until("Continued from Fake · summary of 1 turn")).toContain("summary of 1 turn");
     // Ctrl+R: every session, under its project.
     ui.keys.pressKey("r", { ctrl: true });
     const history = await ui.until("Search sessions, projects, harnesses…");
@@ -799,7 +799,7 @@ describe("atui", () => {
     // Enter, Enter: the default row is the copy, where the target can take turns.
     ui.keys.pressEnter();
     await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
-    expect(await ui.until("Continued in Fake B · copied 1 turn")).toContain("copied 1 turn");
+    expect(await ui.until("Continued from Fake · copied 1 turn")).toContain("copied 1 turn");
   }, 40_000);
 
   it("picks the target's model in the handoff's second picker", async () => {
@@ -823,7 +823,7 @@ describe("atui", () => {
     await ui.type("summary");
     ui.keys.pressEnter();
     await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
-    expect(await ui.until("Continued in Fake B · summary of 1 turn · Fake Slow")).toContain("Fake Slow");
+    expect(await ui.until("Continued from Fake · summary of 1 turn · Fake Slow")).toContain("Fake Slow");
     expect(ui.app.chat()?.config.model).toBe("fake/slow");
   }, 40_000);
 
@@ -844,7 +844,9 @@ describe("atui", () => {
     await ui.type("Fake / Fake Echo");
     ui.keys.pressEnter();
     await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
-    expect(await ui.until("Continued in Fake B · summary of 1 turn written by Fake")).toContain("written by Fake");
+    // The line is the server's own notice at the top of the new chat; the briefing under it is long, so the frame
+    // shows its end rather than that first row.
+    expect(ui.app.chat()?.items.find((i) => i.kind === "notice")?.text).toContain("Continued from Fake · summary of 1 turn written by Fake");
     expect(ui.app.chat()?.items.some((i) => i.kind === "user" && i.text.includes("Fake writer briefing"))).toBe(true);
   }, 40_000);
 

@@ -542,7 +542,7 @@ describe("awui tern", () => {
     // The summary row is picked by typing; Enter on the first row would copy, Fake B being able to.
     tern.type("summary\r");
     await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
-    expect(app.banner()?.text).toContain("Continued in Fake B · summary of 1 turn");
+    await until(() => tern.text("main").includes("Continued from Fake · summary of 1 turn"), "the line saying where it came from");
   });
 
   it("has a model write the summary from the handoff menu, and the banner names the writer", async () => {
@@ -565,7 +565,7 @@ describe("awui tern", () => {
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().includes("Send a summary · model writes it · Fake B / Fake Slow"), "the writer in the row");
     tern.type("Fake B / Fake Slow\r");
     await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
-    expect(app.banner()?.text).toContain("Continued in Fake B · summary of 1 turn written by Fake B");
+    await until(() => tern.text("main").includes("Continued from Fake · summary of 1 turn written by Fake B"), "the writer in the line");
   });
 
   it("shows the time a writer takes in the strip, and Esc stops it: no chat, and the banner says so", async () => {
@@ -605,7 +605,7 @@ describe("awui tern", () => {
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().some((l) => l === "Model: Fake Slow ▸"), "the choice on the model row");
     tern.type("copy\r");
     await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
-    expect(app.banner()?.text).toBe("Continued in Fake B · copied 1 turn · Fake Slow");
+    await until(() => tern.text("main").includes("Continued from Fake · copied 1 turn · Fake Slow"), "the model in the line");
     expect(app.chat()?.config.model).toBe("fake/slow");
   });
 

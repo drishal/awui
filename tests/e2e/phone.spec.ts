@@ -261,7 +261,7 @@ test("a handoff opens as a pane inside the settings sheet, and Back returns to i
   await page.getByRole("dialog", { name: "Hand off to Fake B" }).getByRole("button", { name: "Hand off", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
-  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn/)).toBeVisible();
+  await expect(page.getByText(/^Continued from Fake · summary of 1 turn/)).toBeVisible();
 });
 
 test("the handoff pane has the writer box, its pickers, the time it takes, and Stop", async ({ page }) => {

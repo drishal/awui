@@ -48,7 +48,7 @@ import type {
   WorkspaceInfo,
 } from "../shared/protocol.js";
 import { api, ApiError, errorText, idempotencyKey } from "./api.js";
-import { handoffModelName, handoffNotice, handoffRequestBody, type HandoffOptions } from "../shared/handoff.js";
+import { handoffRequestBody, type HandoffOptions } from "../shared/handoff.js";
 import { checkForNewBuild, rememberBuild, reloadApp, watchForNewBuild } from "./app-update.js";
 import { useBanner } from "./banner.js";
 import { useBootstrap } from "./bootstrap.js";
@@ -1818,9 +1818,8 @@ export function App() {
       if (e instanceof ApiError && e.code === "handoff_chat_gone") void refreshSessions();
       throw e;
     }
-    const target = boot?.harnesses.find((h) => h.id === harnessId);
+    // The new chat says where it came from (the server's own notice, at its top), and this one says where it went.
     showChat(result.snapshot);
-    setBanner({ level: "info", text: handoffNotice({ target: target?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config), writer: result.writer ? (boot?.harnesses.find((h) => h.id === result.writer?.harness)?.displayName ?? result.writer.harness) : null, fallback: result.fallback }) });
     void refreshSessions();
   };
 
@@ -2930,6 +2929,7 @@ export function App() {
                   opinionsFor={(through) => opinions.filter((opinion) => opinion.turn === through)}
                   nameOfHarness={(harnessId) => boot.harnesses.find((h) => h.id === harnessId)?.displayName ?? harnessId}
                   onOpenOpinion={(chatId) => void openChatById(chatId)}
+                  onOpenChat={(chatId) => void openChatById(chatId)}
                   onSideThread={(through) => setSideThreadTurn(through)}
                   onReview={() => setReviewOpen(true)}
                 />

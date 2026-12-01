@@ -216,7 +216,14 @@ describe("chat lifecycle over HTTP + SSE", () => {
     // The transcript is recorded; the draft then runs as the target's first real turn.
     const target = (t as TestApp).manager.get(copy.chatId);
     await sse.waitFor(() => target.status === "idle" && target.snapshot().items.some((i) => i.kind === "assistant" && i.text.startsWith("Echo: continue there")));
-    expect(target.snapshot().items.map((i) => i.kind)).toEqual(["user", "tool", "assistant", "user", "assistant"]);
+    // The copied turns, then the line saying where they came from (between them and the draft's own turn).
+    expect(target.snapshot().items.map((i) => i.kind)).toEqual(["user", "tool", "assistant", "notice", "user", "assistant"]);
+    // The model it runs on is named too, as the dialog's picker names it.
+    expect(target.snapshot().items[3]).toMatchObject({ kind: "notice", text: "Continued from Fake · copied 1 turn · Fake Echo", ambient: true });
+    // And the chat that was left names the new one, with the id a client opens it by.
+    const left = (await agent.get(`/api/chats/${chat.chatId}`)).body as ChatSnapshot;
+    expect(left.items.filter((i) => i.kind === "notice")).toEqual([expect.objectContaining({ text: "Continued in Fake B", chatId: copy.chatId })]);
+    // The new chat's own line names no chat: it is where you are.
     // Same-harness and unknown-harness handoffs are rejected; a fresh chat has
     // a native id already (in-memory), so emptiness — not missing session — rejects it.
     expect((await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake" })).status).toBe(400);

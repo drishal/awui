@@ -1703,6 +1703,19 @@
   color: inherit;
 }
 
+/* A notice that names a chat (where a handoff went): the way there reads as a quiet link, not a button. */
+.notice-open {
+  flex: none;
+  padding: 0 2px;
+  margin-top: -1px;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* The target stays quiet, but is neither invisible nor hover-only on touch. */
 .notice-dismiss:not(:hover):not(:focus-visible) {
   opacity: 0.65;
