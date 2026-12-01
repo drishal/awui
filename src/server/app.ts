@@ -3061,13 +3061,15 @@ export async function createApp(deps: AppDeps) {
     if (isEmptySeed(seed) && !draft) throw new ChatError(400, "empty_handoff", "There is nothing to hand off yet");
     if (!target.capabilities.supportsHandoff) {
       // No store of past turns to write into: a fresh chat whose first prompt is the briefing.
+      const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
+      // Checked before a chat is made: the record has already given way, so only the draft itself is too long.
+      if (brief.text.length > MAX_MESSAGE_CHARS) throw new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
       let moved: Chat;
       try {
         moved = await manager.create(target, chat.workspace);
       } catch (error) {
         throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
       }
-      const brief = briefPrompt(seed, { from: chat.adapter.displayName, project: chat.workspace.name, draft });
       // The pictures ride along; a harness that refuses them still gets the record, without them.
       const sent = await moved.send(brief.text, "normal", brief.images, { origin: "agent" }).then(
         () => true,

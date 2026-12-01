@@ -1,6 +1,6 @@
 // toSeed: portable handoff seeds from normalized chat items.
 import { describe, expect, it } from "vitest";
-import type { ChatItem, ImageAttachment, ImageRef } from "../../src/shared/protocol.js";
+import { MAX_MESSAGE_CHARS, type ChatItem, type ImageAttachment, type ImageRef } from "../../src/shared/protocol.js";
 import { BRIEF_MAX_CHARS, TOOL_FAILED_NOTE, TOOL_STOPPED_NOTE, answerOf, briefPrompt, isEmptySeed, seedTranscript, toSeed, toolRecordText, toolsOf } from "../../src/server/harness/handoff.js";
 import { historyToItems, NO_RESULT_TEXT } from "../../src/server/harness/agent-events.js";
 import { seedSessionText } from "../../src/server/harness/session-files.js";
@@ -160,6 +160,34 @@ describe("toSeed", () => {
     expect(brief).not.toContain("xxxxxxxxxx");
     expect(brief).toContain("[Earlier turns, one line each]");
     expect(brief.endsWith("continue with this request:\n\ngo on")).toBe(true);
+  });
+});
+
+describe("a briefing with a long draft", () => {
+  const items = (): ChatItem[] => {
+    const out: ChatItem[] = [];
+    for (let i = 0; i < 6; i += 1) out.push(user(`question ${i} ${"q".repeat(3000)}`), assistant(`answer ${i} ${"a".repeat(3000)}`));
+    return out;
+  };
+  const brief = (draft: string) => briefPrompt(toSeed(items()), { from: "omp", project: "p", draft }).text;
+
+  it("keeps the draft whole and the message within the limit, cutting the record first", () => {
+    for (const size of [30_000, 45_000, 90_000]) {
+      const draft = `${"d".repeat(size - 1)}!`;
+      const text = brief(draft);
+      expect(text.length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+      expect(text.endsWith(`continue with this request:\n\n${draft}`)).toBe(true);
+      // The record still opens with its first prompt while there is room for it.
+      expect(text).toContain("User: question 0");
+    }
+    // Past the old 40k budget a draft no longer wipes the record out.
+    expect(brief("d".repeat(45_000))).toContain("User: question 5");
+    // With less room than the record needs, the record is cut and says so.
+    expect(brief("d".repeat(90_000))).toContain("[… the rest of the record was cut]");
+  });
+
+  it("leaves a draft that is nearly the whole limit for the caller to refuse", () => {
+    expect(brief("d".repeat(MAX_MESSAGE_CHARS)).length).toBeGreaterThan(MAX_MESSAGE_CHARS);
   });
 });
 

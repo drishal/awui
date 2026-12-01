@@ -3,7 +3,7 @@ import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { approvalAnswers } from "../../src/shared/approval.js";
-import type { ChatSnapshot, PushNote, SessionsOverview } from "../../src/shared/protocol.js";
+import { MAX_MESSAGE_CHARS, type ChatSnapshot, type PushNote, type SessionsOverview } from "../../src/shared/protocol.js";
 import { makeTestApp, openSse, signedIn, tempDir, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
@@ -264,6 +264,30 @@ describe("chat lifecycle over HTTP + SSE", () => {
     expect(brief).toContain("User: first tool question");
     expect(brief.endsWith("continue with this request:\n\nnow finish it")).toBe(true);
     expect(target.snapshot().title).toBe("Moving chat");
+    sse.close();
+  });
+
+  it("keeps a handoff's first message within the message limit, and refuses a draft that leaves no room", async () => {
+    const { agent, ws } = await setup({ fakeBBriefOnly: true });
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first tool question" });
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+    const draft = `${"d".repeat(89_999)}!`;
+    const moved = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", prompt: draft });
+    expect(moved.status).toBe(201);
+    const target = (t as TestApp).manager.get((moved.body as ChatSnapshot).chatId);
+    await sse.waitFor(() => target.snapshot().items.some((i) => i.kind === "user"));
+    const first = target.snapshot().items.find((i) => i.kind === "user");
+    const text = first?.kind === "user" ? first.text : "";
+    expect(text.length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+    expect(text.endsWith(`continue with this request:\n\n${draft}`)).toBe(true);
+    // A draft that fills the limit leaves no room for the frame: refused, and no chat is made for it.
+    const before = (t as TestApp).manager.list().length;
+    const refused = await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", prompt: "d".repeat(MAX_MESSAGE_CHARS) });
+    expect(refused.status).toBe(413);
+    expect((t as TestApp).manager.list()).toHaveLength(before);
     sse.close();
   });
 
