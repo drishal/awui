@@ -66,6 +66,24 @@ export function orchestrationTool(name: string): string | undefined {
   return (ORCHESTRATION_TOOLS as readonly string[]).includes(bare) ? bare : undefined;
 }
 
+/**
+ * Whether a call's args are awui's own delegation (`brief`, `harness`, `title`…), not a harness's
+ * own tool of the same name. The server reads it the same way, so its children never become runs.
+ */
+export function awuiDelegation(args: Record<string, unknown>): boolean {
+  return [args.harness, args.profile, args.brief, args.title, args.taskId].some((v) => str(v) !== undefined);
+}
+
+/**
+ * The goal a harness's own `delegate_task` was given (Hermes: `tasks[].goal`, else `context`).
+ * awui's own delegation has no goal: it names the task in `brief` and `title`.
+ */
+function delegationGoal(args: Args): string | undefined {
+  if (awuiDelegation(args)) return undefined;
+  const first = (Array.isArray(args.tasks) ? args.tasks : []).find((t): t is Args => typeof t === "object" && t !== null);
+  return str(first?.goal) ?? str(first?.context) ?? str(args.goal);
+}
+
 /** Output lines, not counting the newline that ends it. */
 function lineCount(output: string): number {
   const trimmed = output.replace(/\n+$/, "");
@@ -127,6 +145,9 @@ const VERBS: Record<string, Record<Tense, string>> = {
   // The orchestration surface: a delegation to another agent, then what follows it. Each names
   // the task it touched, so a run of them reads as one thread of work.
   delegate: { running: "Delegating to", done: "Delegated to", error: "Couldn't delegate to" },
+  // A harness's own delegation (Hermes's `delegate_task`): the goal it was given. The colon
+  // rides on the verb, so every client puts the goal straight after it.
+  delegate_goal: { running: "Delegating:", done: "Delegated:", error: "Couldn't delegate:" },
   task_status: { running: "Checking", done: "Checked", error: "Couldn't check" },
   task_cancel: { running: "Stopping", done: "Stopped", error: "Couldn't stop" },
   thread_send: { running: "Messaging", done: "Messaged", error: "Couldn't message" },
@@ -196,6 +217,13 @@ export function toolSentence(item: ToolItem, workspace: string): ToolSentence {
     const tail = rest ? (rest.startsWith(":") ? rest : ` ${rest}`) : "";
     return { verb, target, ...(rest ? { rest } : {}), code, facts: known, ...(error ? { error } : {}), ...(parsed.failed ? { failed: true } : {}), text: `${verb}${target ? ` ${target}` : ""}${tail}` };
   };
+
+  // A harness's own `delegate_task` (Hermes) names the goal it was given, while its card runs and
+  // after it settles. awui's own delegation is worded further down, by the agent it went to.
+  if (/^delegate_?task$/i.test(item.name)) {
+    const goal = delegationGoal(args);
+    if (goal) return make("delegate_goal", commandLine(goal, 50), false, undefined, []);
+  }
 
   if (item.subagents) {
     const runs = item.subagents.runs;

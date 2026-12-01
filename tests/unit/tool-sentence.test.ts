@@ -266,6 +266,22 @@ describe("the orchestration surface", () => {
     // The MCP spelling reads the same as the extension's.
     expect(toolSentence(call("mcp__awui-orchestrate__delegate_task", { brief: "x", harness: "omp" }), WS).text).toBe("Delegated to omp: x");
   });
+  it("words a harness's own delegate_task from the goal it was given", () => {
+    // Hermes's spawn carries no awui words: its tasks name the goal, and `context` sits beside it.
+    const hermes = (a: object, extra: Partial<ToolItem> = {}) => tool({ name: "delegate_task", category: "agent", args: args(a), ...extra });
+    const spawn = hermes({ tasks: [{ goal: "Find the loader", context: "src/" }] });
+    expect(toolSentence(spawn, WS).text).toBe("Delegated: Find the loader");
+    expect(toolSentence(spawn, WS).target).toBe("Find the loader");
+    expect(toolSentence({ ...spawn, status: "running" }, WS).text).toBe("Delegating: Find the loader");
+    expect(toolSentence({ ...spawn, status: "error" }, WS).text).toBe("Couldn't delegate: Find the loader");
+    // A task with no goal says what it was given around it.
+    expect(toolSentence(hermes({ tasks: [{ context: "src/" }] }), WS).text).toBe("Delegated: src/");
+    // The card can carry runs and be worded the same: the goal is known before any progress event.
+    const card = hermes({ tasks: [{ goal: "Find the loader" }] }, { subagents: { mode: "parallel", runs: [{ id: "0", agent: "agent", task: "Find the loader", status: "pending" }] } });
+    expect(toolSentence(card, WS).text).toBe("Delegated: Find the loader");
+    // awui's own delegation of the same name keeps the agent it went to.
+    expect(toolSentence(hermes({ harness: "pi", brief: "x", title: "Lockfile" }), WS).text).toBe("Delegated to pi: Lockfile");
+  });
   it("names the task each follow-up call touched", () => {
     const mcp = (name: string, a: object) => call(`mcp__awui-orchestrate__${name}`, a);
     expect(toolSentence(call("task_status", { taskId: "ab12" }), WS).text).toBe("Checked task ab12");

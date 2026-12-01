@@ -13,12 +13,17 @@
 //    oh-my-opencode-slim's `subagent` ({ agent, description, prompt,
 //    background }): each runs a child session; the adapter reports its
 //    progress and result as rows keyed by that session's id.
+//  - Hermes's `delegate_task` ({ tasks: [{ goal, context }] }): each task is one
+//    child, and `goal` is the work, so the card and Active work can show it before
+//    any `subagent.*` progress arrives. awui's own orchestration tool is also named
+//    `delegate_task`, but names its task in `brief`/`title`, so `awuiDelegation` keeps it out.
 //  - Grok's `spawn_subagent` ({ description, prompt, background }): the child
 //    id, type, and model arrive on a later `subagent_spawned`, and the result
 //    on `subagent_finished`. The description is the label; the prompt is the
 //    child's own transcript. A retry is another child on the same call.
 // Transcript paths stay on the server (keyed by tool call and run), so the
 // browser can ask for a run's transcript but never names a file.
+import { awuiDelegation } from "../../shared/tool-row.js";
 import type { SubagentRun, SubagentsInfo } from "../../shared/protocol.js";
 
 type Obj = Record<string, unknown>;
@@ -30,9 +35,9 @@ const MAX_OUTPUT_CHARS = 12_000;
 const MAX_ACTIVITY = 4;
 const MAX_FILES = 2_000;
 
-/** Whether a tool delegates to subagents. */
+/** Whether a tool delegates to subagents. `delegate` is awui's and pi-subagents' spelling; Hermes adds `delegate_task`. */
 export function isAgentTool(name: string): boolean {
-  return /^(task|subagent|agent|delegate|spawn_agents?|spawn_subagent)$/i.test(name);
+  return /^(task|subagent|agent|delegate(_task)?|spawn_agents?|spawn_subagent)$/i.test(name);
 }
 
 const bound = (text: string) => (text.length > MAX_OUTPUT_CHARS ? `${text.slice(0, MAX_OUTPUT_CHARS)}\n…` : text);
@@ -58,16 +63,25 @@ export function transcriptFile(toolCallId: string, runId: string): string | null
  * The brief a call's arguments carry. A named agent (Claude, pi, omp) puts the
  * work in `prompt` or `task`. Grok's spawn has no agent yet: `description` is
  * the label and `prompt` is the full brief, which the child's transcript holds.
+ * Hermes names each task's work in `goal`, with `context` as its surroundings.
  */
 function brief(raw: Obj): string {
   const named = str(raw.agent) ?? str(raw.subagent_type);
-  if (named) return str(raw.task) ?? str(raw.assignment) ?? str(raw.prompt) ?? str(raw.description) ?? "";
-  return str(raw.task) ?? str(raw.assignment) ?? str(raw.description) ?? str(raw.prompt) ?? "";
+  const words = named ? str(raw.task) ?? str(raw.assignment) ?? str(raw.prompt) ?? str(raw.description) : str(raw.task) ?? str(raw.assignment) ?? str(raw.description) ?? str(raw.prompt);
+  // Hermes names each task's work in `goal`; `context` is what it was given around it.
+  return str(raw.goal) ?? words ?? str(raw.context) ?? "";
 }
+
+/** The run's background flag: a harness says so in the args, Hermes in `mode`. */
+const backgroundRun = (raw: Obj): boolean => raw.async === true || raw.background === true || str(raw.mode) === "background";
 
 /** The runs a call's arguments describe, before anything has started. */
 export function runsFromArgs(args: unknown): SubagentsInfo | null {
   if (!isObj(args)) return null;
+  // A call that names no task is awui's own delegation when it carries awui's words: its child
+  // already lives in `chat.delegated`, so these args must never become a run here.
+  const namesTask = (Array.isArray(args.tasks) && args.tasks.length > 0) || (Array.isArray(args.chain) && args.chain.length > 0) || str(args.goal) !== undefined;
+  if (!namesTask && awuiDelegation(args)) return null;
   const one = (raw: Obj, i: number): SubagentRun => ({
     id: str(raw.name) ?? str(raw.id) ?? String(i),
     agent: str(raw.agent) ?? str(raw.subagent_type) ?? "agent",
@@ -80,12 +94,12 @@ export function runsFromArgs(args: unknown): SubagentsInfo | null {
   ] as const) {
     const list = args[key];
     if (Array.isArray(list) && list.length > 0) {
-      return { mode, runs: list.filter(isObj).map(one), ...(args.async === true || args.background === true ? { background: true } : {}) };
+      return { mode, runs: list.filter(isObj).map(one), ...(backgroundRun(args) ? { background: true } : {}) };
     }
   }
-  if (str(args.agent) || str(args.subagent_type) || str(args.task) || str(args.prompt) || str(args.description)) {
+  if (str(args.agent) || str(args.subagent_type) || str(args.task) || str(args.prompt) || str(args.description) || str(args.goal)) {
     // `background`: OpenCode's subagent tool (oh-my-opencode-slim) runs it on after the call returns.
-    return { mode: "single", runs: [one(args, 0)], ...(args.async === true || args.background === true ? { background: true } : {}) };
+    return { mode: "single", runs: [one(args, 0)], ...(backgroundRun(args) ? { background: true } : {}) };
   }
   return null;
 }

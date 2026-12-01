@@ -1,12 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { historyToItems, toolCategory } from "../../src/server/harness/agent-events.js";
-import { applyReports, asyncReports, detailReports, hasAgentCells, notifyReports, runsFromArgs, runsFromDetails, settleRuns, transcriptFile, transcriptRecords } from "../../src/server/harness/subagents.js";
+import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, notifyReports, runsFromArgs, runsFromDetails, settleRuns, transcriptFile, transcriptRecords } from "../../src/server/harness/subagents.js";
 
 describe("subagents", () => {
   it("knows delegation tools, and not todo lists", () => {
     for (const name of ["task", "subagent", "Task", "Agent", "spawn_subagent"]) expect(toolCategory(name), name).toBe("agent");
     expect(toolCategory("todo_write")).toBe("other");
     expect(toolCategory("tasks_list")).not.toBe("agent");
+  });
+
+  it("reads Hermes's delegate_task: one run per task, worded from its goal", () => {
+    expect(isAgentTool("delegate_task")).toBe(true);
+    expect(toolCategory("delegate_task")).toBe("agent");
+    // A status check on a delegated task is not another spawn.
+    expect(isAgentTool("task_status")).toBe(false);
+    expect(runsFromArgs({ tasks: [{ goal: "Find the loader", context: "src/" }] })).toEqual({
+      mode: "parallel",
+      runs: [{ id: "0", agent: "agent", task: "Find the loader", status: "pending" }],
+    });
+    // A task with no goal says what it was given around it.
+    expect(runsFromArgs({ tasks: [{ context: "src/" }] })?.runs[0]?.task).toBe("src/");
+    // `mode: "background"` is how Hermes says the child runs on after the call returns.
+    expect(runsFromArgs({ tasks: [{ goal: "Find the loader" }], mode: "background" })?.background).toBe(true);
+    // awui's own delegation already shows its child in chat.delegated, so it is never a run here.
+    expect(runsFromArgs({ harness: "pi", brief: "Check the lockfile" })).toBeNull();
+    expect(runsFromArgs({ brief: "Check the lockfile", title: "Lockfile" })).toBeNull();
   });
 
   it("reads the runs a call asks for: pi-subagents, omp, Claude Code", () => {
