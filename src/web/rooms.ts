@@ -8,6 +8,7 @@ import type { BotProfile, InteractionAnswer, RoomInfo, RoomRecord, RoomSnapshot,
 import { BOARD_HISTORY_PAGE } from "../shared/protocol.js";
 import { mergeRoomOverview } from "../shared/overview-events.js";
 import { useOverviewStream } from "./overview-stream.js";
+import type { StarterTeamIo } from "./starter-team.js";
 
 export interface RoomMessageBody {
   text: string;
@@ -56,6 +57,24 @@ export function deleteBot(id: string): Promise<unknown> {
 
 export function fetchRooms(): Promise<RoomSummary[]> {
   return api<RoomSummary[]>("/api/rooms");
+}
+
+/** One room as the server holds it now: its members, their ranks, and its lead. */
+export function fetchRoom(roomId: string): Promise<RoomSnapshot> {
+  return api<RoomSnapshot>(`/api/rooms/${enc(roomId)}`);
+}
+
+/**
+ * The writes taking a starter team back (starter-team.ts), through this module's own routes: the room's members,
+ * a bot's delete, and the room's archive — Board has no room delete route.
+ */
+export function starterTeamIo(): StarterTeamIo {
+  return {
+    roomMembers: async (roomId) => (await fetchRoom(roomId)).room.members.map((member) => ({ id: member.id, botId: member.botId })),
+    removeMember: (roomId, memberId) => removeMember(roomId, memberId),
+    archiveRoom: (roomId) => patchRoom(roomId, { archived: true }),
+    deleteBot: (botId) => deleteBot(botId),
+  };
 }
 
 export interface RoomCreateBody {

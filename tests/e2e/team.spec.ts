@@ -105,7 +105,7 @@ test("a fresh server's Team names what a bot is and offers the way to make one",
   await expect(page.getByRole("button", { name: "Sidebar view: Team" })).toBeVisible();
   const empty = page.getByTestId("team-empty");
   await expect(empty).toContainText("Bots are named agents on any of your harnesses. Bots on the Awui harness only read; bots on coding harnesses can edit.");
-  await expect(empty.getByRole("button", { name: "Set up a starter team" })).toBeDisabled();
+  await expect(empty.getByRole("button", { name: "Set up a starter team" })).toBeEnabled();
   await expect(empty.getByRole("button", { name: "New bot" })).toBeEnabled();
   // Nothing was seeded yet, so the group has no cards beyond the empty state.
   await expect(page.getByTestId("team-bot")).toHaveCount(0);

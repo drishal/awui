@@ -892,6 +892,20 @@
   width: auto;
 }
 
+/* The starter team's form: one card per specialist, so its role, harness, model, and the words for what it may
+   do before anything is created read together. */
+.starter-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.starter-seat-head .form-control {
+  gap: 6px;
+}
+
 /* The accent: a row of the theme's colours, the chosen one ringed. */
 .board-swatches {
   display: flex;

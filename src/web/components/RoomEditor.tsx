@@ -8,12 +8,14 @@ import { useEffect, useId, useState } from "react";
 import type { BotProfile, RoomBudgets, RoomInfo, RoomSnapshot, WorkspaceInfo } from "../../shared/protocol.js";
 import { BOARD_MAX_CONSULT_REQUESTS, BOARD_MAX_DIRECT_RESPONDERS, BOARD_MAX_INVOCATIONS, BOARD_MAX_INVOCATIONS_PER_MEMBER, BOARD_MAX_MEMBERS, BOARD_QUEUE_MAX, BOARD_TURN_WALL_CLOCK_MS } from "../../shared/protocol.js";
 import { errorText } from "../api.js";
-import { createRoom, patchRoom, type RoomPatch } from "../rooms.js";
+import { createRoom, patchRoom, starterTeamIo, type RoomPatch } from "../rooms.js";
+import { forgetStarterTeam, removeStarterTeam, starterTeamOf } from "../starter-team.js";
 import { handleFrom } from "../room-mentions.js";
 import { budgetsOf, DEFAULT_BUDGETS } from "../room-state.js";
 import { harnessColor } from "../harness-colors.js";
 import { IconChevronDown, IconChevronUp, IconFolder, IconPlus, IconX } from "../icons.js";
 import { Collapse } from "./Collapse.js";
+import { ConfirmButton } from "./ConfirmButton.js";
 import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
 import { Select } from "./Select.js";
@@ -34,6 +36,7 @@ export function RoomEditor({
   onNewBot,
   onPickFolder,
   onNotice,
+  onStarterTeamRemoved,
   onClose,
 }: {
   /** null creates a room; an existing one is edited. */
@@ -46,6 +49,8 @@ export function RoomEditor({
   /** The app's folder picker: opening a project registers it, and it can then be this room's workspace. */
   onPickFolder?: () => void;
   onNotice: (text: string) => void;
+  /** After "Remove starter team" took the whole template back: refresh the lists and close this form. */
+  onStarterTeamRemoved?: () => void;
   onClose: () => void;
 }) {
   const [name, setName] = useState(room?.name ?? "");
@@ -60,6 +65,8 @@ export function RoomEditor({
   const budgetsId = useId();
   // The server's refusal is said in the dialog, not behind it in the page banner.
   const [notice, setNotice] = useState<string | null>(null);
+  // A room this browser's starter team made: its form offers to take exactly that back (starter-team.ts).
+  const starter = room ? starterTeamOf(room.id) : null;
   // A project opened while this dialog was up becomes the default (the list it was built from grew).
   useEffect(() => {
     if (room === null && workspaceId === "" && workspaces[0]) setWorkspaceId(workspaces[0].id);
@@ -303,6 +310,26 @@ export function RoomEditor({
         </p>
       ) : null}
       <div className="board-actions">
+        {starter ? (
+          <ConfirmButton
+            label="Remove starter team"
+            confirmLabel="Remove?"
+            className="btn btn-small btn-ghost board-delete"
+            danger
+            onConfirm={() => {
+              void removeStarterTeam(starter, starterTeamIo()).then(({ failedBots, roomFailed }) => {
+                if (failedBots.length > 0 || roomFailed) {
+                  const text = `Only part of the starter team was removed: ${failedBots.length} of ${starter.botIds.length} bots${roomFailed ? " and its room" : ""} could not be.`;
+                  setNotice(text);
+                  onNotice(text);
+                  return;
+                }
+                forgetStarterTeam(starter.roomId);
+                onStarterTeamRemoved?.();
+              });
+            }}
+          />
+        ) : null}
         {room === null && drafts.length === 0 && bots !== null && bots.length > 0 ? <span className="board-actions-hint">Add at least one bot</span> : null}
         <button type="button" className="btn btn-ghost" onClick={onClose}>
           Cancel

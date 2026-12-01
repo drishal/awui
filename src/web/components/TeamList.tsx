@@ -34,6 +34,7 @@ export function TeamList({
   onNewRoom,
   onRefreshRooms,
   onNewBot,
+  onStarterTeam,
   onStartTask,
   focusBot,
 }: {
@@ -53,6 +54,8 @@ export function TeamList({
   onNewRoom: () => void;
   onRefreshRooms: () => void;
   onNewBot: () => void;
+  /** The empty state's one-step template: the dialog that makes a chief, its specialists, and their room. */
+  onStarterTeam: () => void;
   /** Start a task as this bot, on the bot's own harness (the deleted group has no profile to start). */
   onStartTask: (botId: string) => void;
   /** The card to bring into view — what a bot thread's mark lands on — with the moment it was asked for. */
@@ -81,9 +84,7 @@ export function TeamList({
             <li className="team-empty" data-testid="team-empty">
               <p className="team-empty-words">{EMPTY_WORDS}</p>
               <span className="team-empty-actions">
-                {/* The starter team is P0.7's template form: the entry is here so the empty state names it, and
-                    it stays disabled rather than opening a flow that does not exist yet. */}
-                <button type="button" className="btn btn-small btn-ghost" disabled title="Starter teams are not built yet">
+                <button type="button" className="btn btn-small btn-ghost" onClick={onStarterTeam}>
                   Set up a starter team
                 </button>
                 <button type="button" className="btn btn-small" onClick={onNewBot}>

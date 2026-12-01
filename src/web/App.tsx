@@ -12,15 +12,18 @@ import {
   downloadRoomExport,
   fetchHistory,
   sendRoomMessage as postRoomMessage,
+  starterTeamIo,
   stopRoom as postStopRoom,
   useBots,
   useRooms,
 } from "./rooms.js";
+import { forgetStarterTeam, recordStarterTeam, removeStarterTeam, type StarterCreated } from "./starter-team.js";
 import { isLiveTurn, liveInvocations, oldestSeq } from "./room-state.js";
 import { BotEditor } from "./components/BotEditor.js";
 import { ActionSheet } from "./components/ActionSheet.js";
 import { HarnessMark } from "./components/HarnessMark.js";
 import { RoomEditor } from "./components/RoomEditor.js";
+import { StarterTeamDialog } from "./components/StarterTeamDialog.js";
 import { RoomHeadActions, RoomHeadSub } from "./components/RoomHeader.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -199,6 +202,8 @@ export function App() {
   const [roomMembersOpen, setRoomMembersOpen] = useState(false);
   /** The bot profile dialog: an id, or null for a new one. */
   const [botEditor, setBotEditor] = useState<{ botId: string | null } | null>(null);
+  /** The empty Team view's starter template: nothing is created until its own form is confirmed. */
+  const [starterTeamOpen, setStarterTeamOpen] = useState(false);
   /** The bot's card Team brings into view, with the moment it was asked for: the mark a bot thread wears,
    *  and the palette's Open Team, are the way back to a bot. */
   const [teamFocus, setTeamFocus] = useState<{ id: string; at: number } | null>(null);
@@ -2071,6 +2076,18 @@ export function App() {
 
   /** Mark changes show an Undo (and Ctrl+Z) while their card does. */
   const showToast = (text: string, undo: () => void) => toasts.push({ key: "undo", text, ms: 8000, action: { label: "Undo", run: undo }, kind: "undo" });
+  /**
+   * Taking a starter team back, now through the toast or later from the room's own form: its room is archived (Board
+   * has no room delete) and exactly the bots the template created are deleted. A failure is said, not swallowed,
+   * and the record stays so the removal can be asked for again.
+   */
+  const removeStarter = async (created: StarterCreated) => {
+    const { failedBots, roomFailed } = await removeStarterTeam(created, starterTeamIo());
+    void refreshBots();
+    void refreshRooms();
+    if (failedBots.length === 0 && !roomFailed) forgetStarterTeam(created.roomId);
+    else fail(new Error(`The starter team was only partly removed: ${failedBots.length} of ${created.botIds.length} bots${roomFailed ? " and its room" : ""} could not be.`));
+  };
   const undoToast = toasts.stack.find((t) => t.action && !t.leaving);
 
   const searchWorkspace = chat?.workspace ?? workspace;
@@ -2653,6 +2670,7 @@ export function App() {
         onRefreshRooms={() => void refreshRooms()}
         bots={botsList}
         onNewBot={() => setBotEditor({ botId: null })}
+        onStarterTeam={() => setStarterTeamOpen(true)}
         onStartTask={startBotTaskById}
         onOpenBot={(botId) => openTeam(botId)}
         focusBot={teamFocus}
@@ -3377,7 +3395,27 @@ export function App() {
             setPickerOpen(true);
           }}
           onNotice={(text) => setBanner({ level: "info", text })}
+          onStarterTeamRemoved={() => {
+            void refreshBots();
+            void refreshRooms();
+            setRoomEditor(null);
+          }}
           onClose={() => setRoomEditor(null)}
+        />
+      ) : null}
+      {starterTeamOpen ? (
+        <StarterTeamDialog
+          harnesses={boot.harnesses}
+          workspaces={boardWorkspaces}
+          defaultWorkspaceId={room.state?.room.workspaceId ?? workspace?.id ?? null}
+          onCreated={(created) => {
+            recordStarterTeam(created);
+            void refreshBots();
+            void refreshRooms();
+            showToast("Starter team created", () => void removeStarter(created));
+          }}
+          onNotice={(text) => setBanner({ level: "info", text })}
+          onClose={() => setStarterTeamOpen(false)}
         />
       ) : null}
       {botEditor ? (
