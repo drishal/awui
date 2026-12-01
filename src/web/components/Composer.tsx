@@ -43,7 +43,7 @@ import { ROTATION_OFF_KEY, chatRotation } from "../rotation.js";
 import { fluidEffectsOn } from "../capillary.js";
 import { boxOf } from "../measure.js";
 import { useDismiss, useLeave, useMediaQuery, useMorph, useNow } from "../hooks.js";
-import { durationMs, glide, handheld, land, motionOff, pending as pendingHandoff, takeBox, type Box } from "../morph.js";
+import { durationMs, glide, handheld, land, motionOff, peekBox, pending as pendingHandoff, takeBox, type Box } from "../morph.js";
 import { composerFolded } from "../composer-fold.js";
 import { DirenvRow, GitPanel, GitRow } from "./GitStatusView.js";
 import { useGitStatus } from "../git.js";
@@ -83,17 +83,15 @@ export function releasePastes(chatId: string): PasteAttachment[] {
 
 /** Needed before the position changes; only a real exchange asks for it. */
 /**
- * The flight from a start screen's box to this dock's: its animation, the base box it flies against, where it was
- * last painted, when it ends, and the one way it stops (which also ends the watch that measures it).
+ * The flight from a start screen's box to this dock's: its animation, the base box it flies against, when it ends,
+ * and the one way it stops (which also ends the watch that measures it).
  */
 interface Flight {
   run: Animation;
   /** The card's layout bottom with the flight's translate taken out: the base that must not move under it. */
-  bottom: number;
+  top: number;
   width: number;
   endAt: number;
-  /** The last painted box, which a retarget flies from so the card does not step. */
-  painted: Box;
   stop: () => void;
 }
 
@@ -783,7 +781,7 @@ export function Composer({
   // stops with the animation it was watching.
   const landing = useRef<Flight | null>(null);
   /** Where the card lays out, with its own flight taken back out: the height it animates and the move it paints. */
-  const baseBottomOf = (el: HTMLElement): number => {
+  const baseTopOf = (el: HTMLElement): number => {
     const rect = el.getBoundingClientRect();
     const move = /matrix\(([^)]+)\)/.exec(getComputedStyle(el).transform);
     const dy = move?.[1]?.split(",")[5];
@@ -811,11 +809,19 @@ export function Composer({
       return;
     }
     const ms = durationMs(el, "--dur-spring", 420);
+    const from = peekBox("start-card");
     const run = land("start-card", el, { height: true, while: "is-landing", duration: ms });
     if (!run) {
       focusLanded();
       return;
     }
+    // The box this flight takes off from, on the card: the one place a person (or a test) can read where the dock
+    // was handed over, since the handoff itself is a module's memory.
+    if (from) el.dataset.landingFrom = JSON.stringify(from);
+    // The box this flight's first frame is drawn in: the handoff's, or a retarget's compensated one. A test reads it
+    // to check the frame it sees against the frame the flight was given.
+    const takeOff = from ? { left: from.left, top: from.top, width: from.width, height: from.height } : paintedOf(el);
+    el.dataset.landingTakeoff = JSON.stringify(takeOff);
     // The field is the reader's from the frame the dock exists, not from the end of the glide.
     focusLanded();
     let frame = 0;
@@ -825,6 +831,9 @@ export function Composer({
       if (frame) cancelAnimationFrame(frame);
       landing.current = null;
       delete el.dataset.landingWatch;
+      delete el.dataset.landingFrom;
+      delete el.dataset.landingTakeoff;
+      delete el.dataset.landingRetargets;
     };
     // The flight's own end ends the watch: a frame loop that outlived its glide would measure the dock for the
     // chat's whole life. The marker is what a test reads to see that nothing is still watching.
@@ -833,12 +842,12 @@ export function Composer({
       stop();
     };
     run.onfinish = run.oncancel = finished;
-    landing.current = { run, bottom: baseBottomOf(el), width: paintedOf(el).width, endAt: performance.now() + ms, painted: paintedOf(el), stop };
+    landing.current = { run, top: baseTopOf(el), width: paintedOf(el).width, endAt: performance.now() + ms, stop };
     el.dataset.landingWatch = "true";
     // A glide whose destination moves underneath it (a send's queue row, the first stream events growing the status
     // stack, the transcript drawing its first turn) would jump: the flight is a transform against a base box, so any
     // shift of that box moves the card with it mid-air. Watched where a layout shift shows and the card's own height
-    // animation does not — its base bottom and width — the flight is retargeted from where it was last painted to the
+    // animation does not — its base bottom and width — the flight is retargeted from where the eye last saw it to the
     // box it now lays out in, over what is left of its time.
     const watch = () => {
       frame = 0;
@@ -854,22 +863,23 @@ export function Composer({
         return;
       }
       const painted = paintedOf(el);
-      if (Math.abs(baseBottomOf(el) - flight.bottom) > 0.5 || Math.abs(painted.width - flight.width) > 0.5) {
+      const shift = baseTopOf(el) - flight.top;
+      if (Math.abs(shift) > 0.5 || Math.abs(painted.width - flight.width) > 0.5) {
         const left = Math.max(80, flight.endAt - performance.now());
-        // Where the card was last painted, not its rect now: the base moved, so the rect carries the old flight plus
-        // the shift, and starting there would step the card by the shift in this frame.
-        const from = { ...flight.painted };
+        // Where the card is painted *with the base's shift taken out*: the rect now carries the old flight plus the
+        // shift, so subtracting it puts the flight back where the eye last saw it, exactly, instead of a frame behind.
+        const from = { left: painted.left, top: painted.top - shift, width: painted.width, height: painted.height };
         flight.run.oncancel = flight.run.onfinish = null;
         flight.run.cancel();
+        el.dataset.landingRetargets = String(Number(el.dataset.landingRetargets ?? "0") + 1);
         const again = glide(from, el, { height: true, while: "is-landing", duration: left, id: "morph:start-card" });
         if (!again) {
           stop();
           return;
         }
+        el.dataset.landingTakeoff = JSON.stringify(from);
         again.onfinish = again.oncancel = finished;
-        landing.current = { run: again, bottom: baseBottomOf(el), width: paintedOf(el).width, endAt: performance.now() + left, painted: paintedOf(el), stop };
-      } else {
-        flight.painted = painted;
+        landing.current = { run: again, top: baseTopOf(el), width: paintedOf(el).width, endAt: performance.now() + left, stop };
       }
       frame = requestAnimationFrame(watch);
     };

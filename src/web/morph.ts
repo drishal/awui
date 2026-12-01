@@ -45,6 +45,12 @@ export function pending(key: string, now = Date.now()): boolean {
   return held !== undefined && now - held.at < KEEP_MS;
 }
 
+/** The box waiting for `key` without claiming it (the caller wants to know where a handoff starts). */
+export function peekBox(key: string, now = Date.now()): Box | null {
+  const held = boxes.get(key);
+  return held && now - held.at < KEEP_MS ? held.box : null;
+}
+
 /** The box left for `key`, taken: one claim per handoff, and nothing once it has gone stale. */
 export function takeBox(key: string, now = Date.now()): Box | null {
   const held = boxes.get(key);

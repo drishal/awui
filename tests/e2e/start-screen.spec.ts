@@ -380,19 +380,42 @@ test("with reduced motion the swap is still one step, and nothing glides", async
 const waitForFlight = (page: import("@playwright/test").Page) =>
   page.waitForFunction(() => document.getAnimations().some((run) => run.id === "morph:start-card"), undefined, { timeout: 10_000 });
 
-/** Hold the flight at `share` of its time (0 is its first frame, 1 its last) and report the dock's painted box. */
+/**
+ * Hold the flight at `share` of its time (0 is its first frame, 1 its last) and report the dock's painted box.
+ * A page still settling under it makes the watch retarget, which replaces the animation: the hold is re-applied to
+ * whatever run is live until the run stops changing, so the frame measured is a frame that has come to rest.
+ */
 const holdFlight = (page: import("@playwright/test").Page, share: number) =>
   page.evaluate(async (at) => {
-    const run = document.getAnimations().find((animation) => animation.id === "morph:start-card");
-    if (!run) throw new Error("no flight to hold");
-    run.pause();
-    const timing = run.effect?.getComputedTiming();
-    const duration = typeof timing?.duration === "number" ? timing.duration : 380;
-    run.currentTime = duration * at;
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    let held: Animation | null = null;
+    let stable = 0;
+    for (let pass = 0; pass < 40 && stable < 3; pass++) {
+      const run = document.getAnimations().find((animation) => animation.id === "morph:start-card") ?? null;
+      stable = run !== null && run === held ? stable + 1 : 0;
+      held = run;
+      if (run) {
+        run.pause();
+        const duration = run.effect?.getComputedTiming().duration;
+        run.currentTime = (typeof duration === "number" ? duration : 380) * at;
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
     const card = document.querySelector(".chat-body .composer-card") as HTMLElement;
     const rect = card.getBoundingClientRect();
-    return { top: rect.top, left: rect.left, width: rect.width, height: rect.height, transform: getComputedStyle(card).transform, stillFlying: card.classList.contains("is-landing") };
+    const recorded = card.dataset.landingTakeoff;
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      width: rect.width,
+      height: rect.height,
+      transform: getComputedStyle(card).transform,
+      stillFlying: card.classList.contains("is-landing"),
+      /** How many times the base moved under the flight and it was re-flown. */
+      retargets: Number(card.dataset.landingRetargets ?? "0"),
+      /** The box this flight's first frame is drawn in: the handoff's, or a retarget's compensated one. */
+      from: recorded ? (JSON.parse(recorded) as { top: number; left: number; width: number; height: number }) : null,
+    };
   }, share);
 
 /** End the flight (and any retarget it has made), then wait for the card to be at rest with no watch left. */
@@ -419,21 +442,31 @@ const sendFromBox = (page: import("@playwright/test").Page) =>
 test("the dock flies from the start screen's box to its own place", async ({ page }) => {
   await signInAndOpen(page);
   await page.getByRole("textbox", { name: box }).fill("carry this down");
-  const handed = await sendFromBox(page);
+  await sendFromBox(page);
   await waitForFlight(page);
-  // Its first frame is the box the screen handed over — the dock starts where the reader saw it. The page settles a
-  // little while the new chat's tab and loader arrive, so the handed box is where the card was a frame or two later;
-  // what must never happen is a flight that starts at its own resting place.
+  // The box the flight actually took off from, recorded on the card by the dock that claimed the handoff: the box is
+  // re-taken when the held screen unmounts, so the one read at Enter is not necessarily this one.
   const first = await holdFlight(page, 0);
-  expect(Math.abs(first.top - handed.top)).toBeLessThanOrEqual(50);
-  expect(Math.abs(first.height - handed.height)).toBeLessThanOrEqual(3);
+  expect(first.from, "the flight records the box it takes off in").not.toBeNull();
+  // The flight starts as the start card's box, growing out of its bottom edge: the height it carries is the box's,
+  // and the edge it rests on is the box's (a height morph moves the top while the bottom stays put).
+  const frame = await page.evaluate(() => {
+    const run = document.getAnimations().find((animation) => animation.id === "morph:start-card");
+    const keys = (run?.effect as KeyframeEffect | null)?.getKeyframes() ?? [];
+    return { endHeight: Number.parseFloat(String(keys[keys.length - 1]?.height ?? "0")) || 0 };
+  });
+  // The flight's own first frame: the start screen's height, offset so the height morph begins from the dock's
+  // geometry. It is where the handoff box's bottom edge sits, one height difference up.
+  expect(Math.abs(first.height - first.from!.height)).toBeLessThanOrEqual(2);
+  expect(frame.endHeight).toBeGreaterThan(0);
+  expect(Math.abs(first.top - (first.from!.top - (first.from!.height - frame.endHeight)))).toBeLessThanOrEqual(2);
   expect(first.stillFlying).toBe(true);
   // A translate, not a fade: the first frame is moved off its own layout box by the flight.
   expect(/matrix\(1, 0, 0, 1, [-\d.]+, [-\d.]+\)/.test(first.transform)).toBe(true);
   // Half way through its time, it is strictly between the two places: the flight is a move, not a fade.
   const mid = await holdFlight(page, 0.5);
   const rest = await holdFlight(page, 1);
-  expect(mid.top).toBeGreaterThan(handed.top + 1);
+  expect(mid.top).toBeGreaterThan(first.top + 1);
   expect(mid.top).toBeLessThan(rest.top - 1);
   // Finished, it rests on its own layout box with no transform left, and nothing is still watching it.
   await endFlight(page);
@@ -443,33 +476,30 @@ test("the dock flies from the start screen's box to its own place", async ({ pag
   });
   expect(settled.transform).toBe("none");
   expect(Math.abs(settled.top - rest.top)).toBeLessThanOrEqual(2);
-  expect(settled.top).toBeGreaterThan(handed.top + 8);
+  expect(settled.top).toBeGreaterThan(first.from!.top + 8);
 });
 
 test("a base shift under the flight is retargeted, not stepped", async ({ page }) => {
   await signInAndOpen(page);
-  await page.getByRole("textbox", { name: box }).fill("push the dock down");
+  await page.getByRole("textbox", { name: box }).fill("push the dock up");
   await sendFromBox(page);
   await waitForFlight(page);
-  // Held mid-flight: no time passes, so anything the card does between frames is the shift alone.
-  await holdFlight(page, 0.5);
-  const frames = await page.evaluate(async () => {
-    const card = document.querySelector(".chat-body .composer-card") as HTMLElement;
-    const tops = [card.getBoundingClientRect().top];
-    // A 30 px band inserted above the composer: the transcript growing under it is the real case.
-    const band = document.createElement("div");
-    band.style.cssText = "height:30px;flex:none";
+  // Held mid-flight: no time passes on its own, so the only thing that can move it is the base under it.
+  const before = await holdFlight(page, 0.5);
+  // 30 px of extra padding on the composer moves the card's own box: the base the flight is a transform against.
+  await page.evaluate(() => {
     const composer = document.querySelector(".chat-body > .composer") as HTMLElement;
-    composer.parentElement?.insertBefore(band, composer);
-    for (let at = 0; at < 6; at++) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      tops.push(card.getBoundingClientRect().top);
-    }
-    return tops;
+    composer.style.paddingBottom = "30px";
   });
-  // The card holds its painted place across the shift and flies on from there: a retarget that started from the
-  // re-measured box instead would show the whole 30 px here, in one frame.
-  for (const top of frames) expect(Math.abs(top - frames[0]!)).toBeLessThanOrEqual(2);
+  // The watch retargeted: hold the new flight at its first frame, which is where it takes off.
+  await expect(page.locator(".chat-body .composer-card")).toHaveAttribute("data-landing-retargets", "1");
+  const retake = await holdFlight(page, 0);
+  expect(retake.retargets).toBeGreaterThanOrEqual(1);
+  // The new flight takes off where the eye last saw the card: the 30 px the base moved never reaches the screen.
+  expect(retake.from).not.toBeNull();
+  expect(Math.abs(retake.from!.top - before.top)).toBeLessThanOrEqual(2);
+  // ... and the frame it is painted in is that take-off, not the shifted box.
+  expect(Math.abs(retake.top - before.top)).toBeLessThanOrEqual(2);
   await endFlight(page);
   await expect(page.locator(".composer-card.is-landing")).toHaveCount(0);
 });
