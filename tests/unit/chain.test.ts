@@ -107,6 +107,36 @@ describe("the chain", () => {
     }
   });
 
+  it("hands the chat off from a chain even while the source is limited, which a send step still waits out", async () => {
+    const { agent, chat, sse, live } = await setUp();
+    // The limit is known before the run settles, which is when the chat reads it: an account its own harness named.
+    (t as TestApp).limits.report({ id: "fake-acct", source: "Fake", provider: "Fake", windows: [], limited: true, at: Date.now() });
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "the work so far" });
+    await until(() => live().status === "idle" && live().snapshot().items.some((i) => i.kind === "assistant"));
+    expect(live().snapshot().limitedAccounts).toEqual(["fake-acct"]);
+    // A handoff step calls no model here, so the queued handoff goes now: the rest of the chain goes with it.
+    await agent.put(`/api/chats/${chat.chatId}/chain`).send({ steps: [{ kind: "handoff", harness: "fake-b", prompt: "carry on" }] });
+    const other = () => (t as TestApp).manager.list().find((c) => c.adapter.id === "fake-b");
+    await until(() => Boolean(other()?.snapshot().items.some((i) => i.kind === "user" && i.text === "carry on")), 15_000);
+    expect(live().snapshot().chainPaused).toBeNull();
+    expect(live().snapshot().chain).toEqual([]);
+    sse.close();
+  });
+
+  it("pauses a send step while the source is limited, saying why", async () => {
+    const { agent, chat, sse, live, prompts } = await setUp();
+    (t as TestApp).limits.report({ id: "fake-acct", source: "Fake", provider: "Fake", windows: [], limited: true, at: Date.now() });
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "the work so far" });
+    await until(() => live().status === "idle" && live().snapshot().items.some((i) => i.kind === "assistant"));
+    await agent.put(`/api/chats/${chat.chatId}/chain`).send({ steps: [{ kind: "send", text: "step one" }] });
+    await until(() => live().snapshot().chainPaused !== null);
+    // The reason is set (not silently returned), names the account, and the step is kept for the resume.
+    expect(live().snapshot().chainPaused).toMatch(/^The provider is limited \(fake-acct\); queued work waits until expiry or manual Continue$/);
+    expect(live().snapshot().chain).toHaveLength(1);
+    expect(prompts()).toEqual(["the work so far"]);
+    sse.close();
+  });
+
   it("refuses a handoff to the same harness or one it does not know, and too many steps", async () => {
     const { agent, chat, sse } = await setUp();
     expect((await agent.put(`/api/chats/${chat.chatId}/chain`).send({ steps: [{ kind: "handoff", harness: "fake" }] })).status).toBe(400);

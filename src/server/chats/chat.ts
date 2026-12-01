@@ -166,6 +166,13 @@ const VIEWERS_DEBOUNCE_MS = 1000;
 
 const SETTLE_TIMEOUT_MS = 20_000;
 
+/**
+ * Why a limited chat's chain waits. A handoff step is the exception: it copies the turns or writes a summary without
+ * calling this chat's model, and "the plan ran out, carry on elsewhere" is a reason to queue one.
+ */
+const LIMITED_CHAIN = "The provider is limited";
+const limitedChainReason = (accounts: readonly string[]): string => `${LIMITED_CHAIN} (${accounts.join(", ")}); queued work waits until expiry or manual Continue`;
+
 export function namespacedSessionId(harnessId: string, nativeId: string | null): string | null {
   return nativeId ? `${harnessId}:${nativeId}` : null;
 }
@@ -1287,8 +1294,8 @@ export class Chat implements CheckpointHost {
       this.onLimits?.(event.account);
       this.limitedAccounts = event.account.limited ? [event.account.id] : [];
       if (event.account.limited && this.chain.length > 0) {
-        this.pauseChain(`The provider is limited (${event.account.id}); queued work waits until expiry or manual Continue`);
-      } else if (!event.account.limited && this.chainPaused?.startsWith("The provider is limited")) {
+        this.pauseChainLimited(limitedChainReason([event.account.id]));
+      } else if (!event.account.limited && this.chainPaused?.startsWith(LIMITED_CHAIN)) {
         this.chainPaused = null;
         this.emitChain();
         this.chainSoon();
@@ -1381,10 +1388,10 @@ export class Chat implements CheckpointHost {
     this.limitedAccounts = latest;
     this.reducer.emit({ type: "limits", accounts: [...latest] });
     if (latest.length > 0) {
-      if (this.chain.length > 0) this.pauseChain(`The provider is limited (${latest.join(", ")}); queued work waits until expiry or manual Continue`);
+      if (this.chain.length > 0) this.pauseChainLimited(limitedChainReason(latest));
       return;
     }
-    if (wasLimited && this.chainPaused?.startsWith("The provider is limited")) {
+    if (wasLimited && this.chainPaused?.startsWith(LIMITED_CHAIN)) {
       this.chainPaused = null;
       this.emitChain();
       this.chainSoon();
@@ -1590,6 +1597,15 @@ export class Chat implements CheckpointHost {
     this.emitChain();
   }
 
+  /**
+   * Pause the chain for a usage limit, unless its next step is a handoff: that step calls no model here, so a limited
+   * chat can still continue elsewhere, which is the reason one queues a handoff.
+   */
+  private pauseChainLimited(reason: string): void {
+    if (this.chain[0]?.kind === "handoff") return;
+    this.pauseChain(reason);
+  }
+
   /** setTimeout's ceiling; a longer wait re-arms when it fires. */
   private static readonly MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -1649,13 +1665,22 @@ export class Chat implements CheckpointHost {
   }
 
   private async advanceChain(): Promise<void> {
-    if (this.chainPaused || this.limitedAccounts.length > 0 || this.status !== "idle") return;
-    if (this.limitedAccounts.length > 0) {
-      this.pauseChain(`The provider is limited (${this.limitedAccounts.join(", ")}); queued work waits until expiry or manual Continue`);
-      return;
-    }
     const [step, ...rest] = this.chain;
-    if (!step) return;
+    if (!step || this.status !== "idle") return;
+    // A pause for a usage limit does not hold a handoff step, which calls no model here (see pauseChainLimited).
+    const limitedHandoff = step.kind === "handoff" && this.chainPaused !== null && this.chainPaused.startsWith(LIMITED_CHAIN);
+    if (this.chainPaused && !limitedHandoff) return;
+    if (this.limitedAccounts.length > 0) {
+      // A send would wait for the reset; the handoff goes now, and its own rest of the chain goes with it.
+      if (step.kind === "send") {
+        this.pauseChain(limitedChainReason(this.limitedAccounts));
+        return;
+      }
+    }
+    if (this.chainPaused) {
+      this.chainPaused = null;
+      this.emitChain();
+    }
     if (step.kind === "send") {
       this.chain = rest;
       this.emitChain();
