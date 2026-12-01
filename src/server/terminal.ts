@@ -10,10 +10,19 @@ import type { WorkspaceInfo } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import { IS_WINDOWS } from "./platform-win.js";
 import { hangUpSession, ttyOf } from "./session-sweep.js";
+import { deliverReplay } from "./terminal-events.js";
 import { spawnPty, type ProjectPty } from "./terminal-backend.js";
 import type { IDisposable } from "@lydell/node-pty";
 
-export type TerminalSubscriber = { onOutput: (data: string) => void; onExit: (code: number, signal?: number) => void };
+export type TerminalSubscriber = {
+  onOutput: (data: string) => void;
+  /**
+   * The replay a new subscriber is caught up with, when it wants to tell it from live output (the event stream does: see
+   * terminal-events.ts). A subscriber without it gets the replay through onOutput, as it always did.
+   */
+  onReplay?: (data: string) => void;
+  onExit: (code: number, signal?: number) => void;
+};
 
 /**
  * One terminal on a mesh peer, as the rest of the server sees it (the proxy in
@@ -199,11 +208,12 @@ export class TerminalManager {
     // A peer terminal replays and exits through its proxy, on the same contract a local one does.
     if ("handle" in record) return record.handle.subscribe(subscriber);
     record.subscribers.add(subscriber);
-    if (record.replay) subscriber.onOutput(record.replay);
+    if (record.replay) deliverReplay(subscriber, record.replay);
     if (record.exited && record.exit) subscriber.onExit(record.exit.code, record.exit.signal);
     return () => {
       record.subscribers.delete(subscriber);
-      if (record.subscribers.size === 0 && !record.exited) this.close(ws, id);
+      // A viewer that leaves after the terminal is already gone (closed, or the server shutting down) has nothing to close.
+      if (record.subscribers.size === 0 && !record.exited && this.terminals.get(id) === record) this.close(ws, id);
     };
   }
 

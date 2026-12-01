@@ -17,6 +17,7 @@ import { PeerTerminal, PeerTerminals } from "../../src/server/mesh/peer-terms.js
 import { MeshErrorCode, MeshRpcError, RpcPeer } from "../../src/server/mesh/rpc.js";
 import { memoryLink } from "../../src/server/mesh/transport.js";
 import type { PeerTerminalHandle, TerminalSubscriber } from "../../src/server/terminal.js";
+import { replayEvents } from "../../src/server/terminal-events.js";
 import { TerminalManager } from "../../src/server/terminal.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 
@@ -194,6 +195,28 @@ describe("PeerTerminal (the proxy)", () => {
     off();
     await sleep(10);
     expect(worker.closes).toBe(1);
+  });
+
+  it("hands a late subscriber that can tell the difference its replay as a replay, and only live output as output; a plain subscriber still gets it as output", async () => {
+    const { worker, terminal } = await openTerminal();
+    // A replay that arrives as several frames from the worker is one buffered replay here, whatever the frames were.
+    const frames = ["a".repeat(70_000), "b".repeat(70_000), "c".repeat(70_000)];
+    for (const frame of frames) worker.emit(frame);
+    await sleep(20);
+    const marked = { ...subscriber(), replays: [] as string[], onReplay(data: string) { marked.replays.push(data); } };
+    const off = terminal.subscribe(marked);
+    expect(marked.replays).toEqual([frames.join("")]);
+    expect(marked.output).toEqual([]);
+    worker.emit("live after");
+    await sleep(10);
+    expect(marked.output).toEqual(["live after"]);
+    expect(marked.replays).toHaveLength(1);
+    const plain = subscriber();
+    terminal.subscribe(plain);
+    expect(plain.output).toEqual([frames.join("") + "live after"]); // an older consumer of the contract is unchanged
+    // On the wire that one replay is several events, none of them live output.
+    expect(replayEvents(frames.join("") + "live after").length).toBeGreaterThan(3);
+    off();
   });
 
   it("closes on request, and when its last subscriber leaves", async () => {

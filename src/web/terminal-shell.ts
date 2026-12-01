@@ -120,17 +120,19 @@ window.addEventListener("message", async (event) => {
       }
       parent.postMessage({ method: "created", id: created.id }, window.location.origin);
       current = new EventSource(`/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/${created.id}/events`);
-      // A reconnect makes the server send the last 1 MiB again: the screen starts over before it arrives, and what the
-      // terminal would answer in it is dropped (replay-guard.ts).
+      // A reconnect makes the server send the last 1 MiB again, as `replay` events: the screen starts over before it
+      // arrives, and what the terminal would answer in it is dropped (replay-guard.ts). Live output is `terminal` events.
       const guard = new ReplayGuard();
       current.onopen = () => { if (guard.open()) surface.reset(); };
-      current.addEventListener("terminal", (e) => {
+      const output = (replay: boolean) => (e: Event) => {
         const frame = JSON.parse((e as MessageEvent<string>).data) as { text?: unknown };
         if (typeof frame.text === "string") {
-          surface.write(frame.text, { replay: guard.chunk() });
+          surface.write(frame.text, { replay: replay && guard.replayMuted() });
           parent.postMessage({ method: "live" }, window.location.origin);
         }
-      });
+      };
+      current.addEventListener("terminal", output(false));
+      current.addEventListener("replay", output(true));
       current.addEventListener("exit", (e) => {
         const frame = JSON.parse((e as MessageEvent<string>).data) as { code?: number; signal?: number };
         parent.postMessage({ method: "exited", code: frame.code, signal: frame.signal }, window.location.origin);

@@ -265,16 +265,18 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 test("a reconnect starts the screen over and does not answer the replayed queries again", async ({ page }) => {
-  // The event stream is played by the test: its first connection carries output with a cursor-position query in it, then
-  // ends (the browser reconnects by itself); the second carries the replay of that same output, then new output with
-  // another query. A real shell would only get in the way of counting what is written to it.
+  // The event stream is played by the test, in the server's own framing: its first connection carries a replay with a
+  // cursor-position query in it, then ends (the browser reconnects by itself); the second carries the replay of that same
+  // output in two pieces (the query in the second), then live output with another query. A real shell would only get in
+  // the way of counting what is written to it.
   let connections = 0;
   const writes: string[] = [];
-  const sse = (...chunks: string[]) => `retry: 300\n\n${chunks.map((text) => `event: terminal\ndata: ${JSON.stringify({ text })}\n\n`).join("")}`;
+  const event = (type: "replay" | "terminal", text: string) => `event: ${type}\ndata: ${JSON.stringify({ text })}\n\n`;
+  const body = (...events: string[]) => `retry: 300\n\n${events.join("")}`;
   await page.route(/\/terminal\/[^/]+\/events$/, (route) => {
     connections++;
-    if (connections === 1) return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse("FAKE_ONE\r\n\x1b[6n") });
-    if (connections === 2) return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse("FAKE_ONE\r\n\x1b[6n", "FAKE_TWO\r\n\x1b[6n") });
+    if (connections === 1) return route.fulfill({ status: 200, contentType: "text/event-stream", body: body(event("replay", "FAKE_ONE\r\n\x1b[6n")) });
+    if (connections === 2) return route.fulfill({ status: 200, contentType: "text/event-stream", body: body(event("replay", "FAKE_ONE\r\n"), event("replay", "\x1b[6n"), event("terminal", "FAKE_TWO\r\n\x1b[6n")) });
     return route.fulfill({ status: 204 }); // no more streams: the browser stops trying
   });
   page.on("request", (r) => { if (r.method() === "POST" && /\/terminal\/[^/]+\/write$/.test(r.url())) writes.push(r.postData() ?? ""); });
@@ -288,7 +290,7 @@ test("a reconnect starts the screen over and does not answer the replayed querie
     const lines = (await screenText(frame)).split("\n");
     expect(lines.filter((line) => line === "FAKE_ONE")).toHaveLength(1); // the replay replaced the screen; it did not stack on it
     expect(connections).toBeGreaterThanOrEqual(2);
-    // One answer for the first output, none for its replay, one for the new output: the terminal's answers are escape sequences.
+    // One answer for the first connection's replay, none for the reconnect's (either piece), one for the live output after it.
     const answers = writes.filter((w) => w.includes("\\u001b["));
     expect(answers).toHaveLength(2);
   } finally {

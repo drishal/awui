@@ -197,6 +197,7 @@ import { ModelCatalog } from "./model-catalog.js";
 import { notePressure, overviewEvents } from "./overview-events.js";
 import { PressureMonitor } from "./pressure.js";
 import type { TerminalManager } from "./terminal.js";
+import { outputEvent, replayEvents } from "./terminal-events.js";
 import { ManagedWorktrees, worktreeProblem } from "./worktrees.js";
 import { PROJECT_CONFIG_FILE, projectConfigStatus, ProjectConfigTrust, readProjectConfig } from "./project-config.js";
 import { Races, raceChatsFor, type RaceRecord } from "./races.js";
@@ -1627,7 +1628,13 @@ export async function createApp(deps: AppDeps) {
       onOutput: (text) => {
         if (closed) return;
         start();
-        res.write(`event: terminal\ndata: ${JSON.stringify({ text })}\n\n`);
+        res.write(outputEvent(text));
+      },
+      // What this stream missed, marked as such (the frame must not answer its queries again on a reconnect).
+      onReplay: (text) => {
+        if (closed) return;
+        start();
+        for (const event of replayEvents(text)) res.write(event);
       },
       onExit: (code, signal) => {
         if (closed) return;

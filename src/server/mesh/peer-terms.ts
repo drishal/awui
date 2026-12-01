@@ -14,6 +14,7 @@ import { ASKABLE_RPC_TIMEOUT_MS, DEFAULT_RECONNECT_PLAN, type PeerReconnectPlan 
 import type { PeerConnection, PeerManager } from "./manager.js";
 import { MeshErrorCode, MeshRpcError } from "./rpc.js";
 import type { PeerTerminalHandle, TerminalSubscriber } from "../terminal.js";
+import { deliverReplay } from "../terminal-events.js";
 
 /** What a peer terminal's id is on this side: `peer:<peer>:<worker's termId>`, the spec's prefix. */
 export const peerTerminalId = (peerName: string, termId: string): string => `peer:${peerName}:${termId}`;
@@ -109,7 +110,7 @@ export class PeerTerminal implements PeerTerminalHandle {
 
   subscribe(subscriber: TerminalSubscriber): () => void {
     this.subscribers.add(subscriber);
-    if (this.replay !== "") subscriber.onOutput(this.replay);
+    if (this.replay !== "") deliverReplay(subscriber, this.replay);
     if (this.exited && this.exit !== null) subscriber.onExit(this.exit.code, this.exit.signal);
     return () => {
       this.subscribers.delete(subscriber);
