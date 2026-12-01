@@ -85,8 +85,3 @@
   }
 }
 
-/* The effort slider's inline assessment (EffortSlider.tsx): the same quiet note
-   style as the route note, one line under the head. */
-.effort-assess {
-  font-variant-numeric: tabular-nums;
-}

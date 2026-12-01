@@ -7,6 +7,7 @@
 // Reduced motion and low-end coarse pointers have no independent tail: their wash follows the bead.
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { levelTitle } from "../config-summary.js";
+import { assessOf, orderDescOf, titleOf as defaultTitleOf } from "../effort-assess.js";
 import { motionOff } from "../morph.js";
 import { fluidEffectsOn } from "../capillary.js";
 import { startSprings, type SpringLoop } from "../effort-spring.js";
@@ -285,18 +286,10 @@ export function EffortSlider({
   };
 
   const shown = levels[value] ?? current ?? "default";
-  // The inline assessment: the chosen stop's place among the real levels. A model-default stop
-  // says its own words ("Model default"), never a phantom rank among the levels it precedes.
-  const hasDefault = levels[0] === "";
-  const realCount = levels.length - (hasDefault ? 1 : 0);
-  const level = levels[value];
-  const assess = level === undefined ? null : level === "" ? titleOf(level) : `${value - (hasDefault ? 1 : 0) + 1} of ${realCount}`;
-  // What the keys do, over the stops in their saved order (weakest first): factual about Home,
-  // End and the arrows, naming only stops the harness actually offers.
-  const orderDesc =
-    levels.length > 1
-      ? `Stops, weakest to strongest: ${levels.map((l) => titleOf(l)).join(", ")}. Arrow keys move one stop; Home to the first stop, End to the last; Page Up and Page Down move two.`
-      : undefined;
+  // The inline assessment and the ordered keyboard description, hidden from the screen but kept
+  // for assistive tech (aria-describedby). Wording lives in effort-assess.ts.
+  const assess = assessOf(levels, value);
+  const orderDesc = orderDescOf(levels);
   const orderDescId = useId();
   const assessId = useId();
   const describedBy =
@@ -312,15 +305,15 @@ export function EffortSlider({
             {titleOf(shown)}
           </span>
         </span>
-        {assess ? (
-          <span id={assessId} className="effort-assess">
-            Reasoning budget · {assess}
-          </span>
-        ) : null}
       </div>
+      {assess ? (
+        <span id={assessId} className="visually-hidden">
+          {assess}
+        </span>
+      ) : null}
       {sent && shown === current ? <p className="effort-note">Sends {titleOf(sent)} on this route</p> : null}
       {orderDesc ? (
-        <p id={orderDescId} className="effort-note">
+        <p id={orderDescId} className="visually-hidden">
           {orderDesc}
         </p>
       ) : null}

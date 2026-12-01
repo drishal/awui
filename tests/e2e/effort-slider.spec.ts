@@ -329,3 +329,34 @@ test("the keyboard ring uses the theme accent, leaving a system colour to forced
   await expect(slider(page)).toBeFocused();
   expect(await slider(page).evaluate((el, expected) => getComputedStyle(el).outlineColor !== expected && getComputedStyle(el).outlineWidth === "2px", accent)).toBe(true);
 });
+
+
+test("the effort popover header stays on one line and hides the long help", async ({ page }) => {
+  await openPicker(page);
+  const pop = page.locator(".effort-pop");
+  const visibleText = await page.locator(".effort-pop").evaluate((el) => {
+    const out: string[] = [];
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) { const t = node.textContent?.trim(); if (t) out.push(t); return; }
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const e = node as HTMLElement;
+        const cs = getComputedStyle(e);
+        if (e.classList.contains("visually-hidden")) return;
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return;
+        const r = e.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return;
+      }
+      node.childNodes.forEach(walk);
+    };
+    walk(el);
+    return out.join(" ");
+  });
+  expect(visibleText).not.toContain("Reasoning budget");
+  expect(visibleText).not.toContain("Stops, weakest to strongest");
+  await expect(page.getByText("Faster")).toBeVisible();
+  await expect(page.getByText("Smarter")).toBeVisible();
+  const head = page.locator(".effort-head");
+  const box = await head.boundingBox();
+  expect(box!.height).toBeLessThanOrEqual(24);
+  await expect(slider(page)).toHaveAccessibleDescription(/Arrow keys move one stop/);
+});

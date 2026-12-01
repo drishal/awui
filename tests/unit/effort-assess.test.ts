@@ -5,23 +5,7 @@
 // the title helper mirrors the picker's own (startLevelTitle), which words the
 // empty default stop.
 import { describe, expect, it } from "vitest";
-import { levelTitle } from "../../src/web/config-summary.js";
-
-const titleOf = (level: string): string => (level === "" ? "Model default" : levelTitle(level));
-
-/** The slider's own rules, extracted so the words are tested without a browser. */
-function assessOf(levels: string[], value: number): string | null {
-  const hasDefault = levels[0] === "";
-  const realCount = levels.length - (hasDefault ? 1 : 0);
-  const level = levels[value];
-  if (level === undefined) return null;
-  return level === "" ? titleOf(level) : `${value - (hasDefault ? 1 : 0) + 1} of ${realCount}`;
-}
-
-function orderDescOf(levels: string[]): string | undefined {
-  if (levels.length <= 1) return undefined;
-  return `Stops, weakest to strongest: ${levels.map((l) => titleOf(l)).join(", ")}. Arrow keys move one stop; Home to the first stop, End to the last; Page Up and Page Down move two.`;
-}
+import { titleOf, assessOf, orderDescOf } from "../../src/web/effort-assess.js";
 
 describe("the effort slider's inline assessment", () => {
   it("counts the chosen level among the real ones", () => {

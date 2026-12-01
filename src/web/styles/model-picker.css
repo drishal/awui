@@ -268,15 +268,17 @@
 
 .effort-pop {
   width: 280px;
-  padding: 12px 14px 14px;
+  padding: 10px 12px;
   overflow: visible;
 }
 
 .effort-head {
   display: flex;
   align-items: baseline;
+  justify-content: space-between;
   gap: 10px;
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .effort-label {
