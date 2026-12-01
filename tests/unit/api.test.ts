@@ -256,6 +256,60 @@ describe("chat lifecycle over HTTP + SSE", () => {
       sse.close();
     });
 
+    it("replays a handoff by its chat when the answer is too big for the idempotency store, and never makes a second chat", async () => {
+      const { agent, chat, sse, handoff } = await oneTurn();
+      for (let i = 0; i < 6; i += 1) {
+        await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: `big tool question ${i}` });
+        await sse.waitFor(() => (t as TestApp).manager.get(chat.chatId).snapshot().items.filter((x) => x.kind === "user").length === i + 2 && (t as TestApp).manager.get(chat.chatId).status === "idle");
+      }
+      const key = "handoff-key-0001";
+      const first = await handoff({ how: "copy" }).set("Idempotency-Key", key);
+      expect(first.status).toBe(201);
+      const whole = first.body as HandoffResult;
+      // Past what the store keeps of an answer, so a replay of the whole body would have been refused.
+      expect(JSON.stringify(first.body).length).toBeGreaterThan(64 * 1024);
+      expect(whole.chatId).toBe(whole.snapshot.chatId);
+      const retry = await handoff({ how: "copy" }).set("Idempotency-Key", key);
+      expect(retry.status).toBe(201);
+      expect(retry.headers["idempotent-replay"]).toBe("true");
+      const again = retry.body as HandoffResult;
+      expect(again).toMatchObject({ chatId: whole.chatId, how: "copied", turns: 7, fallback: null });
+      expect(again.snapshot.chatId).toBe(whole.chatId);
+      expect(again.snapshot.items.length).toBe(whole.snapshot.items.length);
+      expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(1);
+      // The new chat closed meanwhile: say so, still without running the handoff again.
+      (t as unknown as { manager: { chats: Map<string, unknown> } }).manager.chats.delete(whole.chatId);
+      const gone = await handoff({ how: "copy" }).set("Idempotency-Key", key);
+      expect(gone.status).toBe(409);
+      expect(gone.body.code ?? gone.body.error?.code).toBe("handoff_chat_gone");
+      expect(gone.body.chatId).toBe(whole.chatId);
+      sse.close();
+    });
+
+    it("keeps the second tab out with 409 while a keyed handoff runs, and gives its own retry the same chat", async () => {
+      const { agent, ws } = await setup({ fakeStopDelayMs: 600 });
+      const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+      const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+      await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+      await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "slow work" });
+      await sse.waitFor(() => (t as TestApp).manager.get(chat.chatId).status === "running");
+      const send = (key: string) => agent.post(`/api/chats/${chat.chatId}/handoff`).set("Idempotency-Key", key).send({ harness: "fake-b", how: "summary" });
+      const first = send("tab-one-key-1").then((r) => r);
+      await sse.waitFor(() => (t as TestApp).manager.get(chat.chatId).status === "stopping");
+      // A different key is another tab's handoff, not a retry.
+      const other = await send("tab-two-key-2");
+      expect(other.status).toBe(409);
+      expect(other.body.error?.code ?? other.body.code).toBe("handoff_running");
+      // The same key while it runs waits for the answer instead.
+      const retry = send("tab-one-key-1").then((r) => r);
+      const [one, two] = [await first, await retry];
+      expect(one.status).toBe(201);
+      expect(two.status).toBe(201);
+      expect((two.body as HandoffResult).chatId).toBe((one.body as HandoffResult).chatId);
+      expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(1);
+      sse.close();
+    });
+
     it("refuses a writer unless the handoff is a summary, before anything is stopped or made", async () => {
       const { sse, handoff, open } = await oneTurn();
       // How is copy, or left out where the target copies: either way there is no summary for a writer to write.

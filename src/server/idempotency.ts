@@ -31,7 +31,12 @@ interface Answer {
   status: number;
   body: string;
   type: string;
+  /** `body` is not the answer but what a route chose to keep of it (`res.locals.idempotencyKeep`); `rehydrate` builds the answer from it on a replay. */
+  kept?: true;
 }
+
+/** What a route's kept note becomes on a replay, or null when it cannot be answered any more (the key stays spent). */
+export type Rehydrate = (kept: unknown, req: Request) => Promise<{ status: number; body: unknown } | null>;
 
 interface Entry {
   /** "POST /api/chats": the key belongs to one route, and the same key on another is a mistake. */
@@ -58,6 +63,11 @@ export interface IdempotencyOptions {
   now?: () => number;
   /** Who the key belongs to: one device's key is never another's, so a session scopes it. */
   who?: (req: Request, res: Response) => string;
+  /**
+   * For a route whose answer is too big to keep whole (a chat's snapshot): it sets `res.locals.idempotencyKeep` to a
+   * small note, the store keeps that, and a replay turns it back into an answer here, from the state as it is then.
+   */
+  rehydrate?: Rehydrate;
 }
 
 /**
@@ -72,6 +82,7 @@ export class Idempotency {
   private readonly waitMs: number;
   private readonly now: () => number;
   private readonly who: (req: Request, res: Response) => string;
+  private readonly rehydrate: Rehydrate | undefined;
 
   constructor(options: IdempotencyOptions = {}) {
     this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
@@ -80,6 +91,7 @@ export class Idempotency {
     this.waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
     this.now = options.now ?? Date.now;
     this.who = options.who ?? (() => "local");
+    this.rehydrate = options.rehydrate;
   }
 
   readonly handle: RequestHandler = (req, res, next) => {
@@ -95,7 +107,7 @@ export class Idempotency {
     this.sweep();
     const seen = this.entries.get(id);
     if (seen) {
-      this.repeat(seen, id, route, hash, res, next);
+      this.repeat(seen, id, route, hash, req, res, next);
       return;
     }
     const entry: Entry = { route, hash, at: this.now(), done: false, answer: null, answerDropped: false, closedAt: null, wake: [] };
@@ -105,13 +117,13 @@ export class Idempotency {
   };
 
   /** The same key again: its answer if there is one, a wait while it runs, or a refusal. */
-  private repeat(seen: Entry, id: string, route: string, hash: string, res: Response, next: NextFunction): void {
+  private repeat(seen: Entry, id: string, route: string, hash: string, req: Request, res: Response, next: NextFunction): void {
     if (seen.route !== route || seen.hash !== hash) {
       res.status(422).json({ error: "That Idempotency-Key was used for a different request", code: "idempotency_key_reused" });
       return;
     }
     if (seen.answer) {
-      replay(res, seen.answer);
+      this.serve(seen.answer, req, res);
       return;
     }
     if (seen.answerDropped) {
@@ -127,7 +139,7 @@ export class Idempotency {
     // Still running: the answer to wait for is better than a second copy of the request.
     void this.wait(seen).then(
       (answer) => {
-        if (answer) replay(res, answer);
+        if (answer) this.serve(answer, req, res);
         // Ran while this one waited, and its answer was too big: the key is spent either way.
         else if (seen.answerDropped) answerNotKept(res);
         else next();
@@ -136,6 +148,20 @@ export class Idempotency {
         res.status(409).json({ error: "That request is still running", code: "request_in_progress" });
       },
     );
+  }
+
+  /** The stored answer as the client gets it: as it was, or rebuilt from the note its route kept. */
+  private serve(answer: Answer, req: Request, res: Response): void {
+    if (!answer.kept) {
+      replay(res, answer);
+      return;
+    }
+    const rebuild = this.rehydrate ? this.rehydrate(JSON.parse(answer.body) as unknown, req).catch(() => null) : Promise.resolve(null);
+    void rebuild.then((out) => {
+      // Nothing to rebuild it from: running the request again would be the duplicate, so the key is spent.
+      if (!out) answerNotKept(res);
+      else replay(res, { status: out.status, body: JSON.stringify(out.body), type: "application/json; charset=utf-8" });
+    });
   }
 
   private wait(entry: Entry): Promise<Answer | null> {
@@ -162,7 +188,10 @@ export class Idempotency {
     res.end = ((chunk?: unknown, ...rest: unknown[]) => {
       if (typeof chunk === "string") body = chunk;
       else if (chunk instanceof Uint8Array) body = Buffer.from(chunk).toString("utf8");
-      this.finish(entry, { status: res.statusCode, body, type: String(res.getHeader("content-type") ?? "application/json") });
+      const type = String(res.getHeader("content-type") ?? "application/json");
+      // A route that cannot have its whole answer kept leaves a note instead; only a good answer is kept that way.
+      const kept: unknown = res.statusCode < 500 ? res.locals.idempotencyKeep : undefined;
+      this.finish(entry, kept !== undefined && this.rehydrate ? { status: res.statusCode, body: JSON.stringify(kept), type, kept: true } : { status: res.statusCode, body, type });
       return (end as (chunk?: unknown, ...rest: unknown[]) => Response)(chunk, ...rest);
     }) as Response["end"];
     // A client that hangs up is not a request that did not run: the route keeps working and its

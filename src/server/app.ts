@@ -140,7 +140,7 @@ import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
 import { briefFrameChars, briefPrompt, isEmptySeed, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
-import { howAllowed, howFor, type HandoffHow } from "../shared/handoff.js";
+import { howAllowed, howFor, type HandoffDone, type HandoffHow } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
 import { projectFiles, searchFiles } from "./project-files.js";
@@ -625,6 +625,14 @@ export async function createApp(deps: AppDeps) {
   // Retried mutating requests: one answer per Idempotency-Key, kept for ten minutes in this
   // process only. A key belongs to the session that sent it (local use is its own session).
   const idempotency = new Idempotency({
+    // A handoff's answer holds a whole chat, more than a key may keep: its replay keeps the small fields and reads the chat back.
+    rehydrate: async (kept) => {
+      const note = kept as { kind?: string; chatId?: string; how?: HandoffDone; turns?: number; fallback?: string | null; writer?: HandoffResult["writer"] };
+      if (note.kind !== "handoff" || !note.chatId || !note.how || note.turns === undefined) return null;
+      const moved = manager.peek(note.chatId);
+      if (!moved) return { status: 409, body: { error: "That handoff went through, but its new chat has since been closed; open it from the session list", code: "handoff_chat_gone", chatId: note.chatId } };
+      return { status: 201, body: { chatId: note.chatId, snapshot: moved.snapshot(), how: note.how, turns: note.turns, fallback: note.fallback ?? null, ...(note.writer ? { writer: note.writer } : {}) } satisfies HandoffResult };
+    },
     who: (req, res) => (res.locals.local === true ? "local" : (security.sessionId(req, res.locals.authority as string) ?? "remote")),
   });
 
@@ -3058,7 +3066,7 @@ export async function createApp(deps: AppDeps) {
     chat: Chat,
     harness: string,
     { through, prompt, how, model, writer }: { through?: number; prompt?: string; how?: HandoffHow; model?: string; writer?: unknown } = {},
-  ): Promise<{ moved: Chat; how: "copied" | "summary"; turns: number }> => {
+  ): Promise<{ moved: Chat; how: Extract<HandoffDone, "copied" | "summary">; turns: number }> => {
     // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
     // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
     if (chat.owner) throw new ChatError(403, "board_owned", "Board or peer chats cannot be handed off");
@@ -3130,7 +3138,10 @@ export async function createApp(deps: AppDeps) {
     // `writer` is checked against `how` and then not acted on: a model never writes a briefing here yet.
     const { harness, through, prompt, how, model, writer } = body(handoffSchema, req);
     const done = await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}), ...(how ? { how } : {}), ...(model ? { model } : {}), ...(writer ? { writer } : {}) });
-    res.status(201).json({ snapshot: done.moved.snapshot(), how: done.how, turns: done.turns, fallback: null } satisfies HandoffResult);
+    const result: HandoffResult = { chatId: done.moved.chatId, snapshot: done.moved.snapshot(), how: done.how, turns: done.turns, fallback: null };
+    // A retry with this request's key gets these fields and the chat's snapshot as it is then, not a copy of this one.
+    res.locals.idempotencyKeep = { kind: "handoff", chatId: result.chatId, how: result.how, turns: result.turns, fallback: result.fallback };
+    res.status(201).json(result);
   });
 
 

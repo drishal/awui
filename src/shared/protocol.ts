@@ -1,6 +1,7 @@
 // Wire protocol shared by the server and the browser. Nothing in here may
 // reference a harness SDK: adapters normalize into these types.
 import { z } from "zod";
+import type { HandoffDone } from "./handoff.js";
 import type { BreakdownRules } from "./breakdown.js";
 import { TERMINAL_WRITE_MAX } from "./terminal-limits.js";
 import { workerPlanSchema, workerProposalSchema } from "./worker-plan.js";
@@ -2109,8 +2110,10 @@ export const handoffSchema = z.object({
 });
 /** What a handoff did: the new chat, and how it got the conversation. */
 export interface HandoffResult {
+  /** The new chat's id, also at the top level because a retry's replay keeps only these fields and the client then reads the chat by it. */
+  chatId: string;
   snapshot: ChatSnapshot;
-  how: "copied" | "summary" | "written";
+  how: HandoffDone;
   /** Turns carried over, copied or summarised (the older ones a summary folds into a line count too). */
   turns: number;
   writer?: { harness: string; model: string | null };

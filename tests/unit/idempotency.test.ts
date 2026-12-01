@@ -14,7 +14,7 @@ const KEY = "key-00000001";
 /** A small app with one mutating route that counts its runs, mounted the way app.ts mounts it. */
 function tinyApp(options: IdempotencyOptions = {}) {
   const idempotency = new Idempotency(options);
-  const runs = { things: 0, other: 0, slow: 0, hang: 0, later: 0, failing: 0, upload: 0 };
+  const runs = { things: 0, other: 0, slow: 0, hang: 0, later: 0, failing: 0, upload: 0, kept: 0 };
   let release: (() => void) | null = null;
   let releaseLater: (() => void) | null = null;
   const app = express();
@@ -23,6 +23,12 @@ function tinyApp(options: IdempotencyOptions = {}) {
   app.post("/api/things", (req, res) => {
     runs.things += 1;
     res.status(201).json({ run: runs.things, body: req.body ?? null });
+  });
+  app.post("/api/kept", (_req, res) => {
+    runs.kept += 1;
+    // An answer too big to store whole: the route leaves a note to rebuild it from.
+    res.locals.idempotencyKeep = { id: runs.kept };
+    res.status(201).json({ id: runs.kept, big: "x".repeat(2_000) });
   });
   app.post("/api/other", (_req, res) => {
     runs.other += 1;
@@ -95,6 +101,23 @@ describe("a repeat of a keyed request", () => {
     expect(again.headers["idempotent-replay"]).toBe("true");
     expect(again.headers["content-type"]).toContain("application/json");
     expect(app.runs.things).toBe(1);
+  });
+
+  it("keeps a route's small note instead of a body too big to keep, and rebuilds the answer from it", async () => {
+    let gone = false;
+    app = tinyApp({ maxBodyBytes: 100, rehydrate: async (kept) => (gone ? null : { status: 201, body: { rebuilt: kept } }) });
+    const first = await request(app.server).post("/api/kept").set(IDEMPOTENCY_KEY_HEADER, KEY).send({});
+    expect(first.body.big).toHaveLength(2_000);
+    const again = await request(app.server).post("/api/kept").set(IDEMPOTENCY_KEY_HEADER, KEY).send({});
+    expect(again.status).toBe(201);
+    expect(again.body).toEqual({ rebuilt: { id: 1 } });
+    expect(again.headers["idempotent-replay"]).toBe("true");
+    // Nothing left to rebuild it from: the key stays spent and the route does not run again.
+    gone = true;
+    const lost = await request(app.server).post("/api/kept").set(IDEMPOTENCY_KEY_HEADER, KEY).send({});
+    expect(lost.status).toBe(409);
+    expect(lost.body.code).toBe("idempotency_answer_not_kept");
+    expect(app.runs.kept).toBe(1);
   });
 
   it("is left alone without a key", async () => {
