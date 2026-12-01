@@ -306,7 +306,7 @@ export async function makeTestApp(options: {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     // The root was created by this fixture. Its resources are closed before removal; other agents' roots are untouched.
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   };
   return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, boardNotes, sideChats, ...(mesh ? { mesh } : {}) };
 }

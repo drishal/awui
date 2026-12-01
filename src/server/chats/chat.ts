@@ -51,6 +51,7 @@ import type { HarnessAdapter, HarnessEvent, HarnessUsage, LiveChat } from "../ha
 import type { Plan } from "../../shared/protocol.js";
 import type { ChatCheckpoints, CheckpointHost } from "../checkpoints.js";
 import { REWIND_COMMAND } from "../harness/rewind-extension.js";
+import { SIDE_READ_ONLY_LINE } from "../harness/handoff.js";
 import { CONTINUE_TEXT } from "../../shared/limit-stop.js";
 import { isDenial } from "../../shared/approval.js";
 import { GATE_REQUEST_PREFIX } from "../orchestration/decisions.js";
@@ -1499,6 +1500,10 @@ export class Chat implements CheckpointHost {
 
   async send(text: string, mode: SendMode, images: ImageAttachment[] = [], options: { compactFirst?: boolean; /** The message is another agent's, the server's, or a guest's release (a delegation brief, a wake), so the item reads as one. */ origin?: "agent" | "guest" } = {}): Promise<void> {
     this.assertOpen();
+    // A prompt-only side chat asks for read-only in every prompt it sends (normal, steering, and a
+    // queued follow-up alike): the harness has no mode to enforce it, so the one line goes where the
+    // work would start. A chat the harness really opens read-only gets none — its badge is enforced.
+    if (this.side && !this.side.readOnly) text = `${SIDE_READ_ONLY_LINE}\n\n${text}`;
     // A prompt of the user's own takes the place of a scheduled continuation.
     this.clearContinue(true);
     // The harness echoes the prompt back as a user_message; remember that this one is not the

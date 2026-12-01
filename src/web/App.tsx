@@ -3187,7 +3187,7 @@ export function App() {
           }}
         />
       ) : null}
-      {sideThreadTurn !== null && chat ? <SideThreadDialog turn={sideThreadTurn} onSubmit={askSideThread} onClose={() => setSideThreadTurn(null)} /> : null}
+      {sideThreadTurn !== null && chat ? <SideThreadDialog turn={sideThreadTurn} enforcedReadOnly={chat.capabilities.supportsReadOnlyOpen === true} onSubmit={askSideThread} onClose={() => setSideThreadTurn(null)} /> : null}
       {opinionTurn !== null && chat ? (
         <SecondOpinionDialog
           turn={opinionTurn}
