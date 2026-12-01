@@ -910,6 +910,7 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
     }
     if (tool.status !== "running") continue;
     tool.status = "done";
+    tool.unfinished = true;
     if (!tool.output) tool.output = NO_RESULT_TEXT;
   }
   return items;

@@ -515,6 +515,8 @@ class EventReducer {
         // The result can name the files it changed when the call's arguments did not (a codemode script).
         const paths = facts?.paths && facts.paths.length > 0 ? [...new Set([...base.paths, ...facts.paths])] : null;
         const settled: ToolItem = { ...base, ...(paths ? { paths } : {}), ...(!edits && !reported ? {} : reported ? editShape(reported, null) : base.diff ? {} : editShape(null, bounded.text)) };
+        // A result that arrives after the row was closed is the call's own answer: it did finish.
+        delete settled.unfinished;
         if (settled.category === "agent" || (event.details !== undefined && hasAgentCells(event.details))) {
           const runs = runsFromDetails(event.toolCallId, event.details, settled.subagents ?? null);
           if (runs) settled.subagents = settleRuns(runs, event.output, event.isError);
@@ -834,7 +836,7 @@ class EventReducer {
       if (item.status !== "running" && !orphanedJobs) continue;
       this.put({
         ...item,
-        ...(item.status === "running" ? { status: "done", output: item.output || note, endedAt: item.endedAt ?? now } : {}),
+        ...(item.status === "running" ? { status: "done", output: item.output || note, endedAt: item.endedAt ?? now, unfinished: true as const } : {}),
         ...(orphanedJobs ? { jobs: item.jobs!.map((j) => (j.kind === "task" && j.status === "running" ? { ...j, status: "stopped" as const, endedAt: now } : j)) } : {}),
       });
     }

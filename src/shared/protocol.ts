@@ -754,6 +754,12 @@ export interface ToolItem {
   status: "running" | "done" | "error";
   output: string;
   truncated: boolean;
+  /**
+   * The run ended while this call was still open, so it was closed with no result of its own: whatever
+   * output it shows is what it had streamed so far, and its effect is unknown. Set when a settle or a
+   * stop closes the row (and when a session is read back), cleared if its real result arrives later.
+   */
+  unfinished?: true;
   category: ToolCategory;
   /**
    * The row family, decided once on the server (agent-events.ts `toolKindOf`) so the

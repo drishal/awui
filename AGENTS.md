@@ -423,7 +423,7 @@ if every test passes.
   `interleaved` (a reply, a command, then the answer), `ticking` (a command
   whose output arrives a line at a time), `toolchain` (three calls in one live card, with the last one at its tail),
   `afterreply` (the answer, then a tool call after it), `unfinished` (a call whose result never comes: the run
-  settles with it open), `stopstuck` (a call left open and a stop the harness
+  settles with it open), `halfdone` (a command that has streamed some output and waits for a stop), `stopstuck` (a call left open and a stop the harness
   takes but never settles), `midcompact` (compact inside a run, then carry on),
   `contended` (refuse a prompt while a run is going), `testrun` (a command
   printing a Vitest summary with one failure), `toolfail` (a command call that

@@ -100,8 +100,8 @@ function groupTurns(items: ChatItem[]): DraftTurn[] {
     } else if (item.kind === "assistant" && current) {
       if (item.text || item.thinking) current.steps.push({ kind: "text", text: item.text, ...(item.thinking ? { thinking: item.thinking } : {}) });
     } else if (item.kind === "tool" && current) {
-      // A call still open, or closed by a stop with no result, did not finish; an erroring one failed.
-      const status = item.status === "running" || (item.status === "done" && item.output === NO_RESULT_TEXT) ? "stopped" : item.status === "error" ? "failed" : undefined;
+      // A call still open, or closed by a stop or a settle before it answered (even with output it had streamed), did not finish; an erroring one failed.
+      const status = item.status === "running" || item.unfinished ? "stopped" : item.status === "error" ? "failed" : undefined;
       current.steps.push({ kind: "tool", name: item.name, summary: item.summary || item.name, output: boundText(item.output).text, diff: diffText(item.diff), ...(status ? { status } : {}) });
     }
     // Notices/requests are live UI state, not transcript: dropped by construction.

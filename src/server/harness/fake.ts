@@ -15,6 +15,7 @@
 //   "interleaved" reply, run a command, then answer (a reply between tool calls)
 //   "afterreply" the answer first, then a tool call after it
 //   "unfinished" a call whose result never comes; the run settles with it open
+//   "halfdone" a command that streams some output and then waits for a stop, so the stop closes it with output
 //   "stopstuck" a call left open, and a stop the harness takes but never settles (until the chat closes)
 //   "midcompact" compact the context inside the run, then carry on
 //   "contended" refuse a prompt because a run is going (pi's "already processing")
@@ -853,6 +854,13 @@ class FakeLiveChat implements LiveChat {
         this.emit({ type: "tool_start", toolCallId: "unfinished-1", name: "ask_user", args: { questions: [{ id: "q1", prompt: "Tea?" }] } });
         await this.pause(signal);
         this.emit({ type: "settled" });
+        return;
+      }
+      if (/\bhalfdone\b/i.test(text)) {
+        const toolCallId = randomUUID();
+        this.emit({ type: "tool_start", toolCallId, name: "bash", args: { command: "npm run build" } });
+        this.emit({ type: "tool_update", toolCallId, output: "compiling 1/3\ncompiling 2/3" });
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
         return;
       }
       if (/\bstopstuck\b/i.test(text)) {

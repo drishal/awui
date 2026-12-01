@@ -90,6 +90,26 @@ describe("a call left open when its run ends", () => {
     expect(brief).not.toContain(NO_RESULT_TEXT);
   });
 
+  it("marks a stopped command unfinished even though it had streamed output, and a handoff says so", async () => {
+    t = await makeTestApp();
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const live = () => (t as TestApp).manager.get(chat.chatId);
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "halfdone" });
+    await until(() => tools(live().snapshot())[0]?.output.includes("compiling 2/3") === true);
+    await live().abort();
+    const [tool] = tools(live().snapshot());
+    expect(tool).toMatchObject({ name: "bash", status: "done", unfinished: true, output: "compiling 1/3\ncompiling 2/3" });
+    const brief = briefPrompt(toSeed(live().snapshot().items), { from: "Fake", project: "proj", draft: null }).text;
+    expect(brief).toContain(`bash`);
+    expect(brief).toContain(TOOL_STOPPED_NOTE);
+    // A command that finished is not marked.
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "tool" });
+    await until(() => live().status === "idle" && tools(live().snapshot()).length > 1);
+    expect(tools(live().snapshot()).at(-1)).not.toHaveProperty("unfinished");
+  });
+
   it("a task job it never heard back from stops at the settle, not at the stale cutoff", async () => {
     t = await makeTestApp();
     const agent = await signedIn(t);

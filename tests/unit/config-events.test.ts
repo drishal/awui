@@ -151,7 +151,9 @@ describe("agent event normalization", () => {
     ]);
     expect(withExit[0]).toMatchObject({ name: "shell", status: "done", exitCode: 0 });
     expect(withExit[1]).not.toHaveProperty("exitCode");
-    expect(items[4]).toMatchObject({ status: "done", output: NO_RESULT_TEXT });
+    expect(items[4]).toMatchObject({ status: "done", output: NO_RESULT_TEXT, unfinished: true });
+    // The call that was answered is not marked.
+    expect(items[2]).not.toHaveProperty("unfinished");
   });
 
   it("categorizes tools for per-turn counts", () => {

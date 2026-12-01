@@ -203,13 +203,13 @@ describe("a briefing with a long draft", () => {
 });
 
 describe("a call that did not finish", () => {
-  const call = (name: string, status: "running" | "done" | "error", output: string): ChatItem => ({ ...(tool(name) as Extract<ChatItem, { kind: "tool" }>), status, output });
+  const call = (name: string, status: "running" | "done" | "error", output: string, unfinished = false): ChatItem => ({ ...(tool(name) as Extract<ChatItem, { kind: "tool" }>), status, output, ...(unfinished ? { unfinished: true as const } : {}) });
   // After a stop the row is closed as done with the no-result text; a row still open or failed keeps its own status.
-  const items = [user("q"), call("write", "done", NO_RESULT_TEXT), call("ask", "running", ""), call("bash", "error", "exit 2"), call("read", "done", "fine"), assistant("a")];
+  const items = [user("q"), call("write", "done", NO_RESULT_TEXT, true), call("ask", "running", ""), call("bash", "error", "exit 2"), call("read", "done", "fine"), call("build", "done", "step 1\nstep 2", true), assistant("a")];
 
   it("records the status of a stopped, open, or failing call, and nothing for a finished one", () => {
     const tools = toolsOf(toSeed(items).turns[0]!);
-    expect(tools.map((t) => t.status)).toEqual(["stopped", "stopped", "failed", undefined]);
+    expect(tools.map((t) => t.status)).toEqual(["stopped", "stopped", "failed", undefined, "stopped"]);
     expect(tools[3]).not.toHaveProperty("status");
   });
 
@@ -220,6 +220,8 @@ describe("a call that did not finish", () => {
     expect(records[1]).toContain(TOOL_STOPPED_NOTE);
     expect(records[2]).toContain(`${TOOL_FAILED_NOTE}\nexit 2`);
     expect(records[3]).not.toMatch(/stopped|failed/);
+    // A call that had streamed output keeps it, after the note.
+    expect(records[4]).toContain(`${TOOL_STOPPED_NOTE}\nstep 1\nstep 2`);
   });
 
   it("marks them in the brief, even where tool output is dropped", () => {
