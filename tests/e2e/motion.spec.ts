@@ -43,7 +43,7 @@ test("a streaming answer draws no caret", async ({ page }) => {
 });
 
 // The start screen's sheet drifts a cell at a time under a mask that stays put: the window is still, its lines
-// move. A box with the caret (or with text in it) holds the sheet still, and reduced motion leaves it where it is.
+// move. A draft in the box holds the sheet still, caret or not, and reduced motion leaves it where it is.
 test("the hero sheet drifts under a still mask, and holds while the box is in use", async ({ page }) => {
   await signInAndOpen(page);
   const sheet = page.locator(".hero-mark-grid");
@@ -66,15 +66,20 @@ test("the hero sheet drifts under a still mask, and holds while the box is in us
   expect(still.lines, "the lines under it are what moves").toBe("grid-drift");
   expect(still.curve, "constant motion, so the loop has no stall at its seam").toBe("linear");
 
-  // The start screen focuses its box on desktop, so the sheet starts held; an empty, idle box lets it go.
-  await expect.poll(async () => (await state()).play).toBe("paused");
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // The start screen focuses its box on desktop, and an empty box drifts whether or not it has the caret.
+  const box = page.locator(".composer-input");
+  await expect(box).toBeFocused();
   await expect.poll(async () => (await state()).play).toBe("running");
 
-  // A draft keeps it held even once the box is left.
-  await page.locator(".composer-input").fill("a draft");
+  // A draft holds the sheet still, even once the box is left.
+  await box.fill("a draft");
+  await expect.poll(async () => (await state()).play).toBe("paused");
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await expect.poll(async () => (await state()).play).toBe("paused");
+
+  // Clearing it lets the sheet go again: fill() puts the caret back in the box, and an empty box still drifts.
+  await box.fill("");
+  await expect.poll(async () => (await state()).play).toBe("running");
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   expect((await state()).lines, "reduced motion leaves the sheet where it started").toBe("none");

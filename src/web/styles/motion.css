@@ -453,11 +453,9 @@
     opacity: 0.88;
   }
 }
-
-/* An empty box lets the room drift; a box you are writing in holds still, so nothing moves under your eyes while
-   you type. :placeholder-shown is the empty field, so typing pauses the sheet and clearing it lets it go again. */
-.start-screen:has(.composer-card:focus-within) .hero-mark-grid::before,
-.start-screen:has(.composer-card:focus-within) .hero-mark::before,
+/* An empty box lets the room drift, caret or not; a box with a draft holds still, so nothing moves under your eyes
+   while you write. :placeholder-shown is the empty field, so a draft pauses the sheet and clearing it lets it go
+   again. */
 .start-screen:has(.composer-input:not(:placeholder-shown)) .hero-mark-grid::before,
 .start-screen:has(.composer-input:not(:placeholder-shown)) .hero-mark::before {
   animation-play-state: paused;
