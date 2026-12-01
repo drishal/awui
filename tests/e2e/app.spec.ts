@@ -1308,7 +1308,18 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   // The run has settled: the step left in progress shows a still mark, not a spinner.
   await expect(stack.getByRole("img", { name: "Started, not running now" })).toHaveCount(1);
   await expect(stack.locator(".todo-in_progress .spinner")).toHaveCount(0);
-  // Folding the dock: the chip stays, pointing down at the dock, and names what it does. The words sit beside the
+  // Open, the chevron points down (IconChevronDown, unrotated). Its turn onto the folded up-arrow is the
+  // family's open spring, not an instant flip; reduced motion (tokens.css) is what turns that transition off.
+  const chevron = stack.locator(".chip-chevron");
+  await expect(chevron).toHaveCSS("transform", "none");
+  const turn = await chevron.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { property: cs.transitionProperty, duration: cs.transitionDuration, timing: cs.transitionTimingFunction };
+  });
+  expect(turn.property.split(/,\s*/)).toContain("transform");
+  expect(Math.max(...turn.duration.split(/,\s*/).map((d) => (d.endsWith("ms") ? parseFloat(d) / 1000 : parseFloat(d))))).toBeCloseTo(0.38, 2);
+  expect(turn.timing).toMatch(/^linear\(/);
+  // Folding the dock: the chip stays, pointing up, and names what it does. The words sit beside the
   // count with a gap, so the number reads as a count and not as part of "Show status".
   await stack.getByRole("button", { name: "Hide status" }).click();
   await expect(stack.locator(".stack-row")).toHaveCount(0);
@@ -1322,9 +1333,20 @@ test("todos from the harness show in the status stack, which can be hidden", asy
     return count.left - label.right;
   });
   expect(gapBetween).toBeGreaterThanOrEqual(6);
-  // Folded, it is in view on a mouse too, without any hover: this is the way back.
+  // Folded, it is in view on a mouse too, without any hover: this is the way back. The chevron has
+  // settled pointing up (180° from the open down-arrow).
   await expect(stack.locator(".stack-chip")).toHaveCSS("opacity", "1");
-  await expect(stack.locator(".chip-chevron")).toHaveCSS("transform", "none");
+  await expect(chevron).toHaveCSS("transform", "matrix(-1, 0, 0, -1, 0, 0)");
+  // With reduced motion the same end states hold, but the turn is instant.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(chevron).toHaveCSS("transition-duration", "0s");
+  await folded.click();
+  await expect(stack).not.toHaveClass(/is-hidden/);
+  await expect(chevron).toHaveCSS("transform", "none");
+  await stack.getByRole("button", { name: "Hide status" }).click();
+  await expect(stack).toHaveClass(/is-hidden/);
+  await expect(chevron).toHaveCSS("transform", "matrix(-1, 0, 0, -1, 0, 0)");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.reload();
   await expect(page.getByTestId("status-stack").getByRole("button", { name: "Show status" })).toBeVisible();
   await page.mouse.move(4, 4);

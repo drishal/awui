@@ -246,8 +246,8 @@ export function StatusStack({
   };
 
   // The dock's one hide/show control: a chip in its own row above the first card. The same chip is the lone lane's
-  // and the folded row's, so the dock always has the same way back. The chevron points up while the dock is open
-  // (put it away) and down while it is folded, where the words beside it name what it does.
+  // and the folded row's, so the dock always has the same way back. The chevron points down while the dock is open
+  // and up while it is folded, where the words beside it name what it does.
   const chip = (
     <button
       type="button"

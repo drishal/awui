@@ -64,12 +64,14 @@
   white-space: nowrap;
 }
 
-/* Up while the dock is open (put it away), down while it is folded (bring it back). */
+/* Down while the dock is open, up while it is folded (the way back). The turn is the
+   family's open spring, on the same clock as the dock's own expand and collapse, not an
+   instant flip. prefers-reduced-motion (tokens.css) turns the transition off. */
 .chip-chevron {
-  transition: transform var(--dur-hover) ease;
+  transition: transform var(--dur-spring) var(--spring);
 }
 
-.status-stack:not(.is-hidden) .chip-chevron {
+.status-stack.is-hidden .chip-chevron {
   transform: rotate(180deg);
 }
 
