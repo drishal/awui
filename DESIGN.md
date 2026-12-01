@@ -25,7 +25,7 @@ Tokens live in `src/web/styles/tokens.css`. Base16/base24 themes override founda
 2. Immediate task context: model, thinking and permission mode, project, context/usage when meaningful.
 3. Working state: running, stopping, compaction, pending question, disconnected/reconnecting, failed, done.
 4. Secondary tools: image operations, stash, handoff, review, git, render previews, and project operations. Keep rarely needed actions on their own surface rather than growing primary chrome continuously.
-5. Auxiliary workflows: Worktrees, Terminal, GitHub, Board. Each is an accessible named panel on the project surface, not a new home screen.
+5. Auxiliary workflows: Worktrees, Terminal, GitHub. Each is an accessible named panel on the project surface, not a new home screen. Bots and rooms live in the Awui harness scope as the sidebar's Team view; a bot's chat opens in its own harness's scope, marked with a small bot glyph that leads back to Team. Team is not a home screen.
 
 Every action uses accessible names and keyboard operation. Tooltips supplement, not replace, those names. Do not hide safety boundaries behind hover-only affordances.
 
