@@ -256,6 +256,21 @@ describe("title and bell", () => {
     expect(bells).toBe(1);
     term.dispose();
   });
+
+  it("delivers them after the write returns, so a handler may resize, select or write", () => {
+    const seen: string[] = [];
+    const term: Terminal = vt.createTerminal({
+      cols: 20, rows: 5,
+      onTitle: (t) => { term.resize(30, 6); term.select({ x: 0, y: 0 }, { x: 2, y: 0 }); seen.push(`${t}|${term.cols}x${term.rows}|${term.selectionText()}`); },
+      onBell: () => { term.write("!"); },
+    });
+    term.write("abc\x1b]2;one\x07\x07 and on");
+    // The title handler ran between the write's own steps in the order they happened, but never inside the parse:
+    // the rest of the write ("\x07 and on") was still applied to the terminal afterwards.
+    expect(seen).toEqual(["one|30x6|abc"]);
+    expect(term.text()).toBe("abc and on!");
+    term.dispose();
+  });
 });
 
 describe("mouse and focus", () => {
@@ -282,9 +297,22 @@ describe("mouse and focus", () => {
     term.dispose();
   });
 
-  it("needs the cell size to place a pointer", () => {
+  it("reports nothing, and does not throw, until the cell size is known", () => {
     const term = vt.createTerminal({ cols: 40, rows: 10 });
-    expect(() => term.encodeMouse({ action: "press", button: "left", x: 1, y: 1 })).toThrow(/cell size/);
+    term.write("\x1b[?1000h\x1b[?1006h");
+    expect(term.encodeMouse({ action: "press", button: "left", x: 1, y: 1 }).length).toBe(0);
+    term.resize(40, 10, 10, 20);
+    expect(str(term.encodeMouse({ action: "press", button: "left", x: 1, y: 1 }))).toBe("\x1b[<0;1;1M");
+    term.dispose();
+  });
+
+  it("does not count a wheel notch as a held button", () => {
+    const term = vt.createTerminal({ cols: 40, rows: 10, ...cell });
+    term.write("\x1b[?1002h\x1b[?1006h"); // button-event tracking: motion is reported only while a button is down
+    term.encodeMouse({ action: "press", button: "wheel-up", x: 5, y: 5 });
+    expect(term.encodeMouse({ action: "motion", x: 45, y: 45 }).length).toBe(0);
+    term.encodeMouse({ action: "press", button: "left", x: 5, y: 5 });
+    expect(str(term.encodeMouse({ action: "motion", button: "left", x: 45, y: 45 }))).toBe("\x1b[<32;5;3M"); // a drag
     term.dispose();
   });
 

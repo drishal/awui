@@ -60,6 +60,10 @@ describe("decisions, with a stand-in encoder", () => {
     expect(bytes(asAlt)).toBe("ESC");
     expect(seen[0]).toMatchObject({ key: "B", mods: 4, text: "b" });
   });
+  it("on a Mac, a dead key under Option sends nothing yet", () => {
+    const d = decideKey(ev("KeyE", "Dead", { altKey: true }), () => new TextEncoder().encode("X"), { mac: true });
+    expect(d).toEqual({ action: "ignore", preventDefault: false });
+  });
   it("types an AltGr character as text, and never gives the encoder the ctrl+alt Windows reports with it", () => {
     const d = decide(ev("KeyQ", "@", { ctrlKey: true, altKey: true }, ["AltGraph"]));
     expect(bytes(d)).toBe("@");

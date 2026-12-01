@@ -483,8 +483,11 @@ export class Terminal {
   private readonly rowCellsHandle: number;
   private readonly keyEncoder: number;
   private readonly writePty: number;
-  private readonly replies: Uint8Array[] = [];
+  /** What the engine did during a call that the caller hears about afterwards, in order (see flushReplies). */
+  private readonly pending: Array<{ reply: Uint8Array } | { event: "title" | "bell" }> = [];
   private readonly onReply: ((bytes: Uint8Array) => void) | undefined;
+  private readonly onTitle: ((title: string) => void) | undefined;
+  private readonly onBell: (() => void) | undefined;
   private readonly optionAsAlt: boolean;
   private readonly mouseEncoder: number;
   private readonly callbacks: number[] = [];
@@ -502,6 +505,8 @@ export class Terminal {
     this._rows = options.rows;
     this.cellPx = [options.cellWidthPx ?? 0, options.cellHeightPx ?? 0];
     this.onReply = options.onReply;
+    this.onTitle = options.onTitle;
+    this.onBell = options.onBell;
     this.optionAsAlt = options.optionAsAlt ?? !onMac();
     this.handle = abi.handle("ghostty_terminal_new", (slot) => abi.call("ghostty_terminal_new", 0, slot, options.cols, options.rows));
     this.renderState = abi.handle("ghostty_render_state_new", (slot) => abi.call("ghostty_render_state_new", 0, slot));
@@ -510,17 +515,17 @@ export class Terminal {
     this.keyEncoder = abi.handle("ghostty_key_encoder_new", (slot) => abi.call("ghostty_key_encoder_new", 0, slot));
     // write_pty(terminal, userdata, data, len): the reply is copied out now (the engine reuses the memory) and
     // delivered once the write that caused it has returned, so a handler can safely write back to the terminal.
-    this.writePty = abi.callback(4, (_t, _u, ptr, len) => { this.replies.push(abi.u8().slice(ptr, ptr + len)); });
+    this.writePty = abi.callback(4, (_t, _u, ptr, len) => { this.pending.push({ reply: abi.u8().slice(ptr, ptr + len) }); });
     this.mouseEncoder = abi.handle("ghostty_mouse_encoder_new", (slot) => abi.call("ghostty_mouse_encoder_new", 0, slot));
     this.option("WRITE_PTY", this.writePty);
     if (options.onTitle) {
-      const onTitle = options.onTitle;
-      this.callbacks.push(abi.callback(2, () => onTitle(this.title)));
+      // Queued, not called: this runs in the middle of the engine's parse, and a handler that resized or selected then
+      // would change the terminal under it. flushReplies() delivers it once the call has returned.
+      this.callbacks.push(abi.callback(2, () => { this.pending.push({ event: "title" }); }));
       this.option("TITLE_CHANGED", this.callbacks.at(-1) as number);
     }
     if (options.onBell) {
-      const onBell = options.onBell;
-      this.callbacks.push(abi.callback(2, () => onBell()));
+      this.callbacks.push(abi.callback(2, () => { this.pending.push({ event: "bell" }); }));
       this.option("BELL", this.callbacks.at(-1) as number);
     }
     this.u32Option("SCROLLBACK_MAX_LINES", options.scrollbackLines ?? DEFAULT_SCROLLBACK_LINES);
@@ -910,9 +915,11 @@ export class Terminal {
   encodeMouse(input: MouseInput): Uint8Array {
     this.alive();
     const abi = this.abi;
-    if (this.cellPx[0] <= 0 || this.cellPx[1] <= 0) throw new Error("encodeMouse needs the cell size in pixels (cellWidthPx / cellHeightPx, or resize with them)");
+    // Until the cell size is known (the frame has not measured the font yet) there is no cell under a pointer: nothing to report.
+    if (this.cellPx[0] <= 0 || this.cellPx[1] <= 0) return new Uint8Array();
     const names = { left: "LEFT", middle: "MIDDLE", right: "RIGHT", "wheel-up": "FOUR", "wheel-down": "FIVE", "wheel-left": "SIX", "wheel-right": "SEVEN" } as const;
-    if (input.button !== undefined && input.action !== "motion") {
+    // Only the three real buttons stay held; a wheel notch is a press with no release.
+    if ((input.button === "left" || input.button === "middle" || input.button === "right") && input.action !== "motion") {
       if (input.action === "press") this.held.add(input.button); else this.held.delete(input.button);
     }
     abi.check("ghostty_mouse_encoder_set_from_terminal", this.mouseEncoder, this.handle);
@@ -1069,10 +1076,17 @@ export class Terminal {
   private alive(): void {
     if (this.freed) throw new Error("terminal used after dispose()");
   }
+  /**
+   * Hands the caller what the engine produced during the call that just returned (replies to queries, a new title,
+   * the bell), in the order it happened. Never from inside the engine's own callback, so a handler may use the terminal.
+   */
   private flushReplies(): void {
-    if (this.replies.length === 0) return;
-    const batch = this.replies.splice(0);
-    if (this.onReply) for (const bytes of batch) this.onReply(bytes);
+    if (this.pending.length === 0) return;
+    for (const item of this.pending.splice(0)) {
+      if ("reply" in item) this.onReply?.(item.reply);
+      else if (item.event === "title") this.onTitle?.(this.title);
+      else this.onBell?.();
+    }
   }
   /** Sets an option whose value is passed directly (a function pointer or a number). */
   private option(name: string, value: number): void {

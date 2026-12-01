@@ -147,6 +147,8 @@ export function decideKey(event: KeyEventLike, encode: KeyEncoder, options: KeyO
 
   // A Mac's Option as a composing key: the layout's text is what is typed, with no Alt in it.
   const composes = alt && options.mac === true && !(options.optionAsAlt ?? false) && !ctrl;
+  // A dead key (Option+e before an "é") starts a composition the layout finishes; it sends nothing on its own.
+  if (composes && event.key === "Dead") return { action: "ignore", preventDefault: false };
   if (composes && text !== null && !release) return send(utf8.encode(text));
   let mods = 0;
   if (shift) mods |= Mods.shift;
