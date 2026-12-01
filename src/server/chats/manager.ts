@@ -2,7 +2,7 @@
 // native session: `harnessId + nativeId -> chatId`. Another terminal or
 // process running the same harness is NOT locked out (documented in README).
 import { randomBytes, randomUUID } from "node:crypto";
-import type { ChatConfig, ChatLineage, DelegatedTaskView, InteractionRequest, LimitAccount, Plan, PushNote, WorkspaceInfo } from "../../shared/protocol.js";
+import type { ChatConfig, ChatLineage, DelegatedTaskView, InteractionRequest, LimitAccount, Plan, PushNote, SideChatSummary, WorkspaceInfo } from "../../shared/protocol.js";
 import { DeferredLiveChat } from "../harness/deferred.js";
 import type { HarnessAdapter, LiveChat } from "../harness/types.js";
 import { Chat, ChatError, errorMessage, type ChatOwner, type SideAttachment } from "./chat.js";
@@ -41,6 +41,8 @@ function toolEnvFor(tools: { render?: ChatTools; orchestration?: ChatTools } | u
 export class ChatManager {
   private chats = new Map<string, Chat>();
   private bySession = new Map<string, string>();
+  /** Each live chat's namespaced session as last claimed, so a replaced one is noticed. */
+  private sessionOf = new Map<string, string>();
   private opening = new Map<string, Promise<Chat>>();
   private reaper: NodeJS.Timeout;
   /** Any chat's harness reported its subscription limits. */
@@ -94,6 +96,24 @@ export class ChatManager {
    * owed to a parent here: they were written while it was closed, or by the process before this one.
    */
   onRegistered?: (chat: Chat) => void;
+  /**
+   * A chat has a native session, first or new: the side-chat store writes a pending record here
+   * (S3), so ownership is durable the moment the harness names one.
+   */
+  onSessionOfChat?: (chat: Chat) => void;
+  /**
+   * A live chat replaced its own native id (a harness /clear, /new, or a session-replacing
+   * compaction). Records keyed by the old session follow it, or every side chat detaches.
+   */
+  onSessionChanged?: (chat: Chat, previousSessionId: string) => void;
+  /** A structural change in any chat (a run, a title, a request, a tool call): what a side record tracks. */
+  onStructural?: (chat: Chat) => void;
+  /**
+   * The side chats a parent's snapshot lists, and the session a resume of a side-owned one
+   * carries: both answered by the side-chat store, which the manager does not own.
+   */
+  sideChatsFor?: (chat: Chat) => SideChatSummary[];
+  sideForSession?: (harnessId: string, nativeId: string) => SideAttachment | undefined;
   /**
    * A session handed to a native CLI (handover.ts): the exact line that took it over.
    * A resume refuses it — whichever side path asked (a PR watch, a guest poll, a guest
@@ -214,6 +234,7 @@ export class ChatManager {
     chat.onNews = (c, kind, body, request) => this.onNews?.(c, kind, body, request);
     chat.onDenied = (c, request, reason) => this.onDenied?.(c, request, reason);
     chat.onRunStart = (c) => this.onRunStart?.(c);
+    chat.onStructural = (c) => this.onStructural?.(c);
     chat.onChainHandoff = async (c, step, rest) => {
       if (!this.onChainHandoff) throw new Error("Handoffs cannot run here");
       await this.onChainHandoff(c, step, rest);
@@ -223,6 +244,8 @@ export class ChatManager {
     chat.lineage = this.lineageFor?.(chat);
     if (this.tasksFor && this.tasksFor(chat).length > 0) chat.delegated = () => this.tasksFor?.(chat) ?? [];
     if (this.planFor && !chat.plan) chat.plan = () => this.planFor?.(chat) ?? null;
+    // A parent lists its side chats from the store; a side chat has none of its own.
+    if (this.sideChatsFor && !chat.side) chat.sideList = () => this.sideChatsFor?.(chat) ?? [];
     // Board-owned chats take no ordinary per-prompt checkpoints (a room-level design comes later),
     // and neither does a side thread: it is a look at one block, not a run whose files go back.
     if (this.normalizer) chat.normalizer = this.normalizer;
@@ -244,16 +267,29 @@ export class ChatManager {
       void chat.dispose("Session already open in another chat").catch(() => undefined);
       return;
     }
+    // A chat can replace its own session (a harness /clear or /new, a session-replacing compaction):
+    // the old key goes, and whatever was keyed by that session (a parent's side chats) follows.
+    const sessionId = chat.sessionId;
+    const previous = this.sessionOf.get(chat.chatId);
+    if (previous && previous !== sessionId) {
+      const prefix = `${chat.harnessId}:`;
+      if (previous.startsWith(prefix)) this.bySession.delete(key(chat.harnessId, previous.slice(prefix.length)));
+    }
     this.bySession.set(k, chat.chatId);
+    if (sessionId) this.sessionOf.set(chat.chatId, sessionId);
     noteSessionOfChat(chat);
+    this.onSessionOfChat?.(chat);
+    if (sessionId && previous && previous !== sessionId) this.onSessionChanged?.(chat, previous);
   }
 
   private forget(chat: Chat): void {
     noteChatDisposed(chat);
     void closeRenderPages(chat.chatId);
     this.chats.delete(chat.chatId);
+    this.sessionOf.delete(chat.chatId);
     for (const [k, id] of this.bySession) if (id === chat.chatId) this.bySession.delete(k);
   }
+
 
   async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
@@ -328,13 +364,16 @@ export class ChatManager {
     const open = (async () => {
       // A board-owned chat gets neither token: a room's scope for these tools is its own question. A side
       // chat gets neither either: the read-only badge it carries must hold when the chat is reopened.
-      const tools = owner || options?.bare || options?.side ? undefined : this.toolsFor(adapter);
+      // The store knows a session is a side chat's even when this call did not carry its attachment: such a
+      // resume gets no tools either, so a reopen cannot quietly make a read-only side chat full-capability.
+      const side = options?.side ?? this.sideForSession?.(adapter.id, nativeId);
+      const tools = owner || options?.bare || side ? undefined : this.toolsFor(adapter);
       // A resume is a chat restart, so its orchestration token is minted afresh with a new lifetime.
       // A delegated child's session is still one (the orchestrator's record names it), so the child
       // respawns the way it was spawned.
       const delegated = this.delegatedSession?.(adapter.id, nativeId) === true;
       // Read-only is re-applied on every open, deferred included: only an adapter that declares it gets it.
-      const readOnly = options?.side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
+      const readOnly = side?.readOnly === true && adapter.capabilities.supportsReadOnlyOpen;
       const req = { cwd: workspace.path, resumeNativeId: nativeId, toolEnv: toolEnvFor(tools), ...(delegated ? { delegated: true } : {}), ...(readOnly ? { readOnly: true } : {}) };
       // From the file when the adapter can read it: the chat shows now and the
       // harness starts behind it; the file read also proves the session is this project's.
@@ -360,7 +399,7 @@ export class ChatManager {
           throw new ChatError(502, "harness_init_failed", `${adapter.displayName} failed to resume: ${errorMessage(error)}`);
         }
       }
-      const chat = await this.load(adapter, workspace, live, owner, options?.side);
+      const chat = await this.load(adapter, workspace, live, owner, side);
       this.stampTools(chat, tools);
       this.register(chat);
       return chat;

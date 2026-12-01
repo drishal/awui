@@ -25,6 +25,7 @@ import { TerminalManager } from "../../src/server/terminal.js";
 import { Limits } from "../../src/server/limits.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "../../src/server/orchestration/limits.js";
 import { SecondOpinions } from "../../src/server/second-opinions.js";
+import { SideChats } from "../../src/server/side-chats.js";
 import type { RoutineRuns } from "../../src/server/routine-runs.js";
 import type { ResumeIntents } from "../../src/server/resume-intent.js";
 import { ApprovalQueue } from "../../src/server/mesh/approvals.js";
@@ -64,6 +65,8 @@ export interface TestApp {
   stateDir: string;
   workspaces: Workspaces;
   boardNotes: Array<{ kind: PushNote["kind"]; roomId: string; title: string; body: string; request?: InteractionRequest }>;
+  /** The side-chat records this app runs over (a test can restart the app over the same store). */
+  sideChats: SideChats;
   /** The mesh handles a `mesh:` option built: its stores and host, the app's own notifier (a peer chat's ask note), and every note its routes raised. */
   mesh?: {
     pins: ReturnType<typeof PinStore>;
@@ -119,6 +122,8 @@ export async function makeTestApp(options: {
   orchestrationPeers?: NonNullable<Parameters<typeof createApp>[0]["orchestrationPeers"]>;
   /** The routines' run history, when a test drives a routine itself (in memory otherwise). */
   routineRuns?: RoutineRuns;
+  /** The side-chat records, when a test reopens the app over the same store (this app's own state folder otherwise). */
+  sideChats?: SideChats;
   /** A temporary settings folder whose config.yml this server alone reads; absent stays isolated. */
   configDir?: string;
   /** The sessions a previous process left running, when a test drives the resume itself. */
@@ -176,6 +181,7 @@ export async function makeTestApp(options: {
   });
   const manager = new ChatManager();
   const stateDir = path.join(root, ".state");
+  const sideChats = options.sideChats ?? (await SideChats.open(stateDir));
   const terminals = options.withTerminal ? new TerminalManager() : undefined;
   const boardNotes: TestApp["boardNotes"] = [];
   const boards = new RoomManager({
@@ -259,6 +265,7 @@ export async function makeTestApp(options: {
     pressure: new PressureMonitor(),
     stateDir,
     secondOpinions: await SecondOpinions.open(stateDir),
+    sideChats,
     orchestrationLimits,
     limits,
     ...(options.handoffWriterTimeoutMs !== undefined ? { handoffWriterTimeoutMs: options.handoffWriterTimeoutMs } : {}),
@@ -301,7 +308,7 @@ export async function makeTestApp(options: {
     // The root was created by this fixture. Its resources are closed before removal; other agents' roots are untouched.
     await rm(root, { recursive: true, force: true });
   };
-  return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, boardNotes, ...(mesh ? { mesh } : {}) };
+  return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, boardNotes, sideChats, ...(mesh ? { mesh } : {}) };
 }
 
 /** A supertest agent on this machine: local requests need no sign-in. */

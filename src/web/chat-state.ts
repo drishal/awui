@@ -87,6 +87,9 @@ function apply(state: ChatState | null, event: ChatEvent, index: Map<string, num
       return { ...state, usage: event.usage };
     case "todos":
       return { ...state, todos: event.todos };
+    // A parent's side chats: the whole bounded list replaces what a client holds, never a merge.
+    case "side_chats":
+      return { ...state, sideChats: event.sideChats };
     case "checkpoints":
       return { ...state, checkpoints: event.turns };
     case "chain":

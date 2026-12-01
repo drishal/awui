@@ -651,6 +651,8 @@ export interface SideChatSummary {
   toolActivity: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Its last run was cut by an awui restart (the row says so); it clears when a new side turn starts. */
+  interrupted?: true;
 }
 
 /** A side thread just opened: the chat it runs in, whether read-only was enforced, and its own summary. */
@@ -662,11 +664,30 @@ export interface SideThreadResult {
   reused: boolean;
 }
 
-/** Open a side thread on one block: which turn, and the question it asks. */
-export const sideThreadSchema = z.object({
-  turn: z.number().int().min(1).max(10_000),
-  question: z.string().trim().min(1).max(MAX_OPINION_ASK_CHARS),
-});
+/**
+ * Open a side chat: ask a new question (about one turn, when `turn` is set), name one of this
+ * parent's side chats, or name nothing to reopen the most recently used one. Every other
+ * combination is refused, so a typo cannot create a chat nobody meant to start.
+ */
+export const sideThreadSchema = z
+  .object({
+    /** The turn scope (Ask about this turn); a question's turn, never an open's. */
+    turn: z.number().int().min(1).max(10_000).optional(),
+    question: z.string().trim().min(1).max(MAX_OPINION_ASK_CHARS).optional(),
+    /** A side chat of this parent, by its durable id; exclusive with a turn and a question. */
+    sideId: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+
+/** A parent's side chats, newest use first: what the right rail and a side chat's header read. */
+export interface SideChatList {
+  sideChats: SideChatSummary[];
+}
+
+/** A discarded side chat: its record is gone and its native session is hidden for good. */
+export interface SideDiscardResult {
+  discarded: true;
+}
 
 /** A second opinion just asked for: the record, and the chat it opens. */
 export interface SecondOpinionResult {
@@ -1477,6 +1498,8 @@ export interface ChatSnapshot {
   plan?: Plan | undefined;
   /** Set on a side chat: its own bounded metadata, so its pane can label and badge it. Never the parent's content. */
   side?: SideChatSummary;
+  /** Set on a chat a side chat belongs to: its bounded children, newest use first. Metadata only. */
+  sideChats?: SideChatSummary[];
 }
 
 /** How many context readings a chat keeps (server) and a client mirrors. */
@@ -1511,6 +1534,11 @@ export type ChatEvent =
   | { type: "plan"; plan: Plan }
   /** One of this chat's delegated tasks changed: a panel row updates without polling. */
   | { type: "task"; task: DelegatedTaskView }
+  /**
+   * A parent's side chats changed: the whole bounded list replaces what a client holds. Metadata
+   * only (ids, a title, a status, the cut): never a transcript, a digest, an output, or a path.
+   */
+  | { type: "side_chats"; sideChats: SideChatSummary[] }
   | { type: "disposed"; reason: string };
 
 export interface ThemeInfo {

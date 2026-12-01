@@ -98,6 +98,9 @@ import {
   sideThreadSchema,
   type SecondOpinionResult,
   type SideThreadResult,
+  type SideChatList,
+  type SideChatSummary,
+  type SideDiscardResult,
   sendThreadsSchema,
   type ReviewSendResult,
   type RotateResult,
@@ -126,7 +129,7 @@ import {
   type WorkspaceInfo,
 } from "../shared/protocol.js";
 import { approvalAnswers } from "../shared/approval.js";
-import { ChatError, errorMessage, type Chat, type SideAttachment } from "./chats/chat.js";
+import { ChatError, errorMessage, sideStatusOf, type Chat, type SideAttachment } from "./chats/chat.js";
 import type { BoardManager } from "./boards/types.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
@@ -168,6 +171,7 @@ import { SavedPrompts } from "./saved-prompts.js";
 import { Routines } from "./routines.js";
 import { Heartbeats, viewOf as heartbeatViewOf } from "./heartbeats.js";
 import { RoutineRuns } from "./routine-runs.js";
+import { MAX_SIDE_CHATS, MAX_SIDE_CHATS_PER_PARENT, SideChats, type SideChatRecord } from "./side-chats.js";
 import { RESUME_TEXT, ResumeIntents } from "./resume-intent.js";
 import { routineNote, runRoutine } from "./routine-runner.js";
 import { cadenceProblem } from "../shared/routine-schedule.js";
@@ -271,6 +275,8 @@ export interface AppDeps {
   prWatches?: PrWatches;
   /** Routines' run history (a run's verdict, and the sessions it opened); in memory when absent. */
   routineRuns?: RoutineRuns;
+  /** Side chats' durable records (which parent session each child belongs to); in memory when absent. */
+  sideChats?: SideChats;
   /** Sessions that were running when the last process stopped; in memory when absent (nothing to resume). */
   resumeIntents?: ResumeIntents;
   /** Sessions handed off to a terminal (the exact resume line, a lock against a second writer); in memory when absent. */
@@ -438,6 +444,105 @@ export async function createApp(deps: AppDeps) {
    * leave it out (Usage still counts it) and only a run with something to say is a note.
    */
   const routineSession = (harnessId: string, nativeId: string): boolean => routineRuns.ownsSession(`${harnessId}:${nativeId}`);
+  // Side chats: a question asked beside a chat, in a child hidden from every list. The store
+  // records which parent session each child belongs to (a chat id does not survive a reopen) and
+  // what its last run came to; the hooks below keep a record in step with its live chat.
+  const sideChats = deps.sideChats ?? SideChats.inMemory();
+  /** The live chat of one side record, if one is open here: an open attaches, never a second writer. */
+  const liveSideChat = (id: string): Chat | undefined => manager.list().find((chat) => chat.side?.id === id && chat.status !== "disposed");
+  /** The live parent of a side chat's records, found by its stable native session, not a chat id. */
+  const liveParent = (parentSessionId: string): Chat | undefined => manager.list().find((chat) => !chat.side && chat.sessionId === parentSessionId && chat.status !== "disposed");
+  const sideSummaries = (parentSessionId: string): SideChatSummary[] => sideChats.of(parentSessionId).map((record) => sideChats.summary(record, liveSideChat(record.id)?.chatId ?? null));
+  /** Replace a parent's viewers' whole list; a closed parent has no viewer to tell. */
+  const announceSideChats = (parentSessionId: string): void => {
+    const parent = liveParent(parentSessionId);
+    if (parent) parent.announce({ type: "side_chats", sideChats: sideSummaries(parentSessionId) });
+  };
+  /**
+   * What a side chat's record should say now, derived from the live chat: a request first, then
+   * the run, then what it settled to. A disposed chat keeps what it last said.
+   */
+  const sideFacts = (chat: Chat): { status: SideChatSummary["status"]; title: string; toolActivity: boolean; interrupted: boolean } | null => {
+    const record = chat.side ? sideChats.get(chat.side.id) : undefined;
+    if (!record) return null;
+    const status = chat.status === "disposed" ? record.lastStatus : sideStatusOf(chat.status, chat.pendingCount > 0);
+    return {
+      status,
+      title: (chat.title || record.title).slice(0, 80),
+      // Every tool counts, a read included: the guard is about the shared worktree, and a read is not proof either way.
+      toolActivity: record.toolActivity || (!record.readOnly && chat.hasToolCall),
+      // A run in progress is not interrupted; anything else keeps the load-time mark until a turn starts.
+      interrupted: status === "running" ? false : record.interrupted,
+    };
+  };
+  manager.onStructural = (chat) => {
+    const side = chat.side;
+    const facts = sideFacts(chat);
+    if (!side || !facts) return;
+    void sideChats
+      .update(side.id, { lastStatus: facts.status, title: facts.title, toolActivity: facts.toolActivity, interrupted: facts.interrupted })
+      .then((changed) => {
+        if (changed) announceSideChats(side.parentSessionId);
+      })
+      .catch(() => undefined);
+  };
+  // A pending record (no native session yet) becomes durable on its first assignment.
+  manager.onSessionOfChat = (chat) => {
+    const side = chat.side;
+    if (!side || !chat.sessionId) return;
+    void sideChats
+      .assignSession(side.id, chat.sessionId)
+      .then((changed) => {
+        if (changed) announceSideChats(side.parentSessionId);
+      })
+      .catch(() => undefined);
+  };
+  // A chat that replaced its own session (a harness /clear or /new): its record follows it, or a
+  // parent's children follow the parent; either way the store is never left keyed by a dead id.
+  manager.onSessionChanged = (chat, previousSessionId) => {
+    const next = chat.sessionId;
+    const side = chat.side;
+    if (!next) return;
+    if (side) {
+      void sideChats
+        .rekey(side.id, next)
+        .then((changed) => {
+          if (changed) announceSideChats(side.parentSessionId);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    void sideChats
+      .reparent(previousSessionId, next)
+      .then((changed) => {
+        if (changed) announceSideChats(next);
+      })
+      .catch(() => undefined);
+  };
+  manager.sideChatsFor = (chat) => (chat.sessionId ? sideSummaries(chat.sessionId) : []);
+  // A resume nobody passed an attachment to still learns the session is a side chat's.
+  manager.sideForSession = (harnessId, nativeId) => {
+    const record = sideChats.forSession(`${harnessId}:${nativeId}`);
+    return record ? sideChats.attachment(record, liveParent(record.parentSessionId)?.chatId ?? null) : undefined;
+  };
+  /**
+   * Why a native session is not the user's own chat, or null: a Board membership's, a routine's,
+   * or a side chat's (active or discarded). One place, because a surface that forgets one lists
+   * a transcript the user never meant to see there.
+   */
+  const hiddenKind = (harnessId: string, nativeId: string): "board" | "routine" | "side" | null => {
+    if (deps.boards?.ownsNativeSession(harnessId, nativeId)) return "board";
+    const id = `${harnessId}:${nativeId}`;
+    if (routineRuns.ownsSession(id)) return "routine";
+    return sideChats.ownsSession(id) ? "side" : null;
+  };
+  /** What a route says when it is asked for a session that is not the user's own chat. */
+  const hiddenSessionText = (kind: "board" | "routine" | "side"): string =>
+    kind === "board" ? "That session belongs to a Board room" : kind === "routine" ? "That session belongs to a routine's run" : "That session belongs to a side chat";
+
+  /** A side chat's one-line title: the question's opening words, which it also gives the harness. */
+  const sideTitle = (question: string): string => question.replace(/\s+/g, " ").trim().slice(0, 80);
+
   const limits = deps.limits ?? Limits.inMemory(registry);
   manager.onLimits = (account) => limits.report(account);
   manager.limitedSources = async (source) => [...await limits.limitedSources(source)];
@@ -1911,8 +2016,8 @@ export async function createApp(deps: AppDeps) {
     const ws = await workspaces.get(String(req.query.workspaceId ?? ""));
     const problem = adapter.workspaceProblem(ws.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
-    // Rooms' and side threads' sessions are theirs: neither belongs in a picker of ordinary chats.
-    const native = (await adapter.listSessions(ws.path)).filter((s) => !deps.boards?.ownsNativeSession(adapter.id, s.nativeId) && !manager.liveChatFor(adapter.id, s.nativeId)?.side && !manager.liveChatFor(adapter.id, s.nativeId)?.purpose && !routineSession(adapter.id, s.nativeId));
+    // A room's, a routine's, and a side chat's sessions are theirs: none belongs in a picker of ordinary chats.
+    const native = (await adapter.listSessions(ws.path)).filter((s) => hiddenKind(adapter.id, s.nativeId) === null && !manager.liveChatFor(adapter.id, s.nativeId)?.purpose);
     const seen = new Set<string>();
     const sessions: SessionSummary[] = native.map((s) => {
       seen.add(s.nativeId);
@@ -1966,8 +2071,9 @@ export async function createApp(deps: AppDeps) {
     const prefix = `${adapter.id}:`;
     if (!input.sessionId.startsWith(prefix)) throw new ChatError(400, "wrong_harness", "Session belongs to another harness");
     const nativeId = input.sessionId.slice(prefix.length);
-    // A room membership's native session is never an ordinary preview target.
-    if (deps.boards?.ownsNativeSession(adapter.id, nativeId)) throw new ChatError(404, "no_preview", "That session belongs to a Board room");
+    // A room's, a routine's, or a side chat's session is never an ordinary preview target.
+    const hidden = hiddenKind(adapter.id, nativeId);
+    if (hidden) throw new ChatError(404, "no_preview", hiddenSessionText(hidden));
     const ws = await workspaces.get(input.workspaceId);
     const live = manager.liveChatFor(adapter.id, nativeId);
     const items = live ? live.snapshot().items : ((await adapter.readTranscript?.({ cwd: ws.path, nativeId }).catch(() => null))?.items ?? null);
@@ -2011,8 +2117,9 @@ export async function createApp(deps: AppDeps) {
     const prefix = `${adapter.id}:`;
     if (!input.sessionId.startsWith(prefix)) throw new ChatError(400, "wrong_harness", "Session belongs to another harness");
     const nativeId = input.sessionId.slice(prefix.length);
-    // A room membership's session resumes only through its room, never in a terminal as an ordinary chat.
-    if (deps.boards?.ownsNativeSession(adapter.id, nativeId)) throw new ChatError(404, "not_saved", "That session belongs to a Board room");
+    // A room's, a routine's, or a side chat's session resumes only through its own surface, never in a terminal as an ordinary chat.
+    const hidden = hiddenKind(adapter.id, nativeId);
+    if (hidden) throw new ChatError(404, "not_saved", hiddenSessionText(hidden));
     const ws = await workspaces.get(input.workspaceId);
     const argv = await adapter.resumeCommand({ cwd: ws.path, nativeId });
     if (!argv) throw new ChatError(404, "not_saved", "That session has nothing saved to resume yet");
@@ -2031,6 +2138,9 @@ export async function createApp(deps: AppDeps) {
     const prefix = `${adapter.id}:`;
     if (!input.sessionId.startsWith(prefix)) throw new ChatError(400, "wrong_harness", "Session belongs to another harness");
     const nativeId = input.sessionId.slice(prefix.length);
+    // A side chat's session is not the user's to run in a terminal: it would be handed a hidden
+    // child's transcript and appear there as an ordinary session (S4).
+    if (sideChats.ownsSession(input.sessionId)) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     const ws = await workspaces.get(input.workspaceId);
     const command = shellLine(ws.path, (await adapter.resumeCommand({ cwd: ws.path, nativeId })) ?? []);
     const live = manager.liveChatFor(adapter.id, nativeId);
@@ -2059,8 +2169,14 @@ export async function createApp(deps: AppDeps) {
   // `includeRoutine` is for Usage, which counts the tokens a routine's run spent; the
   // sidebar asks without it, because a routine's session is not the user's chat.
   const listSessions = async (path: string | null, includeRoutine = false): Promise<SessionsOverview> => {
-    /** A routine's own session: hidden from the user's list, still counted in usage. */
-    const routineOwned = (harnessId: string, nativeId: string) => !includeRoutine && routineRuns.ownsSession(`${harnessId}:${nativeId}`);
+    /**
+     * A room's, a routine's, or a side chat's session: hidden from the user's list. Usage asks
+     * with `includeRoutine`, which lifts only routine ownership (its runs are what it counts).
+     */
+    const hiddenOwned = (harnessId: string, nativeId: string): boolean => {
+      const kind = hiddenKind(harnessId, nativeId);
+      return kind !== null && !(includeRoutine && kind === "routine");
+    };
     const resolved = new Map<string, Promise<WorkspaceInfo | null>>();
     const workspaceFor = (cwd: string) => {
       let ws = resolved.get(cwd);
@@ -2089,9 +2205,9 @@ export async function createApp(deps: AppDeps) {
       adapters.map(async (adapter) => {
         try {
           const here = current && !adapter.workspaceProblem(current.path) ? await adapter.listSessions(current.path) : [];
-          if (current) for (const s of here) if (!deps.boards?.ownsNativeSession(adapter.id, s.nativeId) && !routineOwned(adapter.id, s.nativeId)) add(adapter, s, current);
+          if (current) for (const s of here) if (!hiddenOwned(adapter.id, s.nativeId)) add(adapter, s, current);
           for (const s of await adapter.listRecentSessions(RECENT_SESSIONS_PER_HARNESS)) {
-            if (deps.boards?.ownsNativeSession(adapter.id, s.nativeId) || routineOwned(adapter.id, s.nativeId)) continue;
+            if (hiddenOwned(adapter.id, s.nativeId)) continue;
             const ws = await workspaceFor(s.cwd);
             if (ws && !adapter.workspaceProblem(ws.path)) add(adapter, s, ws);
           }
@@ -2103,7 +2219,7 @@ export async function createApp(deps: AppDeps) {
     for (const chat of manager.list()) {
       if (chat.owner || chat.side || chat.purpose || chat.status === "disposed") continue;
       if (routineRuns.ownsChat(chat.chatId)) continue;
-      if (chat.nativeId && routineOwned(chat.harnessId, chat.nativeId)) continue;
+      if (chat.nativeId && hiddenOwned(chat.harnessId, chat.nativeId)) continue;
       const id = chat.sessionId ?? `${chat.harnessId}:live-${chat.chatId}`;
       if (sessions.has(id)) continue;
       projects.set(chat.workspace.id, chat.workspace);
@@ -2569,8 +2685,16 @@ export async function createApp(deps: AppDeps) {
     if (!input.sessionId.startsWith(prefix)) throw new ChatError(400, "wrong_harness", "Session belongs to another harness");
     const ws = await workspaces.get(input.workspaceId);
     const nativeId = input.sessionId.slice(prefix.length);
-    // Refuse a board-owned session before any resume: a second writer outside the room scheduler is never allowed.
+    // Refuse a room's session before any resume: a second writer outside the room scheduler is never allowed.
     if (deps.boards?.ownsNativeSession(adapter.id, nativeId)) throw new ChatError(404, "not_found", "That session belongs to a Board room");
+    // A side chat's own session resumes here (it is how a closed tab comes back), but only through
+    // its record and only with what it was opened with: a discarded one never returns, and an
+    // enforced read-only one is never silently downgraded.
+    const sideRecord = sideChats.forSession(input.sessionId);
+    if (!sideRecord && sideChats.ownsSession(input.sessionId)) throw new ChatError(409, "side_discarded", "This side chat was discarded; start a new one with /btw");
+    if (sideRecord?.readOnly && !adapter.capabilities.supportsReadOnlyOpen) {
+      throw new ChatError(409, "side_read_only_unavailable", `${adapter.displayName} can no longer open a session read-only, so this side chat cannot be reopened safely`);
+    }
     // A herdr pane runs this session's harness already: a second one here would write the same session file.
     if (deps.herdr && !input.ignoreHerdr && !manager.liveChatFor(adapter.id, nativeId)) {
       const pane = (await deps.herdr.bySession()).get(input.sessionId);
@@ -2586,7 +2710,11 @@ export async function createApp(deps: AppDeps) {
       throw new ChatError(409, "session_held", `This session is open in another ${adapter.displayName}: close that one first, or opening it here would run a second ${adapter.displayName} on the same session`);
     }
     if (input.reclaim && handovers.has(input.sessionId)) await handovers.take(input.sessionId);
-    const chat = await manager.resume(adapter, ws, nativeId, undefined, { reclaim: input.reclaim === true });
+    const chat = await manager.resume(adapter, ws, nativeId, undefined, {
+      reclaim: input.reclaim === true,
+      ...(sideRecord ? { side: sideChats.attachment(sideRecord, liveParent(sideRecord.parentSessionId)?.chatId ?? null) } : {}),
+    });
+    if (sideRecord) await sideChats.opened(sideRecord.id).catch(() => undefined);
     // Opening it read the session: a parked chat's mark said the live chat was gone, and this
     // one is back — the same native session, a new chat id, no second writer.
     void marks.set(`${adapter.id}:${nativeId}`, { parked: false }).catch(() => undefined);
@@ -2990,6 +3118,15 @@ export async function createApp(deps: AppDeps) {
   const checkpointsOf = (chat: Chat, write: boolean) => {
     if (!chat.checkpoints) throw new ChatError(404, "no_checkpoints", "This chat keeps no file checkpoints");
     if (write && chat.status !== "idle" && chat.status !== "error") throw new ChatError(409, "busy", "Wait until the agent is idle");
+    // A prompt-only side chat shares this worktree without a checkpoint of its own: while it runs or
+    // has used a tool, putting the parent's files back could undo work nothing here recorded. The
+    // refusal names the chats, and discard is the way out (S10).
+    const untracked = write && chat.sessionId ? sideChats.untrackedFor(chat.sessionId) : [];
+    if (untracked.length > 0) {
+      throw new ChatError(409, "side_worktree_untracked", "A side chat may have changed files that are not checkpointed. Discard it from the Side chats list in the web app, then try again.", {
+        sideChats: untracked.map((record) => ({ id: record.id, title: record.title })),
+      });
+    }
     return chat.checkpoints;
   };
   const turnOf = (raw: string) => {
@@ -3035,6 +3172,8 @@ export async function createApp(deps: AppDeps) {
   app.post("/api/chats/:id/fork", requireGrant("chat.write"), async (req, res) => {
     const { through } = body(forkChatSchema, req);
     const chat = manager.get(req.params.id);
+    // A fork of a side chat would be an ordinary chat holding its transcript: refuse rather than promote it.
+    if (chat.side) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     if (!chat.adapter.capabilities.supportsFork) throw new ChatError(400, "unsupported", `${chat.adapter.displayName} sessions cannot be forked`);
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to fork yet");
     const forked = await chat.adapter.forkSession({ cwd: chat.workspace.path, nativeId: chat.nativeId, throughTurns: through });
@@ -3142,6 +3281,9 @@ export async function createApp(deps: AppDeps) {
     // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
     // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
     if (chat.owner) throw new ChatError(403, "board_owned", "Board or peer chats cannot be handed off");
+    // A side chat is a question asked beside another chat, not a chat of its own: handing it off
+    // would turn it into an ordinary one and take checkpoints (S4).
+    if (chat.side) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     const target = await availableAdapter(harness);
     if (target.id === chat.adapter.id) throw new ChatError(400, "same_harness", "That chat is already in this harness");
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to hand off yet");
@@ -3266,6 +3408,9 @@ export async function createApp(deps: AppDeps) {
    */
   app.post("/api/chats/:id/rotate", requireGrant("chat.write"), async (req, res) => {
     const chat = manager.get(req.params.id);
+    // Rotation replaces this chat with a fresh ordinary one, which would take the side chat's file
+    // checkpoints and its place in the lists: a side chat is compacted instead, in place (S4).
+    if (chat.side) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     if (!chat.adapter.capabilities.supportsHandoff) {
       throw new ChatError(400, "unsupported", `${chat.adapter.displayName} cannot start a session from a transcript: compact instead`);
     }
@@ -3331,61 +3476,158 @@ export async function createApp(deps: AppDeps) {
   });
 
   /**
-   * A side chat: a question about one block of this chat's transcript, asked in a chat of its
-   * own so the main one is never touched. Read-only where awui's own harness is installed (it
-   * has no write or exec tools); otherwise a fork of this chat at that turn, which is as capable
-   * as the chat it came from and says so. Either way it carries a side attachment: hidden from
-   * every session list, given none of awui's tools, and linked to this chat by its native session.
+   * Start a side chat for one question. The creation strategy is the one this route has always
+   * had (awui's read-only harness when it is installed, else a fork of a settled chat); the next
+   * phase replaces it with same-harness fork/seed/brief selection. The record is taken first, so
+   * a crash between the harness making a session and the chat opening cannot leave it ordinary.
+   */
+  const startSideChat = async (chat: Chat, input: { question: string; turn?: number }): Promise<{ started: Chat; record: SideChatRecord }> => {
+    const turns = chat.userTurns();
+    if (turns.length === 0) throw new ChatError(400, "no_turn", "Send a message first.");
+    if (input.turn !== undefined && input.turn > turns.length) throw new ChatError(400, "no_turn", `This chat has ${turns.length} turn${turns.length === 1 ? "" : "s"}`);
+    const turn = input.turn ?? turns.length;
+    // The parent link is its native session, which outlives this chat's random id; a stored turn
+    // proves one exists, but a first turn still being saved does not.
+    const parentSessionId = chat.sessionId;
+    if (!parentSessionId) throw new ChatError(409, "parent_not_saved", "Try again when the parent session is ready.");
+    const limit = sideChats.limitProblem(parentSessionId);
+    if (limit) {
+      throw new ChatError(409, "side_limit", limit === "total" ? `This server is at its limit of ${MAX_SIDE_CHATS} side chats in total; discard one first` : `This chat is at its limit of ${MAX_SIDE_CHATS_PER_PARENT} side chats; discard one first`);
+    }
+    const seed = toSeed(chat.snapshot().items, { throughTurns: turn });
+    const picked = seed.turns[seed.turns.length - 1];
+    if (!picked) throw new ChatError(400, "no_turn", "That turn has nothing to ask about");
+    const prompt = sideThreadPrompt(picked, { from: chat.adapter.displayName, project: chat.workspace.name, question: input.question });
+    const now = Date.now();
+    const base = {
+      id: randomUUID(),
+      parentSessionId,
+      parentWorkspaceId: chat.workspace.id,
+      harnessId: chat.adapter.id,
+      workspaceId: chat.workspace.id,
+      title: sideTitle(input.question),
+      anchorTurn: input.turn ?? null,
+      throughTurn: turn,
+      readOnly: false,
+      toolActivity: false,
+      lastStatus: "running" as const,
+      interrupted: false,
+      createdAt: now,
+      updatedAt: now,
+      lastOpenedAt: now,
+    };
+    const awui = registry.get("awui");
+    if (awui && registry.isAvailable(awui.id)) {
+      // awui's own harness reads, searches, and computes; it can neither edit nor run anything.
+      const record: SideChatRecord = { ...base, sessionId: "", harnessId: awui.id, contextMode: "brief", readOnly: true };
+      await sideChats.add(record);
+      try {
+        const started = await manager.create(awui, chat.workspace, undefined, { side: sideChats.attachment(record, chat.chatId) });
+        if (started.adapter.capabilities.supportsRename) await started.rename(record.title).catch(() => undefined);
+        await started.send(prompt, "normal").catch(() => undefined);
+        return { started, record };
+      } catch (error) {
+        // Nothing was opened under a native session of its own here; the pending record simply goes.
+        await sideChats.discard(record.id).catch(() => undefined);
+        throw error;
+      }
+    }
+    if (!chat.adapter.capabilities.supportsFork || !chat.nativeId) {
+      throw new ChatError(400, "no_side_thread", "A side thread needs awui's own harness (read-only), or a harness that can fork a session");
+    }
+    if (chat.status !== "idle" && chat.status !== "error") {
+      throw new ChatError(409, "chat_busy", "Wait until the agent is idle, or install the Awui harness for a side thread while it works");
+    }
+    // A fork copies the turns up to this one: the question is its first new turn, and this chat keeps its own.
+    const forked = await chat.adapter.forkSession({ cwd: chat.workspace.path, nativeId: chat.nativeId, throughTurns: turn });
+    // The native session exists before the chat does: record it now, so ownership is durable (S3).
+    const record: SideChatRecord = { ...base, sessionId: `${chat.adapter.id}:${forked.nativeId}`, contextMode: "fork" };
+    await sideChats.add(record);
+    try {
+      const started = await manager.resume(chat.adapter, chat.workspace, forked.nativeId, undefined, { side: sideChats.attachment(record, chat.chatId) });
+      if (started.adapter.capabilities.supportsRename) await started.rename(record.title).catch(() => undefined);
+      await started.send(input.question, "normal").catch(() => undefined);
+      return { started, record };
+    } catch (error) {
+      // The fork exists in the harness's store: discarding the record is what hides it for good.
+      await sideChats.discard(record.id).catch(() => undefined);
+      throw error;
+    }
+  };
+
+  /** Open one stored side chat: attach to its live chat, or resume its native session with its attachment. */
+  const openSideChat = async (record: SideChatRecord): Promise<Chat> => {
+    const live = liveSideChat(record.id);
+    if (live) {
+      await sideChats.opened(record.id).catch(() => undefined);
+      return live;
+    }
+    const adapter = await availableAdapter(record.harnessId);
+    const prefix = `${record.harnessId}:`;
+    if (!record.sessionId.startsWith(prefix)) throw new ChatError(409, "side_not_found", "That side chat has no saved session to open");
+    if (record.readOnly && !adapter.capabilities.supportsReadOnlyOpen) {
+      throw new ChatError(409, "side_read_only_unavailable", `${adapter.displayName} can no longer open a session read-only, so this side chat cannot be reopened safely`);
+    }
+    const ws = await workspaces.get(record.workspaceId);
+    const started = await manager.resume(adapter, ws, record.sessionId.slice(prefix.length), undefined, { side: sideChats.attachment(record, liveParent(record.parentSessionId)?.chatId ?? null) });
+    await sideChats.opened(record.id).catch(() => undefined);
+    announceSideChats(record.parentSessionId);
+    return started;
+  };
+
+  /**
+   * A side chat: a question asked beside this chat, in a chat of its own so the main one is never
+   * touched. Four bodies: a question (a new chat, optionally about one turn), a side id (open
+   * that one), or nothing (open the latest). Every other combination is refused. The child is
+   * hidden from every session list, given none of awui's tools, and linked to this chat by the
+   * native session that outlives its chat id.
    */
   app.post("/api/chats/:id/side", requireGrant("chat.write"), async (req, res) => {
     const chat = manager.get(req.params.id);
-    const { turn, question } = body(sideThreadSchema, req);
-    const turns = chat.userTurns();
-    if (turns.length === 0) throw new ChatError(400, "no_turn", "Send a message first.");
-    if (turn > turns.length) throw new ChatError(400, "no_turn", `This chat has ${turns.length} turn${turns.length === 1 ? "" : "s"}`);
-    // The parent link is its native session, which outlives this chat's random id; a turn that is
-    // stored proves one exists, but a first turn still being saved does not.
-    const parentSessionId = chat.sessionId;
-    if (!parentSessionId) throw new ChatError(409, "parent_not_saved", "Try again when the parent session is ready.");
-    const snap = chat.snapshot();
-    const seed = toSeed(snap.items, { throughTurns: turn });
-    const picked = seed.turns[seed.turns.length - 1];
-    if (!picked) throw new ChatError(400, "no_turn", "That turn has nothing to ask about");
-    const prompt = sideThreadPrompt(picked, { from: chat.adapter.displayName, project: chat.workspace.name, question });
-    const attachment = (contextMode: SideAttachment["contextMode"], readOnly: boolean): SideAttachment => ({
-      id: randomUUID(),
-      parentSessionId,
-      parentChatId: chat.chatId,
-      readOnly,
-      contextMode,
-      anchorTurn: turn,
-      throughTurn: turn,
-      createdAt: Date.now(),
-      toolActivity: false,
-    });
-    const awui = registry.get("awui");
-    let side: Chat;
-    let readOnly = false;
-    if (awui && registry.isAvailable(awui.id)) {
-      // awui's own harness reads, searches, and computes; it can neither edit nor run anything.
-      readOnly = true;
-      side = await manager.create(awui, chat.workspace, undefined, { side: attachment("brief", true) });
-      await side.send(prompt, "normal").catch(() => undefined);
-    } else if (chat.adapter.capabilities.supportsFork && chat.nativeId) {
-      if (chat.status === "idle" || chat.status === "error") {
-        // A fork copies the turns up to this one: the question is its first new turn, and this chat keeps its own.
-        const forked = await chat.adapter.forkSession({ cwd: chat.workspace.path, nativeId: chat.nativeId, throughTurns: turn });
-        side = await manager.resume(chat.adapter, chat.workspace, forked.nativeId, undefined, { side: attachment("fork", false) });
-        await side.send(question, "normal").catch(() => undefined);
-      } else {
-        throw new ChatError(409, "chat_busy", "Wait until the agent is idle, or install the Awui harness for a side thread while it works");
-      }
-    } else {
-      throw new ChatError(400, "no_side_thread", "A side thread needs awui's own harness (read-only), or a harness that can fork a session");
+    // A side chat cannot start another: it is a question asked beside a chat, not a tree.
+    if (chat.side) throw new ChatError(409, "side_nested", "Side chats cannot start inside a side chat.");
+    const input = body(sideThreadSchema, req);
+    if (input.question === undefined) {
+      if (input.turn !== undefined) throw new ChatError(400, "bad_side_body", "A turn needs a question: ask one, or name the side chat to open");
+      if (!chat.sessionId) throw new ChatError(409, "parent_not_saved", "Try again when the parent session is ready.");
+      const named = input.sideId !== undefined ? sideChats.get(input.sideId) : sideChats.of(chat.sessionId)[0];
+      const record = named && named.parentSessionId === chat.sessionId ? named : undefined;
+      if (!record) throw new ChatError(404, input.sideId !== undefined ? "side_not_found" : "no_side_thread", input.sideId !== undefined ? "That side chat is not one of this chat's" : "No side chat yet. Ask one with /btw <question>.");
+      const started = await openSideChat(record);
+      res.status(200).json({ snapshot: started.snapshot(), readOnly: record.readOnly, side: sideChats.summary(record, started.chatId), reused: true } satisfies SideThreadResult);
+      return;
     }
-    if (side.adapter.capabilities.supportsRename) await side.rename(`Side chat · ${chat.title || chat.workspace.name}`).catch(() => undefined);
-    const snapshot = side.snapshot();
-    res.status(201).json({ snapshot, readOnly, side: snapshot.side!, reused: false } satisfies SideThreadResult);
+    if (input.sideId !== undefined) throw new ChatError(400, "bad_side_body", "Ask a question, or open a side chat by its id, not both");
+    const { started, record } = await startSideChat(chat, { question: input.question, ...(input.turn !== undefined ? { turn: input.turn } : {}) });
+    await sideChats.opened(record.id).catch(() => undefined);
+    announceSideChats(record.parentSessionId);
+    res.status(201).json({ snapshot: started.snapshot(), readOnly: record.readOnly, side: sideChats.summary(record, started.chatId), reused: false } satisfies SideThreadResult);
+  });
+
+  /**
+   * This chat's side chats, newest use first, as the right rail lists them. Never resumes one to
+   * build the list: a row is stored metadata, and a live chat's id only when it is open here.
+   */
+  app.get("/api/chats/:id/side", requireGrant("chat.read"), (req, res) => {
+    const chat = manager.get(req.params.id);
+    res.json({ sideChats: chat.side || !chat.sessionId ? [] : sideSummaries(chat.sessionId) } satisfies SideChatList);
+  });
+
+  /**
+   * Discard one side chat: close its live writer, hide its native session for good (it can never
+   * return as an ordinary chat), and release the worktree guard it may have held. The native
+   * transcript stays with its harness: adapters share no delete.
+   */
+  app.delete("/api/chats/:id/side/:sideId", requireGrant("chat.write"), async (req, res) => {
+    const chat = manager.get(req.params.id);
+    if (chat.side) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
+    const record = sideChats.get(req.params.sideId);
+    if (!record || !chat.sessionId || record.parentSessionId !== chat.sessionId) throw new ChatError(404, "side_not_found", "That side chat is not one of this chat's");
+    const live = liveSideChat(record.id);
+    if (live) await live.dispose("Side chat discarded");
+    await sideChats.discard(record.id);
+    announceSideChats(record.parentSessionId);
+    res.json({ discarded: true } satisfies SideDiscardResult);
   });
   // The chain: what a chat runs after its run settles, kept here so it goes on with no browser open.
   manager.onChainHandoff = async (chat, step, rest) => {
@@ -3395,6 +3637,8 @@ export async function createApp(deps: AppDeps) {
   app.put("/api/chats/:id/chain", requireGrant("chat.write"), async (req, res) => {
     const { steps, resume } = body(chainSchema, req);
     const chat = manager.get(req.params.id);
+    // A chain is follow-up work and handoffs for a chat of the user's own: not for a side question (S4).
+    if (chat.side) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     for (const step of steps) {
       if (step.kind !== "handoff") continue;
       await availableAdapter(step.harness);
@@ -3474,7 +3718,7 @@ export async function createApp(deps: AppDeps) {
   app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(error);
     if (error instanceof ChatError) {
-      res.status(error.status).json({ error: error.message, code: error.code });
+      res.status(error.status).json({ error: error.message, code: error.code, ...(error.details ? { details: error.details } : {}) });
       return;
     }
     if (error instanceof ZodError) {

@@ -40,6 +40,7 @@ import { Handovers } from "./handover.js";
 import { TerminalManager } from "./terminal.js";
 import { Routines } from "./routines.js";
 import { RoutineRuns } from "./routine-runs.js";
+import { SideChats } from "./side-chats.js";
 import { startDue } from "./routines-timer.js";
 import { startDueHeartbeats } from "./heartbeat-runner.js";
 import { Heartbeats } from "./heartbeats.js";
@@ -353,6 +354,9 @@ async function main(): Promise<void> {
   const handovers = await Handovers.open(config.stateDir);
   const routines = await Routines.open(config.stateDir);
   const routineRuns = await RoutineRuns.open(config.stateDir);
+  // Side chats' records: which parent session each child belongs to, so a reopened parent finds
+  // its children again and every ordinary list keeps a discarded one hidden.
+  const sideChats = await SideChats.open(config.stateDir);
   const heartbeats = await Heartbeats.open(config.stateDir);
 
   // Scheduled runs: every 30 seconds, start whatever is due. The store claims a
@@ -472,6 +476,7 @@ async function main(): Promise<void> {
     handovers,
     routines,
     routineRuns,
+    sideChats,
     order,
     prompts,
     agentPresets,

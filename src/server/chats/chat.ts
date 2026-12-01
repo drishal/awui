@@ -62,6 +62,8 @@ export class ChatError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Extra machine-readable context for the client, under the answer's own `details` key: never a replacement for the message. */
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -126,8 +128,11 @@ export interface SideAttachment {
   toolActivity: boolean;
 }
 
-/** What a side chat's own status says: a pending request first, then the live run, then what it settled to. */
-function sideStatusOf(status: ChatStatus, asking: boolean): SideChatStatus {
+/**
+ * What a side chat's own status says: a pending request first, then the live run, then what it
+ * settled to. Shared with the store's record, so a row and the chat behind it never disagree.
+ */
+export function sideStatusOf(status: ChatStatus, asking: boolean): SideChatStatus {
   if (asking) return "needs_attention";
   if (status === "starting" || status === "running" || status === "stopping" || status === "compacting") return "running";
   if (status === "error") return "error";
@@ -917,6 +922,12 @@ export class Chat implements CheckpointHost {
   onNews?: (chat: Chat, kind: PushNote["kind"], body: string, request?: InteractionRequest) => void;
   /** A run started. */
   onRunStart?: (chat: Chat) => void;
+  /**
+   * A structural change: a session, a title, a run's state, a request or its answer, a tool call,
+   * a rename. What a side chat's durable record tracks, and what a parent's Side chats list is
+   * re-drawn from; text deltas never come through here.
+   */
+  onStructural?: (chat: Chat) => void;
   /** A chain's handoff step: the app moves this chat to another harness, `rest` of the chain with it. */
   onChainHandoff?: (chat: Chat, step: Extract<ChainStep, { kind: "handoff" }>, rest: ChainStep[]) => Promise<void>;
   /**
@@ -974,6 +985,11 @@ export class Chat implements CheckpointHost {
    * and it is created with no awui tools. Server-only, never serialized.
    */
   purpose?: "handoff-writer";
+  /**
+   * This chat's side chats as the snapshot carries them, stamped by the manager when the store
+   * is wired. Absent on a chat nobody asked a side question of, which is most of them.
+   */
+  sideList?: () => SideChatSummary[];
   /**
    * The tasks this chat delegated, newest first and bounded, as the snapshot carries them.
    * Installed by the orchestrator the first time this chat delegates; absent otherwise.
@@ -1151,6 +1167,8 @@ export class Chat implements CheckpointHost {
 
   snapshot(): ChatSnapshot {
     this.reducer.flushNow();
+    // Read once: every open side chat's stored row, newest use first; nothing when there are none.
+    const sideChats = this.sideList?.() ?? [];
     return {
       chatId: this.chatId,
       harnessId: this.adapter.id,
@@ -1181,6 +1199,7 @@ export class Chat implements CheckpointHost {
       limitedAccounts: [...this.limitedAccounts],
       ...(this.lineage ? { lineage: this.lineage } : {}),
       ...(this.side ? { side: this.sideSummary() } : {}),
+      ...(sideChats.length > 0 ? { sideChats } : {}),
     };
   }
 
@@ -1282,6 +1301,9 @@ export class Chat implements CheckpointHost {
     if (event.type === "user_message" || event.type === "assistant_end") this.lastActivity = this.talkedAt = Date.now();
     this.lastSeen = Date.now();
     this.reducer.apply(event.type === "user_message" ? this.withSentImages(event) : event);
+    // What a side chat's record tracks, and what a parent's Side chats list is redrawn from: a
+    // session, a title, a request and its answer, and a tool call. Text deltas stay out of it.
+    if (event.type === "session" || event.type === "title" || event.type === "request" || event.type === "request_cancelled" || event.type === "tool_start") this.onStructural?.(this);
     if (event.type === "user_message" || event.type === "session" || event.type === "title" || event.type === "request" || event.type === "request_cancelled") noteChat(this);
     if (event.type === "session") noteSessionOfChat(this);
     if (event.type === "user_message") this.checkpoints?.onUserTurn(event.text, event.command === true);
@@ -1304,6 +1326,14 @@ export class Chat implements CheckpointHost {
     return this.reducer.items.flatMap((i) => (i.kind === "user" && !i.command ? [i.text] : []));
   }
 
+  /**
+   * Whether any tool call has started here: for a prompt-only side chat, the point at which the
+   * shared worktree can no longer be trusted to its instruction alone.
+   */
+  get hasToolCall(): boolean {
+    return this.reducer.items.some((i) => i.kind === "tool");
+  }
+
   setCheckpointTurns(turns: number[]): void {
     if (turns.length === this.checkpointTurns.length && turns.every((t, i) => t === this.checkpointTurns[i])) return;
     this.checkpointTurns = turns;
@@ -1318,6 +1348,7 @@ export class Chat implements CheckpointHost {
     if (status === "idle" || status === "error" || status === "disposed") this.runStartedAt = null;
     this.reducer.emit({ type: "status", status, runStartedAt: this.runStartedAt });
     noteChat(this);
+    this.onStructural?.(this);
     // A fresh run's first echo is its prompt, not an interjection; anything the user sent while
     // this run was already going (a steer, a follow-up that drains) echoes after it.
     if (status === "running") this.reducer.runPromptSeen = false;
@@ -1769,6 +1800,7 @@ export class Chat implements CheckpointHost {
     if (!this.adapter.capabilities.supportsRename) throw new ChatError(400, "unsupported", "Rename is not supported");
     await this.live.rename(name);
     this.reducer.setTitle(name);
+    this.onStructural?.(this);
   }
 
   async compact(instructions?: string): Promise<void> {

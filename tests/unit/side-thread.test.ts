@@ -3,10 +3,10 @@
 // brief are pure; the route is driven against the fake harness, once without awui's own
 // harness (a fork) and once with it.
 import { afterEach, describe, expect, it } from "vitest";
-import type { ChatItem, ChatSnapshot, SideThreadResult } from "../../src/shared/protocol.js";
+import type { ChatItem, ChatSnapshot, SideChatList, SideThreadResult } from "../../src/shared/protocol.js";
 import { FakeAdapter } from "../../src/server/harness/fake.js";
 import { BRIEF_MAX_CHARS, SIDE_DIGEST_MAX_CHARS, TOOL_STOPPED_NOTE, TOOL_UNFINISHED_NOTE, sideBriefPrompt, sideCut, sideDigest, sideThreadPrompt, toSeed, type HandoffTurn } from "../../src/server/harness/handoff.js";
-import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
+import { makeTestApp, openSse, signedIn, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
 afterEach(async () => {
@@ -247,5 +247,213 @@ describe("the side route", () => {
     expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ turn: 7, question: "why?" })).body).toMatchObject({ code: "no_turn" });
     expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ turn: 1, question: "  " })).status).toBe(400);
     expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ turn: 1, question: "x".repeat(2_001) })).status).toBe(400);
+  });
+});
+
+/** Start one side chat through the route (a question, no turn: the latest finished turn). */
+async function started(client: Awaited<ReturnType<typeof signedIn>>, chat: ChatSnapshot, question: string) {
+  const opened = await client.post(`/api/chats/${chat.chatId}/side`).send({ question });
+  expect(opened.status).toBe(201);
+  return opened.body as SideThreadResult;
+}
+
+const sideList = async (client: Awaited<ReturnType<typeof signedIn>>, chatId: string) => ((await client.get(`/api/chats/${chatId}/side`)).body as SideChatList).sideChats;
+
+describe("the side-chat records", () => {
+  it("lists a parent's side chats and reopens the latest without a model turn or a second writer", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "First question");
+    const listed = await sideList(agent, chat.chatId);
+    expect(listed.map((s) => s.id)).toEqual([first.side.id]);
+    expect(listed[0]).toMatchObject({ chatId: first.snapshot.chatId, title: "First question", contextMode: "fork", readOnly: false, anchorTurn: null, status: expect.stringMatching(/running|done/) });
+
+    const side = (t as TestApp).manager.get(first.snapshot.chatId);
+    await side.waitSettled();
+    const prompts = side.userTurns().length;
+    const reopened = await agent.post(`/api/chats/${chat.chatId}/side`).send({});
+    expect(reopened.status).toBe(200);
+    const body = reopened.body as SideThreadResult;
+    expect(body.reused).toBe(true);
+    expect(body.side.id).toBe(first.side.id);
+    // Attached to the live chat, never a second writer on the session.
+    expect(body.snapshot.chatId).toBe(first.snapshot.chatId);
+    expect(side.userTurns().length).toBe(prompts);
+  });
+
+  it("opens one named side chat, and refuses an unknown id or another parent's", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "First question");
+    expect(((await agent.post(`/api/chats/${chat.chatId}/side`).send({ sideId: first.side.id })).body as SideThreadResult).side.id).toBe(first.side.id);
+    expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ sideId: "no-such-side" })).body).toMatchObject({ code: "side_not_found" });
+    const other = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: chat.workspace.id })).body as ChatSnapshot;
+    expect((await agent.post(`/api/chats/${other.chatId}/side`).send({ sideId: first.side.id })).body).toMatchObject({ code: "side_not_found" });
+  });
+
+  it("refuses a turn with no question, an id with a question, an empty open, and a side chat starting another", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ turn: 1 })).body).toMatchObject({ code: "bad_side_body" });
+    expect((await agent.post(`/api/chats/${chat.chatId}/side`).send({ sideId: "x", question: "why?" })).body).toMatchObject({ code: "bad_side_body" });
+    // Nothing to reopen yet.
+    const empty = await agent.post(`/api/chats/${chat.chatId}/side`).send({});
+    expect(empty.status).toBe(404);
+    expect(empty.body).toMatchObject({ code: "no_side_thread" });
+    const first = await started(agent, chat, "why is it slow?");
+    const nested = await agent.post(`/api/chats/${first.snapshot.chatId}/side`).send({ question: "and why?" });
+    expect(nested.status).toBe(409);
+    expect(nested.body).toMatchObject({ code: "side_nested" });
+  });
+
+  it("discards a side chat: its row goes, its writer closes, and its session never lists or resumes again", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "why is it slow?");
+    await (t as TestApp).manager.get(first.snapshot.chatId).waitSettled();
+    expect((await agent.delete(`/api/chats/${chat.chatId}/side/${first.side.id}`)).body).toMatchObject({ discarded: true });
+    expect((t as TestApp).manager.peek(first.snapshot.chatId)).toBeUndefined();
+    expect(await sideList(agent, chat.chatId)).toEqual([]);
+    // Hidden everywhere, and a resume cannot bring it back as an ordinary chat.
+    const sessions = (await agent.get("/api/sessions")).body as { sessions: Array<{ id: string }> };
+    expect(sessions.sessions.some((s) => s.id === first.side.sessionId)).toBe(false);
+    const native = (await agent.get(`/api/harnesses/fake/sessions?workspaceId=${chat.workspace.id}`)).body as { sessions: Array<{ id: string }> };
+    expect(native.sessions.some((s) => s.id === first.side.sessionId)).toBe(false);
+    const resumed = await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: chat.workspace.id, sessionId: first.side.sessionId });
+    expect(resumed.status).toBe(409);
+    expect(resumed.body).toMatchObject({ code: "side_discarded" });
+  });
+
+  it("resumes a closed side chat with its attachment, and never as an ordinary chat", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "why is it slow?");
+    const side = (t as TestApp).manager.get(first.snapshot.chatId);
+    await side.waitSettled();
+    const prompts = side.userTurns().length;
+    const nativeId = side.nativeId!;
+    await side.dispose("reaped for the test");
+    const resumed = await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: chat.workspace.id, sessionId: first.side.sessionId });
+    expect(resumed.status).toBe(200);
+    const snap = resumed.body as ChatSnapshot;
+    expect(snap.side).toMatchObject({ id: first.side.id, contextMode: "fork", readOnly: false });
+    // Reopened with its native id, no tools, and no resume prompt.
+    expect((t as TestApp).fake.resumed.at(-1)?.nativeId).toBe(nativeId);
+    expect((t as TestApp).fake.resumed.at(-1)?.toolEnv).toBeUndefined();
+    expect(snap.items.filter((i) => i.kind === "user")).toHaveLength(prompts);
+  });
+
+  it("finds the same children after the parent is reopened as a new chat", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "why is it slow?");
+    const parent = (t as TestApp).manager.get(chat.chatId);
+    await parent.waitSettled();
+    const parentSession = parent.sessionId!;
+    await parent.dispose("reaped for the test");
+    const reopened = (await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: chat.workspace.id, sessionId: parentSession })).body as ChatSnapshot;
+    expect(reopened.chatId).not.toBe(chat.chatId);
+    expect(await sideList(agent, reopened.chatId)).toMatchObject([{ id: first.side.id }]);
+    // The rail draws from the snapshot before any list fetch.
+    expect(reopened.sideChats?.map((s) => s.id)).toEqual([first.side.id]);
+  });
+
+  it("rekeys a parent's children when the parent's own session id changes, and a child's own record too", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "why is it slow?");
+    const parent = (t as TestApp).manager.get(chat.chatId);
+    parent.apply({ type: "session", nativeId: "cleared-parent" });
+    await until(() => (t as TestApp).sideChats.of("fake:cleared-parent").length === 1);
+    expect((t as TestApp).sideChats.of(parent.sessionId!).map((r) => r.id)).toEqual([first.side.id]);
+    // The child's own session moved too: the record follows, and the old id stays hidden.
+    const side = (t as TestApp).manager.get(first.snapshot.chatId);
+    side.apply({ type: "session", nativeId: "cleared-side" });
+    await until(() => (t as TestApp).sideChats.get(first.side.id)?.sessionId === "fake:cleared-side");
+    expect((t as TestApp).sideChats.ownsSession(first.side.sessionId!)).toBe(true);
+    expect((t as TestApp).sideChats.forSession("fake:cleared-side")?.id).toBe(first.side.id);
+  });
+
+  it("tracks a side chat's status and tells the parent's viewers, without a transcript", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const sse = openSse(t as TestApp, chat.chatId, agent.cookie);
+    const first = await started(agent, chat, "why is it slow?");
+    await until(() => (t as TestApp).sideChats.get(first.side.id)?.lastStatus === "done");
+    expect((await sideList(agent, chat.chatId))[0]?.status).toBe("done");
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "side_chats"));
+    const event = sse.chatEvents().find((e) => e.type === "side_chats") as unknown as { sideChats: Array<{ id: string; title: string }> };
+    expect(event.sideChats).toMatchObject([{ id: first.side.id, title: "why is it slow?" }]);
+    // Metadata only: no items, no question, no answer.
+    expect(JSON.stringify(event)).not.toContain("hello side");
+    sse.close();
+  });
+
+  it("shows a side approval as needing attention, and a harness failure as an error", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const asking = await started(agent, chat, "ask me something");
+    await until(() => (t as TestApp).sideChats.get(asking.side.id)?.lastStatus === "needs_attention");
+    // A harness that says the session itself failed (the fake never does, so the event is applied directly).
+    const broken = await started(agent, chat, "tell me about the tests");
+    (t as TestApp).manager.get(broken.snapshot.chatId!).apply({ type: "fatal", message: "Fake failure" });
+    await until(() => (t as TestApp).sideChats.get(broken.side.id)?.lastStatus === "error");
+    const listed = await sideList(agent, chat.chatId);
+    expect(listed.find((s) => s.id === asking.side.id)?.status).toBe("needs_attention");
+    expect(listed.find((s) => s.id === broken.side.id)?.status).toBe("error");
+    // Neither entered the parent's transcript.
+    expect((t as TestApp).manager.get(chat.chatId).snapshot().items.filter((i) => i.kind === "request")).toEqual([]);
+  });
+});
+
+describe("the shared-worktree guard", () => {
+  it("blocks a parent's file restore while a prompt-only child runs or has used a tool", async () => {
+    t = await makeTestApp({ chunkDelayMs: 40, withCheckpoints: true });
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "slow why?");
+    const blocked = await agent.post(`/api/chats/${chat.chatId}/checkpoints/1/restore`).send({ paths: [] });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body).toMatchObject({ code: "side_worktree_untracked", details: { sideChats: [{ id: first.side.id, title: "slow why?" }] } });
+    // Discarding it is the way out, and it is the only child named.
+    await agent.delete(`/api/chats/${chat.chatId}/side/${first.side.id}`);
+    const after = await agent.post(`/api/chats/${chat.chatId}/checkpoints/1/restore`).send({ paths: [] });
+    expect(after.body?.code).not.toBe("side_worktree_untracked");
+  });
+
+  it("does not block a child that settled without touching anything, and never blocks enforced read-only", async () => {
+    t = await makeTestApp({ withCheckpoints: true });
+    t.registry.register(new FakeAdapter({ id: "awui", displayName: "Awui" }));
+    await t.registry.refreshStatus();
+    const { agent, chat } = await asked();
+    const quiet = await started(agent, chat, "just a question");
+    await until(() => (t as TestApp).sideChats.get(quiet.side.id)?.lastStatus === "done");
+    expect((t as TestApp).sideChats.get(quiet.side.id)?.toolActivity).toBe(false);
+    expect((t as TestApp).sideChats.untrackedFor(chat.chatId ? (t as TestApp).manager.get(chat.chatId).sessionId! : "")).toEqual([]);
+    // The awui branch is enforced read-only, even after it uses a tool.
+    const readOnly = await started(agent, chat, "tool please");
+    expect(readOnly.readOnly).toBe(true);
+    await until(() => (t as TestApp).sideChats.get(readOnly.side.id)?.lastStatus === "done");
+    expect((t as TestApp).sideChats.untrackedFor((t as TestApp).manager.get(chat.chatId).sessionId!)).toEqual([]);
+    expect((await agent.post(`/api/chats/${chat.chatId}/checkpoints/1/restore`).send({ paths: [] })).body?.code).not.toBe("side_worktree_untracked");
+  });
+});
+
+describe("side chat actions", () => {
+  it("refuses rotate, handoff, fork, chain, and handover inside a side chat", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "why is it slow?");
+    const id = first.snapshot.chatId!;
+    const refused = [
+      await agent.post(`/api/chats/${id}/rotate`).send({}),
+      await agent.post(`/api/chats/${id}/handoff`).send({ harness: "fake-b" }),
+      await agent.post(`/api/chats/${id}/fork`).send({ through: 1 }),
+      await agent.put(`/api/chats/${id}/chain`).send({ steps: [] }),
+      await agent.post("/api/sessions/handover").send({ harnessId: "fake", workspaceId: chat.workspace.id, sessionId: first.side.sessionId }),
+    ];
+    for (const answer of refused) {
+      expect(answer.status).toBe(409);
+      expect(answer.body).toMatchObject({ code: "side_chat_action", error: "Not available in a side chat." });
+    }
   });
 });
