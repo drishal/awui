@@ -130,7 +130,8 @@ test("the dock keeps its own frost, so its face does not pick up the hue of what
     const cs = getComputedStyle(card);
     const raw = cs.getPropertyValue("--glass-tint").trim();
     const fromVar = /^var\((--[a-z0-9-]+)\)$/i.exec(raw);
-    const tint = fromVar ? cs.getPropertyValue(fromVar[1]).trim() : raw;
+    const name = fromVar?.[1];
+    const tint = name ? cs.getPropertyValue(name).trim() : raw;
     return { tint, saturate: cs.getPropertyValue("--glass-saturate").trim(), filter: cs.backdropFilter };
   });
   expect(frost.tint).toBe("92%");
