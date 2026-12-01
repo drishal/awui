@@ -125,6 +125,15 @@ export function originWords(s: ProjectSession): string | null {
 }
 
 /**
+ * Whether a list draws the rows' leading mark column: a list that mixes harnesses names each row's harness
+ * there, and a thread a bot started keeps that column for its bot's mark in any list — a second column for
+ * one kind of row would put two titles at different left edges.
+ */
+export function drawsMarkColumn(rows: readonly Pick<ProjectSession, "harnessId" | "bot">[]): boolean {
+  return rows.some((row) => row.harnessId !== rows[0]?.harnessId || row.bot !== undefined);
+}
+
+/**
  * What a tagged row says before the project it is out of, in the branch's place. The agent's own words lead
  * — it is the fact that changed, and the project is only where the row lives — and `blocked` is the one state
  * whose word its own note does not already say: `waiting on CI` alone read as a finished row, so the row says
@@ -175,7 +184,9 @@ export interface RowState {
  * What a row's two state slots say (the plan's colour contract, docs/ui.md):
  *  - the leading mark is a run's ring, the amber question of a row waiting on you, or — in a list that
  *    mixes harnesses — the harness's dot; a list of one harness has no identity to show, so it draws no
- *    column and gives its titles that 16px back;
+ *    column and gives its titles that 16px back. A bot-tagged row keeps the column for its bot's own mark
+ *    (`lead: "bot"`, drawn as a button by the row), and the state moves to the meta slot like a columnless
+ *    list's;
  *  - the meta holds the age, or one state word elsewhere than its own Needs-you/Working section.
  *    A list with no leading column states the run in the meta instead, in front of its word (or the age).
  *    Inside either section the row's mark and heading carry the state, so no word repeats it.
@@ -184,13 +195,15 @@ export interface RowState {
  * Nothing else on the row is coloured: amber is needs-you, accent is a run or the word for one, green is
  * done, and unread is the title's weight.
  */
-export function rowState(s: ProjectSession, opts: { working: boolean; showHarness: boolean; section?: "needs" | "working" | null; now?: number }): RowState {
+export function rowState(s: ProjectSession, opts: { working: boolean; showHarness: boolean; section?: "needs" | "working" | null; now?: number; lead?: "bot" }): RowState {
   const snoozed = (s.snoozedUntil ?? 0) > (opts.now ?? Date.now());
   const run: RowMetaMark | null = opts.working && !s.asking ? "working" : s.asking ? "needs" : null;
-  const mark: RowMark | null = opts.showHarness ? (run ?? "harness") : null;
+  // The bot's own mark takes the leading slot, so it says nothing about the state.
+  const lead = opts.showHarness && opts.lead !== "bot";
+  const mark: RowMark | null = lead ? (run ?? "harness") : null;
   // A list of one harness has no column to put them in, and a run's state must not move the titles: the ring
   // and the amber dot go in the meta slot, where their word already sits.
-  const metaMark = opts.showHarness ? null : run;
+  const metaMark = lead ? null : run;
   return { mark, metaMark, word: rowWord(s, opts.working, snoozed, opts.section), glyph: rowGlyph(s), unread: s.unread === true };
 }
 

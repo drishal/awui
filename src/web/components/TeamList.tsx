@@ -3,6 +3,7 @@
 // mark, the model, the thinking level, the capability words, the spend — and its threads are the ordinary
 // session rows: the same classes, the same mark column, the agent's own status under the title. Opening a
 // thread is the sidebar's own open path, with the scope switched to the thread's harness first.
+import { useEffect, useRef } from "react";
 import type { BotProfile, HarnessStatus, ProjectSession, RoomSummary } from "../../shared/protocol.js";
 import { IconAgents, IconChevronDown, IconPlus } from "../icons.js";
 import { harnessColor } from "../harness-colors.js";
@@ -32,6 +33,7 @@ export function TeamList({
   onNewRoom,
   onRefreshRooms,
   onNewBot,
+  focusBot,
 }: {
   /** The profiles, null until the list arrives. */
   bots: BotProfile[] | null;
@@ -49,6 +51,8 @@ export function TeamList({
   onNewRoom: () => void;
   onRefreshRooms: () => void;
   onNewBot: () => void;
+  /** The card to bring into view — what a bot thread's mark lands on — with the moment it was asked for. */
+  focusBot: { id: string; at: number } | null;
 }) {
   const team = buildTeam({ bots, sessions, rooms: rooms ?? [], harnesses });
   return (
@@ -85,7 +89,14 @@ export function TeamList({
             </li>
           ) : null}
           {team.bots.map((bot) => (
-            <BotCard key={bot.id || "deleted"} bot={bot} isActive={isActive} isWorking={isWorking} onOpenThread={onOpenThread} />
+            <BotCard
+              key={bot.id || "deleted"}
+              bot={bot}
+              isActive={isActive}
+              isWorking={isWorking}
+              onOpenThread={onOpenThread}
+              focusAt={focusBot !== null && bot.id !== "" && focusBot.id === bot.id ? focusBot.at : null}
+            />
           ))}
         </ul>
       </li>
@@ -94,14 +105,28 @@ export function TeamList({
   );
 }
 
-function BotCard({ bot, isActive, isWorking, onOpenThread }: {
+function BotCard({ bot, isActive, isWorking, onOpenThread, focusAt }: {
   bot: TeamBot;
   isActive: (s: ProjectSession) => boolean;
   isWorking: (s: ProjectSession) => boolean;
   onOpenThread: (s: ProjectSession, newTab: boolean) => void;
+  /** When this card was asked for (a bot thread's mark, the palette's Open Team): it comes into view then. */
+  focusAt: number | null;
 }) {
+  const ref = useRef<HTMLLIElement>(null);
+  // The card is drawn after the switch, so this runs on the render that lands in Team: `nearest` keeps the
+  // list where it is when the card is already on screen.
+  useEffect(() => {
+    if (focusAt !== null) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [focusAt]);
   return (
-    <li className={`team-bot${bot.deleted ? " is-deleted" : ""}`} data-testid="team-bot" data-bot={bot.name}>
+    <li
+      ref={ref}
+      className={`team-bot${bot.deleted ? " is-deleted" : ""}${focusAt !== null ? " is-focused" : ""}`}
+      data-testid="team-bot"
+      data-bot={bot.name}
+      data-bot-id={bot.id || undefined}
+    >
       <div className="team-bot-head">
         {bot.harness ? <HarnessMark harness={bot.harness} size={16} /> : null}
         <span className="team-bot-name">{bot.name}</span>

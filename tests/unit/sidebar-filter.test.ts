@@ -179,9 +179,9 @@ describe("what to hide", () => {
     expect(applyHidden(list, [], ctx)).toBe(list);
     expect(applyHidden(list, ["sleeping"], ctx).sessions.map((x) => x.id)).toEqual(["routine", "main", "worktree"]);
     expect(applyHidden(list, ["automation", "defaultBranch"], ctx).sessions.map((x) => x.id)).toEqual(["quiet", "worktree"]);
-    expect(hideCounts(list, ctx)).toEqual({ sleeping: 1, defaultBranch: 1, automation: 1, agent: 0 });
+    expect(hideCounts(list, ctx)).toEqual({ sleeping: 1, defaultBranch: 1, automation: 1, agent: 0, bot: 0 });
     // The archived are already out of the list: they are no toggle's business.
-    expect(hideCounts({ ...list, sessions: [s("gone", { archived: true, origin: "routine" })] }, ctx)).toEqual({ sleeping: 0, defaultBranch: 0, automation: 0, agent: 0 });
+    expect(hideCounts({ ...list, sessions: [s("gone", { archived: true, origin: "routine" })] }, ctx)).toEqual({ sleeping: 0, defaultBranch: 0, automation: 0, agent: 0, bot: 0 });
   });
 
   it("says on hover how a row began, and nothing for an ordinary one", () => {
@@ -191,6 +191,23 @@ describe("what to hide", () => {
     expect(provenanceOf(s("a", { updatedAt: at(70) }), ctx)).toBe("Sleeping for 2 days");
     expect(provenanceOf(s("a", { workspaceId: "main", updatedAt: at(1) }), ctx)).toBe("On main");
     expect(provenanceOf(s("a", { origin: "routine", updatedAt: at(30) }), ctx)).toBe("Started by a scheduled routine · Sleeping for 1 day");
+  });
+
+  it("hides a bot's threads, tagged or whose profile is gone", () => {
+    const bots = [{ id: "b1", name: "Atlas", harnessId: asHarnessId("pi"), model: "fake/model-1", thinkingLevel: null, instructions: "", role: "lead", accent: null, permissionMode: null, revision: 1, createdAt: 0, updatedAt: 0 }];
+    expect(hiddenBy(s("a", { bot: "b1", updatedAt: at(1) }), ["bot"], { ...ctx, bots })).toBe("bot");
+    // The profile is deleted: the server's tag stays, so the thread is still a bot's.
+    expect(hiddenBy(s("a", { bot: "gone", updatedAt: at(1) }), ["bot"], { ...ctx, bots })).toBe("bot");
+    expect(hiddenBy(s("a", { updatedAt: at(1) }), ["bot"], { ...ctx, bots })).toBeNull();
+    // The tag alone decides it, so the count is right before (and without) the profiles arriving.
+    const list: SessionsOverview = { ...overview, sessions: [s("bot", { bot: "b1" }), s("plain")] };
+    expect(hideCounts(list, ctx).bot).toBe(1);
+    expect(applyHidden(list, ["bot"], ctx).sessions.map((x) => x.id)).toEqual(["plain"]);
+    // What the row's hover card says: the bot, then the model it runs on.
+    expect(provenanceOf(s("a", { bot: "b1", updatedAt: at(1) }), { ...ctx, bots })).toBe("Bot: Atlas · fake/model-1");
+    expect(provenanceOf(s("a", { bot: "gone", updatedAt: at(1) }), { ...ctx, bots })).toBe("Bot: Deleted bot");
+    // Nothing is named while the list has not arrived.
+    expect(provenanceOf(s("a", { bot: "b1", updatedAt: at(1) }), ctx)).toBeNull();
   });
 
   it("reads stored toggles leniently", () => {

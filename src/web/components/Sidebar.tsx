@@ -14,7 +14,7 @@ import { useHoverCard, type CardSide } from "../hover-card.js";
 import { menuStep, useMenuKeys } from "../menu-focus.js";
 import { useFocusTrap } from "../focus-trap.js";
 import { shortPath } from "../project-path.js";
-import { IconArchive, IconArrowLeft, IconCheck, IconCheckSquare, IconChevronDown, IconChevronLeft, IconChevronUp, IconClock, IconDot, IconImage, IconMore, IconNewTab, IconPin, IconPlus, IconSearch, IconSettings, IconSidebar, IconTerminal, IconWarning, IconSplit, IconX } from "../icons.js";
+import { IconAgents, IconArchive, IconArrowLeft, IconCheck, IconCheckSquare, IconChevronDown, IconChevronLeft, IconChevronUp, IconClock, IconDot, IconImage, IconMore, IconNewTab, IconPin, IconPlus, IconSearch, IconSettings, IconSidebar, IconTerminal, IconWarning, IconSplit, IconX } from "../icons.js";
 import { isModKey, shortcutHint } from "../shortcuts.js";
 import { copyResumeCommand, useResumeCommand } from "../resume-command.js";
 import type { UsageLimits } from "../../shared/protocol.js";
@@ -24,6 +24,8 @@ import { focusProject, groupByProject, isWorking as statusWorking, localeWeekSta
 import { RECENT_PAGE, SHOW_MORE, projectTag, recentRows, type ProjectTag } from "../recent-view.js";
 import { effectiveSidebarView, useSidebarView } from "../sidebar-view.js";
 import { applyHidden, applyQuick, asHideGroups, asQuickFilter, chipsShown, escapeClears, hideCounts, provenanceOf, quickCounts, QUICK_LABELS, type HideGroup, type QuickFilter } from "../sidebar-filter.js";
+import { botOf } from "../team.js";
+import { BotGlyph } from "./BotGlyph.js";
 import { load, save } from "../storage.js";
 import { harnessColor } from "../harness-colors.js";
 import { HarnessMenu } from "./HarnessMenu.js";
@@ -39,7 +41,7 @@ import { projectSlots, type ProjectMonogram } from "../project-badge.js";
 import { enterSelection, leaveSelection, setSelectionOrder, toggleSelection, useSelectionMode } from "../selection-mode.js";
 import { SnoozeUntil } from "./SnoozeUntil.js";
 import { plainTitle } from "../plain-title.js";
-import { rowState, rowSubline, rowTitle, runElapsed, type TagFact } from "../session-state.js";
+import { drawsMarkColumn, rowState, rowSubline, rowTitle, runElapsed, type TagFact } from "../session-state.js";
 import { matchSpan } from "../sidebar-filter.js";
 import { type Box, firstLineBox, glide, handoff, MORPH_IN_MS } from "../morph.js";
 import { boxOf } from "../measure.js";
@@ -99,6 +101,10 @@ const RowActions = createContext<{
   notice: (text: string) => void;
   /** When every limited account window resets, for the menu entry below. */
   snoozeReset: number | null;
+  /** The bot profiles: a tagged row's mark names its bot, and its hover line adds the model. */
+  bots?: BotProfile[] | null;
+  /** Open a bot's card in Team, from the mark a tagged row wears (the way back to Team). */
+  openBot?: (botId: string) => void;
 }>({ warm: () => {}, resumable: () => false, notice: () => {}, snoozeReset: null });
 const HOVER_WARM_MS = 90;
 /** How long the mouse rests on a row before its hover card shows. */
@@ -169,7 +175,9 @@ function RowMenu({
     ...(below ? { top: anchor.bottom + 4, bottom: "auto" } : { top: "auto", bottom: window.innerHeight - rowTop + 4 }),
     ...(height > room ? { maxHeight: room, overflowY: "auto" as const } : {}),
   };
-  const { beside, resumable, reclaim: reclaimFn, notice } = useContext(RowActions);
+  const { beside, resumable, reclaim: reclaimFn, notice, bots, openBot } = useContext(RowActions);
+  // The mark a bot thread wears is a pointer away; the menu is the same way back for the keyboard.
+  const bot = botOf(s, bots);
   const canResume = markable && resumable(s);
   const { resume, why } = useResumeCommand(canResume ? { harnessId: s.harnessId, sessionId: s.id, workspaceId: s.workspaceId } : null);
   const pick = (change: MarkChange) => {
@@ -204,6 +212,20 @@ function RowMenu({
               }}
             >
               <IconSplit size={14} /> Open beside
+            </button>
+          </li>
+        ) : null}
+        {bot && openBot ? (
+          <li role="none">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                openBot(bot.id);
+              }}
+            >
+              <IconAgents size={14} /> Open {bot.name} in Team
             </button>
           </li>
         ) : null}
@@ -469,13 +491,16 @@ function SessionRow({
   const hit = query ? matchSpan(titleText, query) : null;
   // A session not saved yet has nothing to mark.
   const markable = !s.id.includes(":live-");
-  const { warm } = useContext(RowActions);
+  const { warm, bots, openBot } = useContext(RowActions);
+  // A thread a bot started wears its bot's mark in the leading column, which is also the way back to Team:
+  // that column states the bot, so the run's ring and a question's amber dot move to the age's slot.
+  const bot = botOf(s, bots);
   // The line under the title names the project, the agent's own status, how the session began (a
   // delegated task, a routine), or a branch that differs from its group. Without one the row is a
   // single line; its ⋯ replaces the age on hover.
   const sub = rowSubline(s, { tag, branch, groupBranch });
   // Inside its own state section, the leading mark says the state; the meta line keeps the age.
-  const state = rowState(s, { working, showHarness, section: stateTone });
+  const state = rowState(s, { working, showHarness: showHarness || bot !== null, section: stateTone, ...(bot ? { lead: "bot" as const } : {}) });
   const meta = (
     <span className="session-meta">
       {state.metaMark === "working" ? (
@@ -600,7 +625,10 @@ function SessionRow({
         aria-current={active ? "true" : undefined}
         title={rowTitle(s, { tag, branch, groupBranch })}
       >
-        {state.mark === "working" ? (
+        {bot ? (
+          // The bot's mark is its own button just outside this one (nested buttons are not a thing).
+          <span className="session-bot-slot" aria-hidden="true" />
+        ) : state.mark === "working" ? (
           <WorkingRing harnessId={s.harnessId} colored />
         ) : state.mark === "needs" ? (
           // Waiting on a person is not work in progress: the row wears the amber mark of a question, not the
@@ -634,6 +662,10 @@ function SessionRow({
           ) : null}
         </span>
       </button>
+      {bot && openBot ? (
+        // In the mark column, over the slot the row reserves: the way back to the bot in Team.
+        <BotGlyph bot={bot} harnessId={s.harnessId} className="session-bot" onOpen={() => openBot(bot.id)} />
+      ) : null}
       <button
         ref={moreRef}
         type="button"
@@ -780,8 +812,9 @@ function SectionList({
 
 /**
  * The session list is one tab stop, not two per row: ↑/↓ walk its rows (Home/End to the ends, no wrapping,
- * since the list has a first and a last), Enter opens the focused one, and every row's ⋯ leaves the tab
- * order — Shift+F10 or the ContextMenu key opens that row's menu where a mouse would right-click.
+ * since the list has a first and a last), Enter opens the focused one, and every row's ⋯ and bot mark leave
+ * the tab order — Shift+F10 or the ContextMenu key opens that row's menu where a mouse would right-click,
+ * which is where a bot thread's way back to Team is for the keyboard.
  */
 function useListKeys(list: RefObject<HTMLUListElement | null>) {
   // The tab stop follows the row on screen: the open one, else where the keyboard already is, else the first.
@@ -792,7 +825,7 @@ function useListKeys(list: RefObject<HTMLUListElement | null>) {
     if (rows.length === 0) return;
     const stop = rows.find((el) => el === document.activeElement) ?? rows.find((el) => el.getAttribute("aria-current") === "true") ?? rows[0];
     for (const el of rows) if (el.tabIndex !== (el === stop ? 0 : -1)) el.tabIndex = el === stop ? 0 : -1;
-    for (const more of root.querySelectorAll<HTMLElement>(".session-more")) more.tabIndex = -1;
+    for (const more of root.querySelectorAll<HTMLElement>(".session-more, .session-bot")) more.tabIndex = -1;
   });
   return (e: React.KeyboardEvent<HTMLUListElement>) => {
     // Alt+↑/↓ is the row's own move, and the browser keeps Ctrl/⌘/Shift chords.
@@ -911,8 +944,8 @@ function ProjectGroupView({
   // another group checks out the same repository (then "main" is what tells the two apart).
   const headBranch = checkout?.branch && (sharesRepo || !isTrunkBranch(checkout.branch)) ? checkout.branch : null;
   // One harness in the list means one dot on every row: the sidebar's harness row above already names it,
-  // so the rows drop theirs and their titles keep the slot.
-  const mixedHarness = sessions.some((row) => row.harnessId !== sessions[0]?.harnessId);
+  // so the rows drop theirs and their titles keep the slot — unless a bot's thread keeps that column (drawsMarkColumn).
+  const mixedHarness = drawsMarkColumn(sessions);
   const limit = (current ? VISIBLE_CURRENT : VISIBLE_OTHER) + pages * SHOW_MORE;
   const weekStart = useMemo(localeWeekStart, []);
   const all = useMemo(() => projectRows(sessions, { now, weekStartsOn: weekStart, ...(order ? { order } : {}) }), [sessions, now, weekStart, order]);
@@ -1207,7 +1240,7 @@ function FocusedProjectView({
   // The current project's first page spreads over the date sections as they come, newest first, and each
   // "Show more" adds SHOW_MORE rows to it.
   const allSessions = sections.flatMap((sec) => sec.sessions);
-  const mixedHarness = allSessions.some((row) => row.harnessId !== allSessions[0]?.harnessId);
+  const mixedHarness = drawsMarkColumn(allSessions);
   const projRows = projectRows(allSessions, { now, weekStartsOn: localeWeekStart(), ...(order ? { order } : {}) });
 
   // Each row's group (its date key) bounds a drag or a Move up/down, as in the unscoped list.
@@ -1321,6 +1354,10 @@ export function Sidebar(props: {
   bots: BotProfile[] | null;
   /** Open the bot profile dialog for a new bot (Team's own entry, and its empty state's). */
   onNewBot: () => void;
+  /** The way back to a bot from its thread's mark: the Awui scope, the saved Team view, that card in view. */
+  onOpenBot: (botId: string) => void;
+  /** The bot Team brings into view, with a counter so asking for the same bot twice scrolls there twice. */
+  focusBot: { id: string; at: number } | null;
   harnesses: HarnessStatus[];
   harnessId: string | null;
   onHarness: (id: string) => void;
@@ -1400,7 +1437,7 @@ export function Sidebar(props: {
     setHide(next);
     save("sidebarHide", next);
   };
-  const hideCtx = { now, keep: isActiveSession, ...(props.overview.checkouts ? { checkouts: props.overview.checkouts } : {}) };
+  const hideCtx = { now, keep: isActiveSession, bots: props.bots, ...(props.overview.checkouts ? { checkouts: props.overview.checkouts } : {}) };
   const hideCount = useMemo(() => hideCounts(props.overview, hideCtx), [props.overview, now, props.activeSessionId, props.activeChatId]);
   // What the list shows before the chip narrows it: the hidden kinds are already out, so
   // the chip's counts agree with the rows.
@@ -1578,8 +1615,9 @@ export function Sidebar(props: {
   // Every list that is one harness drops the row dots (see ProjectGroupView); the sections and the
   // projectless history read the whole overview for it.
   // The Recent list and the sections show only the selected harness's sessions, so that is the set to judge: reading
-  // the whole overview put the same blue dot on every row of anyone who uses two harnesses.
-  const oneHarness = new Set(overview.sessions.filter((s) => !props.harnessId || s.harnessId === props.harnessId).map((s) => s.harnessId)).size <= 1;
+  // the whole overview put the same blue dot on every row of anyone who uses two harnesses. A bot-tagged thread
+  // keeps the column for its own mark, whatever the list's harnesses (drawsMarkColumn).
+  const marks = drawsMarkColumn(overview.sessions.filter((s) => !props.harnessId || s.harnessId === props.harnessId));
   // One hue per project, worked out once over the sidebar's whole set of folders: two of three projects
   // used to wear the same colour by chance (the slot is a hash of the name, mod 4), and a badge that
   // repeats says nothing. The set is the overview's projects, so a folder keeps its hue in its head, in the
@@ -1593,7 +1631,7 @@ export function Sidebar(props: {
       active={isActive(s)}
       working={isWorking(s)}
       harnessName={names.get(s.harnessId) ?? s.harnessId}
-      showHarness={!oneHarness}
+      showHarness={marks}
       stateTone={stateTone}
       query={props.query}
       tag={projectTag(overview, s)}
@@ -1611,7 +1649,7 @@ export function Sidebar(props: {
       active={isActive(s)}
       working={isWorking(s)}
       harnessName={names.get(s.harnessId) ?? s.harnessId}
-      showHarness={!oneHarness}
+      showHarness={marks}
       query={props.query}
       tag={tag}
       slot={tagSlot(tag)}
@@ -1622,7 +1660,7 @@ export function Sidebar(props: {
   );
 
   return (
-    <RowActions.Provider value={{ warm: props.onWarmSession, snoozeReset: limitResetAt(props.limits), ...(props.onOpenBeside ? { beside: props.onOpenBeside } : {}), resumable, ...(props.onReclaimSession ? { reclaim: props.onReclaimSession } : {}), notice: props.onNotice }}>
+    <RowActions.Provider value={{ warm: props.onWarmSession, snoozeReset: limitResetAt(props.limits), ...(props.onOpenBeside ? { beside: props.onOpenBeside } : {}), resumable, ...(props.onReclaimSession ? { reclaim: props.onReclaimSession } : {}), notice: props.onNotice, bots: props.bots, openBot: props.onOpenBot }}>
       <div className={`backdrop${props.open ? " is-open" : ""}`} onClick={props.onClose} aria-hidden="true" />
       <aside
         ref={asideRef}
@@ -1782,6 +1820,7 @@ export function Sidebar(props: {
               onNewRoom={props.onNewRoom}
               onRefreshRooms={props.onRefreshRooms}
               onNewBot={props.onNewBot}
+              focusBot={props.focusBot}
             />
           ) : null}
           {team ? null : (
@@ -1827,7 +1866,7 @@ export function Sidebar(props: {
                 icon={<IconWarning size={14} />}
                 title="Needs you"
                 sessions={needs}
-                showHarness={!oneHarness}
+                showHarness={marks}
                 row={(s) => sectionRow(s, "needs")}
               />
             ) : null}
@@ -1838,7 +1877,7 @@ export function Sidebar(props: {
                 icon={<WorkingRing colored={false} still />}
                 title="Working"
                 sessions={working}
-                showHarness={!oneHarness}
+                showHarness={marks}
                 open={workingOpen}
                 onToggle={() => {
                   setWorkingOpen(!workingOpen);
@@ -1848,13 +1887,13 @@ export function Sidebar(props: {
               />
             ) : null}
             {pinned.length > 0 ? (
-              <SectionList className="pinned-group" testId="pinned-group" icon={<IconPin size={14} />} title="Pinned" sessions={pinned} showHarness={!oneHarness} row={(s) => sectionRow(s)} />
+              <SectionList className="pinned-group" testId="pinned-group" icon={<IconPin size={14} />} title="Pinned" sessions={pinned} showHarness={marks} row={(s) => sectionRow(s)} />
             ) : null}
             {quickEmpty ? null : flat ? (
               // One flat list across projects (the Recent view, and every harness with no projects
               // to group): date headings, each row tagged with its project, a page at a time. One
               // group of its own, so the active row's wash keeps a scrolling box to sit in.
-              <li className={`project-group is-open flat-group${searchEverywhere ? " is-search" : ""}`} data-marks={oneHarness ? "none" : "harness"}>
+              <li className={`project-group is-open flat-group${searchEverywhere ? " is-search" : ""}`} data-marks={marks ? "harness" : "none"}>
                 <ul className="session-sublist">
                   <ActiveWash />
                   {recent.rows.map((r) =>

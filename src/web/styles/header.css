@@ -159,6 +159,13 @@
   content: none;
 }
 
+/* A bot's thread says whose it is beside the harness's word, where the row that opened it said the same: the
+   same mark, at the line's own height, and a button (it opens Team on that bot). */
+.chat-sub .bot-glyph {
+  width: 16px;
+  height: 16px;
+}
+
 /* A delegated child's provenance: the harness tag's shape with the accent as a tint and a pointer, since it opens
    the chat that started this one. The chip keeps the row's line-height, so its text sits on the shared baseline,
    and its title is cut rather than wrapped, so the state word beside it keeps its place. */

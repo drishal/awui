@@ -1,12 +1,13 @@
 // The sidebar's quick filters (Running, Needs you, Today) in the disclosure's
 // Show radio group, and the kinds of session its hide options take out of the
-// list: sleeping, on the default branch, or started by a routine or another agent.
-// a routine or by an agent), each a fact read off the row without opening it.
+// list: sleeping, on the default branch, or started by a routine, another agent, or a bot (each a fact
+// read off the row without opening it).
 // Pure: the Sidebar passes the clock, the projects' checkouts, and what it
 // knows of the chat on screen (whose live status beats the listing's), and
 // gets a narrowed overview back that every existing grouping understands.
-import type { Checkout, ProjectSession, SessionsOverview } from "../shared/protocol.js";
+import type { BotProfile, Checkout, ProjectSession, SessionsOverview } from "../shared/protocol.js";
 import { isTrunkBranch, isWorking, placeOf, recency, type GroupOptions } from "./session-groups.js";
+import { botOf } from "./team.js";
 
 export type QuickFilter = "running" | "needs" | "today";
 
@@ -96,16 +97,17 @@ export function escapeClears(query: string, filter: QuickFilter | null): "query"
 // without opening it — its project's checkout, its age, and where it came
 // from — so the menu works offline and hides nothing it cannot name on hover.
 
-export type HideGroup = "sleeping" | "defaultBranch" | "automation" | "agent";
+export type HideGroup = "sleeping" | "defaultBranch" | "automation" | "agent" | "bot";
 
 /** The menu's toggles, top to bottom: the ones that pile up first are first. */
-export const HIDE_GROUPS: readonly HideGroup[] = ["sleeping", "defaultBranch", "automation", "agent"];
+export const HIDE_GROUPS: readonly HideGroup[] = ["sleeping", "defaultBranch", "automation", "agent", "bot"];
 
 export const HIDE_LABELS: Record<HideGroup, string> = {
   sleeping: "Sleeping",
   defaultBranch: "On the default branch",
   automation: "From a routine",
   agent: "From an agent",
+  bot: "From a bot",
 };
 
 /** What each toggle takes out of the list, as the row's tooltip and its control's description. */
@@ -114,6 +116,7 @@ export const HIDE_HINTS: Record<HideGroup, string> = {
   defaultBranch: "Chats in a project's own checkout on main/master, not in a worktree",
   automation: "Sessions a scheduled routine opened",
   agent: "Sessions another agent delegated",
+  bot: "Sessions that belong to a bot",
 };
 
 /** How long a quiet session counts as sleeping (a day of nothing). */
@@ -126,6 +129,8 @@ export interface HideContext {
   checkouts?: Record<string, Checkout>;
   /** The session on screen: it is never hidden, whatever the toggles say, so it can be closed from here. */
   keep?: (s: ProjectSession) => boolean;
+  /** The bot profiles a tagged row's hover line names with its model; nothing is named while they are null. */
+  bots?: readonly BotProfile[] | null;
 }
 
 /** A stored value, when it names toggles (browser storage may hold anything). */
@@ -152,6 +157,8 @@ export function hiddenBy(s: ProjectSession, hide: readonly HideGroup[], ctx: Hid
     if (group === "defaultBranch" && isOnDefaultBranch(s, ctx.checkouts)) return group;
     if (group === "automation" && s.origin === "routine") return group;
     if (group === "agent" && s.origin === "agent") return group;
+    // A tag the server kept: the profile may be gone, the thread is still a bot's.
+    if (group === "bot" && s.bot !== undefined) return group;
   }
   return null;
 }
@@ -164,11 +171,14 @@ export function applyHidden(overview: SessionsOverview, hide: readonly HideGroup
 
 /**
  * Why a row is where it is, for its hover card: a person's session says nothing
- * (that is the default), a routine's or an agent's names its starter, and a
- * sleeping one says how long it has been quiet.
+ * (that is the default), a routine's or an agent's names its starter, a bot's
+ * names the bot and the model it runs on, and a sleeping one says how long it
+ * has been quiet.
  */
 export function provenanceOf(s: ProjectSession, ctx: HideContext): string | null {
   const parts: string[] = [];
+  const bot = botOf(s, ctx.bots);
+  if (bot) parts.push([`Bot: ${bot.name}`, bot.model].filter((part) => part !== null).join(" · "));
   if (s.origin === "routine") parts.push("Started by a scheduled routine");
   else if (s.origin === "agent") parts.push("Started by another agent");
   if (isSleeping(s, ctx.now)) parts.push(`Sleeping for ${ageWords(ctx.now - recency(s))}`);
@@ -188,7 +198,7 @@ function ageWords(ms: number): string {
  * search narrows the list.
  */
 export function hideCounts(overview: SessionsOverview, ctx: HideContext): Record<HideGroup, number> {
-  const counts: Record<HideGroup, number> = { sleeping: 0, defaultBranch: 0, automation: 0, agent: 0 };
+  const counts: Record<HideGroup, number> = { sleeping: 0, defaultBranch: 0, automation: 0, agent: 0, bot: 0 };
   for (const s of overview.sessions) {
     if (s.archived) continue;
     for (const group of HIDE_GROUPS) counts[group] += hiddenBy(s, [group], ctx) === null ? 0 : 1;

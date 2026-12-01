@@ -83,6 +83,8 @@ import { useDocumentRequests } from "./document-bus.js";
 import { SavedPromptsDialog } from "./components/SavedPromptsDialog.js";
 import { SidePane } from "./components/SidePane.js";
 import { LineageChip } from "./components/LineageChip.js";
+import { BotGlyph } from "./components/BotGlyph.js";
+import { botOf } from "./team.js";
 import { useManagePrompts } from "./saved-prompts.js";
 import { setPreviewWorkspace, useFileRequests, type FileRequest } from "./file-bus.js";
 import { isModKey, isNewChatKey, isShortcutsKey, shortcutHint, tabStep } from "./shortcuts.js";
@@ -117,6 +119,7 @@ import { pendingImage, sentAttachments, type PendingImage } from "./images.js";
 import { useSplitLayout } from "./split-layout.js";
 import { useSessions } from "./sessions.js";
 import { useSidebarLayout } from "./sidebar-layout.js";
+import { writeSidebarView } from "./sidebar-view.js";
 import { forgetWorkspace, load, rememberWorkspace, save } from "./storage.js";
 import { endPreview, previewTheme, themeModeOf, useTheme } from "./theme.js";
 import { currentThemeKey, entryInfo, optionLook, themeOptions, useThemeList, type ThemeOption } from "./themes.js";
@@ -193,6 +196,9 @@ export function App() {
   const [roomMembersOpen, setRoomMembersOpen] = useState(false);
   /** The bot profile dialog: an id, or null for a new one. */
   const [botEditor, setBotEditor] = useState<{ botId: string | null } | null>(null);
+  /** The bot's card Team brings into view, with the moment it was asked for: the mark a bot thread wears,
+   *  and the palette's Open Team, are the way back to a bot. */
+  const [teamFocus, setTeamFocus] = useState<{ id: string; at: number } | null>(null);
   const {
     sidebarWidth,
     setSidebarWidth,
@@ -797,6 +803,18 @@ export function App() {
     if (!projectScoped(boot?.harnesses ?? [], id) && workspace?.path !== boot?.home) {
       void api<WorkspaceInfo>("/api/workspaces/open", { body: { path: boot?.home ?? "/" } }).then(setWorkspace).catch(() => undefined);
     }
+  };
+
+  /**
+   * The way back to Team: the Awui scope, the saved view written to Team (not only the effective one, so
+   * leaving the scope cannot undo it), and that bot's card brought into view. `botId` null lands on Team
+   * alone — the palette's Open Team, which keeps whatever bot was last asked for in view.
+   */
+  const openTeam = (botId: string | null) => {
+    chooseHarness("awui");
+    writeSidebarView("team");
+    // A counter, not the clock alone: two marks pressed in one millisecond must still scroll.
+    setTeamFocus((last) => (botId ? { id: botId, at: Math.max(Date.now(), (last?.at ?? 0) + 1) } : last));
   };
 
   const openWorkspace = async (path: string): Promise<boolean> => {
@@ -2177,6 +2195,18 @@ export function App() {
     // The command palette keeps New room reachable when the empty section is hidden.
     items.push({ id: "new-room", section: "Work", label: "New room", run: () => setRoomEditor({ mode: "create" }) });
     items.push({ id: "dashboard", section: "Work", label: "Agent dashboard…", hint: "needs you · working · done", keywords: "board kanban overview agents progress", run: () => surfaceSwap(() => setDashboardOpen(true)) });
+    // "New task with a bot…" waits for P0.6's Start-a-task card (pick a bot, then start): a palette entry
+    // that only switched scope would promise a form this build does not have. Open Team is the way across.
+    const awui = boot.harnesses.find((h) => h.id === "awui");
+    items.push({
+      id: "open-team",
+      section: "Work",
+      label: "Open Team",
+      hint: "bots, their threads, rooms",
+      keywords: "bot agents team rooms board",
+      disabled: awui?.available ? undefined : (awui?.reason ?? "The Awui harness is not installed"),
+      run: () => openTeam(null),
+    });
 
     items.push({ id: "usage", section: "App", label: "Usage across chats", hint: "tokens, cost", keywords: "spend dashboard stats", run: () => setUsageOpen(true) });
     for (const h of boot.harnesses) {
@@ -2398,6 +2428,9 @@ export function App() {
   // The app's name is the sidebar's. The header names the open chat, a chosen folder, or the new chat
   // being composed. A phone without a folder still needs that context instead of a lone drawer button.
   const headerTitle = chat ? plainTitle(chat.title) || "New chat" : workspace?.name ?? "New chat";
+  // The bot the shown chat belongs to, read from the listing's own tag: the header's mark is the same way
+  // back to Team a row's mark is.
+  const headerBot = chat?.sessionId ? botOf({ bot: overview.sessions.find((s) => s.id === chat.sessionId)?.bot }, botsList) : null;
   // One theme menu for both footers: the sidebar's tray, and the rail that stands in for it when folded.
   const themeMenu = boot ? <ThemeMenu options={themeChoices} current={themeKey} onOpen={() => void themeLib.refresh()} onChoose={(option) => void chooseTheme(option)} onManage={() => openThemeSettings()} /> : null;
 
@@ -2507,6 +2540,8 @@ export function App() {
         onRefreshRooms={() => void refreshRooms()}
         bots={botsList}
         onNewBot={() => setBotEditor({ botId: null })}
+        onOpenBot={(botId) => openTeam(botId)}
+        focusBot={teamFocus}
         onOpenSession={(s, newTab) => {
           leaveRoom();
           void openSession(s, { newTab });
@@ -2654,6 +2689,7 @@ export function App() {
                     <span className="badge badge-harness" style={harnessColor(chat.harnessId)}>
                       {chatHarness?.displayName ?? chat.harnessId}
                     </span>
+                    {headerBot ? <BotGlyph bot={headerBot} harnessId={chat.harnessId} onOpen={() => openTeam(headerBot.id)} /> : null}
                     {chat.lineage ? <LineageChip lineage={chat.lineage} onOpen={(id) => void openChatById(id)} /> : null}
                     {chatStatusLine ? (
                       <span className={`chat-agent-status is-${chatStatusLine.state}`} title={`The agent set this ${ago(chatStatusLine.at)}`}>

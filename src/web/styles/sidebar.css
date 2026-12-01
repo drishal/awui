@@ -1241,6 +1241,56 @@ body.is-resizing .session-active-bg {
   background: none;
 }
 
+/* A bot's mark (BotGlyph): the accent token its profile chose as an 8px rounded square, or its harness's
+   own mark when the profile states no accent. A square, not a dot, because a row's other round marks say
+   what the run is doing; this one says whose thread the row is. It is a button — the way back to the bot
+   in Team — so the square sits in a target that reaches the row's edges without touching the title. */
+.bot-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--harness, var(--muted));
+  cursor: pointer;
+}
+
+.bot-glyph.is-accent::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--bot-accent, var(--accent));
+}
+
+/* A harness mark is a mask (or an uploaded image) that takes its colour from behind it; the built-in glyph
+   for an agent with no icon is an SVG in currentColor instead. */
+.bot-glyph > .harness-mark:not(.is-fallback) {
+  background: var(--harness, var(--muted));
+}
+
+/* The mark column's box, kept by the row for a bot-tagged thread: the glyph's button is a sibling of the
+   row, so the column's width has to be reserved here (the harness dot's own 6px and margins). */
+.session-bot-slot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 5px 2px 0;
+}
+
+/* 16 + 18px over the 10px column, centred on it (8px pad + 2px margin + 3px): a real target that ends
+   before the title's first letter at 24px, so no word of the title is taken by it. */
+.session-item > .session-bot {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 16px;
+  height: 20px;
+}
+
 /* The built-in glyph for an agent with no icon is an SVG drawn in currentColor: a tile behind it would
    put a dark glyph on a solid harness colour (about 2:1 in light mode). */
 .harness-dot .harness-mark.is-fallback {
@@ -2208,13 +2258,15 @@ body.is-resizing {
   }
 
   .session-item.is-swiped > .session,
-  .session-item.is-swiped > .session-more {
+  .session-item.is-swiped > .session-more,
+  .session-item.is-swiped > .session-bot {
     translate: calc(-1 * var(--reveal)) 0;
     transition: translate var(--dur-hover) var(--ease-out);
   }
 
   .session-item.is-swiping > .session,
-  .session-item.is-swiping > .session-more {
+  .session-item.is-swiping > .session-more,
+  .session-item.is-swiping > .session-bot {
     transition: none;
   }
 
@@ -2623,6 +2675,12 @@ body.is-resizing {
 
 .team-bot:hover {
   background: var(--hover);
+}
+
+/* The card a bot thread's mark (or the palette's Open Team) landed on: scrolled into view, and held apart
+   from its neighbours for a moment by the accent's own edge, so the way back says where it arrived. */
+.team-bot.is-focused {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 55%, transparent);
 }
 
 .team-bot-head {

@@ -98,7 +98,7 @@ describe("rowSubline", () => {
 });
 
 describe("rowState", () => {
-  const state = (extra: Partial<ProjectSession> = {}, opts: Partial<{ working: boolean; showHarness: boolean; section: "needs" | "working" | null; now: number }> = {}) =>
+  const state = (extra: Partial<ProjectSession> = {}, opts: Partial<{ working: boolean; showHarness: boolean; section: "needs" | "working" | null; now: number; lead: "bot" }> = {}) =>
     rowState(s(extra), { working: false, showHarness: false, now: 1_000, ...opts });
   it("marks the leading column only where the list shows harness identity", () => {
     // A list that mixes harnesses: a run's ring, the amber question (waiting on a person is not work in
@@ -113,6 +113,18 @@ describe("rowState", () => {
     expect(state().metaMark).toBeNull();
     expect(state({ status: "running" }, { working: true }).metaMark).toBe("working");
     expect(state({ asking: true }).metaMark).toBe("needs");
+  });
+
+  it("gives the leading column to a bot's mark, and states the run in the age's slot", () => {
+    // A bot-tagged thread keeps the column for its bot, so the row itself draws nothing there (the mark is
+    // the row's own button) and a run or a question rides the meta slot beside its word, as a columnless
+    // list's does. Nothing of either cue is lost.
+    expect(state({ bot: "b1" }, { showHarness: true, lead: "bot" }).mark).toBeNull();
+    expect(state({ bot: "b1" }, { showHarness: true, lead: "bot" }).metaMark).toBeNull();
+    expect(state({ bot: "b1", status: "running" }, { showHarness: true, lead: "bot", working: true }).metaMark).toBe("working");
+    expect(state({ bot: "b1", asking: true }, { showHarness: true, lead: "bot" }).metaMark).toBe("needs");
+    // An untagged row in the same list keeps the harness column it had.
+    expect(state({}, { showHarness: true }).mark).toBe("harness");
   });
 
   it("says one word in the age's place: Needs you, Working, Review or Done", () => {

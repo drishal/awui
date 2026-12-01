@@ -9,6 +9,28 @@ import { dollars, shortTokens, tokensOf } from "./usage.js";
 export const DELETED_BOT_NAME = "Deleted bot";
 
 /**
+ * The bot a tagged session belongs to, as a row's mark and its hover line word it: the profile's name, the
+ * accent token its dot wears, and the model the profile states. A tag whose profile is gone still names a
+ * bot (the deleted group's name) so the row is never a mystery. Null when the session carries no tag, and
+ * while the profiles have not arrived: nothing is known then to draw or to name.
+ */
+export interface TaggedBot {
+  id: string;
+  name: string;
+  accent: string | null;
+  model: string | null;
+  deleted: boolean;
+}
+
+export function botOf(session: Pick<ProjectSession, "bot">, bots: readonly BotProfile[] | null | undefined): TaggedBot | null {
+  const id = session.bot;
+  if (!id || !bots) return null;
+  const profile = bots.find((b) => b.id === id);
+  if (!profile) return { id, name: DELETED_BOT_NAME, accent: null, model: null, deleted: true };
+  return { id, name: profile.name, accent: profile.accent, model: profile.model, deleted: false };
+}
+
+/**
  * A session as Team reads it: an ordinary summary, plus the usage a later summary may carry beside it. No
  * listing carries one today, so a bot's spend reads "cost unavailable" rather than inventing a second request.
  */
