@@ -23,5 +23,8 @@ body { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 /* The visible screen as text, for screen readers and tests: out of sight, not out of the document. */
 .term-text { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: pre; border: 0; }
 
-.term-notice { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 6px 10px; border-radius: 6px; font: 12px/1.4 system-ui, sans-serif; background: #000c; color: #fff; display: none; pointer-events: none; }
+/* The theme's own colours (set on the root by the script): a bar in the foreground's tint over the background. */
+.term-notice { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 6px 10px; border-radius: 6px; font: 12px/1.4 system-ui, sans-serif; color: var(--term-fg, CanvasText); background: color-mix(in srgb, var(--term-bg, Canvas) 82%, var(--term-fg, CanvasText)); border: 1px solid color-mix(in srgb, var(--term-bg, Canvas) 55%, var(--term-fg, CanvasText)); display: none; pointer-events: none; }
+/* Shown before any theme has arrived, when the engine could not load: the browser's own colours. */
+.term-error { padding: 12px; font: 13px/1.4 system-ui, sans-serif; color: CanvasText; background: Canvas; white-space: pre-wrap; }
 .term-notice.is-shown { display: block; }

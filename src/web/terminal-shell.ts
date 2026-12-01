@@ -5,6 +5,7 @@
 import wasmUrl from "./terminal/ghostty-vt-1.0.2-small.wasm?url";
 import { TerminalSurface, type SurfaceTheme } from "./terminal/surface.js";
 import { writePieces } from "./terminal/paste.js";
+import { ReplayGuard } from "./terminal/replay-guard.js";
 import { loadVt, onMac } from "./terminal/vt.js";
 import "./styles/terminal-shell.css";
 
@@ -67,7 +68,8 @@ const ready: Promise<TerminalSurface | null> = (async () => {
     return await TerminalSurface.create({
       root,
       vt,
-      theme: { background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#d4d4d4", cursorAccent: "#1e1e1e", selectionBackground: "rgba(120, 150, 255, 0.35)" },
+      // Until the app's `start` brings its theme: the browser's own colours (they follow light and dark).
+      theme: { background: "Canvas", foreground: "CanvasText", cursor: "CanvasText", cursorAccent: "Canvas", selectionBackground: "Highlight" },
       onInput: sendInput,
       onGrid: (grid) => { if (identifier) parent.postMessage({ method: "resize", cols: grid.cols, rows: grid.rows }, window.location.origin); },
       optionAsAlt,
@@ -75,7 +77,7 @@ const ready: Promise<TerminalSurface | null> = (async () => {
     });
   } catch (error) {
     root.textContent = `The terminal engine could not start: ${error instanceof Error ? error.message : String(error)}`;
-    root.style.cssText = "padding:12px;font:13px system-ui,sans-serif;color:#c33;white-space:pre-wrap";
+    root.className = "term-error";
     parent.postMessage({ method: "failed", error: "The terminal engine could not load" }, window.location.origin);
     return null;
   }
@@ -115,10 +117,14 @@ window.addEventListener("message", async (event) => {
       }
       parent.postMessage({ method: "created", id: created.id }, window.location.origin);
       current = new EventSource(`/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/${created.id}/events`);
+      // A reconnect makes the server send the last 1 MiB again: the screen starts over before it arrives, and what the
+      // terminal would answer in it is dropped (replay-guard.ts).
+      const guard = new ReplayGuard();
+      current.onopen = () => { if (guard.open()) surface.reset(); };
       current.addEventListener("terminal", (e) => {
         const frame = JSON.parse((e as MessageEvent<string>).data) as { text?: unknown };
         if (typeof frame.text === "string") {
-          surface.write(frame.text);
+          surface.write(frame.text, { replay: guard.chunk() });
           parent.postMessage({ method: "live" }, window.location.origin);
         }
       });
@@ -127,6 +133,7 @@ window.addEventListener("message", async (event) => {
         parent.postMessage({ method: "exited", code: frame.code, signal: frame.signal }, window.location.origin);
       });
       current.onerror = () => {
+        guard.drop();
         if (current?.readyState === EventSource.CLOSED) parent.postMessage({ method: "error", error: "Connection lost" }, window.location.origin);
       };
       const now = surface.fit();

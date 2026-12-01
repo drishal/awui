@@ -83,6 +83,7 @@ export class TerminalSurface {
   private mirrorTimer: number | null = null;
   private noticeTimer: number | null = null;
   private disposed = false;
+  private muteReplies = false;
 
   private constructor(private readonly opts: SurfaceOptions) {
     this.theme = opts.theme;
@@ -135,7 +136,7 @@ export class TerminalSurface {
     const { vt } = this.opts;
     const term = vt.createTerminal({
       cols: grid.cols, rows: grid.rows, cellWidthPx: this.metrics.cellW, cellHeightPx: this.metrics.cellH, optionAsAlt: this.opts.optionAsAlt,
-      onReply: (bytes) => this.opts.onInput(bytes),
+      onReply: (bytes) => { if (!this.muteReplies) this.opts.onInput(bytes); },
       onTitle: (title) => { document.title = title === "" ? "Terminal" : title; this.opts.onTitle?.(title); },
       theme: { foreground: this.rgb(this.theme.foreground), background: this.rgb(this.theme.background), cursor: this.rgb(this.theme.cursor) },
     });
@@ -156,6 +157,9 @@ export class TerminalSurface {
     this.cursorColor = this.rgb(theme.cursor);
     this.cursorAccent = this.rgb(theme.cursorAccent);
     this.opts.root.style.background = theme.background;
+    // The notices over the screen use the theme's own colours (this frame has none of the app's tokens).
+    this.opts.root.style.setProperty("--term-fg", theme.foreground);
+    this.opts.root.style.setProperty("--term-bg", theme.background);
     this.painter.setColors(this.paintColors);
   }
 
@@ -178,9 +182,14 @@ export class TerminalSurface {
 
   // -- output -----------------------------------------------------------------------------------------------------
 
-  write(data: string | Uint8Array): void {
+  /**
+   * Output from the shell. `replay` marks output the screen has been told before (a reconnect's replay): it is drawn,
+   * but what the terminal would answer to the queries in it is dropped, since the shell has had those answers.
+   */
+  write(data: string | Uint8Array, options: { replay?: boolean } = {}): void {
     if (this.disposed) return;
-    this.term.write(data);
+    this.muteReplies = options.replay === true;
+    try { this.term.write(data); } finally { this.muteReplies = false; }
     this.scheduler.request();
   }
 

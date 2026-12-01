@@ -263,3 +263,49 @@ for (const scheme of ["light", "dark"] as const) {
     await testInfo.attach(`terminal-${scheme}`, { path: testInfo.outputPath(`terminal-${scheme}.png`), contentType: "image/png" });
   });
 }
+
+test("a reconnect starts the screen over and does not answer the replayed queries again", async ({ page }) => {
+  // The event stream is played by the test: its first connection carries output with a cursor-position query in it, then
+  // ends (the browser reconnects by itself); the second carries the replay of that same output, then new output with
+  // another query. A real shell would only get in the way of counting what is written to it.
+  let connections = 0;
+  const writes: string[] = [];
+  const sse = (...chunks: string[]) => `retry: 300\n\n${chunks.map((text) => `event: terminal\ndata: ${JSON.stringify({ text })}\n\n`).join("")}`;
+  await page.route(/\/terminal\/[^/]+\/events$/, (route) => {
+    connections++;
+    if (connections === 1) return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse("FAKE_ONE\r\n\x1b[6n") });
+    if (connections === 2) return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse("FAKE_ONE\r\n\x1b[6n", "FAKE_TWO\r\n\x1b[6n") });
+    return route.fulfill({ status: 204 }); // no more streams: the browser stops trying
+  });
+  page.on("request", (r) => { if (r.method() === "POST" && /\/terminal\/[^/]+\/write$/.test(r.url())) writes.push(r.postData() ?? ""); });
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  const frame = page.frameLocator('iframe[title="Terminal"]');
+  try {
+    await expectScreen(frame, /^FAKE_TWO$/m);
+    await page.waitForTimeout(500);
+    const lines = (await screenText(frame)).split("\n");
+    expect(lines.filter((line) => line === "FAKE_ONE")).toHaveLength(1); // the replay replaced the screen; it did not stack on it
+    expect(connections).toBeGreaterThanOrEqual(2);
+    // One answer for the first output, none for its replay, one for the new output: the terminal's answers are escape sequences.
+    const answers = writes.filter((w) => w.includes("\\u001b["));
+    expect(answers).toHaveLength(2);
+  } finally {
+    // The real PTY the panel created has no subscriber here; close it, or it counts against the workspace's five.
+    await page.getByRole("button", { name: "Close terminal" }).click();
+    await expect(page.getByRole("region", { name: /^Terminal for / })).toBeHidden();
+  }
+});
+
+test("box-drawing characters join between rows (screenshot kept for review)", async ({ page }, testInfo) => {
+  const frame = await openTerminal(page);
+  // An htop-like frame: corners, a vertical bar on every row, a divider with tees, heavy and double lines, shades and blocks.
+  await run(page, "echo '┌──┬──┐'; echo '│  │  │'; echo '│  │  │'; echo '├──┼──┤'; echo '│  │  │'; echo '└──┴──┘'");
+  await run(page, "echo '┏━━┳━━┓'; echo '┃  ┃  ┃'; echo '┣━━╋━━┫'; echo '┃  ┃  ┃'; echo '┗━━┻━━┛'; echo '░▒▓█▀▄▌▐▖▗▘▙▚▛▜▝▞▟'; echo '╔══╗ ╭──╮'; echo '║  ║ │  │'; echo '╚══╝ ╰──╯'");
+  await expectScreen(frame, /╚══╝ ╰──╯$/m);
+  await page.waitForTimeout(300);
+  const canvas = frame.locator("canvas.term-canvas");
+  await canvas.screenshot({ path: testInfo.outputPath("terminal-box.png") });
+  await testInfo.attach("terminal-box", { path: testInfo.outputPath("terminal-box.png"), contentType: "image/png" });
+});

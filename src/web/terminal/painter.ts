@@ -4,6 +4,7 @@
 // glyphs sit on the grid at any display scale. The cursor is not drawn here (it is a CSS element, so blinking costs no
 // script), but the painter remembers what character each cell holds so the cursor can show it inverted.
 
+import { boxRects, lineThickness } from "./box-glyphs.js";
 import type { CellMetrics } from "./metrics.js";
 import type { CellFlags, RowCells } from "./vt.js";
 
@@ -161,10 +162,22 @@ export class Painter {
       this.chars[base + x] = text === " " ? "" : text;
       const { fg } = effective(x);
       if (text !== "" && text !== " " && !(flags & f.invisible)) {
-        this.setFont((flags & f.bold) !== 0, (flags & f.italic) !== 0);
-        this.fill(hex(fg));
         if (flags & f.faint) ctx.globalAlpha = 0.6;
-        ctx.fillText(text, x * cellW, top + this.baseline);
+        // Lines and blocks are rectangles that run to the cell's edges, so a border joins between rows whatever the font does.
+        const rects = cp >= 0x2500 && cp <= 0x259f && !cells.graphemes.has(x) ? boxRects(cp, cellW, cellH, lineThickness(dpr)) : null;
+        if (rects) {
+          this.fill(hex(fg));
+          const faint = flags & f.faint ? 0.6 : 1;
+          for (const [rx, ry, rw, rh, alpha] of rects) {
+            ctx.globalAlpha = (alpha ?? 1) * faint;
+            ctx.fillRect(x * cellW + rx, top + ry, rw, rh);
+          }
+          ctx.globalAlpha = 1;
+        } else {
+          this.setFont((flags & f.bold) !== 0, (flags & f.italic) !== 0);
+          this.fill(hex(fg));
+          ctx.fillText(text, x * cellW, top + this.baseline);
+        }
         if (flags & f.faint) ctx.globalAlpha = 1;
       }
       // Lines: underline (single, double, curly, dotted, dashed), strike-through and overline across the whole cell.
