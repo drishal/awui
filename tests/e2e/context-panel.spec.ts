@@ -449,3 +449,32 @@ test("the rail's width snaps on a session switch and animates only for a person'
   const toggled = await widths('.context-panel .context-top button');
   expect(toggled.length).toBeGreaterThan(3);
 });
+
+/**
+ * The panel's own name is its top label, not a step below the cards it heads: "Active work" takes the strip
+ * headers' 13px / 600 recipe, the same one a group's name carries, so neither group outranks the panel.
+ * Measured, not read off the stylesheet: a rule that quietens either side fails here.
+ */
+test("the panel's own name is set no weaker than the group headers under it", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "hello");
+  const fold = page.getByRole("button", { name: "Expand context panel", exact: true });
+  if (await fold.isVisible()) await fold.click();
+  const panel = page.getByRole("complementary", { name: "Chat context" });
+  const title = panel.locator(".context-eyebrow");
+  await expect(title).toHaveText("Active work");
+  // A "hello" chat has no agent runs, so the usage group is the one group header there is.
+  const group = panel.locator(".context-section-head h3").first();
+  await expect(group).toBeVisible();
+  const fontOf = (locator: typeof title) => locator.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { size: parseFloat(style.fontSize), weight: Number(style.fontWeight) };
+  });
+  const titleType = await fontOf(title);
+  const groupType = await fontOf(group);
+  expect(titleType).toEqual({ size: 13, weight: 600 });
+  expect(groupType).toEqual({ size: 13, weight: 600 });
+  expect(titleType.size).toBeGreaterThanOrEqual(groupType.size);
+  expect(titleType.weight).toBeGreaterThanOrEqual(groupType.weight);
+});

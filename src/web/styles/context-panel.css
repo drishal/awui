@@ -60,11 +60,11 @@
   min-width: 0;
   margin: 0 0 0 6px;
   overflow: hidden;
-  /* The rail's own name, smaller than the group headers under it: 12px 550 in the secondary colour, in
-     sentence case. The group headers carry the card's name at 13px 600; neither is set in caps. */
+  /* The panel's name uses the strip headers' 13px 600 recipe, the same one the group names under it carry, so it
+     is the top label rather than a weaker step above them. Sentence case, no caps, the same secondary ink. */
   color: var(--text-2);
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 13px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -169,8 +169,8 @@
   overflow: hidden;
   color: inherit;
   /* A group's name is a sentence, not a stencil: 13px 600, sentence case, no tracking — the strip header's
-     recipe. Three groups of broadcast capitals above three cards read as chrome; the rows under them are the
-     content. */
+     recipe, which the panel's own name above the cards now shares. Three groups of broadcast capitals above
+     three cards read as chrome; the rows under them are the content. */
   font-size: 13px;
   font-weight: 600;
   text-overflow: ellipsis;
