@@ -118,6 +118,12 @@ export interface OpenChatRequest {
    * subagent prompt-cache lifetime).
    */
   delegated?: boolean;
+  /**
+   * Open the chat so that it cannot change anything: the writing and running tools are off, or the harness starts in
+   * its read-only mode. For a chat the server drives with no one watching (a handoff's briefing writer). A harness
+   * honours it only if it says `supportsReadOnlyOpen`; one that does not must never be opened with it.
+   */
+  readOnly?: boolean;
 }
 
 /** Normalized events every adapter emits. */

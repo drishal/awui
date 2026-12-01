@@ -140,6 +140,16 @@ const PERMISSION_MODES: PermissionModeInfo[] = [
 const BYPASS_MODE: PermissionModeInfo = { id: "bypassPermissions", label: "Bypass", description: "Runs everything without asking or checking", caution: true };
 const BYPASS_FLAGS = ["--allow-dangerously-skip-permissions", "--dangerously-skip-permissions"];
 
+/**
+ * The permission arguments of a chat opened read-only: Claude Code's plan mode, which researches and changes
+ * nothing, and no bypass flag from config.yml (it would let plan mode be left). Not the first-listed mode ("Ask
+ * first"), which still runs whatever the user's own settings allow without asking.
+ */
+export function claudePermissionArgs(extra: readonly string[], readOnly: boolean): string[] {
+  if (!readOnly) return [...extra];
+  return [...extra.filter((a) => !BYPASS_FLAGS.includes(a)), "--permission-mode", "plan"];
+}
+
 /** The models (by alias and by id) the CLI says can run in auto mode. */
 function autoModeModels(raw: unknown[]): Set<string> {
   const keys = new Set<string>();
@@ -404,6 +414,8 @@ class ClaudeLiveChat implements LiveChat {
     private readonly toolEnv?: NodeJS.ProcessEnv,
     /** Started for a task another agent delegated (an orchestration child), not by the user. */
     private readonly delegated = false,
+    /** Opened read-only: in plan mode from the first frame (claudePermissionArgs). */
+    private readonly readOnly = false,
   ) {
     this.sessionId = resumeId ?? randomUUID();
   }
@@ -441,7 +453,7 @@ class ClaudeLiveChat implements LiveChat {
   }
 
   async start(): Promise<void> {
-    const args = [...STREAM_ARGS, ...toolsMcpArgs(this.toolEnv), ...this.adapter.extraArgs, ...(this.resumeId ? ["--resume", this.resumeId] : ["--session-id", this.sessionId])];
+    const args = [...STREAM_ARGS, ...toolsMcpArgs(this.toolEnv), ...claudePermissionArgs(this.adapter.extraArgs, this.readOnly), ...(this.resumeId ? ["--resume", this.resumeId] : ["--session-id", this.sessionId])];
     const rpc = new ClaudeRpc(this.adapter.cliCommand, args, this.childEnv(), this.cwd, (frame) => this.onFrame(frame));
     this.rpc = rpc;
     rpc.onExit((message) => {
@@ -1063,6 +1075,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     supportsHtmlRender: renderHtmlMcpServer() !== null,
     supportsQueueEdit: true,
     supportsPermissionMode: true,
+    supportsReadOnlyOpen: true,
     supportsResumeCommand: true,
     // Backgrounded Bash lives in a task file the CLI keeps across restarts; the file is the truth.
     readOnlyHarness: false,
@@ -1336,7 +1349,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   }
 
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
-    const chat = new ClaudeLiveChat(this, req.cwd, req.resumeNativeId ?? null, req.toolEnv, req.delegated === true);
+    const chat = new ClaudeLiveChat(this, req.cwd, req.resumeNativeId ?? null, req.toolEnv, req.delegated === true, req.readOnly === true);
     await chat.start();
     return chat;
   }

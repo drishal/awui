@@ -50,6 +50,12 @@ import type {
   UsageEntry,
 } from "./types.js";
 
+/**
+ * What a read-only Pi child gets: no tool at all but the reading ones (an allowlist, so an extension's or an MCP
+ * server's writing tool is off too), and no MCP servers. The Awui harness denies the four writers instead.
+ */
+export const PI_READ_ONLY_ARGS = ["--no-tools", "--tools", "read,grep,find,ls", "--no-mcp"] as const;
+
 const SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
 const AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 /** How long the RPC ready handshake may take. */
@@ -434,6 +440,7 @@ export class PiAdapter implements HarnessAdapter {
     supportsHtmlRender: renderHtmlExtension() !== null,
     supportsQueueEdit: true,
     supportsPermissionMode: false,
+    supportsReadOnlyOpen: true,
     supportsResumeCommand: false,
     readOnlyHarness: false,
     supportsAccountSelection: false,
@@ -726,7 +733,7 @@ export class PiAdapter implements HarnessAdapter {
       const found = (await listSessionFiles(dir)).some((m) => m.id === req.resumeNativeId);
       if (!found) throw new Error("Session not found in Pi's session list");
     }
-    const args = ["--mode", "rpc", ...this.toolArgs(), ...this.extensionArgs(req.toolEnv), ...this.launchArgs(), "--session-dir", this.sessionDirFor(req.cwd, await this.resolveAgentDir())];
+    const args = ["--mode", "rpc", ...this.toolArgs(req.readOnly === true), ...this.extensionArgs(req.toolEnv), ...this.launchArgs(), "--session-dir", this.sessionDirFor(req.cwd, await this.resolveAgentDir())];
     if (req.resumeNativeId) args.push("--session", req.resumeNativeId);
     const chat = new PiLiveChat(this.cliCommand, args, this.spawnEnv(req.cwd, req.toolEnv), req.cwd);
     await chat.start();
@@ -743,9 +750,9 @@ export class PiAdapter implements HarnessAdapter {
     return [...rewindExtensionArgs(), ...renderHtmlExtensionArgs(), ...orchestrateExtensionArgs(toolEnv)];
   }
 
-  /** Tool allow/deny flags; full pi allows everything. The awui variant denies the writers here. */
-  protected toolArgs(): string[] {
-    return [];
+  /** Tool allow/deny flags; full pi allows everything unless the chat is opened read-only. The awui variant denies the writers always. */
+  protected toolArgs(readOnly = false): string[] {
+    return readOnly ? [...PI_READ_ONLY_ARGS] : [];
   }
 
   async shutdown(): Promise<void> {}

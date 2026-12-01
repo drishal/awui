@@ -630,6 +630,7 @@ export class OmpAdapter implements HarnessAdapter {
     supportsHtmlRender: renderHtmlExtension() !== null,
     supportsQueueEdit: true,
     supportsPermissionMode: false,
+    supportsReadOnlyOpen: true,
     supportsResumeCommand: false,
     readOnlyHarness: false,
     jobsSurviveRestart: false,
@@ -933,7 +934,7 @@ export class OmpAdapter implements HarnessAdapter {
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
     const problem = this.workspaceProblem(req.cwd);
     if (problem) throw new Error(problem);
-    const chat = new OmpLiveChat(this.cliCommand, () => this.env(), req.cwd, req.toolEnv, this.options.args);
+    const chat = new OmpLiveChat(this.cliCommand, () => this.env(), req.cwd, req.toolEnv, this.options.args, req.readOnly === true);
     await chat.start(req.resumeNativeId ?? null);
     return chat;
   }
@@ -942,6 +943,12 @@ export class OmpAdapter implements HarnessAdapter {
     await this.lister.stop();
   }
 }
+
+/**
+ * What a read-only omp child gets: only the three reading built-ins, and none of the MCP servers, extensions or
+ * custom tools `--no-tools` leaves out. omp has no denylist, so this is an allowlist.
+ */
+export const OMP_READ_ONLY_ARGS = ["--no-tools", "--tools=read,grep,glob"] as const;
 
 interface OpenDialog {
   kind: InteractionKind;
@@ -972,6 +979,8 @@ class OmpLiveChat implements LiveChat {
     private readonly cwd: string,
     private readonly toolEnv?: NodeJS.ProcessEnv,
     private readonly extraArgs: string[] = [],
+    /** Opened with only the reading tools (OMP_READ_ONLY_ARGS), after the config's own arguments so they win. */
+    private readonly readOnly = false,
   ) {}
 
   get nativeId(): string | null {
@@ -992,7 +1001,7 @@ class OmpLiveChat implements LiveChat {
     const generation = ++this.generation;
     // omp ignores an extension tool's prompt guideline, so awui's words go in as its own system-prompt addition.
     const guidance = orchestrationInstructionsFor(this.toolEnv);
-    const args = ["--mode", "rpc-ui", ...rewindExtensionArgs(), ...renderHtmlExtensionArgs(), ...orchestrateExtensionArgs(this.toolEnv), ...(guidance ? ["--append-system-prompt", guidance] : []), ...this.extraArgs, "--cwd", this.cwd];
+    const args = ["--mode", "rpc-ui", ...rewindExtensionArgs(), ...renderHtmlExtensionArgs(), ...orchestrateExtensionArgs(this.toolEnv), ...(guidance ? ["--append-system-prompt", guidance] : []), ...this.extraArgs, ...(this.readOnly ? OMP_READ_ONLY_ARGS : []), "--cwd", this.cwd];
     if (resumeId) args.push("--resume", resumeId);
     const rpc = new OmpRpc(
       this.command,

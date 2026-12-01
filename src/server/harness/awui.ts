@@ -59,6 +59,7 @@ export class AwuiAdapter extends PiAdapter {
     supportsHtmlRender: renderHtmlExtension() !== null,
     supportsQueueEdit: true,
     supportsPermissionMode: false,
+    supportsReadOnlyOpen: true,
     supportsResumeCommand: false,
     supportsAccountSelection: false,
     jobsSurviveRestart: false,
@@ -140,7 +141,7 @@ export class AwuiAdapter extends PiAdapter {
     return [...renderHtmlExtensionArgs(), ...evalPythonExtensionArgs()];
   }
 
-  protected override toolArgs(): string[] {
+  protected override toolArgs(_readOnly = false): string[] {
     return ["--exclude-tools", WRITE_TOOLS.join(",")];
   }
 }

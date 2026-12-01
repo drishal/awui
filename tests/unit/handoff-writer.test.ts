@@ -1,9 +1,9 @@
-// A handoff with a model-written briefing: the hidden, tool-less writer chat, who writes it, the cut at 32 000
+// A handoff with a model-written briefing: the hidden, read-only writer chat, who writes it, the cut at 32 000
 // characters, and every way it can fail (the summary from code goes instead, the source is never touched).
 import { afterEach, describe, expect, it } from "vitest";
 import { BRIEFING_MAX_CHARS } from "../../src/shared/handoff.js";
 import { MAX_MESSAGE_CHARS, type ChatSnapshot, type HandoffResult, type SessionsOverview } from "../../src/shared/protocol.js";
-import type { FakeAdapter } from "../../src/server/harness/fake.js";
+import { FakeAdapter } from "../../src/server/harness/fake.js";
 import { makeTestApp, openSse, signedIn, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
@@ -15,12 +15,12 @@ afterEach(async () => {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A chat that has had one turn (`text` is what was said: the words that steer the fake writer ride in it). */
-async function sourceChat(options: Parameters<typeof makeTestApp>[0] = {}, text = "first tool question") {
+async function sourceChat(options: Parameters<typeof makeTestApp>[0] = {}, text = "first tool question", harnessId = "fake") {
   t = await makeTestApp(options);
   const app = t;
   const agent = await signedIn(app);
   const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as { id: string };
-  const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+  const chat = (await agent.post("/api/chats").send({ harnessId, workspaceId: ws.id })).body as ChatSnapshot;
   const sse = openSse(app, chat.chatId, agent.cookie);
   await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
   await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text });
@@ -39,7 +39,7 @@ async function sourceChat(options: Parameters<typeof makeTestApp>[0] = {}, text 
 }
 
 describe("a handoff with a model-written briefing", () => {
-  it("has the source's harness write it in a hidden, tool-less chat, and sends it to the target as the first message", async () => {
+  it("has the source's harness write it in a hidden chat without awui's tools, and sends it to the target as the first message", async () => {
     const { app, handoff, firstMessage, agent } = await sourceChat();
     const res = await handoff({ prompt: "now finish it" });
     expect(res.status).toBe(201);
@@ -172,6 +172,52 @@ describe("a handoff with a model-written briefing", () => {
     const res = await handoff({ how: "copy" });
     expect(res.status).toBe(400);
     expect(app.fake.opened).toHaveLength(1);
+  });
+});
+
+describe("a writer is read-only", () => {
+  /** A harness that cannot be opened read-only, as Hermes, OpenCode, Grok, DSH and ACP cannot. */
+  const noReadOnly = () => new FakeAdapter({ id: "fake-x", displayName: "Fake X", capabilities: { supportsReadOnlyOpen: false } });
+
+  it("opens the writer with the read-only flag, and an ordinary chat without it", async () => {
+    const { app, handoff } = await sourceChat();
+    const result = (await handoff({})).body as HandoffResult;
+    expect(result.how).toBe("written");
+    expect(app.fake.opened).toHaveLength(2);
+    expect(app.fake.opened[0]?.readOnly).toBe(false);
+    expect(app.fake.opened[1]?.readOnly).toBe(true);
+  });
+
+  it("never opens a harness that cannot be read-only as the writer: the target writes instead", async () => {
+    const x = noReadOnly();
+    const { app, handoff } = await sourceChat({ extraHarnesses: [x] }, "first tool question", "fake-x");
+    const result = (await handoff({ harness: "fake" })).body as HandoffResult;
+    // The source's own harness is the default writer, but it cannot be one: the target stands in.
+    expect(result).toMatchObject({ how: "written", writer: { harness: "fake" } });
+    expect(x.opened).toHaveLength(1);
+    expect(app.fake.opened.filter((o) => o.readOnly)).toHaveLength(1);
+  });
+
+  it("does not take a named writer that cannot be read-only either, and sends the summary from code when none can", async () => {
+    const x = noReadOnly();
+    const { app, handoff, fakeB } = await sourceChat({ extraHarnesses: [x] }, "first tool question", "fake-x");
+    const named = (await handoff({ harness: "fake", writer: { harness: "fake-x" } })).body as HandoffResult;
+    expect(named.writer?.harness).toBe("fake");
+    // Now the target cannot either: no writer is started at all.
+    (fakeB as unknown as { capabilities: { supportsReadOnlyOpen: boolean } }).capabilities.supportsReadOnlyOpen = false;
+    (app.fake as unknown as { capabilities: { supportsReadOnlyOpen: boolean } }).capabilities.supportsReadOnlyOpen = false;
+    const before = app.fake.opened.length;
+    const none = (await handoff({ harness: "fake-b" })).body as HandoffResult;
+    expect(none.how).toBe("summary");
+    expect(none.fallback).toMatch(/read-only/);
+    expect(app.fake.opened.length).toBe(before);
+    expect(x.opened).toHaveLength(1);
+  });
+
+  it("falls through to a read-only target when the source is limited", async () => {
+    const { handoff, limited } = await sourceChat();
+    limited("Fake");
+    expect(((await handoff({})).body as HandoffResult).writer?.harness).toBe("fake-b");
   });
 });
 

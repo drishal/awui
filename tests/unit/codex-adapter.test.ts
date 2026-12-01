@@ -83,6 +83,15 @@ describe("the codex adapter (scripted app-server)", () => {
     }
   });
 
+  it("starts a read-only chat's thread in the read-only mode, whose sandbox refuses edits", async () => {
+    expect(adapter.capabilities.supportsReadOnlyOpen).toBe(true);
+    const live = await adapter.openChat({ cwd: project, readOnly: true });
+    open.push(live);
+    const chat = await Chat.open(`c${open.length}`, adapter, ws(), live);
+    expect(chat.snapshot().config.permissionMode).toBe("read-only");
+    expect(calls("thread/start").at(-1)?.params).toMatchObject({ approvalPolicy: "on-request", sandbox: "read-only" });
+  });
+
   it("starts a thread in auto mode, with the models and effort levels Codex lists", async () => {
     const { chat, live } = await openChat();
     expect(live.nativeId).toMatch(/^[0-9a-f-]{36}$/);

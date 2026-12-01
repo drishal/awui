@@ -79,6 +79,25 @@ describe("claude adapter (scripted CLI)", () => {
     expect(recorded("inits")).toHaveLength(2);
   });
 
+  it("opens a read-only chat in plan mode, never the first-listed mode, and never with a bypass flag from config", async () => {
+    expect(adapter.capabilities.supportsReadOnlyOpen).toBe(true);
+    adapter = new ClaudeAdapter({
+      command: script,
+      home,
+      args: ["--dangerously-skip-permissions", "--verbose"],
+      env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), FAKE_CLAUDE_STATE: state, CLAUDECODE: "1" },
+    });
+    const live = await adapter.openChat({ cwd: project, readOnly: true });
+    open.push(live);
+    const args = recorded("args").at(-1) as string[];
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("plan");
+    expect(args).not.toContain("--dangerously-skip-permissions");
+    expect(args).toContain("--verbose");
+    const plain = await adapter.openChat({ cwd: project });
+    open.push(plain);
+    expect(recorded("args").at(-1) as string[]).not.toContain("--permission-mode");
+  });
+
   it("gives the CLI awui's MCP servers only when the chat has their tokens", async () => {
     await openChat();
     expect((recorded("args").at(-1) as string[]).includes("--mcp-config")).toBe(false);

@@ -371,12 +371,14 @@ class CodexLiveChat implements LiveChat {
     private readonly catalogDefault: string | null = null,
     /** The model to start a new thread on, when the config's own is unusable here. */
     private readonly startModel: string | null = null,
+    /** Opened read-only: the thread starts in the read-only mode, whose sandbox refuses edits. */
+    readOnly = false,
   ) {
     this.threadId = resumeId ?? "";
     this.models = models;
     this.model = null;
     this.effort = null;
-    this.permissionMode = "auto";
+    this.permissionMode = readOnly ? "read-only" : "auto";
   }
 
   get nativeId(): string | null {
@@ -1180,6 +1182,7 @@ export class CodexAdapter implements HarnessAdapter {
     supportsHtmlRender: renderHtmlMcpServer() !== null,
     supportsQueueEdit: true,
     supportsPermissionMode: true,
+    supportsReadOnlyOpen: true,
     supportsResumeCommand: true,
     readOnlyHarness: false,
     supportsAccountSelection: false,
@@ -1428,7 +1431,7 @@ export class CodexAdapter implements HarnessAdapter {
     const probe = await this.probeModels(req.cwd).catch(() => null);
     const configured = probe?.configuredModel ?? "";
     const usable = probe && configured && !probe.models.some((m) => m.key === configured) ? probe.defaultModel.model : null;
-    const chat = new CodexLiveChat(this, req.cwd, req.resumeNativeId ?? null, probe?.models ?? [], req.toolEnv, probe?.defaultModel.model ?? null, usable);
+    const chat = new CodexLiveChat(this, req.cwd, req.resumeNativeId ?? null, probe?.models ?? [], req.toolEnv, probe?.defaultModel.model ?? null, usable, req.readOnly === true);
     await chat.start();
     return chat;
   }

@@ -3077,7 +3077,8 @@ export async function createApp(deps: AppDeps) {
     const limitedNow = async (adapter: HarnessAdapter): Promise<boolean> => (await limits.limitedSources(adapter.displayName).catch(() => new Set<string>())).size > 0;
     const usable = (id: string): HarnessAdapter | null => {
       const adapter = registry.get(id);
-      return adapter && registry.isAvailable(id) && !adapter.workspaceProblem(chat.workspace.path) ? adapter : null;
+      // A writer reads unattended, so only a harness that can be opened read-only may be one.
+      return adapter && registry.isAvailable(id) && adapter.capabilities.supportsReadOnlyOpen === true && !adapter.workspaceProblem(chat.workspace.path) ? adapter : null;
     };
     const sourceLimited = snap.limitedAccounts.length > 0 || (await limitedNow(chat.adapter));
     const targetLimited = await limitedNow(target);
@@ -3087,7 +3088,7 @@ export async function createApp(deps: AppDeps) {
       const named = usable(o.writer.harness);
       if (named && !(await limitedNow(named))) choice = { harness: named.id, model: o.writer.model ?? null };
     } else if (o.writer.model && choice) choice = { harness: choice.harness, model: o.writer.model };
-    if (!choice) return { ok: false, reason: sourceLimited && targetLimited ? `${chat.adapter.displayName} and ${target.displayName} have both reached a usage limit` : "No harness is available to write the summary" };
+    if (!choice) return { ok: false, reason: sourceLimited && targetLimited ? `${chat.adapter.displayName} and ${target.displayName} have both reached a usage limit` : "No harness that can write a summary read-only is available" };
     const adapter = usable(choice.harness);
     if (!adapter) return { ok: false, reason: "The writer's harness is not available" };
     const frame = { from: chat.adapter.displayName, writer: choice, project: chat.workspace.name, todos: snap.todos, draft: o.draft };

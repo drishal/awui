@@ -95,6 +95,23 @@ describe("omp adapter (scripted omp)", () => {
     await until(() => chat.snapshot().extensionStatus.plan === "ready");
   });
 
+  it("opens a read-only chat with only the reading tools, after config.yml's own arguments", async () => {
+    adapter = new OmpAdapter({ command: script, args: ["--no-skills"], agentDir: null, sessionDir: null, home, env: { ...process.env, FAKE_OMP_STATE: state } });
+    expect(adapter.capabilities.supportsReadOnlyOpen).toBe(true);
+    const live = await adapter.openChat({ cwd: project, readOnly: true });
+    open.push(live);
+    const args = readState().spawns.at(-1)?.args ?? [];
+    expect(args).toContain("--no-tools");
+    expect(args).toContain("--tools=read,grep,glob");
+    // Nothing that writes or runs is named, and the allowlist comes after the config's arguments, so it wins.
+    expect(args.join(" ")).not.toMatch(/bash|edit|write/);
+    expect(args.indexOf("--tools=read,grep,glob")).toBeGreaterThan(args.indexOf("--no-skills"));
+    // An ordinary chat keeps omp's own tools.
+    const plain = await adapter.openChat({ cwd: project });
+    open.push(plain);
+    expect(readState().spawns.at(-1)?.args).not.toContain("--no-tools");
+  });
+
   it("adds config.yml's arguments to each chat child, before the --cwd awui sets", async () => {
     adapter = new OmpAdapter({ command: script, args: ["--no-skills", "--verbose"], agentDir: null, sessionDir: null, home, env: { ...process.env, FAKE_OMP_STATE: state } });
     await openChat();

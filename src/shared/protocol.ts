@@ -56,6 +56,11 @@ export interface HarnessCapabilities {
    * handed to it would carry the very tools it exists to deny.
    */
   readOnlyHarness: boolean;
+  /**
+   * `openChat` honours `readOnly`: the chat is opened with its writing and running tools off (or in the harness's
+   * read-only mode). Absent: it cannot, so it is never opened by the server for work no one watches.
+   */
+  supportsReadOnlyOpen?: boolean;
 }
 
 export interface HarnessStatus {

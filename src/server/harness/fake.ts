@@ -250,6 +250,7 @@ export class FakeAdapter implements HarnessAdapter {
       supportsHtmlRender: true,
       supportsQueueEdit: true,
       supportsPermissionMode: true,
+      supportsReadOnlyOpen: true,
       supportsResumeCommand: true,
       readOnlyHarness: false,
       supportsAccountSelection: false,
@@ -408,7 +409,7 @@ export class FakeAdapter implements HarnessAdapter {
   }
 
   /** What each chat was opened with, for a test: a chat the server drives itself (a handoff's writer) gets no tool env. */
-  readonly opened: Array<{ nativeId: string; toolEnv: NodeJS.ProcessEnv | undefined }> = [];
+  readonly opened: Array<{ nativeId: string; toolEnv: NodeJS.ProcessEnv | undefined; readOnly: boolean }> = [];
 
   async openChat(req: OpenChatRequest): Promise<LiveChat> {
     let session: FakeSession | undefined;
@@ -419,7 +420,7 @@ export class FakeAdapter implements HarnessAdapter {
     } else {
       session = { nativeId: randomUUID(), cwd: req.cwd, title: "", messages: [], updatedAt: new Date() };
       this.sessions.set(session.nativeId, session);
-      this.opened.push({ nativeId: session.nativeId, toolEnv: req.toolEnv });
+      this.opened.push({ nativeId: session.nativeId, toolEnv: req.toolEnv, readOnly: req.readOnly === true });
     }
     return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests);
   }

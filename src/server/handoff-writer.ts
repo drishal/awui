@@ -1,8 +1,9 @@
 // The briefing writer of a handoff: a model reads the chat and writes it up for the next agent. It is a fresh chat
 // the server opens in the writer's harness, never a turn of the source: the source may be limited, busy, or already
-// stopped, and a visible turn would change a session the user did not ask to change. The chat has no awui tools (it
-// could otherwise delegate work), is out of every list, makes no noise, runs in the harness's safest permission mode,
-// and is gone when the briefing is. Its session stays in the harness's own store under a name that says what it was,
+// stopped, and a visible turn would change a session the user did not ask to change. The chat has none of awui's
+// tools (it could otherwise delegate work), is opened read-only (OpenChatRequest.readOnly: the harness's writing and
+// running tools are off, or it starts in plan or read-only mode; a harness that cannot do that is never a writer),
+// is out of every list, makes no noise, and is gone when the briefing is. Its session stays in the harness's own store under a name that says what it was,
 // and in awui it is hidden there too. Any failure is a reason, never an exception: the caller sends the summary it
 // builds from code instead, and the source chat is never touched.
 import type { WriterChoice } from "../shared/handoff.js";
@@ -24,18 +25,17 @@ export async function writeBriefing(
   o: { adapter: HarnessAdapter; model: string | null; workspace: WorkspaceInfo; prompt: string; title: string },
 ): Promise<WriterOutcome> {
   const name = o.adapter.displayName;
+  // Unattended and fed a transcript that may quote anything: never in a harness that cannot be told to change nothing.
+  if (!o.adapter.capabilities.supportsReadOnlyOpen) return { ok: false, reason: `${name} cannot write a summary read-only` };
   let chat;
   try {
-    chat = await deps.chats.create(o.adapter, o.workspace, undefined, { bare: true, purpose: "handoff-writer" });
+    chat = await deps.chats.create(o.adapter, o.workspace, undefined, { bare: true, purpose: "handoff-writer", readOnly: true });
   } catch (error) {
     return { ok: false, reason: `${name} could not start the writer: ${errorMessage(error)}` };
   }
   const hide = () => (chat.sessionId ? deps.hide(chat.sessionId).catch(() => undefined) : Promise.resolve());
   try {
     await hide();
-    // The harness's first-listed mode is its safest: a writer reads, it does not need to be let do anything.
-    const modes = chat.snapshot().config.permissionModes;
-    if (o.adapter.capabilities.supportsPermissionMode && modes && modes[0]) await chat.setConfig({ permissionMode: modes[0].id }).catch(() => undefined);
     // A model the harness refuses leaves the writer on its default; the answer says which one wrote it.
     if (o.model && o.adapter.capabilities.supportsModelSelection) await chat.setConfig({ model: o.model }).catch(() => undefined);
     const deadline = Date.now() + deps.timeoutMs;
