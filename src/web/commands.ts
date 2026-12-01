@@ -27,11 +27,22 @@ export function sideCommand(text: string): { name: "btw" | "side"; arg: string }
   return { name, arg: (match?.[2] ?? "").trim() };
 }
 
+/**
+ * What the app itself offers against a server of this vintage: a command a server must advertise is
+ * left out when it does not, which is how an older server keeps `/btw` out of a terminal client's
+ * menu. The browser passes no flags: it is served by the server it talks to.
+ */
+export function appCommands(features?: { sideChats?: true }): SlashCommand[] {
+  if (features === undefined) return APP_COMMANDS;
+  return APP_COMMANDS.filter((c) => !SIDE_COMMANDS.has(c.name) || features.sideChats === true);
+}
+
 /** App commands first; a harness command with the same name is left out, since the app runs that one. */
-export function mergeCommands(harness: SlashCommand[]): SlashCommand[] {
-  const taken = new Set(APP_COMMANDS.map((c) => c.name));
+export function mergeCommands(harness: SlashCommand[], features?: { sideChats?: true }): SlashCommand[] {
+  const app = appCommands(features);
+  const taken = new Set(app.map((c) => c.name));
   const seen = new Set<string>();
-  return [...APP_COMMANDS, ...harness.filter((c) => !taken.has(c.name) && !seen.has(c.name) && seen.add(c.name))];
+  return [...app, ...harness.filter((c) => !taken.has(c.name) && !seen.has(c.name) && seen.add(c.name))];
 }
 
 /** Commands for what is typed after "/": name prefix, then name substring, then description. */

@@ -271,6 +271,38 @@ describe("atui", () => {
     ui.keys.pressEnter();
     expect(await ui.until("/rename")).not.toContain("Search commands");
   }, 30_000);
+  it("asks /btw in a tab of its own, reopens the latest with a bare command, and refuses one inside a side chat", async () => {
+    ui = await mount(path.join(server.root, "alpha"), { height: 50 });
+    await ui.type("hello side");
+    ui.keys.pressEnter();
+    await idle(ui);
+    const parent = ui.app.chat()?.chatId as string;
+    // `/btw question` starts a side chat in a tab of its own; the parent keeps its own chat.
+    await ui.type("/btw why is it slow");
+    ui.keys.pressEnter();
+    await ui.until(() => ui!.app.chat()?.side !== undefined, 20_000);
+    // The reply is longer than the screen, so its opening scrolls away: wait on what the chat holds.
+    await ui.until(() => ui!.app.chat()?.items.some((i) => i.kind === "assistant" && i.text.includes("why is it slow")) ?? false, 20_000);
+    await idle(ui);
+    const sideChat = ui.app.chat()?.chatId as string;
+    expect(sideChat).not.toBe(parent);
+    const prompts = ui.app.chat()!.items.filter((i) => i.kind === "user").length;
+    // Back to the parent: a bare `/btw` reopens the side chat's own tab without another prompt.
+    ui.keys.pressKey("x", { ctrl: true });
+    // The leader is Ctrl+X and then a plain key: a modified `]` after it is an undefined command.
+    ui.keys.pressKey("]");
+    await ui.until(() => ui!.app.chat()?.chatId === parent);
+    await ui.type("/btw");
+    ui.keys.pressEnter();
+    await ui.until(() => ui!.app.chat()?.chatId === sideChat, 20_000);
+    expect(ui.app.chat()?.items.filter((i) => i.kind === "user")).toHaveLength(prompts);
+    // Inside a side chat, another one is refused in words, not sent to the harness as a prompt.
+    await ui.type("/btw nested please");
+    ui.keys.pressEnter();
+    await ui.until(() => (ui!.app.banner()?.text ?? "").includes("Side chats cannot start inside a side chat."), 10_000);
+    expect(ui.app.banner()?.level).toBe("error");
+    expect(ui.app.chat()?.items.some((i) => i.kind === "user" && i.text.includes("nested please"))).toBe(false);
+  }, 60_000);
   it("says what will fill Active work when a chat has only its context", async () => {
     ui = await mount(path.join(server.root, "alpha"), { height: 40 });
     await ui.type("hello quiet rail");

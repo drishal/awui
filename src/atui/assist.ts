@@ -52,6 +52,8 @@ export interface News {
   sessionId: string;
   kind: "done" | "failed" | "asking";
   title: string;
+  /** The live chat that raised it, when there was one: how a notice opens a chat that is not in the session list. */
+  chatId: string | null;
 }
 
 /**
@@ -67,8 +69,9 @@ export function newsBetween(before: ProjectSession[] | null, after: ProjectSessi
     const prev = was.get(s.id);
     if (!prev || s.id === shownSessionId) continue;
     const title = s.title || "New chat";
-    if (s.asking && !prev.asking) out.push({ sessionId: s.id, kind: "asking", title });
-    else if (isBusy(prev.status) && !isBusy(s.status) && s.status !== undefined) out.push({ sessionId: s.id, kind: s.status === "error" ? "failed" : "done", title });
+    const chatId = s.liveChatId ?? null;
+    if (s.asking && !prev.asking) out.push({ sessionId: s.id, kind: "asking", title, chatId });
+    else if (isBusy(prev.status) && !isBusy(s.status) && s.status !== undefined) out.push({ sessionId: s.id, kind: s.status === "error" ? "failed" : "done", title, chatId });
   }
   return out;
 }

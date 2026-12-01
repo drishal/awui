@@ -18,7 +18,7 @@ import { turnMarkdown } from "../web/turn-markdown.js";
 import { plainTitle } from "../web/plain-title.js";
 import { isBusy } from "../web/session-groups.js";
 import { phaseDelay, workingPhase } from "../web/working-phase.js";
-import { APP_COMMANDS, isSkill, mergeCommands, skillMenu, skillName, slashMenu } from "../web/commands.js";
+import { appCommands, isSkill, mergeCommands, sideCommand, skillMenu, skillName, slashMenu } from "../web/commands.js";
 import { sentPrompts, recallStep, type Recall } from "../web/prompt-history.js";
 import { blanks, matchPrompts, nextBlank, promptGist } from "../web/prompt-blanks.js";
 import type { Atui } from "../atui/state.js";
@@ -335,11 +335,12 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       const text = draft().draft.text;
       const c = app.chat();
       if ((text.startsWith("/") || text.startsWith("$")) && untrack(commands) === null) {
-        setCommands(mergeCommands([]));
+        // The server's flags gate its app commands: an older one advertises no side chat.
+        setCommands(mergeCommands([], app.features()));
         if (c) {
           app.server
             .call<{ commands: SlashCommand[] }>(`/api/chats/${c.chatId}/commands`)
-            .then((r) => setCommands(mergeCommands(r.commands)))
+            .then((r) => setCommands(mergeCommands(r.commands, app.features())))
             .catch(() => undefined);
         }
       }
@@ -376,7 +377,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       const text = draft().draft.text;
       const query = text.slice(1);
       const command = (c: SlashCommand, name: string): MenuItem => ({ id: name, label: name, ...(c.description ? { detail: c.description } : {}), ...(c.hint ? { value: c.hint } : {}) });
-      if (k === "slash") return slashMenu(commands() ?? APP_COMMANDS, query).slice(0, 30).map((c) => command(c, `/${c.name}`));
+      if (k === "slash") return slashMenu(commands() ?? appCommands(app.features()), query).slice(0, 30).map((c) => command(c, `/${c.name}`));
       if (k === "skill") return skillMenu(commands() ?? [], query).slice(0, 30).map((c) => command(c, `$${skillName(c)}`));
       if (k === "prompts") return matchPrompts(saved() ?? [], query).slice(0, 30).map((p) => ({ id: p.name, label: `#${p.name}`, detail: promptGist(p) }));
       if (k === "files") return files().map((f) => ({ id: f, label: f, icon: "file" }));
@@ -386,7 +387,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     const ghost = () => {
       if (caretKind() !== "slash") return "";
       const best = caretItems()[caretIndex()];
-      const c = best ? (commands() ?? APP_COMMANDS).find((x) => `/${x.name}` === best.id) : undefined;
+      const c = best ? (commands() ?? appCommands(app.features())).find((x) => `/${x.name}` === best.id) : undefined;
       return ghostCompletion(draft().draft.text, c);
     };
 
@@ -1391,7 +1392,9 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
               app.dismissToast(t.id);
               setNotice(null);
               const s = app.overview().sessions.find((x) => x.id === t.sessionId);
+              // A side chat is not in the session list: its own chat id is how a notice opens it.
               if (s) void app.openSession(s);
+              else if (t.chatId) void app.openChat(t.chatId);
             };
             // A moment after the terminal notification the same news sends (notifySequence): Tern shows that one as
             // a toast too, and the later toast replaces the earlier, so this one, with its button, is what stays.
@@ -2277,9 +2280,10 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       if (!item) return false;
       if (name === "tab" && !key.shift) return completeCaret(item), true;
       if (name === "enter" && !key.shift) {
-        // A command typed in full that takes nothing runs on Enter; otherwise Enter completes it.
+        // A command typed in full that takes nothing runs on Enter, and so does a bare `/btw` (it
+        // reopens the latest side chat); otherwise Enter completes it.
         const typed = draft().draft.text.trim();
-        if (caretKind() === "slash" && item.id === typed && !item.value) return false;
+        if (caretKind() === "slash" && item.id === typed && (!item.value || sideCommand(typed) !== null)) return false;
         return completeCaret(item), true;
       }
       return false;

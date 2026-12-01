@@ -13,7 +13,7 @@ import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, Show
 import { createHostClipboard, decodePasteBytes, type HostClipboardService, type TextareaRenderable } from "@opentui/core";
 import { useKeyboard, usePaste } from "@opentui/solid";
 import { IMAGE_MIME_TYPES, MAX_IMAGES, type GitStatus, type SavedPrompt, type SlashCommand } from "../../shared/protocol.js";
-import { APP_COMMANDS, isSkill, mergeCommands, skillMenu, skillName, slashMenu } from "../../web/commands.js";
+import { appCommands, isSkill, mergeCommands, sideCommand, skillMenu, skillName, slashMenu } from "../../web/commands.js";
 import { blanks, matchPrompts, nextBlank, promptGist } from "../../web/prompt-blanks.js";
 import { levelTitle } from "../../web/config-summary.js";
 import { recallStep, sentPrompts, type Recall } from "../../web/prompt-history.js";
@@ -132,7 +132,7 @@ export function Composer(p: {
   const promptMatches = createMemo(() => (kind() === "prompt" ? matchPrompts(saved() ?? [], promptQuery() ?? "").slice(0, 8) : []));
   const menu = createMemo(() => {
     const k = kind();
-    if (k === "slash") return slashMenu(commands() ?? APP_COMMANDS, slash() ?? "").slice(0, 8);
+    if (k === "slash") return slashMenu(commands() ?? appCommands(app.features()), slash() ?? "").slice(0, 8);
     if (k === "skill") return skillMenu(commands() ?? [], skillQuery() ?? "").slice(0, 8);
     if (k === "prompt") return promptMatches().map((sp): SlashCommand => ({ name: sp.name, description: promptGist(sp), source: "saved" }));
     return [];
@@ -167,11 +167,12 @@ export function Composer(p: {
     on(wantsCommands, (open) => {
       const c = app.chat();
       if (!open || commands() !== null) return;
-      if (!c) return setCommands(mergeCommands([]));
+      // The server's own flags gate its app commands here: an older one has no /btw to offer.
+      if (!c) return setCommands(mergeCommands([], app.features()));
       app.server
         .call<{ commands: SlashCommand[] }>(`/api/chats/${c.chatId}/commands`)
-        .then((r) => setCommands(mergeCommands(r.commands)))
-        .catch(() => setCommands(mergeCommands([])));
+        .then((r) => setCommands(mergeCommands(r.commands, app.features())))
+        .catch(() => setCommands(mergeCommands([], app.features())));
     }),
   );
   createEffect(
@@ -270,8 +271,10 @@ export function Composer(p: {
       if (c) complete(c);
     } else if (key.name === "return" && !key.shift) {
       const c = menu()[menuIndex()];
-      // A command typed in full that takes nothing runs on Enter; otherwise Enter completes it.
-      if (c && !(kind() === "slash" && c.name === slash() && !c.hint)) {
+      // A command typed in full that takes nothing runs on Enter, and so does a bare `/btw` (it
+      // reopens the latest side chat); otherwise Enter completes it.
+      const bare = c && kind() === "slash" && c.name === slash() && (!c.hint || sideCommand(`/${c.name}`) !== null);
+      if (c && !bare) {
         key.preventDefault();
         complete(c);
       }

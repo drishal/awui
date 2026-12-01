@@ -70,6 +70,8 @@ export interface TestApp {
   boardNotes: Array<{ kind: PushNote["kind"]; roomId: string; title: string; body: string; request?: InteractionRequest }>;
   /** The side-chat records this app runs over (a test can restart the app over the same store). */
   sideChats: SideChats;
+  /** Every note the app raised: an approval's, a finished run's, a side approval's. */
+  notifier: Notifier;
   /** The mesh handles a `mesh:` option built: its stores and host, the app's own notifier (a peer chat's ask note), and every note its routes raised. */
   mesh?: {
     pins: ReturnType<typeof PinStore>;
@@ -208,6 +210,8 @@ export async function makeTestApp(options: {
   // chats, so a task a link opened is answerable through /api/mesh.
   let mesh: TestApp["mesh"];
   let meshDeps: Parameters<typeof createApp>[0]["mesh"];
+  // The app's own notifier: a test reads the notes a chat's news raised (an approval, a finished run).
+  const notifier = Notifier.inMemory();
   if (options.mesh) {
     const pins = PinStore(path.join(stateDir, "mesh", "pins.json"));
     const approvals = options.mesh.approvals ?? new ApprovalQueue();
@@ -222,9 +226,7 @@ export async function makeTestApp(options: {
         log: () => undefined,
         detachedTtlHours: () => 24,
       });
-    // The app's own notifier, handed in so a test can read the note a
-    // peer-owned chat's ask raises through the manager's news gate.
-    const notifier = Notifier.inMemory();
+    // The same notifier, given to the mesh deps so a peer-owned chat's ask note is read here too.
     const notes: Array<Omit<PushNote, "id" | "at">> = [];
     mesh = { pins, approvals, invites, host, notifier, notes };
     meshDeps = {
@@ -279,7 +281,7 @@ export async function makeTestApp(options: {
     ...(options.handoffWaitMs !== undefined ? { handoffWaitMs: options.handoffWaitMs } : {}),
     ...(options.orchestrationPeers ? { orchestrationPeers: options.orchestrationPeers } : {}),
     ...(meshDeps ? { mesh: meshDeps } : {}),
-    ...(meshDeps ? { notifier: mesh!.notifier } : {}),
+    notifier,
     ...(options.routineRuns ? { routineRuns: options.routineRuns } : {}),
     ...(options.resumeIntents ? { resumeIntents: options.resumeIntents } : {}),
     ...(terminals ? { terminals } : {}),
@@ -315,7 +317,7 @@ export async function makeTestApp(options: {
     // The root was created by this fixture. Its resources are closed before removal; other agents' roots are untouched.
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   };
-  return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, marks, boardNotes, sideChats, ...(mesh ? { mesh } : {}) };
+  return { app, server, port, close, manager, registry, root, project, security, fake, limits, boards, stateDir, workspaces, marks, boardNotes, sideChats, notifier, ...(mesh ? { mesh } : {}) };
 }
 
 /** A supertest agent on this machine: local requests need no sign-in. */

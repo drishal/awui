@@ -23,6 +23,7 @@ import type {
   RunShell,
   SendMode,
   ServerSettings,
+  SideThreadResult,
   SessionPreview,
   SessionsOverview,
   ThemeInfo,
@@ -35,7 +36,7 @@ import { IMAGE_MIME_TYPES } from "../shared/protocol.js";
 import { applyEvents, type ChatState } from "../web/chat-state.js";
 import type { ReviewAnchor, ReviewSendResult, ReviewThread } from "../shared/protocol.js";
 import { closeTab as closeTabIn, findTab, markUnread, NO_TABS, placeChat, placeTab, runningChats, syncActive, type Tab, type TabState } from "../web/tabs.js";
-import { appCommand } from "../web/commands.js";
+import { appCommand, sideCommand } from "../web/commands.js";
 import { chipWords } from "../web/model-label.js";
 import { isBusy } from "../web/session-groups.js";
 import { collectChanges } from "../web/review.js";
@@ -146,6 +147,12 @@ export function createAtui(server: Server, opts: AtuiOptions) {
 
   const fail = (error: unknown) => setBanner({ level: "error", text: message(error) });
   const harness = createMemo(() => boot()?.harnesses.find((h) => h.id === (chat()?.harnessId ?? harnessId())) ?? null);
+  /**
+   * Whether this server offers side chats. A server that does not advertise them is an older one:
+   * its menu leaves /btw and /side out, and a typed one is refused in words instead of being sent
+   * to the harness as a prompt.
+   */
+  const sideChats = createMemo(() => boot()?.features?.sideChats === true);
   const busy = createMemo(() => isBusy(chat()?.status));
 
   // ---- the shown chat's stream: events coalesced into one update per frame --------------
@@ -764,6 +771,25 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     const value = text.trim() || (images.length > 0 ? "See the attached image" : "");
     if (!value) return false;
     try {
+      // A side-chat command comes before the send mode and the images: `/btw` typed while the agent
+      // works starts a side chat, and is never steered into the run (B2).
+      const side = sideCommand(value);
+      if (side) {
+        if (!sideChats()) throw new Error("This server does not offer side chats; update it to use /btw");
+        if (images.length > 0) throw new Error("Side chats take a text question only. Remove the attachment.");
+        const c = chat();
+        if (!c || c.status === "disposed") throw new Error(`/${side.name} needs a chat`);
+        if (c.side) throw new Error("Side chats cannot start inside a side chat.");
+        const result = await server.call<SideThreadResult>(`/api/chats/${c.chatId}/side`, {
+          body: side.arg ? { question: side.arg } : {},
+          // Reopening has nothing to duplicate; a create is safe to retry.
+          ...(side.arg ? { idempotencyKey: idempotencyKey() } : {}),
+        });
+        // A side chat opens in a tab of its own: the tab it was asked from keeps its chat.
+        show(result.snapshot, { newTab: true });
+        setBanner(null);
+        return true;
+      }
       const command = images.length === 0 ? appCommand(value) : null;
       if (command) {
         await runAppCommand(chat(), command.name, command.arg);
@@ -1212,6 +1238,9 @@ export function createAtui(server: Server, opts: AtuiOptions) {
   };
 
   return {
+    /** What this server advertises: the terminal clients gate a command on it (absent means an older server). */
+    features: () => boot()?.features ?? {},
+    sideChats,
     pacedMemory,
     showThoughts,
     filePeek,

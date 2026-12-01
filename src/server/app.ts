@@ -613,7 +613,25 @@ export async function createApp(deps: AppDeps) {
       });
       return;
     }
-    if (chat.owner || chat.side || chat.purpose) return;
+    // A side chat's finished or failed run is nobody's phone news, and its own transcript says so.
+    // An approval is the exception: the pane may be closed, and only the person can answer it. The
+    // title names its side relationship, never the side question itself.
+    if (chat.side) {
+      if (kind !== "ask" || !request) return;
+      if (presence.viewed({ chatId: chat.chatId })) return;
+      const answers = approvalAnswers(request);
+      const parentTitle = liveParent(chat.side.parentSessionId)?.title ?? sideChats.get(chat.side.id)?.title ?? "";
+      notifier.notify({
+        kind: "ask",
+        chatId: chat.chatId,
+        sessionId: chat.sessionId,
+        title: `Side chat · ${parentTitle || "another chat"}`,
+        body: request.title,
+        ...(answers ? { approval: { requestId: request.id, ...answers } } : {}),
+      });
+      return;
+    }
+    if (chat.owner || chat.purpose) return;
     // A delegated child's finished or failed run is the parent agent's news, not the phone's: the
     // orchestrator wakes the parent with it. An ask (a question or an approval) still reaches the
     // user, who is the only one who can answer it.

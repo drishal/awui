@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SlashCommand } from "../../src/shared/protocol.js";
-import { appCommand, isSkill, matchCommands, mergeCommands, sideCommand, skillMenu, skillName, slashMenu } from "../../src/web/commands.js";
+import { appCommand, appCommands, isSkill, matchCommands, mergeCommands, sideCommand, skillMenu, skillName, slashMenu } from "../../src/web/commands.js";
 
 const harness: SlashCommand[] = [
   { name: "review", description: "Review the work so far", source: "skill" },
@@ -65,6 +65,16 @@ describe("the / menu", () => {
     expect(sideCommand("/btwx no")).toBeNull();
     expect(sideCommand("/compact")).toBeNull();
     expect(sideCommand("btw no slash")).toBeNull();
+  });
+
+  it("offers the side commands only against a server that advertises them", () => {
+    // The browser passes no flags: it is served by the server it talks to.
+    expect(appCommands().map((c) => c.name)).toContain("btw");
+    // A terminal client passes its bootstrap's flags; absent means an older server.
+    expect(appCommands({}).map((c) => c.name)).toEqual(["new", "compact", "rename"]);
+    expect(appCommands({ sideChats: true }).map((c) => c.name)).toContain("side");
+    expect(mergeCommands(harness, {}).map((c) => c.name)).not.toContain("btw");
+    expect(mergeCommands(harness, { sideChats: true }).map((c) => c.name)).toContain("btw");
   });
 });
 

@@ -593,3 +593,22 @@ describe("how a side chat gets its context", () => {
 
   });
 });
+
+describe("a side chat's news", () => {
+  it("sends one ask note for a side approval, names the parent, and stays quiet when it finishes", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    // The parent's own first run is news of its own; only what the side chats raise is this test's.
+    const from = Date.now();
+    const asking = await started(agent, chat, "ask me something");
+    await until(() => (t as TestApp).sideChats.get(asking.side.id)?.lastStatus === "needs_attention");
+    const asks = (t as TestApp).notifier.since(from).filter((note) => note.kind === "ask");
+    expect(asks).toHaveLength(1);
+    expect(asks[0]).toMatchObject({ chatId: asking.snapshot.chatId, title: "Side chat · hello side", body: "Allow tool: read" });
+    // The parent's transcript never carried the request, and a finished side run is not news.
+    const quiet = await started(agent, chat, "just a question");
+    await until(() => (t as TestApp).sideChats.get(quiet.side.id)?.lastStatus === "done");
+    expect((t as TestApp).notifier.since(from).filter((note) => note.kind === "done")).toEqual([]);
+    expect((t as TestApp).manager.get(chat.chatId).snapshot().items.filter((i) => i.kind === "request")).toEqual([]);
+  });
+});
