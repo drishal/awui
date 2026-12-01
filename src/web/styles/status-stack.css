@@ -97,6 +97,7 @@
   border-radius: inherit;
   overflow: hidden;
   background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
+  box-shadow: var(--glass-rim);
   white-space: nowrap;
 }
 
@@ -341,7 +342,7 @@
   background: color-mix(in srgb, var(--dock-face) var(--glass-tint), transparent);
 }
 
-/* The specular lip on each card, following its own radius (glass.css's recipe, now on the cards). */
+/* The rim on each card, following its own radius (the --glass-rim recipe, now on the cards). */
 .git-row::before,
 .direnv-row::before,
 .stack-body > *::before {
@@ -349,7 +350,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 1px 0 var(--glass-specular);
+  box-shadow: var(--glass-rim);
   pointer-events: none;
 }
 

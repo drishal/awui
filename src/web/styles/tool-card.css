@@ -29,7 +29,7 @@
   position: absolute;
   inset: 0;
   border-radius: var(--card-r);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--glass-rim);
   pointer-events: none;
 }
 

@@ -61,8 +61,8 @@
   --glass-saturate: 1;
 }
 
-/* The specular: one bright pixel inside the top edge, following the surface's own radius. Positioned rather
-   than a second box-shadow, because these surfaces already use box-shadow for state (focus, float, drag). */
+/* The rim: the top edge's light plus the fainter leading-edge light, following the surface's own radius. Positioned
+   rather than a second box-shadow, because these surfaces already use box-shadow for state (focus, float, drag). */
 .composer-card::before,
 .command-menu::before,
 .is-glass::before {
@@ -70,7 +70,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 1px 0 var(--glass-specular);
+  box-shadow: var(--glass-rim);
   pointer-events: none;
 }
 

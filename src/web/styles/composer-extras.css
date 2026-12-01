@@ -139,14 +139,14 @@
   animation: rise-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* The specular lip the rest of the family wears, following this card's own radius. */
+/* The rim the rest of the family wears, following this card's own radius. */
 .cold-resume::before,
 .rotation-hint::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 1px 0 var(--glass-specular);
+  box-shadow: var(--glass-rim);
   pointer-events: none;
 }
 

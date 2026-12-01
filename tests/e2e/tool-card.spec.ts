@@ -80,9 +80,9 @@ test("the last call ends the card: no gutter or fade under it, and its opened ti
   const ring = await card.evaluate((el) => {
     const after = getComputedStyle(el, "::after");
     const probe = document.createElement("span");
-    // Out of flow, so the probe reads the card's own --hairline without moving a row.
+    // Out of flow, so the probe reads the card's own --hairline without moving a row; the card's edge, then the rim.
     probe.style.position = "absolute";
-    probe.style.boxShadow = "inset 0 0 0 1px var(--hairline)";
+    probe.style.boxShadow = "inset 0 0 0 1px var(--hairline), var(--glass-rim)";
     el.append(probe);
     const hairline = getComputedStyle(probe).boxShadow;
     probe.remove();
