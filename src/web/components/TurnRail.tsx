@@ -1,44 +1,15 @@
 // A thin rail of per-turn marks for long chats (after DeepSeek Harness's turn
 // navigator). Desktop only; hidden by CSS on narrow screens and for short chats.
-import { useEffect, useState } from "react";
+// It draws the current turn that turn-spy.ts reads for the chapters card too, so one
+// scroll answer names the same chapter in both places.
 import type { Turn } from "../turns.js";
 import { scrollTurnIntoView } from "./scroll-into-turn.js";
-
-const MIN_TURNS = 3;
+import { MIN_PROMPTS } from "../turn-spy.js";
 
 /** `onReveal`: the turn is not drawn yet (a long chat draws its older turns after its end). */
-export function TurnRail({ turns, scroller, onReveal, onBeforeGo }: { turns: Turn[]; scroller: React.RefObject<HTMLDivElement | null>; onReveal: (id: string) => void; onBeforeGo: () => void }) {
+export function TurnRail({ turns, active, scroller, onReveal, onBeforeGo }: { turns: Turn[]; active: string | null; scroller: React.RefObject<HTMLDivElement | null>; onReveal: (id: string) => void; onBeforeGo: () => void }) {
   const prompted = turns.filter((t) => t.prompt !== null);
-  const [active, setActive] = useState<string | null>(null);
-  const ids = prompted.map((t) => t.id).join(",");
-
-  useEffect(() => {
-    const list = ids ? ids.split(",") : [];
-    const el = scroller.current;
-    if (!el || list.length < MIN_TURNS) return;
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const top = el.getBoundingClientRect().top + 80;
-      let current: string | null = null;
-      for (const id of list) {
-        const node = document.getElementById(`turn-${id}`);
-        if (node && node.getBoundingClientRect().top <= top) current = id;
-      }
-      setActive(current ?? list[0] ?? null);
-    };
-    const onScroll = () => {
-      if (!frame) frame = window.requestAnimationFrame(update);
-    };
-    update();
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, [scroller, ids]);
-
-  if (prompted.length < MIN_TURNS) return null;
+  if (prompted.length < MIN_PROMPTS) return null;
   return (
     <nav className="turn-rail" aria-label="Jump to turn">
       {prompted.map((turn, i) => {

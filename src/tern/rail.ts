@@ -11,6 +11,8 @@ import { workAfterSegment, workSegments, type Turn } from "../web/turns.js";
 
 /** The glyph each card's rows carry, so a group reads at a glance. */
 const CARD_ICON: Record<ContextSectionId, IconName> = {
+  // The browser's chapters card is navigation inside its own transcript; a Tern chat lists no chapters yet.
+  chapters: "list",
   agents: "agents",
   tasks: "task",
   jobs: "job",

@@ -304,6 +304,11 @@ export function App() {
   const [racesOpen, setRacesOpen] = useState<{ raceId: string | null } | null>(null);
   const [contextClosed, setContextClosed] = useState(false);
   const [contextSheet, setContextSheet] = useState(false);
+  /** The prompt turn in view, as Conversation's one scroll answer reads it: the Chapters card marks it. */
+  const [activeChapter, setActiveChapter] = useState<string | null>(null);
+  /** Ask Conversation for a chapter's turn; `nonce` makes a second click on the same chapter jump again. */
+  const [chapterJump, setChapterJump] = useState<{ id: string; nonce: number } | null>(null);
+  const chapterNonce = useRef(0);
   const [toolPanel, setToolPanel] = useState<null | "terminal" | "github">(null);
   const [toolWorkspace, setToolWorkspace] = useState<WorkspaceInfo | null>(null);
   const openTool = (kind: "terminal" | "github", ws = workspace) => {
@@ -2932,6 +2937,8 @@ export function App() {
                   onOpenChat={(chatId) => void openChatById(chatId)}
                   onSideThread={(through) => setSideThreadTurn(through)}
                   onReview={() => setReviewOpen(true)}
+                  onActiveChapter={setActiveChapter}
+                  chapterJump={chapterJump}
                 />
                 {chat.gone ? <div className="banner banner-info">{chat.gone}</div> : null}
                 <Composer
@@ -3043,7 +3050,11 @@ export function App() {
             />
           ) : null}
         </div>
-          {chat && (!wide ? contextSheet : !contextClosed) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} onOpen={() => setContextSheet(true)} onClose={() => setContextSheet(false)} mode={!wide ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
+          {chat && (!wide ? contextSheet : !contextClosed) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
+            // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
+            setContextSheet(false);
+            setChapterJump({ id, nonce: ++chapterNonce.current });
+          }} onOpen={() => setContextSheet(true)} onClose={() => setContextSheet(false)} mode={!wide ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
             const button = document.querySelector<HTMLButtonElement>(`[data-pane="main"] [data-testid="context-ring"]`);
             // Not a click: that opens the ring's small popover. This asks for the full view (ContextRing.tsx listens).
             button?.dispatchEvent(new CustomEvent("awui:context-details"));

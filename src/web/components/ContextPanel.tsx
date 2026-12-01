@@ -9,7 +9,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSnapshot, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
-import { IconAgents, IconBranch, IconChevronRight, IconEdit, IconFlask, IconFork, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
+import { IconAgents, IconBranch, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
+import { chapters } from "../chapters.js";
+import { MIN_PROMPTS } from "../turn-spy.js";
+import { buildTurns } from "../turns.js";
 import { Dialog } from "./Dialog.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { DiffBadge } from "./ToolBody.js";
@@ -33,6 +36,10 @@ export interface ContextActions {
 
 export interface ContextRailProps extends ContextActions {
   chat: ChatSnapshot;
+  /** The prompt turn in view (Conversation's one scroll answer); the chapters card marks it current. */
+  activeChapterId?: string | null;
+  /** Jump to a prompt: Conversation owns the scroll and the reveal of a turn not drawn yet. */
+  onChapter?: (id: string) => void;
   mode?: "inline" | "sheet";
   expanded?: boolean;
   onOpen: () => void;
@@ -45,10 +52,11 @@ export interface ContextRailProps extends ContextActions {
 type Props = ContextRailProps;
 type OpenState = Record<ContextSectionId, boolean>;
 // The usage card and the questions card are open by default: they are the rail's floor and the
-// one kind of work the chat cannot answer itself. The other groups start folded; pending, running,
-// or failed work opens its own group, unless seeing the group at all is what notes work.
-const DEFAULT_OPEN: OpenState = { agents: false, tasks: false, jobs: false, questions: true, races: false, opinions: false, review: false, memory: true };
-const labels: Record<ContextSectionId, string> = { agents: "Agents and lineage", tasks: "Delegated work", jobs: "Background jobs", questions: "Questions and permissions", races: "Comparisons and races", opinions: "Second opinions", review: "Review comments", memory: "Context and usage" };
+// one kind of work the chat cannot answer itself. Chapters are navigation, so they start open too.
+// The other groups start folded; pending, running, or failed work opens its own group, unless
+// seeing the group at all is what notes work.
+const DEFAULT_OPEN: OpenState = { chapters: true, agents: false, tasks: false, jobs: false, questions: true, races: false, opinions: false, review: false, memory: true };
+const labels: Record<ContextSectionId, string> = { chapters: "Chapters", agents: "Agents and lineage", tasks: "Delegated work", jobs: "Background jobs", questions: "Questions and permissions", races: "Comparisons and races", opinions: "Second opinions", review: "Review comments", memory: "Context and usage" };
 const OPERATION_LABEL: Record<NonNullable<GitStatus["operation"]>, string> = { merge: "merge", rebase: "rebase", "cherry-pick": "cherry-pick", revert: "revert", bisect: "bisect" };
 
 /**
@@ -67,7 +75,7 @@ function useProjectGit(chatId: string, status: ChatSnapshot["status"], showing: 
   return git;
 }
 
-export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, composerVisible, onOpenChat, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
+export function ContextPanel({ chat, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
   // The rail is always there, being 240–280px wide is a choice: its rows are the reason for the width, so an
   // empty rail keeps its 40px and one with something to say opens by itself. `asked` is the person overruling
   // that — true when they opened an empty rail, false when they folded a busy one away.
@@ -84,6 +92,10 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
   const [threads, setThreads] = useState<ReviewThread[] | null>(null);
   const chatId = chat.chatId;
   const runs = useMemo(() => runEntries(chat.items), [chat.items]);
+  // The same outline the transcript's own prompt turns make, computed here because the card draws it:
+  // no second summary and no second store. Three prompts is the threshold both this and the rail keep.
+  const chapterItems = useMemo(() => chapters(buildTurns(chat.items, chat.status, chat.runStartedAt ?? null)), [chat.items, chat.status, chat.runStartedAt]);
+  const hasChapters = chapterItems.length >= MIN_PROMPTS;
   const jobs = useMemo(() => jobEntries(chat.items), [chat.items]);
   const tasks = chat.delegated ?? [];
   const hasQuestions = chat.pending.length > 0;
@@ -147,6 +159,7 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
   // the work's state) is what opens it; the effect also runs when the panel is folded away.
   useEffect(() => {
     const hasLive = {
+      chapters: false,
       agents: runs.some((run) => run.status === "pending" || run.status === "running" || run.status === "failed"),
       tasks: tasks.some((task) => task.state !== "result_available" || task.outcome === "failed"),
       jobs: jobs.some((job) => job.status === "running" || job.status === "failed"),
@@ -158,7 +171,8 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
     };
     let next: OpenState | null = null;
     for (const id of Object.keys(hasLive) as ContextSectionId[]) {
-      const exists = id === "agents" ? runs.length > 0 || chat.lineage !== null
+      const exists = id === "chapters" ? hasChapters
+        : id === "agents" ? runs.length > 0 || chat.lineage !== null
         : id === "tasks" ? tasks.length > 0
         : id === "jobs" ? jobs.length > 0
         : id === "questions" ? hasQuestions
@@ -172,13 +186,20 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
       }
     }
     if (next) setOpen(next);
-  }, [runs, tasks, jobs, hasQuestions, chat.lineage, chat.context, open]);
+  }, [runs, tasks, jobs, hasQuestions, hasChapters, chat.lineage, chat.context, open]);
 
   const toggle = (id: ContextSectionId) => {
     const next = { ...open, [id]: !open[id] };
     setOpen(next);
     save("context.folds", next);
   };
+  // The outline can be 80 rows, so the chapter in view might sit below the card: the detail scrolls to it
+  // when the reading position moves, never on a fold or a sheet open.
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!activeChapterId || !detail || !open.chapters) return;
+    scrollerRef.current?.querySelector<HTMLElement>(`[data-chapter="${CSS.escape(activeChapterId)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeChapterId, detail, open.chapters]);
   const error = noteError ?? reviewError;
 
   const cards = (
@@ -198,6 +219,14 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
           </button>
         </div>
       ) : null}
+
+      {/* Navigation first: one row per genuine prompt, oldest to newest, the chapter in view marked current.
+          The list is the readable outline (the most recent 80); the transcript's tick rail reaches the rest. */}
+      {hasChapters ? <ContextGroup id="chapters" label={labels.chapters} count={chapterItems.length} open={open.chapters} onToggle={toggle}>
+        <ContextList>
+          {chapterItems.map((chapter) => <ContextRow key={chapter.id} className="is-chapter" anchorId={chapter.id} icon={<span className="chapter-ordinal">{String(chapter.ordinal).padStart(2, "0")}</span>} title={chapter.label} current={chapter.id === activeChapterId} {...(onChapter ? { onClick: () => onChapter(chapter.id) } : {})} aside={<ContextStatus tone={chapter.status === "live" ? "working" : chapter.status === "failed" ? "failed" : "quiet"}>{chapter.detail}</ContextStatus>} />)}
+        </ContextList>
+      </ContextGroup> : null}
 
       {idle ? <p className="context-idle">No agents, jobs or comments.</p> : null}
 
@@ -307,11 +336,14 @@ export function ContextPanel({ chat, expanded = true, onOpen, mode, onClose, com
       {/* The sidebar's two silhouettes describe the panel's fold; the chevron names a row or a heading instead. */}
       <button className={detail ? "icon-btn" : "context-rail-button"} aria-label={detail ? "Collapse context panel" : "Expand context panel"} title={detail ? "Hide active work detail" : "Open active work detail"} onClick={() => (detail ? closeDetail() : openDetail())}>{detail ? <IconSidebar size={16} className="icon-flip-x" /> : <IconSidebar size={16} />}</button>
       {!detail ? <div className="context-rails">
+        {/* Chapters first: it is navigation, and the two under it are live state. It opens the panel on its
+            own list, so a person who wants a prompt does not land on an unrelated folded card. */}
+        {hasChapters ? <button type="button" className="context-rail-button" title="Jump to a prompt in this conversation" aria-label="Open chapters in this conversation" onClick={() => { openDetail(); if (!open.chapters) toggle("chapters"); }}><IconMenu size={16} /><span className="context-rail-badge is-position">{chapterItems.length > 9 ? "9+" : chapterItems.length}</span></button> : null}
         <button type="button" className="context-rail-button" title={hasQuestions || running > 0 ? "Jump to an ongoing run or pending answer" : "Expand active work"} aria-label="Open contextual work details" onClick={() => { if (hasQuestions) onQuestions(); else openDetail(); }}><IconAgents size={16} />{hasAttention > 0 ? <span className="context-rail-badge">{hasAttention > 9 ? "9+" : hasAttention}</span> : null}</button>
         <button type="button" className="context-rail-button" title="Project comparisons and races" aria-label="Inspect project races" onClick={() => { if (inWorkspace.length === 0) { onRace(null); return; } openDetail(); if (!open.races) toggle("races"); }}><IconFlask size={16} />{numberOfRaces > 0 ? <span className="context-rail-badge">{numberOfRaces > 9 ? "9+" : numberOfRaces}</span> : null}</button>
       </div> : null}
     </div>
-    {detail ? <div className="context-scroller">{details}</div> : <div className="context-rail-foot">{chat.context && !composerVisible ? <button type="button" className="context-rail-usage" onClick={onUsage} title="Open context and model usage" aria-label={chat.context.percent === null ? "Open context and model usage" : `Context used: ${Math.round(chat.context.percent)}% of ${tokenCount(chat.context.window)}`}>
+    {detail ? <div className="context-scroller" ref={scrollerRef}>{details}</div> : <div className="context-rail-foot">{chat.context && !composerVisible ? <button type="button" className="context-rail-usage" onClick={onUsage} title="Open context and model usage" aria-label={chat.context.percent === null ? "Open context and model usage" : `Context used: ${Math.round(chat.context.percent)}% of ${tokenCount(chat.context.window)}`}>
       <span className={`context-pie tone-${contextTone(chat.context.percent ?? 0)}`}><ContextPie percent={chat.context.percent ?? 0} size={28} /></span>
     </button> : null}</div>}
   </aside>;

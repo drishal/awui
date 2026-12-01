@@ -31,26 +31,85 @@ test("a long reply, its code block, and a long prompt render in full, with no re
   expect(grown.client).toBe(grown.scroll);
 });
 
+/** The Active work panel, opened on its Chapters card the way a person reaches it: the rail's own control. */
+async function openChapters(page: Page): Promise<Locator> {
+  const panel = page.getByRole("complementary", { name: "Chat context" });
+  const rail = panel.getByRole("button", { name: "Open chapters in this conversation" });
+  if (await rail.isVisible()) await rail.click();
+  else {
+    const fold = panel.getByRole("button", { name: "Expand context panel", exact: true });
+    if (await fold.isVisible()) await fold.click();
+    const head = panel.getByRole("button", { name: /^Chapters/ });
+    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  }
+  return panel.locator(".context-section-chapters");
+}
+
+test("chapters live in the Active work panel, jump to their turn, and follow the reading position", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await sendAndWait(page, "first chapter");
+  await sendAndWait(page, "second chapter");
+  // The floating outline is gone from the transcript: no opener over its corner and no chapters dialog.
+  await expect(page.getByRole("button", { name: "Conversation chapters", exact: true })).toHaveCount(0);
+  await expect(page.locator(".chapter-opener")).toHaveCount(0);
+  // The collapsed rail opens the panel on the outline, and its own count says how many prompts there are.
+  const panel = page.getByRole("complementary", { name: "Chat context" });
+  const rail = panel.getByRole("button", { name: "Open chapters in this conversation" });
+  await expect(rail).toBeVisible();
+  await expect(rail.locator(".context-rail-badge")).toHaveText("3");
+  await rail.click();
+  const card = panel.locator(".context-section-chapters");
+  await expect(card.getByRole("heading", { name: "Chapters" })).toBeVisible();
+  // One row per genuine prompt: "hello", then the two chapters, each labelled by its own first line.
+  await expect(card.locator(".context-row")).toHaveCount(3);
+  await expect(card.locator(".context-row").nth(1)).toContainText("first chapter");
+  // Exactly one chapter is in view, marked for a keyboard and a screen reader as well as by its face: opening
+  // the panel narrowed the transcript, so the reading position is the prompt that last crossed the top.
+  const current = card.locator('.context-row[aria-current="true"]');
+  await expect(current).toHaveCount(1);
+  // Reading back to the top of the chat moves the mark with the transcript, and the tick rail agrees: one
+  // scroll answer feeds both, so the card never names a chapter the rail would not.
+  await page.locator(".conversation").evaluate((el) => { el.scrollTop = 0; });
+  await expect(current).toContainText("hello");
+  await expect(page.getByRole("navigation", { name: "Jump to turn" }).getByRole("button").first()).toHaveAttribute("aria-current", "true");
+  // A chapter is one button, not a chevron inside the row: the whole row is the target, and the jump leaves
+  // bottom-following mode and marks the chapter it landed on.
+  await card.getByRole("button", { name: /first chapter/ }).click();
+  await expect(page.getByRole("button", { name: "Jump to latest" })).toBeVisible();
+  await expect(page.getByTestId("turn").filter({ hasText: "first chapter" }).first()).toBeInViewport({ ratio: 0.8 });
+  await expect(current).toContainText("first chapter");
+  // Folded card, collapsed panel: the rail's control opens the panel on the outline again, not on a folded header.
+  const body = panel.locator(".context-section-chapters .context-section-body");
+  await panel.getByRole("button", { name: /^Chapters/ }).click();
+  await expect(body).toHaveCount(0);
+  await panel.getByRole("button", { name: "Collapse context panel", exact: true }).click();
+  await panel.getByRole("button", { name: "Open chapters in this conversation" }).click();
+  await expect(body).toHaveCount(1);
+  await expect(body.locator(".context-row")).toHaveCount(3);
+});
+
 test("chapters and evidence navigate to actual turn/work results", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
   await sendAndWait(page, "first chapter");
   await sendAndWait(page, "second chapter");
-  await page.getByRole("button", { name: "Conversation chapters", exact: true }).click();
-  const nav = page.getByRole("complementary", { name: "Chapters in this conversation" });
-  await expect(nav).toBeVisible();
-  // The chat's first prompt ("hello"), then the two chapters.
-  await expect(nav.locator(".chapter-entry")).toHaveCount(3);
+  const card = await openChapters(page);
+  await expect(card.locator(".context-row")).toHaveCount(3);
   await sendAndWait(page, "testrun");
+  // The evidence lives inside the group's body, and a settled chat folds that group: open it as a reader would.
   const recap = page.locator(".work-recap").last();
+  const recapHead = recap.locator(".stack-group-head");
+  await expect(recapHead).toBeVisible();
+  if ((await recapHead.getAttribute("aria-expanded")) !== "true") await recapHead.click();
   await expect(recap).toContainText("1 failed");
   await expect(recap.locator(".work-evidence.is-test")).toContainText("1 passed");
   await expect(recap).not.toContainText("All tests passed");
-  await page.getByRole("button", { name: "Conversation chapters", exact: true }).click();
-  await nav.locator(".chapter-entry", { hasText: "first chapter" }).click();
-  await expect(nav).toHaveCount(0);
+  await card.getByRole("button", { name: /first chapter/ }).click();
   await expect(page.getByRole("button", { name: "Jump to latest" })).toBeVisible();
   await expect(page.getByTestId("turn").filter({ hasText: "first chapter" }).first()).toBeInViewport({ ratio: 0.8 });
+  // The card is not a popover: it stays open where it is, with the chapter it jumped to marked current.
+  await expect(card.locator('.context-row[aria-current="true"]')).toContainText("first chapter");
 });
 
 test("compare view favorites preserves the current model and real capabilities", async ({ page }) => {
@@ -85,16 +144,25 @@ test("compare view favorites preserves the current model and real capabilities",
 
 test.describe("phone chapters", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-  test("a real chapter sheet jumps and returns to the latest answer", async ({ page }) => {
+  test("the chapters card in the Active work sheet jumps and returns to the latest answer", async ({ page }) => {
     await signInAndOpen(page);
     await openChat(page);
     await sendAndWait(page, "first phone chapter");
     await sendAndWait(page, "second phone chapter");
-    await page.getByRole("button", { name: "Conversation chapters", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Chapters", exact: true });
-    await expect(dialog).toBeVisible();
-    await dialog.locator(".chapter-entry").first().click();
-    await expect(dialog).toHaveCount(0);
+    await page.getByRole("button", { name: "Expand chat context", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Active chat context" });
+    await expect(sheet).toBeVisible();
+    // The same card the desktop rail draws, in the sheet's own stack, with one row per prompt.
+    const card = sheet.locator(".context-section-chapters");
+    await expect(card.getByRole("heading", { name: "Chapters" })).toBeVisible();
+    await expect(card.locator(".context-row")).toHaveCount(3);
+    // One chapter is in view, and it is the row a thumb gets: the sheet never folds the outline away.
+    await expect(card.locator('.context-row[aria-current="true"]')).toHaveCount(1);
+    // A thumb gets the taller row, and the whole row is the target.
+    const row = card.locator(".context-row").first();
+    expect((await row.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await row.click();
+    await expect(sheet).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Jump to latest", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Jump to latest", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();

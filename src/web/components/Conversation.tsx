@@ -66,8 +66,7 @@ import { StickyPrompt } from "./StickyPrompt.js";
 import { scrollTurnIntoView } from "./scroll-into-turn.js";
 import { IMPLEMENT_TEXT, PlanCard } from "./PlanCard.js";
 import { TurnTiming } from "./TurnTiming.js";
-import { ChapterOutline } from "./ChapterOutline.js";
-import { chapters } from "../chapters.js";
+import { useActiveTurn } from "../turn-spy.js";
 import { isModKey } from "../shortcuts.js";
 
 const PIN_DISTANCE_PX = 96;
@@ -1653,6 +1652,8 @@ export function Conversation({
   onOpenOpinion,
   onOpenChat,
   onReview,
+  onActiveChapter,
+  chapterJump = null,
 }: {
   chatId: string;
   items: ChatItem[];
@@ -1693,6 +1694,10 @@ export function Conversation({
   onOpenChat?: (chatId: string) => void;
   /** Open the review panel: the files a turn changed lead to it. Absent in a room's run. */
   onReview?: (() => void) | undefined;
+  /** The chapter in view, as the Active work panel draws it (it owns the list, not the scroll). */
+  onActiveChapter?: (id: string | null) => void;
+  /** Jump to this chapter's prompt: a card row in the Active work panel; each new `nonce` jumps again. */
+  chapterJump?: { id: string; nonce: number } | null;
 }) {
   const [arrivals] = useState(() => new Arrivals());
   arrivals.update(chatId, items);
@@ -1715,7 +1720,9 @@ export function Conversation({
     return stable;
   }, [items, status, runStartedAt]);
   const switches = useMemo(() => modelSwitches(turns), [turns]);
-  const chapterItems = useMemo(() => chapters(turns), [turns]);
+  const promptedIds = useMemo(() => turns.filter((t) => t.prompt !== null).map((t) => t.id), [turns]);
+  // One scroll answer for the transcript: the rail below and the chapters card in the Active work panel.
+  const activeChapter = useActiveTurn(scroller, promptedIds);
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
 
@@ -1853,6 +1860,19 @@ export function Conversation({
     }, 1500);
   }, []);
 
+  // The chapters card draws this chapter as current: the panel is the App's, so the answer goes up.
+  useEffect(() => {
+    onActiveChapter?.(activeChapter);
+  }, [activeChapter, onActiveChapter]);
+  // A chapter picked in that card: the same jump the outline used, with the reveal a turn not drawn yet needs.
+  useEffect(() => {
+    if (!chapterJump) return;
+    const node = document.getElementById(`turn-${chapterJump.id}`);
+    if (node && scroller.current) {
+      leaveEnd();
+      scrollTurnIntoView(scroller.current, node, "auto");
+    } else reveal(chapterJump.id);
+  }, [chapterJump, leaveEnd, reveal]);
   const onScroll = useCallback(() => {
     const el = scroller.current;
     if (!el) return;
@@ -2168,14 +2188,10 @@ export function Conversation({
           </OpenChatContext.Provider>
         </ChatIdContext.Provider>
       </div>
-      <ChapterOutline items={chapterItems} onPick={chapter => {
-        const node = document.getElementById(`turn-${chapter.id}`);
-        if (node && scroller.current) { leaveEnd(); scrollTurnIntoView(scroller.current, node, "auto"); }
-        else reveal(chapter.id);
-      }} />
       <QuoteButton scope={scroller} />
       <TurnRail
         turns={turns}
+        active={activeChapter}
         scroller={scroller}
         onReveal={reveal}
         onBeforeGo={leaveEnd}

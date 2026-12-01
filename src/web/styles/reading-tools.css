@@ -1,9 +1,9 @@
-/* ---- reading tools: chapter outline, evidence recap ----
+/* ---- reading tools: chapters in the Active work panel, evidence recap ----
    Mounted by the integrator (styles.css cascade order). Every rule fits the
    theme tokens (tokens.css): no literal colour, no inline sizes the density
-   tokens do not already carry. The chapter opener stays off the find bar's
-   corner (top 8/right 28, z 6), the jump pill's (right 56-ish, bottom 12, z 5),
-   and the turn rail's (right 8, z 4); it hangs below the header's own controls. */
+   tokens do not already carry. Chapters were a floating outline over the
+   thread's right edge; they are one card in the panel's own stack, so the
+   transcript's corner belongs to the find bar, the jump pill and the tick rail. */
 
 /* A code block's sticky header keeps Wrap/Copy/Run reachable while a long block
    scrolls under it. The sticky face is the block's own code background, so it
@@ -15,145 +15,55 @@
   background: var(--code-bg);
 }
 
-/* ---- chapter outline ---- */
+/* ---- chapters: the outline card in the Active work panel ----
+   The card chrome, the row grid and the status word are context-panel.css's; these rules only make a
+   chapter row a control and say which one is in view. Nothing here restyles a card face. */
 
-/* One quiet control under the header's row, over the thread's right edge but clear of
-   the find bar (z 6, right 28), the turn rail (z 4, right 8) and the jump pill (bottom). */
-.chapter-opener {
-  position: absolute;
-  top: 64px;
-  right: 12px;
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 30px;
-  min-height: 30px;
-  padding: 4px 7px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-control);
-  color: var(--muted-text);
-  background: var(--surface);
-  font-size: 11px;
-}
-
-.chapter-opener:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.chapter-opener-word {
-  display: none;
-}
-
-/* The click-away face behind the desktop popover: the popover itself sits above it. */
-.chapter-dismiss {
-  position: fixed;
-  inset: 0;
-  z-index: 30;
-  border: 0;
-  background: transparent;
-}
-
-.chapter-popover {
-  position: absolute;
-  z-index: 31;
-  top: 30px;
-  right: 14px;
-  width: min(350px, calc(100% - 28px));
-  max-height: min(560px, 75dvh);
-  overflow-y: auto;
-  padding: 14px 10px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--r-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-float);
-}
-
-.chapter-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-inline: 6px;
-}
-
-.chapter-head h2 {
-  margin: 0;
-  font-size: 15px;
-}
-
-.chapter-intro {
-  margin: 5px 6px 12px;
-  color: var(--muted-text);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.chapter-list {
-  display: grid;
-  gap: 3px;
-}
-
-.chapter-entry {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
+/* A chapter row is one button with the row's own grid (ContextRow), so the whole row is the target and
+   the list keeps its face. Chromium's button face and centring are turned off; the row tokens stay. */
+button.context-row {
   width: 100%;
-  padding: 7px 8px;
   border: 0;
-  border-radius: var(--r-sm);
   background: transparent;
+  color: inherit;
+  font: inherit;
   text-align: left;
+  cursor: pointer;
+  appearance: none;
 }
 
-.chapter-entry:hover,
-.chapter-entry:focus-visible {
-  background: var(--hover);
+/* The chapter in view: `aria-current` says it, and the accent rule plus the raised face show it. The
+   ordinal stays in the icon column, so the mark is not colour on a label alone. */
+.context-row.is-current {
+  background: var(--active);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.chapter-number {
-  flex: none;
-  color: var(--muted-text);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-}
-
-.chapter-copy {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-
-.chapter-label {
-  color: var(--text-2);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chapter-status {
-  display: flex;
+/* One line per chapter: the outline is navigation, and a 40-prompt chat's card must not be 40 tall
+   rows. A thumb still gets the touch height (the media query at the end of this file). */
+.context-row.is-chapter {
+  min-height: 32px;
   align-items: center;
-  gap: 4px;
+  padding: 3px 6px;
+}
+
+.context-row.is-chapter .context-status {
+  margin-top: 0;
+}
+
+/* A chapter's number, in the row's icon column: tabular, quiet, never the title's voice. */
+.chapter-ordinal {
   color: var(--muted-text);
+  font-family: var(--font-mono);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
-.chapter-entry.is-live .chapter-status {
-  color: var(--accent);
-}
-
-.chapter-entry.is-failed .chapter-status {
-  color: var(--warn);
-}
-
-/* The native dialog's chapters sheet keeps the theme's own surfaces. */
-.chapter-dialog .chapter-list {
-  margin-bottom: 10px;
+/* The collapsed rail's chapters badge counts prompts, not work waiting on you: the muted face, not the
+   accent the attention badges use. */
+.context-rail-badge.is-position {
+  background: color-mix(in srgb, var(--dock-face), var(--text) 12%);
+  color: var(--text-2);
 }
 
 /* ---- work recap: the newest turn's evidence, one of the composer's status groups ----
@@ -233,15 +143,7 @@
 /* ---- narrow screens and touch ---- */
 
 @media (pointer: coarse) {
-  .chapter-opener {
-    top: 56px;
-    right: 8px;
-    width: 44px;
-    height: 44px;
-    justify-content: center;
-  }
-
-  .chapter-entry {
+  .context-row.is-chapter {
     min-height: 44px;
   }
 
@@ -251,10 +153,6 @@
 }
 
 @media (max-width: 640px) {
-  .chapter-opener {
-    right: 56px;
-  }
-
   .work-evidence {
     min-height: 44px;
     padding-block: 8px;

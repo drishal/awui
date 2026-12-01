@@ -1,9 +1,9 @@
 // Pure selectors for the right panel: the harness snapshot and current records decide what exists.
 import type { ChatSnapshot, DelegatedTaskView, GitStatus, InteractionKind, RaceSummary, ReviewThread, SecondOpinion } from "../shared/protocol.js";
 
-export type ContextSectionId = "agents" | "tasks" | "jobs" | "questions" | "races" | "opinions" | "review" | "memory";
+export type ContextSectionId = "chapters" | "agents" | "tasks" | "jobs" | "questions" | "races" | "opinions" | "review" | "memory";
 
-const SECTION_IDS = ["agents", "tasks", "jobs", "questions", "races", "opinions", "review", "memory"] as const;
+const SECTION_IDS = ["chapters", "agents", "tasks", "jobs", "questions", "races", "opinions", "review", "memory"] as const;
 export function validatedFolds(raw: Partial<Record<ContextSectionId, boolean>>): Partial<Record<ContextSectionId, boolean>> {
   const out: Partial<Record<ContextSectionId, boolean>> = {};
   for (const id of SECTION_IDS) {
@@ -145,6 +145,7 @@ export function tokenCount(value: number | null): string {
 
 /** The words a rail card's heading uses, so both terminal clients and the browser name a group the same way. */
 export const CONTEXT_LABELS: Record<ContextSectionId, string> = {
+  chapters: "Chapters",
   agents: "Agents and lineage",
   tasks: "Delegated work",
   jobs: "Background jobs",
