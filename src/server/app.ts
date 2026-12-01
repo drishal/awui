@@ -3067,13 +3067,25 @@ export async function createApp(deps: AppDeps) {
    * the request's choice when that harness is available and not limited, else the default (shared/handoff.ts:
    * the source's own, or the target's once the source is limited); with no one, nothing is started.
    */
+  /**
+   * Briefings a writer finished and no new chat has taken yet, by the request that asked for them: the writer runs
+   * before the target chat exists, so a target that then fails to start answers 502, which an idempotency key does
+   * not keep and a client retries, and a retry must not pay for a second writer. A few minutes, a few entries.
+   */
+  const unclaimedBriefings = new Map<string, { at: number; text: string; writer: WriterChoice }>();
+  const BRIEFING_KEEP_MS = 5 * 60_000;
   const writeSummary = async (
     chat: Chat,
     target: HarnessAdapter,
     snap: ChatSnapshot,
     o: { seed: HandoffSeed; draft: string | null; through: number | undefined; model: string | undefined; writer: { harness?: string | undefined; model?: string | undefined } },
-  ): Promise<{ ok: true; text: string; writer: WriterChoice } | { ok: false; reason: string }> => {
+  ): Promise<{ ok: true; text: string; writer: WriterChoice; /** The new chat exists: the briefing is spent. */ claim: () => void } | { ok: false; reason: string }> => {
     if (isEmptySeed(o.seed)) return { ok: false, reason: "There is nothing in this chat to summarise" };
+    const now = Date.now();
+    for (const [k, v] of unclaimedBriefings) if (now - v.at > BRIEFING_KEEP_MS) unclaimedBriefings.delete(k);
+    const kept = `${chat.chatId}\0${snap.items.length}\0${JSON.stringify([target.id, o.through, o.model, o.writer, o.draft])}`;
+    const held = unclaimedBriefings.get(kept);
+    if (held) return { ok: true, text: held.text, writer: held.writer, claim: () => void unclaimedBriefings.delete(kept) };
     const limitedNow = async (adapter: HarnessAdapter): Promise<boolean> => (await limits.limitedSources(adapter.displayName).catch(() => new Set<string>())).size > 0;
     const usable = (id: string): HarnessAdapter | null => {
       const adapter = registry.get(id);
@@ -3100,7 +3112,10 @@ export async function createApp(deps: AppDeps) {
       { adapter, model: choice.model, workspace: chat.workspace, prompt: writerPrompt(record, { from: chat.adapter.displayName, project: chat.workspace.name }), title: snap.title || chat.workspace.name },
     );
     if (!outcome.ok) return outcome;
-    return { ok: true, text: writtenBriefPrompt(outcome.briefing, { ...frame, writer: outcome.writer }), writer: outcome.writer };
+    const text = writtenBriefPrompt(outcome.briefing, { ...frame, writer: outcome.writer });
+    unclaimedBriefings.set(kept, { at: Date.now(), text, writer: outcome.writer });
+    while (unclaimedBriefings.size > 20) unclaimedBriefings.delete(unclaimedBriefings.keys().next().value as string);
+    return { ok: true, text, writer: outcome.writer, claim: () => void unclaimedBriefings.delete(kept) };
   };
   const tooLong = () => new ChatError(413, "message_too_long", `The request leaves no room for the handoff's record (${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters at most)`);
   /** Source chats with a handoff under way: a second one (another tab, another key) is refused until the first ends. */
@@ -3154,6 +3169,7 @@ export async function createApp(deps: AppDeps) {
         let text = brief.text;
         let images = brief.images;
         let written: WriterChoice | undefined;
+        let claim: (() => void) | undefined;
         let fallback: string | null = null;
         if (writer !== undefined) {
           const outcome = await writeSummary(chat, target, snap, { seed, draft, through, model, writer });
@@ -3161,6 +3177,7 @@ export async function createApp(deps: AppDeps) {
             text = outcome.text;
             images = [];
             written = outcome.writer;
+            claim = outcome.claim;
           } else fallback = outcome.reason;
         }
         let moved: Chat;
@@ -3169,6 +3186,8 @@ export async function createApp(deps: AppDeps) {
         } catch (error) {
           throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
         }
+        // The briefing has a chat now: a retry is a new handoff, not this one again.
+        claim?.();
         await choose(moved);
         // The pictures ride along; a harness that refuses them still gets the record, without them.
         const sent = await moved.send(text, "normal", images, { origin: "agent" }).then(

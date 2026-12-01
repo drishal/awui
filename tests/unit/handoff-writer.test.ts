@@ -175,6 +175,47 @@ describe("a handoff with a model-written briefing", () => {
   });
 });
 
+describe("a briefing already paid for", () => {
+  it("is used again when the target chat failed to start and the request is retried, with no second writer", async () => {
+    const { app, handoff, firstMessage, fakeB } = await sourceChat();
+    const real = fakeB.openChat.bind(fakeB);
+    let tries = 0;
+    fakeB.openChat = async (req) => {
+      tries += 1;
+      if (tries === 1) throw new Error("the target would not start");
+      return real(req);
+    };
+    const first = await handoff({ prompt: "carry on" }, "writer-key-0003");
+    expect(first.status).toBe(502);
+    // The writer ran once, and was closed.
+    expect(app.fake.opened).toHaveLength(2);
+    const retry = await handoff({ prompt: "carry on" }, "writer-key-0003");
+    expect(retry.status).toBe(201);
+    const result = retry.body as HandoffResult;
+    expect(result).toMatchObject({ how: "written", fallback: null, writer: { harness: "fake" } });
+    expect(firstMessage(result)).toContain("<briefing>\nFake writer briefing");
+    expect(app.fake.opened).toHaveLength(2);
+    // Spent: a later handoff of the same chat asks a writer again.
+    const again = await handoff({ prompt: "carry on" });
+    expect((again.body as HandoffResult).how).toBe("written");
+    expect(app.fake.opened).toHaveLength(3);
+  });
+
+  it("is not used for a different request (another draft)", async () => {
+    const { app, handoff, fakeB } = await sourceChat();
+    const real = fakeB.openChat.bind(fakeB);
+    let tries = 0;
+    fakeB.openChat = async (req) => {
+      tries += 1;
+      if (tries === 1) throw new Error("the target would not start");
+      return real(req);
+    };
+    expect((await handoff({ prompt: "one" })).status).toBe(502);
+    expect((await handoff({ prompt: "two" })).status).toBe(201);
+    expect(app.fake.opened).toHaveLength(3);
+  });
+});
+
 describe("a writer is read-only", () => {
   /** A harness that cannot be opened read-only, as Hermes, OpenCode, Grok, DSH and ACP cannot. */
   const noReadOnly = () => new FakeAdapter({ id: "fake-x", displayName: "Fake X", capabilities: { supportsReadOnlyOpen: false } });
