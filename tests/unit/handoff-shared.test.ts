@@ -1,6 +1,6 @@
 // The handoff choices every client and the server share: the labels, the default way, and what is allowed.
 import { describe, expect, it } from "vitest";
-import { HANDOFF_LABELS, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
+import { HANDOFF_HINTS, HANDOFF_LABELS, HANDOFF_NOTES, HANDOFF_SHORT_HINTS, cannotCopyReason, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
 
 const keeps = { capabilities: { supportsHandoff: true } };
 const cannot = { capabilities: { supportsHandoff: false } };
@@ -22,5 +22,13 @@ describe("handoff choices", () => {
 
   it("names the three ways as the user approved", () => {
     expect(HANDOFF_LABELS).toEqual({ copy: "Copy the turns", summary: "Send a summary", written: "Have a model write it" });
+  });
+
+  it("words the hints once, for every client", () => {
+    expect(HANDOFF_HINTS.copy).toBe("The new session holds this conversation. Pi and omp only.");
+    expect(HANDOFF_HINTS.written).toContain("The writer reads this chat.");
+    expect(HANDOFF_NOTES).toEqual({ copy: "Copies the turns", summary: "Sends a summary" });
+    expect(HANDOFF_SHORT_HINTS).toEqual({ copy: "copies turns", summary: "sends summary" });
+    expect(cannotCopyReason("Claude Code")).toBe("Claude Code cannot take past turns.");
   });
 });

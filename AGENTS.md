@@ -75,6 +75,8 @@ src/shared/approval.ts        Which requests are plain approvals, and their Appr
 src/shared/review.ts         Review pins (a line's hash, following it through later edits), the one prompt a batch of open
                               threads becomes, and the attribution rule (which lines a chat's own diffs wrote, and which
                               the file has since changed under).
+src/shared/handoff.ts       A handoff's choices, one place for every client and the server: how it continues (`copy` or `summary`, and
+                              the default and legality rules), the labels, hints, menu notes and the disabled reason.
 src/shared/unified-diff.ts   Bounded unified-diff parsing shared by server and browser diffs.
 src/shared/theme-scheme.ts   A base16/base24 scheme as data, its contrast-checked CSS variables, and the YAML awui writes; the
                               theme editor previews with the same roles the server serves.
