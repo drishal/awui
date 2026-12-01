@@ -1939,6 +1939,48 @@ test("a Stop that comes too late says so, and the handoff it could not cancel st
   await expect(page.getByText(/^Continued in Fake B · summary of 1 turn written by Fake/)).toBeVisible();
 });
 
+test("a copy handoff carries no writer, and a summary carries only the one that was asked for", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // The tick is remembered per device from an earlier written handoff; a copy must not pick it up.
+  await page.evaluate(() => localStorage.setItem("awui.handoffWrite", "true"));
+  const bodies: Record<string, unknown>[] = [];
+  await page.route("**/api/chats/*/handoff", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    bodies.push(JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>);
+    return route.continue();
+  });
+  // A copy sends the how and nothing that names a writer.
+  const copy = await openHandoffToFakeB(page);
+  await expect(copy.getByRole("radio", { name: /Copy the turns/ })).toBeChecked();
+  await copy.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toMatchObject({ harness: "fake-b", how: "copy" });
+  expect(bodies[0]).not.toHaveProperty("writer");
+  // The remembered tick with a summary sends the server's own choice of writer, not a harness.
+  await newChat(page, "Fake");
+  await sendAndWait(page, "first tool question");
+  const summary = await openHandoffToFakeB(page);
+  await summary.getByRole("radio", { name: /Send a summary/ }).check();
+  await expect(summary.getByRole("checkbox", { name: /Have a model write it/ })).toBeChecked();
+  await summary.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toMatchObject({ harness: "fake-b", how: "summary", writer: {} });
+  // A named writer goes as the harness it names.
+  await newChat(page, "Fake");
+  await sendAndWait(page, "first tool question");
+  const named = await openHandoffToFakeB(page);
+  await named.getByRole("radio", { name: /Send a summary/ }).check();
+  await named.getByRole("group", { name: "Writer" }).getByRole("combobox", { name: "Writer harness" }).selectOption("fake-b");
+  await named.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  expect(bodies).toHaveLength(3);
+  expect(bodies[2]).toMatchObject({ harness: "fake-b", how: "summary", writer: { harness: "fake-b" } });
+});
+
 test("a limited chat hands the writing to the target, and says so", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
