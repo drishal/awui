@@ -115,7 +115,7 @@ export function TodoTree({ todos, working, jobs = NO_JOBS }: { todos: TodoItem[]
   const only = tree[0];
   if (tree.length === 1 && only && only.name === null) {
     return (
-      <ul className="stack-list">
+      <ul className="stack-list todo-list">
         <TodoRows items={only.items} working={working} jobs={jobs} />
       </ul>
     );

@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { chooseHarness, commandChat, newChat, openChat, openSettings, send, sendAndWait, showSidebar, signInAndOpen, expectDraft, useProjectsView } from "./helpers.js";
 
 const status = (page: Page) => page.getByTestId("chat-status");
@@ -37,6 +37,65 @@ async function openFold(page: Page, index = -1) {
   const toggle = card.getByTestId("process-toggle");
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
+/**
+ * The dock's open Todos card measures like its own rows: every row the same height, the last one with the padding a
+ * middle row has, and clear of the card's clipped foot — the group's `overflow: hidden` cuts its 12px radius over
+ * whatever reaches its bottom edge, and a flat list with no bottom padding ended exactly there.
+ */
+async function expectTodoRowsInFoot(page: Page): Promise<void> {
+  const stack = page.getByTestId("status-stack");
+  // A card that has just unfolded clips its rows at the moving edge, so the foot is measured once it has stopped.
+  await expect(stack.locator(".stack-group.is-open > .collapse")).toHaveClass(/is-settled/);
+  const card = await stack.evaluate((el) => {
+    const group = el.querySelector<HTMLElement>(".stack-group.is-open");
+    if (!group) throw new Error("no open group");
+    const box = group.getBoundingClientRect();
+    // The inner edge the group's radius clips against: its own border is part of the card, not of the foot.
+    const innerBottom = box.bottom - (Number.parseFloat(getComputedStyle(group).borderBottomWidth) || 0);
+    const rows = [...group.querySelectorAll<HTMLElement>(".todo-row")].map((row) => {
+      const rect = row.getBoundingClientRect();
+      const style = getComputedStyle(row);
+      return {
+        height: rect.height,
+        padTop: style.paddingTop,
+        padBottom: style.paddingBottom,
+        iconBottom: row.querySelector(".stack-icon")!.getBoundingClientRect().bottom,
+        textBottom: row.querySelector(".stack-text")!.getBoundingClientRect().bottom,
+        gap: innerBottom - rect.bottom,
+      };
+    });
+    return { innerBottom, rows };
+  });
+  expect(card.rows.length).toBeGreaterThan(1);
+  const middle = card.rows[1]!;
+  const last = card.rows.at(-1)!;
+  for (const row of card.rows) expect(Math.abs(row.height - middle.height)).toBeLessThanOrEqual(0.5);
+  expect(last.padTop).toBe(middle.padTop);
+  expect(last.padBottom).toBe(middle.padBottom);
+  // Real space under the row, not a hairline: at least the padding a middle row has under its text, and enough that
+  // the card's bottom radius cannot touch the row's box, its icon, or its words.
+  expect(last.gap).toBeGreaterThan(1);
+  expect(last.gap).toBeGreaterThanOrEqual(Number.parseFloat(middle.padBottom));
+  expect(Math.max(last.iconBottom, last.textBottom)).toBeLessThan(card.innerBottom - 1);
+}
+
+/**
+ * A box that has stopped moving. The dock's cards fold on a spring when a run ends, so a head's box read the moment
+ * the chat turns Idle is one of the moving frames: a pointer aimed at it lands where the card no longer is.
+ */
+async function settledBox(locator: Locator, timeout = 4_000): Promise<{ x: number; y: number; width: number; height: number }> {
+  const deadline = Date.now() + timeout;
+  let last = await locator.boundingBox();
+  while (Date.now() < deadline && last) {
+    await locator.page().waitForTimeout(100);
+    const next = await locator.boundingBox();
+    if (next && Math.abs(next.y - last.y) < 0.5 && Math.abs(next.width - last.width) < 0.5 && Math.abs(next.height - last.height) < 0.5) return next;
+    last = next;
+  }
+  if (!last) throw new Error("the element has no box");
+  return last;
 }
 
 test("the chat header is one row: project / title, then state, then harness", async ({ page }) => {
@@ -1195,7 +1254,8 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   const resting = await face();
   expect(resting).not.toBe("rgba(0, 0, 0, 0)");
   // Pointed at past the grip that overlays the head's start (the ridge above), so the pointer is on the card itself.
-  const headBox = (await head.boundingBox())!;
+  // The card it was a moment ago is still folding on its spring, so the point is taken once the head has stopped.
+  const headBox = await settledBox(head);
   await page.mouse.move(headBox.x + headBox.width - 40, headBox.y + headBox.height / 2);
   await expect.poll(face).not.toBe(resting);
   await page.mouse.move(4, 4);
@@ -1203,6 +1263,8 @@ test("todos from the harness show in the status stack, which can be hidden", asy
   expect(await group.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("12px");
   await head.click();
   await expect(stack.locator(".stack-row")).toHaveCount(3);
+  // The phased tree's last task hangs under its phase's branch: it keeps the card's foot too (both phases open).
+  await expectTodoRowsInFoot(page);
   // The harness's phases are a tree: a numbered row with its count, the tasks under it.
   const phases = stack.getByRole("list", { name: "Todo phases" });
   await expect(phases.getByRole("button", { name: /I\. Plan 1\/2/ })).toHaveAttribute("aria-expanded", "true");
@@ -1234,6 +1296,36 @@ test("a rpiv-todo list shows in the status stack, and its call reads as the acti
   await expect(stack.locator(".stack-row")).toHaveCount(3);
   await expect(stack).toContainText("Draw the reason inline");
   await expect(stack).toContainText("Run the suite");
+});
+
+test("the last Todos row keeps its padding inside the card's foot", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  const stack = page.getByTestId("status-stack");
+  const rows = stack.locator(".todo-row");
+  const todosHead = stack.getByRole("button", { name: /^Todos/ });
+  // A flat list whose last row is in progress. The run holds that state long enough to measure it with the spinner
+  // still in it: the card is open while the chat works.
+  await send(page, "todolist tail slow");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last()).toHaveClass(/todo-in_progress/);
+  await expect(rows.last().locator(".spinner")).toHaveCount(1);
+  await expectTodoRowsInFoot(page);
+  // Settled, the same row keeps a still clock instead of the spinner, and the card folds to its head.
+  await expect(status(page)).toHaveText("Idle", { timeout: 20_000 });
+  await todosHead.click();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last()).toHaveClass(/todo-in_progress/);
+  await expect(rows.last().locator(".todo-stalled")).toHaveCount(1);
+  await expect(rows.last().locator(".spinner")).toHaveCount(0);
+  await expectTodoRowsInFoot(page);
+  // A done tail is the same foot: no check on the last row is cut by the card's bottom radius.
+  await newChat(page);
+  await sendAndWait(page, "todolist finished");
+  await todosHead.click();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last()).toHaveClass(/todo-completed/);
+  await expectTodoRowsInFoot(page);
 });
 
 test("a long Working says why: the harness's own status line shows above the composer until it clears", async ({ page }) => {

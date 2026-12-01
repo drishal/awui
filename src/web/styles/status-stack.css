@@ -850,8 +850,18 @@
 /* TodoTree.tsx: phases as rows with a ring, a numeral, and done/total; their tasks hang on a drawn branch. */
 .todo-tree {
   margin: 0;
-  padding: 0 0 2px;
   list-style: none;
+}
+
+/* The list's foot, on both shapes. The group card clips to its own radius (`overflow: hidden` over a 12px corner),
+   so whatever reaches its bottom edge is cut there, and a flat list (`.stack-list`, which has no padding) put the
+   last row's box exactly on that edge: half the air a middle row has under its text, the row's lower corners inside
+   the card's arc, and a card that lands a pixel or two short on a browser cutting its descenders and its mark. Four
+   pixels is that middle row's foot — its own 1px, the next row's 1px, and the line box's slack — so the last row
+   reads as spaced like the rest instead of squished against the card. */
+.todo-tree,
+.stack-list.todo-list {
+  padding: 0 0 4px;
 }
 
 /* Todos run tighter than the card's other rows: a task a line of its own, a few pixels tall each. */

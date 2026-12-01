@@ -32,7 +32,8 @@
 //   "toolfail" a command call that fails (port in use), then the run carries on
 //   "longlog"  a command call that prints forty lines, past the framed call's cap
 //   "imagecall" a read of a picture, whose result carries an image block
-//   "todolist" a rpiv-todo `todo` call whose result carries the whole numbered list (the status stack's source)
+//   "todolist" a rpiv-todo `todo` call whose result carries the whole numbered list (the status stack's source);
+//   "todolist tail" ends it on the row in progress, "todolist finished" on a done one (the dock card's last row)
 //   "alignexamples" repeated short/long/failed calls with interspersed thoughts, for row-geometry evidence
 //   "widethought" a call, thinking shaped like narration with a code line wider than the column, another call
 //   "labeledthought" a call, thinking with one labelled fence and one without, another call (a thought's code header)
@@ -1076,17 +1077,22 @@ class FakeLiveChat implements LiveChat {
       }
       if (/\btodolist\b/i.test(text)) {
         // rpiv-todo (`todo`): one action on a numbered list, whose result carries the whole list again.
+        // "todolist tail" ends the list on the row in progress (a spinner while the run goes, a still clock
+        // after) and "todolist finished" on a done one, so the dock card's last row can be measured in each.
+        const last = /\bfinished\b/i.test(text) ? "completed" : /\btail\b/i.test(text) ? "in_progress" : "pending";
         const tasks = [
           { id: 1, subject: "Read the tool card", status: "completed" },
-          { id: 2, subject: "Draw the reason inline", status: "in_progress" },
-          { id: 3, subject: "Run the suite", status: "pending" },
+          { id: 2, subject: "Draw the reason inline", status: last === "pending" ? "in_progress" : "completed" },
+          { id: 3, subject: "Run the suite", status: last },
         ];
+        const movedId = last === "pending" ? 2 : 3;
+        const movedStatus = last === "pending" ? "in_progress" : last;
         await this.call(
           {
             name: "todo",
-            args: { action: "update", id: 2, status: "in_progress" },
-            output: "Updated #2 (pending → in_progress)",
-            details: { action: "update", params: { action: "update", id: 2, status: "in_progress" }, tasks, nextId: 4 },
+            args: { action: "update", id: movedId, status: movedStatus },
+            output: `Updated #${movedId} (pending → ${movedStatus})`,
+            details: { action: "update", params: { action: "update", id: movedId, status: movedStatus }, tasks, nextId: 4 },
           },
           signal,
         );
