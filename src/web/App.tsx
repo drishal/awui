@@ -48,7 +48,7 @@ import type {
   WorkspaceInfo,
 } from "../shared/protocol.js";
 import { api, ApiError, errorText, idempotencyKey } from "./api.js";
-import { handoffModelName, handoffNotice, type HandoffOptions } from "../shared/handoff.js";
+import { handoffModelName, handoffNotice, handoffRequestBody, type HandoffOptions } from "../shared/handoff.js";
 import { checkForNewBuild, rememberBuild, reloadApp, watchForNewBuild } from "./app-update.js";
 import { useBanner } from "./banner.js";
 import { useBootstrap } from "./bootstrap.js";
@@ -1812,7 +1812,7 @@ export function App() {
     const prompt = draft.trim() ? draft : undefined;
     let result: HandoffResult;
     try {
-      result = await api<HandoffResult>(`/api/chats/${chat.chatId}/handoff`, { body: { harness: harnessId, how: opts.how, ...(opts.model ? { model: opts.model } : {}), ...(prompt ? { prompt } : {}) }, idempotencyKey: key });
+      result = await api<HandoffResult>(`/api/chats/${chat.chatId}/handoff`, { body: handoffRequestBody(harnessId, opts, prompt), idempotencyKey: key });
     } catch (e) {
       // It went through and the new chat has closed since: the list is where it is now.
       if (e instanceof ApiError && e.code === "handoff_chat_gone") void refreshSessions();

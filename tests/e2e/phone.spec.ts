@@ -264,6 +264,41 @@ test("a handoff opens as a pane inside the settings sheet, and Back returns to i
   await expect(page.getByText(/^Continued in Fake B · summary of 1 turn/)).toBeVisible();
 });
 
+test("the handoff pane has the writer box, its pickers, the time it takes, and Stop", async ({ page }) => {
+  await signInAndOpen(page);
+  await page.keyboard.press("Escape");
+  await newChat(page);
+  await page.keyboard.press("Escape");
+  await sendAndWait(page, "briefslow please");
+  await page.getByTestId("config-chip").click();
+  await page.getByRole("dialog", { name: "Chat settings" }).getByRole("button", { name: /Fake B/ }).click();
+  const pane = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await pane.getByRole("radio", { name: /Send a summary/ }).check();
+  const write = pane.getByRole("checkbox", { name: /Have a model write it/ });
+  await expect(write).not.toBeChecked();
+  await write.check();
+  // The writer's pickers stack inside the pane, and fit it.
+  const writer = pane.getByRole("group", { name: "Writer" });
+  await expect(writer.getByRole("combobox", { name: "Writer harness" })).toHaveValue("fake");
+  const box = await writer.boundingBox();
+  const paneBox = await pane.locator(".handoff-form").boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(paneBox!.x - 1);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(paneBox!.x + paneBox!.width + 1);
+  await pane.getByRole("button", { name: "Hand off", exact: true }).click();
+  // The time it takes, in the one full-width action, and a Stop of the same width above it.
+  const clock = pane.getByRole("button", { name: /^Writing the summary… 0:0\d$/ });
+  await expect(clock).toBeVisible();
+  const stop = pane.getByRole("button", { name: "Stop", exact: true });
+  await expect(stop).toBeVisible();
+  expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await stop.click();
+  await expect(pane.getByRole("alert")).toHaveText("The handoff was stopped and no new chat was made. This chat is unchanged.");
+  // Back is free again, and nothing was handed off.
+  await pane.getByRole("button", { name: "Back to chat settings" }).click();
+  await expect(page.getByRole("dialog", { name: "Chat settings" })).toBeVisible();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+});
+
 test("a phone keeps prompts and tool rows compact", async ({ page }) => {
   await signInAndOpen(page);
   await page.keyboard.press("Escape");

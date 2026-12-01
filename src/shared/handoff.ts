@@ -9,6 +9,22 @@ export type HandoffHow = "copy" | "summary";
 export interface HandoffOptions {
   how: HandoffHow;
   model?: string;
+  /** Have a model write the summary (only with `how: "summary"`): `{}` is the server's own choice of writer, else the one named. Absent: the summary built from code. */
+  writer?: { harness?: string; model?: string };
+}
+
+/**
+ * The body of a handoff request, one way for every client. A writer means a summary, whatever `how` says, and is
+ * left out entirely when none was asked for (the server reads its mere presence as the ask).
+ */
+export function handoffRequestBody(harness: string, opts: HandoffOptions, prompt?: string): Record<string, unknown> {
+  return {
+    harness,
+    how: opts.writer ? "summary" : opts.how,
+    ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.writer ? { writer: opts.writer } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
 }
 
 /** What a finished handoff did: `copied` and `summary` are the two requests; `written` is a summary a model wrote (a later phase). */
@@ -142,3 +158,77 @@ export function handoffFailureText(target: string, failure: HandoffFailure, runn
  * one. No answer, a 5xx, and "still running" leave it unknown, so a retry keeps its key and cannot make a second chat.
  */
 export const handoffAnswered = (failure: Pick<HandoffFailure, "status" | "code">): boolean => failure.status >= 400 && failure.status < 500 && failure.code !== "request_in_progress";
+
+/** The stop button's words, and what it says once pressed. */
+export const HANDOFF_STOP = "Stop";
+export const HANDOFF_STOPPING = "Stopping…";
+
+/** "0:42": elapsed milliseconds as minutes and seconds. */
+export function elapsedClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** While a model writes the summary there is no stream to show, only the time it has taken. */
+export const handoffWriting = (ms: number): string => `Writing the summary… ${elapsedClock(ms)}`;
+export const handoffWritingTo = (displayName: string, ms: number): string => `Handing off to ${displayName}… writing the summary ${elapsedClock(ms)}`;
+
+/** The route a Stop calls (DELETE), for a source chat. */
+export const handoffStopPath = (chatId: string): string => `/api/chats/${chatId}/handoff`;
+
+/** The rows atui and Tern draw for a written summary: the default writer named, and the way to choose another. */
+export const HANDOFF_WRITTEN_ROW = "Send a summary · model writes it";
+export const HANDOFF_WRITTEN_CHOOSE = `${HANDOFF_WRITTEN_ROW} · choose…`;
+export const handoffWrittenRow = (writerName: string, modelName: string | null): string => `${HANDOFF_WRITTEN_ROW} · ${writerName} / ${modelName ?? "default model"}`;
+
+/** What a harness is, for choosing a writer: only these fields are read. */
+export interface WriterCandidate {
+  id: string;
+  displayName: string;
+  available: boolean;
+  capabilities: { supportsReadOnlyOpen?: boolean; webOnly: boolean };
+}
+
+/**
+ * The harnesses that may write a summary: available ones that can be opened read-only (the server refuses the rest).
+ * A peer is never one (only harnesses this machine runs are listed). The terminal clients leave out `webOnly` ones,
+ * as they do for a target.
+ */
+export function writerHarnesses<T extends WriterCandidate>(harnesses: readonly T[], opts: { includeWebOnly: boolean }): T[] {
+  return harnesses.filter((h) => h.available && h.capabilities.supportsReadOnlyOpen === true && (opts.includeWebOnly || !h.capabilities.webOnly));
+}
+
+/** The harnesses a limits report says are limited, by display name (an account's `source`). */
+export function limitedHarnessNames(limits: { accounts: Array<{ limited: boolean; source: string }> } | null | undefined): Set<string> {
+  return new Set((limits?.accounts ?? []).filter((a) => a.limited).map((a) => a.source));
+}
+
+export type WriterPlan = { ok: true; writer: WriterChoice; writerName: string; /** Said beside the writer when the source's limit moved it to the target. */ note: string | null } | { ok: false; reason: string };
+
+/**
+ * Whether a model can write the summary here, and who by default: nothing to summarise, or no one to write it, is a
+ * reason the checkbox is off; otherwise `defaultWriter` over the harnesses that may write (a limited source hands the
+ * writing to the target, and the note says so). `targetModel` is the model picked for the target, if any.
+ */
+export function planWriter(o: {
+  source: { id: string; displayName: string; model: string | null; limited: boolean };
+  target: { id: string; displayName: string; model: string | null; limited: boolean };
+  harnesses: readonly WriterCandidate[];
+  includeWebOnly: boolean;
+  /** Turns in the chat: with none there is nothing to summarise, even when there is a draft. */
+  turns: number;
+}): WriterPlan {
+  if (o.turns === 0) return { ok: false, reason: "There is nothing in this chat to summarise yet." };
+  const usable = new Set(writerHarnesses(o.harnesses, { includeWebOnly: o.includeWebOnly }).map((h) => h.id));
+  const writer = defaultWriter({ source: o.source.id, sourceModel: o.source.model, sourceLimited: o.source.limited, target: o.target.id, targetModel: o.target.model, targetLimited: o.target.limited, available: (id) => usable.has(id) });
+  if (!writer) return { ok: false, reason: o.source.limited && o.target.limited ? `${o.source.displayName} and ${o.target.displayName} have both reached a usage limit.` : "No harness is available to write the summary." };
+  const writerName = o.harnesses.find((h) => h.id === writer.harness)?.displayName ?? writer.harness;
+  return { ok: true, writer, writerName, note: o.source.limited && writer.harness !== o.source.id ? `${o.source.displayName} is limited. ${writerName} writes it.` : null };
+}
+
+/** Why Hand off is off for a chat with nothing to hand over, or null. `turns` counts the chat's prompts; a draft alone can still go. */
+export function handoffBlocked(o: { hasSession: boolean; turns: number; hasDraft: boolean }): string | null {
+  if (!o.hasSession) return "This chat has no session to hand off yet.";
+  if (o.turns === 0 && !o.hasDraft) return "There is nothing to hand off yet.";
+  return null;
+}

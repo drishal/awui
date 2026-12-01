@@ -4,7 +4,7 @@
 // the main one uses these; the main pane's own versions in App.tsx do more
 // (Edit and Retry by branching, forks, file undo), so it keeps them.
 import type { HandoffOptions } from "../shared/handoff.js";
-import { handoffModelName, handoffNotice } from "../shared/handoff.js";
+import { handoffModelName, handoffNotice, handoffRequestBody } from "../shared/handoff.js";
 import type { ChatSnapshot, ConfigPatch, HandoffResult, HarnessStatus, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
 import { api, ApiError } from "./api.js";
 import type { ChatState } from "./chat-state.js";
@@ -79,7 +79,7 @@ export function chatActions(
     },
     handoff: async (harnessId, draft, opts, key) => {
       const prompt = draft.trim() ? draft : undefined;
-      const result = await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: { harness: harnessId, how: opts.how, ...(opts.model ? { model: opts.model } : {}), ...(prompt ? { prompt } : {}) }, idempotencyKey: key });
+      const result = await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: handoffRequestBody(harnessId, opts, prompt), idempotencyKey: key });
       onReplaced(result.snapshot);
       onHandedOff?.(handoffNotice({ target: harnesses?.find((h) => h.id === harnessId)?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config), writer: result.writer ? (harnesses?.find((h) => h.id === result.writer?.harness)?.displayName ?? result.writer.harness) : null, fallback: result.fallback }));
     },

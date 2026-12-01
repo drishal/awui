@@ -1743,6 +1743,112 @@ test("a failed handoff stays in the dialog with its reason, and a retry of the s
   expect(keys[0]).not.toBe("");
 });
 
+/** Open the handoff dialog for Fake B from the composer chip. */
+async function openHandoffToFakeB(page: Page) {
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake B", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+test("the handoff dialog has a model write the summary, shows the time it takes, and the banner names the writer", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // Hold the request so the progress is there to read.
+  await page.route("**/api/chats/*/handoff", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await new Promise((r) => setTimeout(r, 1800));
+    return route.continue();
+  });
+  const dialog = await openHandoffToFakeB(page);
+  const write = dialog.getByRole("checkbox", { name: /Have a model write it/ });
+  // Under the copy there is no such box, so a copy can never carry a writer.
+  await expect(write).toHaveCount(0);
+  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  // Off until asked for, and the writer's pickers wait for the tick.
+  await expect(write).not.toBeChecked();
+  await expect(dialog.getByRole("group", { name: "Writer" })).toHaveCount(0);
+  await expect(dialog.getByText("Slower. Uses tokens. The writer reads this chat.")).toBeVisible();
+  await write.check();
+  // The chat's own harness writes it by default, and its model is the one to choose from.
+  const writer = dialog.getByRole("group", { name: "Writer" });
+  await expect(writer.getByRole("combobox", { name: "Writer harness" })).toHaveValue("fake");
+  await expect(writer.getByTestId("model-picker")).toBeVisible();
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: /^Writing the summary… 0:0\d$/ })).toBeVisible();
+  await expect(dialog.getByRole("status")).toHaveText(/^Writing the summary… 0:0\d$/);
+  await expect(dialog.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn written by Fake/)).toBeVisible();
+  // The target's first message is the written briefing; the box is remembered for next time.
+  await expect(prompts(page).first()).toContainText("written by Fake");
+  await expect(prompts(page).first()).toContainText("Fake writer briefing");
+  expect(await page.evaluate(() => localStorage.getItem("awui.handoffWrite"))).toBe("true");
+});
+
+test("a writer that fails falls back to the summary from code and the banner says why", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "brieffail please");
+  const dialog = await openHandoffToFakeB(page);
+  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn.*no written summary \(Fake failed to write it: The fake writer failed\)/)).toBeVisible();
+  // The code-built record went instead.
+  await expect(prompts(page).first()).toContainText("continuing here from Fake");
+  await expect(prompts(page).first()).not.toContainText("Fake writer briefing");
+});
+
+test("Stop cancels a writer: no new chat, the reason in the dialog, and the dialog can try again", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "briefslow please");
+  const dialog = await openHandoffToFakeB(page);
+  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: /^Writing the summary… / })).toBeVisible();
+  await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("The handoff was stopped and no new chat was made. This chat is unchanged.");
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  await expect(page.getByText(/Continued in/)).toHaveCount(0);
+  // Ready to go again.
+  await expect(dialog.getByRole("button", { name: "Hand off", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+});
+
+test("a limited chat hands the writing to the target, and says so", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  // The page reads who is limited from /api/limits: Fake is.
+  await page.route("**/api/limits**", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ accounts: [{ id: "fake-acct", source: "Fake", provider: "fake", windows: [], limited: true, at: Date.now() }], errors: [] }) }),
+  );
+  const dialog = await openHandoffToFakeB(page);
+  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByRole("checkbox", { name: /Have a model write it/ }).check();
+  await expect(dialog.getByText("Fake is limited. Fake B writes it.")).toBeVisible();
+  await expect(dialog.getByRole("combobox", { name: "Writer harness" })).toHaveValue("fake-b");
+  // Both limited: no one writes, with the reason, and the box is off.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.unroute("**/api/limits**");
+  await page.route("**/api/limits**", (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ accounts: ["Fake", "Fake B"].map((source) => ({ id: `${source}-acct`, source, provider: "fake", windows: [], limited: true, at: Date.now() })), errors: [] }),
+    }),
+  );
+  const again = await openHandoffToFakeB(page);
+  await again.getByRole("radio", { name: /Send a summary/ }).check();
+  await expect(again.getByRole("checkbox", { name: /Have a model write it/ })).toBeDisabled();
+  await expect(again.getByText("Fake and Fake B have both reached a usage limit.")).toBeVisible();
+});
+
 test("a harness that cannot keep past turns offers only the summary, with the reason", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

@@ -1,11 +1,34 @@
 // Handing a chat off: which way it continues (copy the turns, or send a summary) and which model the new chat
 // starts on. The form is one piece drawn twice: in this dialog on a wide screen, and as a pane inside the phone's
 // settings sheet. It only collects the choices; the caller makes the request, and the source is not touched until
-// "Hand off" is pressed. The words come from shared/handoff.ts, the same ones atui and Tern use.
+// "Hand off" is pressed. The words come from shared/handoff.ts, the same ones atui and Tern use. Under "Send a
+// summary" a box has a model write it: who writes it (the chat's own harness and model, or the target's once the chat
+// is limited) is preselected and can be changed, the request shows the time it has taken, and Stop cancels it.
 import { useEffect, useId, useRef, useState } from "react";
-import { cannotCopyReason, canCopy, handoffAnswered, handoffFailureText, HANDOFF_BUSY, HANDOFF_HINTS, HANDOFF_LABELS, howFor, type HandoffHow, type HandoffOptions } from "../../shared/handoff.js";
-import type { HarnessStatus, ModelInfo } from "../../shared/protocol.js";
+import {
+  cannotCopyReason,
+  canCopy,
+  handoffAnswered,
+  handoffBlocked,
+  handoffFailureText,
+  HANDOFF_BUSY,
+  HANDOFF_HINTS,
+  HANDOFF_LABELS,
+  HANDOFF_STOP,
+  HANDOFF_STOPPING,
+  handoffStopPath,
+  handoffWriting,
+  howFor,
+  limitedHarnessNames,
+  planWriter,
+  writerHarnesses,
+  type HandoffHow,
+  type HandoffOptions,
+} from "../../shared/handoff.js";
+import type { HarnessStatus, ModelInfo, UsageLimits } from "../../shared/protocol.js";
 import { api, ApiError, errorText, idempotencyKey } from "../api.js";
+import { load, save } from "../storage.js";
+import type { HandoffSource } from "../handoff.js";
 import { Dialog } from "./Dialog.js";
 import { ModelPicker } from "./ModelPicker.js";
 
@@ -14,6 +37,10 @@ export type RunHandoff = (harnessId: string, opts: HandoffOptions, key: string) 
 
 interface FormProps {
   target: HarnessStatus;
+  /** The chat being handed off: who would write a summary, whether there is anything to hand over, what Stop cancels. */
+  source: HandoffSource;
+  /** Every harness, for the writer to be chosen among. */
+  harnesses: HarnessStatus[];
   /** The workspace the chat is in: the target's models are read for it. */
   workspaceId: string;
   /** Whether the source is mid-run, which the request will stop. */
@@ -31,12 +58,21 @@ interface FormProps {
   pane?: boolean;
 }
 
-export function HandoffForm({ target, workspaceId, running, draft, run, onClose, onDetachedError, onBusy, pane = false }: FormProps) {
+export function HandoffForm({ target, source, harnesses, workspaceId, running, draft, run, onClose, onDetachedError, onBusy, pane = false }: FormProps) {
   const copyable = canCopy(target);
   const [how, setHow] = useState<HandoffHow>(howFor(target));
   const [model, setModel] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<{ models: ModelInfo[]; defaultModel: { model: string; thinkingLevel: string | null } | null } | null>(null);
+  /** The box is the one thing remembered, per device: who writes always starts from the default. */
+  const [write, setWrite] = useState<boolean>(() => load<boolean>("handoffWrite", false));
+  const [pick, setPick] = useState<{ harness: string; model: string | null } | null>(null);
+  const [writerCatalog, setWriterCatalog] = useState<{ id: string; models: ModelInfo[]; defaultModel: { model: string; thinkingLevel: string | null } | null } | null>(null);
+  const [limits, setLimits] = useState<UsageLimits | null>(null);
   const [busy, setBusy] = useState(false);
+  /** When a written handoff started, and the clock the progress line reads. */
+  const [since, setSince] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The new chat is gone already, so a retry would help nobody. */
   const [gone, setGone] = useState(false);
@@ -74,14 +110,77 @@ export function HandoffForm({ target, workspaceId, running, draft, run, onClose,
     };
   }, [target.id, workspaceId, withModel]);
 
+  // Who is limited decides who writes by default; a failed read leaves everyone unlimited, and the server decides anyway.
+  useEffect(() => {
+    let live = true;
+    void api<UsageLimits>("/api/limits").then(
+      (answer) => live && setLimits(answer),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const limited = limitedHarnessNames(limits);
+  const sourceLimited = source.limitedAccounts.length > 0 || limited.has(source.displayName);
+  const plan = planWriter({
+    source: { id: source.harnessId, displayName: source.displayName, model: source.model, limited: sourceLimited },
+    target: { id: target.id, displayName: target.displayName, model, limited: limited.has(target.displayName) },
+    harnesses,
+    includeWebOnly: true,
+    turns: source.turns,
+  });
+  const writers = writerHarnesses(harnesses, { includeWebOnly: true });
+  /** The writer in force: the user's pick, else the default (null when no one can write). */
+  const writer = pick ?? (plan.ok ? plan.writer : null);
+  const writing = write && how === "summary" && plan.ok;
+  const writerHarness = writer ? harnesses.find((h) => h.id === writer.harness) : undefined;
+  const writerModels = writerHarness?.capabilities.supportsModelSelection === true;
+
+  // The chosen writer's models, for its model picker.
+  useEffect(() => {
+    if (!writing || !writer || !writerModels) return;
+    let live = true;
+    const id = writer.harness;
+    void api<{ models: ModelInfo[]; defaultModel?: { model: string; thinkingLevel: string | null } | null }>(`/api/harnesses/${encodeURIComponent(id)}/models?workspaceId=${encodeURIComponent(workspaceId)}`).then(
+      (answer) => live && setWriterCatalog({ id, models: answer.models, defaultModel: answer.defaultModel ?? null }),
+      () => live && setWriterCatalog({ id, models: [], defaultModel: null }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [writing, writer?.harness, workspaceId, writerModels]);
+
+  // The time a written handoff has taken: there is no stream to show, only the clock.
+  useEffect(() => {
+    if (!busy || since === null) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [busy, since]);
+
+  const blocked = handoffBlocked({ hasSession: source.hasSession, turns: source.turns, hasDraft: draft.trim() !== "" });
+
+  const stop = async () => {
+    if (stopping) return;
+    setStopping(true);
+    // The handoff's own request answers 409 handoff_stopped; this only asks.
+    await api(handoffStopPath(source.chatId), { method: "DELETE" }).catch(() => undefined);
+  };
+
   const confirm = async () => {
-    if (busy || gone) return;
-    const opts: HandoffOptions = { how, ...(model ? { model } : {}) };
+    if (busy || gone || blocked) return;
+    // A box left at its default sends `{}`: the server picks, and knows about limits better than a page read a moment ago.
+    const asked = writing ? (pick ? { harness: pick.harness, ...(pick.model ? { model: pick.model } : {}) } : {}) : undefined;
+    const opts: HandoffOptions = { how: asked ? "summary" : how, ...(model ? { model } : {}), ...(asked ? { writer: asked } : {}) };
     const signature = JSON.stringify(opts);
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: idempotencyKey() };
     setBusy(true);
     onBusy?.(true);
     setError(null);
+    setStopping(false);
+    setSince(Date.now());
+    setNow(Date.now());
     try {
       await run(target.id, opts, attempt.current.key);
       if (alive.current) onClose();
@@ -97,7 +196,10 @@ export function HandoffForm({ target, workspaceId, running, draft, run, onClose,
     } finally {
       // The host outlives the form (a closed dialog's request still ends), so it is always told.
       onBusy?.(false);
-      if (alive.current) setBusy(false);
+      if (alive.current) {
+        setBusy(false);
+        setStopping(false);
+      }
     }
   };
 
@@ -142,7 +244,63 @@ export function HandoffForm({ target, workspaceId, running, draft, run, onClose,
             <span className="handoff-option-hint" id={`${baseId}-summary`}>{HANDOFF_HINTS.summary}</span>
           </span>
         </label>
+        {how === "summary" ? (
+          <div className="handoff-write">
+            <label className={`handoff-check${!plan.ok ? " is-disabled" : ""}`}>
+              <input
+                type="checkbox"
+                checked={writing}
+                disabled={!plan.ok}
+                aria-describedby={`${baseId}-write`}
+                onChange={(e) => {
+                  setWrite(e.target.checked);
+                  save("handoffWrite", e.target.checked);
+                }}
+              />
+              <span className="handoff-option-main">
+                <span className="handoff-option-name">{HANDOFF_LABELS.written}</span>
+                <span className="handoff-option-hint" id={`${baseId}-write`}>{plan.ok ? HANDOFF_HINTS.written : plan.reason}</span>
+              </span>
+            </label>
+            {writing && writer ? (
+              <div className="handoff-writer" role="group" aria-label="Writer">
+                <span className="handoff-label">Writer</span>
+                <select
+                  className="select select-small"
+                  aria-label="Writer harness"
+                  value={writer.harness}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setWriterCatalog(null);
+                    setPick({ harness: e.target.value, model: null });
+                  }}
+                >
+                  {writers.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.displayName}
+                    </option>
+                  ))}
+                </select>
+                {writerModels ? (
+                  <ModelPicker
+                    models={writerCatalog?.id === writer.harness ? writerCatalog.models : []}
+                    current={writer.model}
+                    defaultModel={writerCatalog?.id === writer.harness ? writerCatalog.defaultModel : null}
+                    harnessId={writer.harness}
+                    disabled={busy || writerCatalog?.id !== writer.harness || writerCatalog.models.length === 0}
+                    loading={writerCatalog?.id !== writer.harness}
+                    emptyLabel="Default model"
+                    onSelect={(key) => setPick({ harness: writer.harness, model: key })}
+                    onRefresh={async () => undefined}
+                  />
+                ) : null}
+                {plan.ok && plan.note && !pick ? <p className="handoff-note">{plan.note}</p> : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </fieldset>
+      {blocked ? <p className="handoff-note">{blocked}</p> : null}
       {draft.trim() ? <p className="handoff-note">Your draft goes with it as the first request.</p> : null}
       {running ? <p className="handoff-note">This stops the current run. Open questions are cancelled.</p> : null}
       {error ? (
@@ -151,7 +309,7 @@ export function HandoffForm({ target, workspaceId, running, draft, run, onClose,
         </p>
       ) : null}
       <p className="visually-hidden" role="status" aria-live="polite">
-        {busy ? HANDOFF_BUSY : ""}
+        {busy ? (writing ? (stopping ? HANDOFF_STOPPING : handoffWriting(now - (since ?? now))) : HANDOFF_BUSY) : ""}
       </p>
       <div className="dialog-actions handoff-actions">
         {pane ? null : (
@@ -159,8 +317,13 @@ export function HandoffForm({ target, workspaceId, running, draft, run, onClose,
             Cancel
           </button>
         )}
-        <button ref={submit} type="submit" className="btn btn-small btn-primary" disabled={busy || gone} aria-busy={busy || undefined}>
-          {busy ? HANDOFF_BUSY : "Hand off"}
+        {busy && writing ? (
+          <button type="button" className="btn btn-small" disabled={stopping} onClick={() => void stop()}>
+            {stopping ? HANDOFF_STOPPING : HANDOFF_STOP}
+          </button>
+        ) : null}
+        <button ref={submit} type="submit" className="btn btn-small btn-primary" disabled={busy || gone || blocked !== null} aria-busy={busy || undefined}>
+          {busy ? (writing ? handoffWriting(now - (since ?? now)) : HANDOFF_BUSY) : "Hand off"}
         </button>
       </div>
     </form>

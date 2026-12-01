@@ -6,7 +6,7 @@ import { AgentPicker } from "./AgentPicker.js";
 import type { ChatState } from "../chat-state.js";
 import type { ConfigPatch, HarnessStatus } from "../../shared/protocol.js";
 import { configSummary, modelSummary } from "../config-summary.js";
-import { handoffChoice } from "../handoff.js";
+import { handoffChoice, handoffSource } from "../handoff.js";
 import { useMediaQuery } from "../hooks.js";
 import { harnessColor } from "../harness-colors.js";
 import { IconChevronDown } from "../icons.js";
@@ -51,6 +51,8 @@ function HandoffChip({ chat, harnesses, draft, onHandoff, onError }: { chat: Cha
       {target ? (
         <HandoffDialog
           target={target}
+          source={handoffSource(chat, harnesses)}
+          harnesses={harnesses}
           workspaceId={chat.workspace.id}
           running={running}
           draft={draft}

@@ -7,7 +7,7 @@ import { AgentPicker } from "./AgentPicker.js";
 import { AgentOptions } from "./AgentOptions.js";
 import type { ChatState } from "../chat-state.js";
 import type { ConfigPatch, HarnessStatus } from "../../shared/protocol.js";
-import { handoffChoice } from "../handoff.js";
+import { handoffChoice, handoffSource } from "../handoff.js";
 import { errorText } from "../api.js";
 import { motionOff } from "../morph.js";
 import { POPUP_ENTER_MS, POPUP_LEAVE_MS } from "../model-morph.js";
@@ -53,7 +53,7 @@ function AgentPane({ harnessName, agents, current, disabled, applying, returning
  * "Hand off to <harness>" inside this same sheet, as Primary agent opens its own pane: the same form the desktop
  * dialog has, stacked, with Hand off full width. Back returns to the list (the caller puts focus back on the row).
  */
-function HandoffPane({ target, chat, draft, busy, onBack, onBusy, run, onClose, onError }: { target: HarnessStatus; chat: ChatState; draft: string; busy: boolean; onBack: () => void; onBusy: (busy: boolean) => void; run: RunHandoff; onClose: () => void; onError: (error: unknown) => void }) {
+function HandoffPane({ target, chat, harnesses, draft, busy, onBack, onBusy, run, onClose, onError }: { target: HarnessStatus; chat: ChatState; harnesses: HarnessStatus[]; draft: string; busy: boolean; onBack: () => void; onBusy: (busy: boolean) => void; run: RunHandoff; onClose: () => void; onError: (error: unknown) => void }) {
   const rootRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -76,6 +76,8 @@ function HandoffPane({ target, chat, draft, busy, onBack, onBusy, run, onClose, 
       <HandoffForm
         pane
         target={target}
+        source={handoffSource(chat, harnesses)}
+        harnesses={harnesses}
         workspaceId={chat.workspace.id}
         running={chat.status === "running" || chat.status === "compacting" || chat.status === "stopping"}
         draft={draft}
@@ -231,7 +233,7 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
   return (
     <Dialog title={handingTo ? `Hand off to ${handingTo.displayName}` : choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
       {handingTo ? (
-        <HandoffPane target={handingTo} chat={chat} draft={draft} busy={handoffBusy} onBack={closeHandoff} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} />
+        <HandoffPane target={handingTo} chat={chat} harnesses={harnesses} draft={draft} busy={handoffBusy} onBack={closeHandoff} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} />
       ) : agents && choosing ? (
         <AgentPane harnessName={harnesses.find(h => h.id === chat.harnessId)?.displayName ?? chat.harnessId} agents={agents} current={config.agent ?? null} disabled={!idle || applying} applying={applying} returning={returning} error={configError} onBack={back} onSelect={(agent) => pick({ agent })} onDefault={useDefault} />
       ) : (

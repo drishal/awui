@@ -1156,6 +1156,72 @@
   margin: 0;
 }
 
+/* "Have a model write it", under the summary it belongs to: indented to sit inside that choice, with the writer's
+   harness and model on one line below it. */
+.handoff-write {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 4px 28px;
+}
+
+.handoff-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+}
+
+.handoff-check.is-disabled {
+  cursor: default;
+}
+
+.handoff-check.is-disabled .handoff-option-name {
+  color: var(--muted-text);
+}
+
+.handoff-check input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.handoff-check:has(input:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 1px;
+}
+
+.handoff-writer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 0 8px;
+}
+
+.handoff-writer .handoff-note {
+  flex-basis: 100%;
+}
+
+.handoff-form.is-pane .handoff-write {
+  margin-left: 4px;
+}
+
+.handoff-form.is-pane .handoff-writer .select {
+  min-height: 44px;
+}
+
+.handoff-form.is-pane .handoff-check {
+  min-height: 48px;
+  align-items: center;
+}
+
+/* While a written summary is on its way the actions are three: Stop, and the button that now tells the time. */
+.handoff-form.is-pane .handoff-actions {
+  flex-direction: column-reverse;
+}
+
 .handoff-form .dialog-actions {
   margin-top: 4px;
 }

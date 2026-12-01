@@ -1,6 +1,7 @@
 // The handoff choices every client and the server share: the labels, the default way, and what is allowed.
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { elapsedClock, handoffBlocked, handoffRequestBody, handoffWriting, handoffWritingTo, handoffWrittenRow, HANDOFF_WRITTEN_CHOOSE, limitedHarnessNames, planWriter, writerHarnesses } from "../../src/shared/handoff.js";
 import { BRIEFING_HEADINGS, BRIEFING_MAX_CHARS, defaultWriter, HANDOFF_BUSY, handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, HANDOFF_HINTS, HANDOFF_LABELS, HANDOFF_NOTES, HANDOFF_SHORT_HINTS, cannotCopyReason, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
 
 const keeps = { capabilities: { supportsHandoff: true } };
@@ -93,5 +94,57 @@ describe("handoff choices", () => {
     const skill = readFileSync(new URL("../../skills/handoff/SKILL.md", import.meta.url), "utf8");
     for (const heading of BRIEFING_HEADINGS) expect(skill).toContain(`- **${heading}**`);
     expect(skill).toContain("32 000 characters");
+  });
+
+  describe("a model-written summary in a client", () => {
+    const h = (id: string, over: Record<string, unknown> = {}, caps: Record<string, unknown> = {}) => ({ id, displayName: id.toUpperCase(), available: true, capabilities: { supportsReadOnlyOpen: true, webOnly: false, ...caps }, ...over });
+    const all = [h("pi"), h("claude"), h("opencode", {}, { supportsReadOnlyOpen: undefined }), h("awui", {}, { webOnly: true }), h("off", { available: false })];
+
+    it("sends a writer only when asked, and then a summary", () => {
+      expect(handoffRequestBody("claude", { how: "copy" })).toEqual({ harness: "claude", how: "copy" });
+      expect(handoffRequestBody("claude", { how: "summary", model: "m" }, "go")).toEqual({ harness: "claude", how: "summary", model: "m", prompt: "go" });
+      // `{}` is the server's own choice, and is sent; a writer wins over a stale `how`.
+      expect(handoffRequestBody("claude", { how: "copy", writer: {} })).toEqual({ harness: "claude", how: "summary", writer: {} });
+      expect(handoffRequestBody("claude", { how: "summary", writer: { harness: "pi", model: "x" } })).toEqual({ harness: "claude", how: "summary", writer: { harness: "pi", model: "x" } });
+    });
+
+    it("lists the harnesses that may write: available, read-only capable, and not web-only in a terminal", () => {
+      expect(writerHarnesses(all, { includeWebOnly: true }).map((x) => x.id)).toEqual(["pi", "claude", "awui"]);
+      expect(writerHarnesses(all, { includeWebOnly: false }).map((x) => x.id)).toEqual(["pi", "claude"]);
+    });
+
+    it("reads who is limited from a limits report, by display name", () => {
+      expect([...limitedHarnessNames({ accounts: [{ limited: true, source: "Pi" }, { limited: false, source: "Claude Code" }] })]).toEqual(["Pi"]);
+      expect(limitedHarnessNames(null).size).toBe(0);
+    });
+
+    const plan = (over: Record<string, unknown> = {}) =>
+      planWriter({ source: { id: "pi", displayName: "Pi", model: "m/sonnet", limited: false }, target: { id: "claude", displayName: "Claude Code", model: null, limited: false }, harnesses: all, includeWebOnly: true, turns: 3, ...over } as never);
+    it("picks the source and its model, the target once the source is limited, and no one when neither can", () => {
+      expect(plan()).toMatchObject({ ok: true, writer: { harness: "pi", model: "m/sonnet" }, note: null });
+      expect(plan({ source: { id: "pi", displayName: "Pi", model: "m/sonnet", limited: true } })).toMatchObject({ ok: true, writer: { harness: "claude", model: null }, writerName: "CLAUDE", note: "Pi is limited. CLAUDE writes it." });
+      const both = plan({ source: { id: "pi", displayName: "Pi", model: null, limited: true }, target: { id: "claude", displayName: "Claude Code", model: null, limited: true } });
+      expect(both).toEqual({ ok: false, reason: "Pi and Claude Code have both reached a usage limit." });
+    });
+    it("is off for a chat with no turns, and when the harness that would write cannot be read-only", () => {
+      expect(plan({ turns: 0 })).toEqual({ ok: false, reason: "There is nothing in this chat to summarise yet." });
+      // A source that cannot be opened read-only is never the default: the target stands in, with no limit to blame.
+      expect(plan({ source: { id: "opencode", displayName: "OpenCode", model: null, limited: false } })).toMatchObject({ ok: true, writer: { harness: "claude" }, note: null });
+      expect(plan({ source: { id: "opencode", displayName: "OpenCode", model: null, limited: false }, target: { id: "off", displayName: "Off", model: null, limited: false } })).toMatchObject({ ok: false, reason: "No harness is available to write the summary." });
+    });
+
+    it("words the progress, the rows, and a chat with nothing to hand over", () => {
+      expect(elapsedClock(42_000)).toBe("0:42");
+      expect(elapsedClock(125_900)).toBe("2:05");
+      expect(handoffWriting(7_000)).toBe("Writing the summary… 0:07");
+      expect(handoffWritingTo("Claude Code", 42_000)).toBe("Handing off to Claude Code… writing the summary 0:42");
+      expect(handoffWrittenRow("Pi", "sonnet")).toBe("Send a summary · model writes it · Pi / sonnet");
+      expect(handoffWrittenRow("Pi", null)).toBe("Send a summary · model writes it · Pi / default model");
+      expect(HANDOFF_WRITTEN_CHOOSE).toBe("Send a summary · model writes it · choose…");
+      expect(handoffBlocked({ hasSession: false, turns: 2, hasDraft: true })).toMatch(/no session/);
+      expect(handoffBlocked({ hasSession: true, turns: 0, hasDraft: false })).toMatch(/nothing to hand off/);
+      expect(handoffBlocked({ hasSession: true, turns: 0, hasDraft: true })).toBeNull();
+      expect(handoffBlocked({ hasSession: true, turns: 2, hasDraft: false })).toBeNull();
+    });
   });
 });
