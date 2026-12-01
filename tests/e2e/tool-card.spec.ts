@@ -33,7 +33,7 @@ test("a run of calls is one card: a header that counts and stacks the kinds, a s
   await expect(page.locator('[data-tool="grep"] .tool-head')).toHaveAccessibleName("Searched for listen\\( in src, 2 results in 2 files, done");
 });
 
-test("the last call has only its own padding, while opened output keeps room below", async ({ page }) => {
+test("the last call ends the card: no gutter or fade under it, and its opened tile takes the card's corners", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await page.getByTestId("model-picker").click();
@@ -46,16 +46,62 @@ test("the last call has only its own padding, while opened output keeps room bel
   await expect(card.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
   await expect(card.locator(":scope > .collapse.is-settled")).toBeVisible();
   const body = card.locator(".process-body");
-  const last = body.locator(":scope > .tool-row").last();
+  const rows = body.locator(":scope > .tool-row");
+  const last = rows.last();
+  const middle = rows.nth(1);
+  const lastTile = last.locator(":scope > .tool-line");
+  // The gap between the body's foot and its last row: 0 when the tail is flush with the card's edge.
+  const tailGap = () => body.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom);
+  // The gap under the opened tile: 0 when the tile reaches the card's own bottom edge.
+  const tileGap = async () => {
+    const [cardBox, tileBox] = await Promise.all([card.boundingBox(), lastTile.boundingBox()]);
+    return cardBox!.y + cardBox!.height - (tileBox!.y + tileBox!.height);
+  };
+
+  // Shut, the tail sits on the card's foot: its own row padding is all the room there is.
   await expect(last).toBeVisible();
+  await expect(last).not.toHaveClass(/is-open/);
   await expect(body).toHaveCSS("padding-bottom", "0px");
   await expect(body).toHaveCSS("mask-image", "none");
-  expect(await body.evaluate((el) => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(0.1);
+  expect(await tailGap()).toBeLessThan(0.1);
+
+  // Opened, the tile runs to the foot and takes the card's own bottom corners: the card's fill must not show as a
+  // gutter under it, and the fade must not eat its last lines. Past the grow, so the tile is its own height.
   await last.locator(".tool-head").click();
-  await expect(body).toHaveCSS("padding-bottom", "12px");
-  await last.locator(".tool-head").click();
+  await expect(last).toHaveClass(/is-open/);
   await expect(body).toHaveCSS("padding-bottom", "0px");
   await expect(body).toHaveCSS("mask-image", "none");
+  const cardRadius = await card.evaluate((el) => getComputedStyle(el).borderBottomLeftRadius);
+  await expect(lastTile).toHaveCSS("border-bottom-left-radius", cardRadius);
+  await expect(lastTile).toHaveCSS("border-bottom-right-radius", cardRadius);
+  await expect.poll(tileGap).toBeLessThan(0.1);
+  // The card's hairline is drawn over its rows, so the tile that now fills the foot cannot swallow the card's
+  // outline: it keeps the card's radius and takes no pointer, so the row under the edge still clicks.
+  const ring = await card.evaluate((el) => {
+    const after = getComputedStyle(el, "::after");
+    const probe = document.createElement("span");
+    // Out of flow, so the probe reads the card's own --hairline without moving a row.
+    probe.style.position = "absolute";
+    probe.style.boxShadow = "inset 0 0 0 1px var(--hairline)";
+    el.append(probe);
+    const hairline = getComputedStyle(probe).boxShadow;
+    probe.remove();
+    return { shadow: after.boxShadow, hairline, pointer: after.pointerEvents, radius: after.borderBottomLeftRadius };
+  });
+  expect(ring.shadow).toBe(ring.hairline);
+  expect(ring.shadow).not.toBe("none");
+  expect(ring.pointer).toBe("none");
+  expect(ring.radius).toBe(cardRadius);
+
+  // A middle row opened, the tail still shut: the comparison case keeps the flat foot, so a middle tile never
+  // brings the gutter or the fade back.
+  await last.locator(".tool-head").click();
+  await expect(last).not.toHaveClass(/is-open/);
+  await middle.locator(".tool-head").click();
+  await expect(middle).toHaveClass(/is-open/);
+  await expect(body).toHaveCSS("padding-bottom", "0px");
+  await expect(body).toHaveCSS("mask-image", "none");
+  expect(await tailGap()).toBeLessThan(0.1);
 });
 
 test("a collapsed last thought sits flush with the card's foot, and opening it brings the gutter back", async ({ page }) => {

@@ -12,12 +12,25 @@
   overflow: hidden;
   border-radius: var(--card-r);
   background: var(--card);
-  /* A little firmer than a hairline, and lifted off the page: a card drawn only with a 1px edge reads as a
-     table division at a glance. The ring is drawn inside the radius, so it never squares the corners. */
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  /* The ring that draws the card's own edge: a little firmer than a hairline, and lifted off the page, since a
+     card drawn only with a 1px edge reads as a table division at a glance. It is ::after below, not a ring on
+     this box: an opened last call's tile fills the foot, and a ring under it would go missing there. */
 
   /* A quiet row group: ordinary history should not compete with the reply, a live run or a failed row. */
   --card-r: var(--r-lg);
+}
+
+/* The hairline over the card's edge, drawn after the rows so nothing inside can paint over it. An opened last
+   call's tile runs to the foot and its own wash reaches both sides, so a ring beneath them would leave the
+   card's outline soft exactly where the eye looks for it (on a light page the tile sits close to the page).
+   Inside the radius, so the corners stay rounded; no pointer, so a row at the edge still takes its click. */
+.process-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--card-r);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  pointer-events: none;
 }
 
 .process-bar {
@@ -219,11 +232,11 @@
   border-top: 1px solid var(--hairline);
 }
 
-/* A collapsed row already has its own bottom padding. Another card-sized gutter and fade below it read
-   as an empty row. Keep that room only when the final row's body is open. Every kind of row folds the
-   same way, so each names its own closed state: a tool row and a settled direct thought carry is-open,
-   a thought between calls sits in its process-step wrapper, and a notice or a request folds through the
-   drow inside it (a plain notice has none, and is closed by nature). */
+/* A collapsed row already has its own bottom padding. Another card-sized gutter and fade below it read as
+   an empty row. Keep that room only when the final row's body is open, and for an opened call see the rule
+   below. Every kind of row folds the same way, so each names its own closed state: a tool row and a settled
+   direct thought carry is-open, a thought between calls sits in its process-step wrapper, and a notice or a
+   request folds through the drow inside it (a plain notice has none, and is closed by nature). */
 .process-card .process-body:has(> .tool-row:last-child:not(.is-open)),
 .process-card .process-body:has(> .drow:last-child:not(.is-open)),
 .process-card .process-body:has(> .process-step:last-child .drow:not(.is-open)),
@@ -232,6 +245,23 @@
   padding-bottom: 0;
   mask-image: none;
 }
+
+/* The last call, opened, is the card's foot: the tile runs edge to edge and takes the card's own bottom
+   corners, so the card's fill never shows as a gutter or a band under it. Its air is the tile's own
+   (.io-section, .tool-body-foot). A thought opened at the tail keeps the gutter and the fade: its words are
+   prose under a row, not a tile, and the fade belongs in the padding below them. */
+.process-card .process-body:has(> .tool-row:last-child.is-open) {
+  padding-bottom: 0;
+  mask-image: none;
+}
+
+/* The flat line skin keeps its rows' square corners: it draws no card and no tile to round. */
+:root:not([data-tool-style="lines"]) .process-card .process-body > .tool-row:last-child.is-open,
+:root:not([data-tool-style="lines"]) .process-card .process-body > .tool-row:last-child.is-open > .tool-line {
+  border-bottom-left-radius: var(--card-r);
+  border-bottom-right-radius: var(--card-r);
+}
+
 /* Everything in the card shares the header's gutter. A notice (a memory recall) and a request wrap their
    disclosure row in their own element, so they are named here too, or they sit at the card's edge. */
 .process-card .process-body > .drow,
@@ -1005,7 +1035,11 @@
   overflow: visible;
   border-radius: 0;
   background: none;
-  box-shadow: none;
+}
+
+/* The card's edge is gone with the card, so its ring is too: the lines start where the header's words do. */
+:root[data-tool-style="lines"] .process-card::after {
+  display: none;
 }
 
 :root[data-tool-style="lines"] .process-card .process-head {
