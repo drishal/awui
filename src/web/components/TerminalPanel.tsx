@@ -1,6 +1,6 @@
 // Project terminal: the chat shell keeps only a frame URL and a bounded status.
-// Trusted xterm code runs in its own document because it needs DOM-inline styles
-// the app's CSP correctly forbids. The child never renders agent HTML.
+// The terminal screen (libghostty-vt on a canvas) runs in its own document, which is
+// the only page whose CSP allows WebAssembly. The child never renders agent HTML.
 // One live terminal at a time: the tab strip names what is open here — this
 // machine's terminal, and one per peer terminal opened through the "New
 // terminal on…" menu (P3: peers whose mesh policy advertises `term.open`,
@@ -8,7 +8,7 @@
 // PTY lives on the peer, and a link that drops shows the failed state with
 // Retry, which reopens it through the same create route.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ITheme } from "@xterm/xterm";
+import type { SurfaceTheme } from "../terminal/surface.js";
 import type { WorkspaceInfo } from "../../shared/protocol.js";
 import { IconX } from "../icons.js";
 import { api } from "../api.js";
@@ -63,7 +63,7 @@ export function TerminalPanel({ workspace, onClose }: { workspace: WorkspaceInfo
   const theme = () => {
     const styles = getComputedStyle(document.documentElement);
     const read = (name: string) => styles.getPropertyValue(name).trim();
-    return { background: read("--surface-2"), foreground: read("--text"), cursor: read("--accent"), cursorAccent: read("--surface-2"), selectionBackground: read("--selection") } satisfies ITheme;
+    return { background: read("--surface-2"), foreground: read("--text"), cursor: read("--accent"), cursorAccent: read("--surface-2"), selectionBackground: read("--selection") } satisfies SurfaceTheme;
   };
   const resize = useCallback((cols: number, rows: number) => {
     if (id.current === null) return;

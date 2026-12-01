@@ -1,8 +1,8 @@
 /* ---- the workspace's own terminal (T3 Code's in-app terminal) -------------
    A right-side window on a desktop (half the pane, the head in the surface's
-   colour, the xterm grid filling the rest) and a bottom sheet on a phone. All
-   colours come from the app's tokens; xterm's own theme is computed in
-   TerminalPanel.tsx from the same tokens, so a theme switch re-derives it. */
+   colour, the terminal frame filling the rest) and a bottom sheet on a phone. All
+   colours come from the app's tokens; the frame's colours are computed in
+   TerminalPanel.tsx from the same tokens, so a theme switch re-derives them. */
 
 .terminal-window {
   position: relative;
@@ -60,7 +60,7 @@
   padding: 6px;
 }
 
-/* xterm fills the pane; the grid's own colours are the theme's (computed). */
+/* The frame fills the pane; its screen takes the theme's colours (computed). */
 .terminal-shell {
   display: block;
   width: 100%;
@@ -70,19 +70,6 @@
   border-radius: var(--r-sm);
   background: var(--surface-2);
 }
-.terminal-view {
-  width: 100%;
-  height: 100%;
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-}
-
-.terminal-view .xterm,
-.terminal-view .xterm-viewport {
-  height: 100%;
-  border-radius: var(--r-sm);
-}
-
 .terminal-empty {
   display: flex;
   align-items: center;

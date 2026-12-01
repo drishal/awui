@@ -147,6 +147,10 @@ test("the terminal frame raises no CSP violations", async ({ page }) => {
   const inFrame = page.frames().find((f) => f.url().endsWith("/terminal-shell.html"));
   expect(inFrame).toBeDefined();
   expect(await inFrame?.evaluate(() => window.__csp ?? [])).toEqual([]);
+  // The check above would mean nothing if the recorder were deaf: an inline style, which this frame's style-src ('self') refuses,
+  // must show up in it. (Styles the renderer sets through the CSSOM are not violations, and are what it uses.)
+  await inFrame?.evaluate(() => document.body.setAttribute("style", "outline: 1px solid red"));
+  await expect.poll(async () => (await inFrame?.evaluate(() => window.__csp ?? [])) ?? []).toEqual([expect.stringContaining("style-src")]);
 });
 
 test("Ctrl+V reaches the shell as ^V, not as a paste", async ({ page }) => {

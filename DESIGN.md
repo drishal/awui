@@ -46,7 +46,7 @@ Reduced motion is intentional, not an accessibility afterthought. Spatial moveme
 
 Agent-rendered HTML has an opaque frame origin: `sandbox="allow-scripts allow-forms"` with no same-origin privilege. A headless visual preview is a separate authenticated capture restricted to the stored page, inline assets, bounded console, and timeout. It never calls an arbitrary URL or leaks an app cookie into an agent document.
 
-The real PTY renderer is trusted awui code running in a different, origin-checked child document only because xterm requires inline grid styling. Its narrowly scoped CSP and same-origin-only messages permit orientation/resizing and input through existing terminal APIs. It cannot inspect the parent or receive a command, arbitrary URL, credential, or transcript injection. Agent pages do not use it. Main chat CSP does not change.
+The real PTY renderer is trusted awui code running in a different, origin-checked child document, because its screen engine is WebAssembly and only that page may compile it. Its narrowly scoped CSP and same-origin-only messages permit orientation/resizing and input through existing terminal APIs. It cannot inspect the parent or receive a command, arbitrary URL, credential, or transcript injection. Agent pages do not use it. Main chat CSP does not change.
 
 ## Review checklist
 

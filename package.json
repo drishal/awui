@@ -47,8 +47,6 @@
     "@opentui/core": "0.9.5",
     "@opentui/solid": "0.9.5",
     "@stencil-hq/tern": "0.2.0",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
     "express": "5.2.1",
     "helmet": "8.3.0",
     "pele": "1.13.0",

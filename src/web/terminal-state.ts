@@ -1,5 +1,5 @@
 // The terminal panel's pure state: which phase the session is in, its id, and
-// how it ended. xterm owns the output itself; this only tracks what the header,
+// how it ended. The terminal frame owns the output itself; this only tracks what the header,
 // the announcements, and the close flow need.
 
 export type TerminalPhase = "starting" | "live" | "exited" | "closing" | "failed";
