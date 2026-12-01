@@ -139,7 +139,7 @@ import { Idempotency } from "./idempotency.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
-import { briefPrompt, isEmptySeed, seedTurnCount, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
+import { briefPrompt, isEmptySeed, sideThreadPrompt, toSeed, turnBrief } from "./harness/handoff.js";
 import { howAllowed, howFor, type HandoffHow } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
@@ -3077,7 +3077,7 @@ export async function createApp(deps: AppDeps) {
       const seed = toSeed(snap.items, { title: snap.title, todos: snap.todos, throughTurns: through });
       const draft = prompt?.trim() ? prompt : null;
       if (isEmptySeed(seed) && !draft) throw new ChatError(400, "empty_handoff", "There is nothing to hand off yet");
-      const turns = seedTurnCount(seed);
+      const turns = seed.turnCount;
       // The model is chosen before the first message so that message runs on it. A model the harness then refuses
       // leaves the chat on its default, as a rotation does, rather than losing the handoff.
       const choose = async (moved: Chat) => {

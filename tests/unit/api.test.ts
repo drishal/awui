@@ -256,6 +256,18 @@ describe("chat lifecycle over HTTP + SSE", () => {
       sse.close();
     });
 
+    it("reports the turns the conversation had, not the lines of its folded summary", async () => {
+      const { agent, chat, sse, handoff } = await oneTurn();
+      for (let i = 0; i < 13; i += 1) {
+        await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: `question ${i}\nwith a second line\nand a third` });
+        await sse.waitFor(() => (t as TestApp).manager.get(chat.chatId).snapshot().items.filter((x) => x.kind === "user").length === i + 2 && (t as TestApp).manager.get(chat.chatId).status === "idle");
+      }
+      const moved = await handoff({ how: "summary" });
+      expect(moved.status).toBe(201);
+      expect((moved.body as HandoffResult).turns).toBe(14);
+      sse.close();
+    });
+
     it("refuses to copy the turns into a target that cannot keep them, and still summarises for it", async () => {
       const { sse, handoff, open } = await oneTurn({ fakeBBriefOnly: true });
       const refused = await handoff({ how: "copy" });

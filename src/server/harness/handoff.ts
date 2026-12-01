@@ -34,6 +34,8 @@ export interface HandoffSeed {
   title: string | null;
   todos: TodoItem[];
   turns: HandoffTurn[];
+  /** How many turns the conversation had up to the cut, before the middle was folded into `summary`: what a client says was carried over. */
+  turnCount: number;
   /** The dropped middle (first prompt + recent N stay verbatim); it follows the first turn. */
   summary: string | null;
 }
@@ -164,18 +166,14 @@ export function toSeed(
 ): HandoffSeed {
   let turns = groupTurns(items);
   if (opts.throughTurns !== undefined) turns = turns.slice(0, opts.throughTurns);
+  const turnCount = turns.length;
   let summary: string | null = null;
   if (turns.length > RECENT_TURNS + 1) {
     const dropped = turns.slice(1, turns.length - RECENT_TURNS);
     summary = `Earlier in this conversation (continued from another harness):\n${dropped.map(summaryLine).join("\n")}`;
     turns = [turns[0] as DraftTurn, ...turns.slice(turns.length - RECENT_TURNS)];
   }
-  return { title: opts.title ?? null, todos: opts.todos ?? [], turns: carryImages(turns, opts.images ?? storedAttachment), summary };
-}
-
-/** How many turns a seed carries: those kept verbatim plus the one-line ones its summary folds. */
-export function seedTurnCount(seed: HandoffSeed): number {
-  return seed.turns.length + (seed.summary ? Math.max(0, seed.summary.split("\n").length - 1) : 0);
+  return { title: opts.title ?? null, todos: opts.todos ?? [], turns: carryImages(turns, opts.images ?? storedAttachment), turnCount, summary };
 }
 
 /** The open todo list as one plain block, or null when there is none. */

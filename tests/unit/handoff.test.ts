@@ -80,6 +80,17 @@ describe("toSeed", () => {
     expect(seedTranscript(seed).map((e) => e.role)).toEqual(["user", "tool", "assistant"]);
   });
 
+  it("counts the turns before the middle is folded, however many lines a folded one has", () => {
+    const items: ChatItem[] = [];
+    for (let i = 0; i < 14; i += 1) items.push(user(`question ${i}\nsecond line\nthird line`), assistant(`answer ${i}\nmore\nmore`));
+    const seed = toSeed(items);
+    expect(seed.turns).toHaveLength(11);
+    expect(seed.turnCount).toBe(14);
+    expect(toSeed(items, { throughTurns: 12 }).turnCount).toBe(12);
+    expect(toSeed(items, { throughTurns: 3 }).turnCount).toBe(3);
+    expect(toSeed([]).turnCount).toBe(0);
+  });
+
   it("honors throughTurns; an empty seed is empty", () => {
     const seed = toSeed([user("q1"), assistant("a1"), user("q2"), assistant("a2")], { throughTurns: 1 });
     expect(seed.turns).toHaveLength(1);
