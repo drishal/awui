@@ -58,7 +58,6 @@ export async function writeBriefing(
       }
       await sleep(25);
     }
-    await hide();
     const items = chat.snapshot().items;
     let answer: { text: string; error?: string } | null = null;
     for (let i = items.length - 1; i >= 0; i -= 1) {
@@ -75,6 +74,9 @@ export async function writeBriefing(
     if (o.adapter.capabilities.supportsRename) await chat.rename(`Handoff summary · ${o.title}`).catch(() => undefined);
     return { ok: true, briefing, writer: { harness: o.adapter.id, model: chat.snapshot().config.model }, cut: briefing !== answer.text.trim() };
   } finally {
+    // On every path: a harness that learns its session id only after the first prompt has none at the first hide,
+    // and a session left unhidden would show in the user's list once this chat is gone.
+    await hide();
     await chat.dispose("Handoff briefing written").catch(() => undefined);
   }
 }

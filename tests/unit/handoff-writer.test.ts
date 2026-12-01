@@ -221,6 +221,30 @@ describe("a writer is read-only", () => {
   });
 });
 
+describe("a writer's session is hidden on every path", () => {
+  it("hides one whose id came only with its prompt, though the writer timed out", async () => {
+    const late = new FakeAdapter({ id: "fake-late", displayName: "Fake Late", lateSessionId: true, chunkDelayMs: 2 });
+    const { app, agent, handoff } = await sourceChat({ extraHarnesses: [late], handoffWriterTimeoutMs: 300 }, "briefslow please", "fake-late");
+    const result = (await handoff({})).body as HandoffResult;
+    expect(result.how).toBe("summary");
+    expect(result.fallback).toMatch(/did not finish/);
+    // The writer's session is in its harness's own store (it got a prompt) and is none of the user's.
+    const stored = await late.listSessions(app.project);
+    expect(stored).toHaveLength(2);
+    const overview = (await agent.get("/api/sessions").query({ path: app.project })).body as SessionsOverview;
+    expect(overview.sessions.filter((s) => s.harnessId === "fake-late")).toHaveLength(1);
+  });
+
+  it("hides one whose request was refused, too", async () => {
+    const late = new FakeAdapter({ id: "fake-late", displayName: "Fake Late", lateSessionId: true, chunkDelayMs: 2 });
+    const { app, agent, handoff } = await sourceChat({ extraHarnesses: [late] }, "brieffail please", "fake-late");
+    const result = (await handoff({})).body as HandoffResult;
+    expect(result.fallback).toMatch(/failed to write it/);
+    const overview = (await agent.get("/api/sessions").query({ path: app.project })).body as SessionsOverview;
+    expect(overview.sessions.filter((s) => s.harnessId === "fake-late")).toHaveLength(1);
+  });
+});
+
 describe("a retry of a handoff that waits on a writer", () => {
   it("waits for the first request and gets its chat, however long the usual wait is", async () => {
     const { handoff } = await sourceChat({ handoffWriterTimeoutMs: 900, handoffWaitMs: 5_000 }, "briefslow please");

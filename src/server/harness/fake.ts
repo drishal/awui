@@ -195,6 +195,8 @@ export interface FakeAdapterOptions {
   resumeDelayMs?: number;
   /** How long a stop takes to bite while a run is going: a harness that refuses to stop promptly. */
   stopDelayMs?: number;
+  /** A new chat learns its session id only once its first prompt is in, as Hermes does (a chat's own `session` event). */
+  lateSessionId?: boolean;
   capabilities?: Partial<HarnessCapabilities>;
 }
 
@@ -227,10 +229,12 @@ export class FakeAdapter implements HarnessAdapter {
   private readonly chunkDelayMs: number;
   private readonly resumeDelayMs: number;
   private readonly stopDelayMs: number;
+  private readonly lateSessionId: boolean;
 
   constructor(options: FakeAdapterOptions = {}) {
     this.resumeDelayMs = options.resumeDelayMs ?? 0;
     this.stopDelayMs = options.stopDelayMs ?? 0;
+    this.lateSessionId = options.lateSessionId === true;
     this.id = asHarnessId(options.id ?? "fake");
     this.displayName = options.displayName ?? "Fake";
     this.chunkDelayMs = options.chunkDelayMs ?? 15;
@@ -422,7 +426,9 @@ export class FakeAdapter implements HarnessAdapter {
       this.sessions.set(session.nativeId, session);
       this.opened.push({ nativeId: session.nativeId, toolEnv: req.toolEnv, readOnly: req.readOnly === true });
     }
-    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests);
+    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests);
+    if (this.lateSessionId && !req.resumeNativeId) live.withholdSessionId();
+    return live;
   }
 
   async shutdown(): Promise<void> {}
@@ -456,8 +462,16 @@ class FakeLiveChat implements LiveChat {
     private readonly requests = true,
   ) {}
 
-  get nativeId(): string {
-    return this.session.nativeId;
+  /** False until the first prompt, for an adapter with `lateSessionId`. */
+  private idKnown = true;
+
+  /** The id is announced with the first prompt, not at the open. */
+  withholdSessionId(): void {
+    this.idKnown = false;
+  }
+
+  get nativeId(): string | null {
+    return this.idKnown ? this.session.nativeId : null;
   }
 
   get title(): string | null {
@@ -707,6 +721,10 @@ class FakeLiveChat implements LiveChat {
 
   private async turn(text: string, signal: AbortSignal, attached: ImageAttachment[] = []): Promise<void> {
     const imageCount = attached.length;
+    if (!this.idKnown) {
+      this.idKnown = true;
+      this.emit({ type: "session", nativeId: this.session.nativeId });
+    }
     // Kept in the session like Pi keeps them, so a reload shows them again; the live echo, like most harnesses, is a count.
     const images = attached.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType }));
     this.record({ role: "user", content: imageCount ? [{ type: "text", text }, ...images] : text });
