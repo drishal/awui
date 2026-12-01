@@ -58,8 +58,8 @@
   min-width: 0;
   margin: 0 0 0 6px;
   overflow: hidden;
-  /* The rail's own name, one step above the group labels under it: 12px 550 in the secondary colour,
-     in sentence case. Nothing in this rail shouts: the caps are kept for the labels inside a card. */
+  /* The rail's own name, smaller than the group headers under it: 12px 550 in the secondary colour, in
+     sentence case. The group headers carry the card's name at 13px 600; neither is set in caps. */
   color: var(--text-2);
   font-size: 12px;
   font-weight: 550;
@@ -146,7 +146,9 @@
 }
 .context-git:hover { background: color-mix(in srgb, var(--dock-face), var(--text) 6%); }
 .context-git-branch-icon { flex: none; color: var(--muted-text); }
-.context-git-branch { min-width: 0; overflow: hidden; color: var(--text-2); font-family: var(--font-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+/* The branch is the only item that shrinks: a floor keeps a few characters of it readable beside a long count and
+   the Review button. */
+.context-git-branch { min-width: 4ch; overflow: hidden; color: var(--text-2); font-family: var(--font-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .context-git-op { flex: none; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: var(--r-control); color: var(--warn); font-size: 10px; white-space: nowrap; }
 .context-git-diff { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted-text); font-size: var(--label-size); font-variant-numeric: tabular-nums; }
 .context-git-clean { color: var(--muted-text); }
@@ -179,7 +181,9 @@
   gap: 6px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--r-sm);
+  /* One pixel inside the card's own --r-lg, so the global focus ring (2px outside the button) follows the
+     card's curve instead of being tighter than it at the corners. */
+  border-radius: calc(var(--r-lg) - 1px);
   background: transparent;
   color: var(--text-2);
   text-align: left;
@@ -199,6 +203,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* An open header is the top of its card: it takes the card's top corners only (the body's hairline is its own
+   bottom edge), one pixel inside the radius so the focus ring follows the card instead of crossing its edge. */
+.context-section.is-open > .context-section-head { border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0; }
 /* A folded group is the card itself, so the pointer is on the card whenever it is on the header: the hover is the
    strip's folded-card face, never a wash on a square-cornered button inside it. */
 .context-section:not(.is-open):hover { background: color-mix(in srgb, var(--dock-face), var(--text) 6%); }
@@ -329,15 +336,20 @@
   font-size: 12px;
   line-height: 1.4;
 }
-.context-error { margin: 10px 2px 0; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
+/* The stack's 6px gap is the only space above an error: a margin here would add to it. */
+.context-error { margin: 0 2px; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 
 @media (pointer: coarse) {
   /* A thumb: the single-line controls and the rows grow, while the 40px rail keeps its width. Actions are always
      visible here, so the row's buttons do not wait for a hover. */
-  .context-section-head,
+  /* The card's hairline is part of the header's height here too, so a folded group and the git card are both 40px
+     including their borders. */
+  .context-section-head { min-height: calc(40px - 2px); }
   .context-git { min-height: 40px; }
   .context-row { min-height: 48px; padding: 7px 6px; }
   .context-row-button { width: 30px; height: 30px; opacity: 1; }
+  /* The git card's Review button is a row's trailing action and grows with it. */
+  .context-git-review { width: 30px; height: 30px; }
   .context-foot-button { padding-block: 9px; }
 }
 @media (max-width: 819px) { .context-work > .chat-split { min-width: 0; }.chat-split { grid-template-columns: minmax(0, 1fr) !important; } }

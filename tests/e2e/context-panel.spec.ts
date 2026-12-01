@@ -192,6 +192,101 @@ test("each Active work group is one complete card inside the anchored panel", as
   expect(await panel.locator(".context-fold").first().evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
 });
 
+/**
+ * The grouping as colour, in two palettes: a folded card takes the strip's hover face over its own, an open header
+ * takes the `--hover` wash without losing the card's top corners, and the cards stay 6px apart with a folded card
+ * at 32px. The second pass is the built-in light mode because a face that sits too close to the panel shows up in
+ * light, and because this server pins config's base16 scheme, so emulating `prefers-color-scheme` repaints nothing.
+ */
+test("a card's hover faces and the stack's gaps hold in light as well as in the served palette", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "subagents");
+  await sendAndWait(page, "bgjob");
+  const panel = page.getByRole("complementary", { name: "Chat context" });
+  await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
+  const agentsHead = panel.getByRole("button", { name: /Agents and lineage/ });
+  if ((await agentsHead.getAttribute("aria-expanded")) !== "true") await agentsHead.click();
+  // The usage group starts open; folded, it is the card whose hover face is read.
+  const usageHead = panel.getByRole("button", { name: /Context and usage/ });
+  if ((await usageHead.getAttribute("aria-expanded")) === "true") await usageHead.click();
+  const cardRadius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-lg").trim());
+  const innerRadius = `${parseFloat(cardRadius) - 1}px`;
+
+  /** One reading of the stack: the resolved hover faces, the resting ones, the gaps, and both hover states. */
+  const measure = async () => {
+    const expected = await page.evaluate(() => {
+      const probe = document.createElement("div");
+      document.body.append(probe);
+      const read = (background: string) => { probe.style.backgroundColor = background; return getComputedStyle(probe).backgroundColor; };
+      const faces = { folded: read("color-mix(in srgb, var(--dock-face), var(--text) 6%)"), open: read("var(--hover)") };
+      probe.remove();
+      return faces;
+    });
+    await page.mouse.move(1, 1);
+    const rest = await panel.evaluate((el) => {
+      const folded = el.querySelector(".context-section-memory") as HTMLElement;
+      const head = el.querySelector(".context-section-agents .context-section-head") as HTMLElement;
+      const headStyle = getComputedStyle(head);
+      const stack = el.querySelector(".context-details") as HTMLElement;
+      const boxes = [...stack.children].map((child) => child.getBoundingClientRect()).filter((box) => box.height > 0);
+      return {
+        foldedFace: getComputedStyle(folded).backgroundColor,
+        foldedHeight: Math.round(folded.getBoundingClientRect().height),
+        // One pixel inside the card's radius, so the focus ring follows the card's curve and not a tighter corner.
+        headTop: [headStyle.borderTopLeftRadius, headStyle.borderTopRightRadius],
+        headBottom: [headStyle.borderBottomLeftRadius, headStyle.borderBottomRightRadius],
+        gaps: boxes.slice(1).map((box, at) => Math.round((box.top - (boxes[at] as DOMRect).bottom) * 10) / 10),
+      };
+    });
+    await usageHead.hover();
+    const foldedHover = await panel.locator(".context-section-memory").evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { face: cs.backgroundColor, radius: cs.borderTopLeftRadius };
+    });
+    await page.mouse.move(1, 1);
+    await agentsHead.hover();
+    const openHover = await panel.locator(".context-section-agents .context-section-head").evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { face: cs.backgroundColor, top: [cs.borderTopLeftRadius, cs.borderTopRightRadius], bottom: [cs.borderBottomLeftRadius, cs.borderBottomRightRadius] };
+    });
+    await page.mouse.move(1, 1);
+    return { expected, rest, foldedHover, openHover };
+  };
+  const assertGrouping = (reading: Awaited<ReturnType<typeof measure>>) => {
+    // A folded card is one 32px card, 6px from the next, and its hover is the strip's own face over its resting one.
+    expect(reading.rest.foldedFace).not.toBe("rgba(0, 0, 0, 0)");
+    expect(reading.rest.foldedHeight).toBe(32);
+    expect(reading.rest.gaps.length).toBeGreaterThan(1);
+    // The header's own resting radius is inside the card's, and an open header has no corners at its hairline.
+    expect(reading.rest.headTop).toEqual([innerRadius, innerRadius]);
+    expect(reading.rest.headBottom).toEqual(["0px", "0px"]);
+    expect(reading.rest.gaps.every((gap) => gap === 6)).toBe(true);
+    expect(reading.foldedHover.face).toBe(reading.expected.folded);
+    expect(reading.foldedHover.face).not.toBe(reading.rest.foldedFace);
+    expect(reading.foldedHover.radius).toBe(cardRadius);
+    // An open header hovers alone: the --hover wash, the card's top corners, no corners at the body's hairline.
+    expect(reading.openHover.face).toBe(reading.expected.open);
+    expect(reading.openHover.top).toEqual([cardRadius, cardRadius]);
+    expect(reading.openHover.bottom).toEqual(["0px", "0px"]);
+  };
+
+  assertGrouping(await measure());
+
+  // The built-in light mode a device set to Light gets (paint() in theme.ts): the scheme file's own variables go,
+  // and <html> names light, so tokens.css serves its light palette.
+  await page.evaluate(async () => {
+    const info = await (await fetch("/api/theme")).json() as { vars: Record<string, string> };
+    const root = document.documentElement;
+    for (const name of [...Object.keys(info.vars), "--font-sans", "--font-mono"]) root.style.removeProperty(name);
+    delete root.dataset.scheme;
+    root.dataset.theme = "light";
+  });
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--bg").trim())).toBe("#f2f3f6");
+
+  assertGrouping(await measure());
+});
+
 test.describe("a touch sheet's context cards", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -217,14 +312,29 @@ test.describe("a touch sheet's context cards", () => {
         pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
       };
     });
-    expect(sizes.head).toBeGreaterThanOrEqual(40);
+    // The card's own 1px hairlines are the other 2px of the 40px target, so the header box is 38px.
+    expect(sizes.head).toBeGreaterThanOrEqual(38);
     expect(sizes.row).toBeGreaterThanOrEqual(48);
     // A coarse pointer never hides an action behind a hover.
     expect(sizes.actionOpacity).toBe("1");
     expect(sizes.sheetOverflow).toBeLessThanOrEqual(1);
     expect(sizes.pageOverflow).toBeLessThanOrEqual(1);
+    // The sheet is the panel's own stack: the cards are 6px apart here too.
+    const gaps = await sheet.evaluate((el) => {
+      const stack = el.querySelector(".context-details") as HTMLElement;
+      const boxes = [...stack.children].map((child) => child.getBoundingClientRect()).filter((box) => box.height > 0);
+      return boxes.slice(1).map((box, at) => Math.round((box.top - (boxes[at] as DOMRect).bottom) * 10) / 10);
+    });
+    // This chat has two cards here (its runs and its usage), so one gap is all the sheet can show.
+    expect(gaps.length).toBeGreaterThan(0);
+    expect(gaps.every((gap) => gap === 6)).toBe(true);
     await expect(sheet.getByRole("button", { name: "Open scout run", exact: true }).first()).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Open context and timings" })).toBeVisible();
+    // Folded here too, a group is the 40px card the git summary is: the card's hairline is part of the header.
+    await head.click();
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    const folded = await sheet.locator(".context-section-agents").boundingBox();
+    expect(Math.round(folded!.height)).toBe(40);
   });
 });
 
