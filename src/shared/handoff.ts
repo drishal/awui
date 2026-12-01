@@ -33,6 +33,46 @@ export const HANDOFF_SHORT_HINTS = { copy: "copies turns", summary: "sends summa
 /** Why "Copy the turns" is unavailable for a target (its display name, as the user knows it). */
 export const cannotCopyReason = (displayName: string): string => `${displayName} cannot take past turns.`;
 
+/**
+ * The most a model-written briefing may hold, in characters (the handoff skill says the same, and a character is
+ * what the server can count without a tokenizer per model). The writer is asked to stay under it; the server cuts
+ * what comes back, at a paragraph break, and a cut is not a failure.
+ */
+export const BRIEFING_MAX_CHARS = 32_000;
+
+/** A written briefing shorter than this is the writer failing to write one (a refusal, a stub), not a short chat. */
+export const BRIEFING_MIN_CHARS = 200;
+
+/** The headings of a briefing, as skills/handoff/SKILL.md names them: the writer is asked for these, so both features read alike. */
+export const BRIEFING_HEADINGS = ["Goal", "Done", "Decisions", "Files", "Next steps", "Pitfalls"] as const;
+
+/** A harness and model to write a briefing with (`model` null: the harness's own default). */
+export interface WriterChoice {
+  harness: string;
+  model: string | null;
+}
+
+/**
+ * Who writes the briefing when the user named no one. The source's own harness and model, which the user already
+ * chose to spend on, unless the source is limited: then the target and the model picked for it, since the user is
+ * about to spend there anyway and it is not the limited one. With both limited, or the harness not available, no one:
+ * the server sends the summary it builds from code. No model name is built in (nothing in a catalog says which is
+ * cheap or still exists), and a peer is never a writer, because only harnesses this machine runs are offered.
+ */
+export function defaultWriter(o: {
+  source: string;
+  sourceModel: string | null;
+  sourceLimited: boolean;
+  target: string;
+  targetModel: string | null;
+  targetLimited: boolean;
+  available: (harnessId: string) => boolean;
+}): WriterChoice | null {
+  if (!o.sourceLimited && o.available(o.source)) return { harness: o.source, model: o.sourceModel };
+  if (!o.targetLimited && o.available(o.target)) return { harness: o.target, model: o.targetModel };
+  return null;
+}
+
 /** The one capability the choice reads. */
 interface Copyable {
   capabilities: { supportsHandoff: boolean };

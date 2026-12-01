@@ -1,6 +1,7 @@
 // The handoff choices every client and the server share: the labels, the default way, and what is allowed.
 import { describe, expect, it } from "vitest";
-import { HANDOFF_BUSY, handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, HANDOFF_HINTS, HANDOFF_LABELS, HANDOFF_NOTES, HANDOFF_SHORT_HINTS, cannotCopyReason, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
+import { readFileSync } from "node:fs";
+import { BRIEFING_HEADINGS, BRIEFING_MAX_CHARS, defaultWriter, HANDOFF_BUSY, handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, HANDOFF_HINTS, HANDOFF_LABELS, HANDOFF_NOTES, HANDOFF_SHORT_HINTS, cannotCopyReason, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
 
 const keeps = { capabilities: { supportsHandoff: true } };
 const cannot = { capabilities: { supportsHandoff: false } };
@@ -59,5 +60,29 @@ describe("handoff choices", () => {
     expect(handoffAnswered({ status: 409, code: "request_in_progress" })).toBe(false);
     expect(handoffAnswered({ status: 409, code: "handoff_running" })).toBe(true);
     expect(handoffAnswered({ status: 400, code: "cannot_copy" })).toBe(true);
+  });
+
+  describe("who writes a briefing", () => {
+    const base = { source: "pi", sourceModel: "anthropic/sonnet", sourceLimited: false, target: "claude", targetModel: "opus", targetLimited: false, available: () => true };
+    it("is the source's own harness and model unless the source is limited", () => {
+      expect(defaultWriter(base)).toEqual({ harness: "pi", model: "anthropic/sonnet" });
+    });
+    it("is the target and the model picked for it once the source is limited", () => {
+      expect(defaultWriter({ ...base, sourceLimited: true })).toEqual({ harness: "claude", model: "opus" });
+      expect(defaultWriter({ ...base, sourceLimited: true, targetModel: null })).toEqual({ harness: "claude", model: null });
+    });
+    it("is no one when both are limited, or the one it would pick is not available", () => {
+      expect(defaultWriter({ ...base, sourceLimited: true, targetLimited: true })).toBeNull();
+      expect(defaultWriter({ ...base, sourceLimited: true, available: (id) => id !== "claude" })).toBeNull();
+      // The source gone but not limited: the target stands in.
+      expect(defaultWriter({ ...base, available: (id) => id !== "pi" })).toEqual({ harness: "claude", model: "opus" });
+    });
+  });
+
+  it("names the six headings the handoff skill names, and caps a briefing at 32 000 characters", () => {
+    expect(BRIEFING_MAX_CHARS).toBe(32_000);
+    const skill = readFileSync(new URL("../../skills/handoff/SKILL.md", import.meta.url), "utf8");
+    for (const heading of BRIEFING_HEADINGS) expect(skill).toContain(`- **${heading}**`);
+    expect(skill).toContain("32 000 characters");
   });
 });
