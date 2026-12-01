@@ -317,6 +317,20 @@ describe("the side-chat records", () => {
     expect(resumed.body).toMatchObject({ code: "side_discarded" });
   });
 
+  it("discards a side chat from its own id, the way its pane does", async () => {
+    t = await makeTestApp();
+    const { agent, chat } = await asked();
+    const first = await started(agent, chat, "why is it slow?");
+    // The side chat names itself: a pane knows its own chat id, never its parent's.
+    expect((await agent.delete(`/api/chats/${first.snapshot.chatId}/side`)).body).toMatchObject({ discarded: true });
+    expect((t as TestApp).sideChats.get(first.side.id)).toBeUndefined();
+    expect(await sideList(agent, chat.chatId)).toEqual([]);
+    // A chat that is not a side chat cannot discard anything this way.
+    const plain = await agent.delete(`/api/chats/${chat.chatId}/side`);
+    expect(plain.status).toBe(400);
+    expect(plain.body).toMatchObject({ code: "not_a_side_chat" });
+  });
+
   it("resumes a closed side chat with its attachment, and never as an ordinary chat", async () => {
     t = await makeTestApp();
     const { agent, chat } = await asked();

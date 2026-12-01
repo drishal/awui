@@ -6,10 +6,10 @@
  * contexts fetched are bounded readings of its own project; ownership/actions
  * go through the host chat's native APIs, not via a second session model. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatSnapshot, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion } from "../../shared/protocol.js";
+import type { ChatSnapshot, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
-import { IconAgents, IconBranch, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
+import { IconAgents, IconBranch, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
 import { chapters } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
@@ -20,10 +20,12 @@ import { ContextGroup, ContextList, ContextRow, ContextRowButton, ContextStatus 
 import { ContextPie } from "./ContextRing.js";
 import { contextTone } from "../context-tone.js";
 import { delegatedUsage } from "../context-insight.js";
-import { gitSummary, jobEntries, jobReadout, raceCount, runEntries, runReadout, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
+import { gitSummary, jobEntries, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
 
 export interface ContextActions {
   onOpenChat: (chatId: string) => void;
+  /** Open one side chat of this chat, through the parent-scoped route that keeps it hidden. */
+  onSide: (side: SideChatSummary) => void;
   onCancelTask: (task: DelegatedTaskView) => void;
   onReview: (thread?: ReviewThread) => void;
   onRace: (raceId: string | null) => void;
@@ -55,8 +57,8 @@ type OpenState = Record<ContextSectionId, boolean>;
 // one kind of work the chat cannot answer itself. Chapters are navigation, so they start open too.
 // The other groups start folded; pending, running, or failed work opens its own group, unless
 // seeing the group at all is what notes work.
-const DEFAULT_OPEN: OpenState = { chapters: true, agents: false, tasks: false, jobs: false, questions: true, races: false, opinions: false, review: false, memory: true };
-const labels: Record<ContextSectionId, string> = { chapters: "Chapters", agents: "Agents and lineage", tasks: "Delegated work", jobs: "Background jobs", questions: "Questions and permissions", races: "Comparisons and races", opinions: "Second opinions", review: "Review comments", memory: "Context and usage" };
+const DEFAULT_OPEN: OpenState = { chapters: true, agents: false, tasks: false, jobs: false, sideChats: true, questions: true, races: false, opinions: false, review: false, memory: true };
+const labels: Record<ContextSectionId, string> = { chapters: "Chapters", agents: "Agents and lineage", tasks: "Delegated work", jobs: "Background jobs", sideChats: "Side chats", questions: "Questions and permissions", races: "Comparisons and races", opinions: "Second opinions", review: "Review comments", memory: "Context and usage" };
 const OPERATION_LABEL: Record<NonNullable<GitStatus["operation"]>, string> = { merge: "merge", rebase: "rebase", "cherry-pick": "cherry-pick", revert: "revert", bisect: "bisect" };
 
 /**
@@ -75,7 +77,7 @@ function useProjectGit(chatId: string, status: ChatSnapshot["status"], showing: 
   return git;
 }
 
-export function ContextPanel({ chat, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
+export function ContextPanel({ chat, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
   // The rail is always there, being 240–280px wide is a choice: its rows are the reason for the width, so an
   // empty rail keeps its 40px and one with something to say opens by itself. `asked` is the person overruling
   // that — true when they opened an empty rail, false when they folded a busy one away.
@@ -98,20 +100,23 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
   const hasChapters = chapterItems.length >= MIN_PROMPTS;
   const jobs = useMemo(() => jobEntries(chat.items), [chat.items]);
   const tasks = chat.delegated ?? [];
+  // A parent's side chats arrive with its snapshot and the server's own side_chats events: no fetch here.
+  const sides = chat.sideChats ?? [];
   const hasQuestions = chat.pending.length > 0;
   const running = taskAttention(tasks) + runs.filter((r) => r.status === "running" || r.status === "pending").length + jobs.filter((j) => j.status === "running").length;
   const numberOfRaces = raceCount(races, chat.workspace.id);
   const inWorkspace = (races ?? []).filter((race) => race.workspaceId === chat.workspace.id);
   // Nothing above the usage card: an empty rail says so once, in words, instead of leaving a silence
   // that reads like a panel still loading. The groups keep their rule — no empty group, no zero count.
-  const idle = runs.length === 0 && !chat.lineage && tasks.length === 0 && jobs.length === 0 && !hasQuestions && inWorkspace.length === 0 && (opinions?.length ?? 0) === 0 && (threads?.length ?? 0) === 0;
+  const idle = runs.length === 0 && !chat.lineage && tasks.length === 0 && jobs.length === 0 && sides.length === 0 && !hasQuestions && inWorkspace.length === 0 && (opinions?.length ?? 0) === 0 && (threads?.length ?? 0) === 0;
   // `expanded` is the room the panel has (no viewer, tool panel or split beside it); `asked` outranks it, and
   // a rail with nothing in it does not claim the width on its own.
   const detail = mode === "sheet" || (expanded && (asked ?? !idle));
   const showing = detail;
   const git = useProjectGit(chatId, chat.status, showing && !composerVisible);
   const project = gitSummary(git);
-  const hasAttention = running + chat.pending.length;
+  // Only a side chat that runs or waits on the person is attention; a finished one is only a row.
+  const hasAttention = running + chat.pending.length + sides.filter(sideChatWantsAttention).length;
 
   const [noteError, setNoteError] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
@@ -163,6 +168,7 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
       agents: runs.some((run) => run.status === "pending" || run.status === "running" || run.status === "failed"),
       tasks: tasks.some((task) => task.state !== "result_available" || task.outcome === "failed"),
       jobs: jobs.some((job) => job.status === "running" || job.status === "failed"),
+      sideChats: sides.some(sideChatWantsAttention),
       questions: hasQuestions,
       races: false,
       opinions: false,
@@ -175,6 +181,7 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
         : id === "agents" ? runs.length > 0 || chat.lineage !== null
         : id === "tasks" ? tasks.length > 0
         : id === "jobs" ? jobs.length > 0
+        : id === "sideChats" ? sides.length > 0
         : id === "questions" ? hasQuestions
         : id === "memory" ? chat.context !== null
         : false;
@@ -186,7 +193,7 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
       }
     }
     if (next) setOpen(next);
-  }, [runs, tasks, jobs, hasQuestions, hasChapters, chat.lineage, chat.context, open]);
+  }, [runs, tasks, jobs, sides, hasQuestions, hasChapters, chat.lineage, chat.context, open]);
 
   const toggle = (id: ContextSectionId) => {
     const next = { ...open, [id]: !open[id] };
@@ -261,6 +268,15 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
           {jobs.slice(-8).map((job) => {
             const readout = jobReadout(job.status);
             return <ContextRow key={job.key} icon={job.kind === "shell" ? <IconTerminal size={13} /> : <IconTool size={13} />} title={job.label} meta={job.kind === "shell" ? "Shell job" : "Task job"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label="Open reported output" onClick={() => onSubagents(job.toolId)}><IconChevronRight size={13} /></ContextRowButton>} />;
+          })}
+        </ContextList>
+      </ContextGroup> : null}
+
+      {sides.length > 0 ? <ContextGroup id="sideChats" label={labels.sideChats} count={sides.length} open={open.sideChats} attention={sides.some(sideChatWantsAttention) ? "accent" : false} onToggle={toggle}>
+        <ContextList>
+          {sides.map((side) => {
+            const readout = sideChatReadout(side.status);
+            return <ContextRow key={side.id} icon={<IconChat size={13} />} title={side.title || "Side chat"} meta={side.interrupted ? "Stopped when awui restarted." : side.readOnly ? "Read-only" : "Prompt-only"} aside={<ContextStatus tone={readout.tone}>{readout.word}</ContextStatus>} actions={<ContextRowButton label={`Open ${side.title || "side chat"}`} onClick={() => onSide(side)}><IconChevronRight size={13} /></ContextRowButton>} />;
           })}
         </ContextList>
       </ContextGroup> : null}

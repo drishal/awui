@@ -16,6 +16,7 @@ const CARD_ICON: Record<ContextSectionId, IconName> = {
   agents: "agents",
   tasks: "task",
   jobs: "job",
+  sideChats: "message",
   questions: "question",
   races: "split",
   opinions: "sparkle",

@@ -1,6 +1,6 @@
 // Derived rail facts: each worker/job is meaningful only at its native-call scope.
 import { describe, expect, it } from "vitest";
-import { contextCards, gitSummary, gitSummaryLine, jobReadout, raceCount, runEntries, runReadout, taskAttention, taskReadout, tokenCount, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
+import { contextCards, gitSummary, gitSummaryLine, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, taskAttention, taskReadout, tokenCount, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
 import type { ChatItem, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion } from "../../src/shared/protocol.js";
 
 describe("context facts from real per-chat tool state", () => {
@@ -22,6 +22,9 @@ describe("context facts from real per-chat tool state", () => {
   it("keeps only known section-folder settings", () => {
     expect(validatedFolds({ memory: true, jobs: false })).toEqual({ memory: true, jobs: false });
     expect(validatedFolds({}).memory).toBeUndefined();
+    // The Side chats group folds like the others, and an unknown id is still dropped.
+    expect(validatedFolds({ sideChats: false })).toEqual({ sideChats: false });
+    expect(validatedFolds({ sideChat: true } as never)).toEqual({});
   });
 });
 
@@ -123,5 +126,61 @@ describe("the project line the summary card draws", () => {
     expect(gitSummaryLine({ ...git, branch: null, head: "abc1234" })).toBe("detached at abc1234 · 3 files +12 −4");
     expect(gitSummaryLine({ ...git, files: [], more: 0, operation: "rebase" })).toBe("main · rebase in progress · clean");
     expect(gitSummaryLine(null)).toBeNull();
+  });
+});
+
+describe("the Side chats card", () => {
+  const side = (over: Record<string, unknown> = {}) => ({
+    id: "side-1",
+    chatId: "child-1",
+    sessionId: "fake:child-1",
+    title: "why is it slow?",
+    status: "running",
+    anchorTurn: null,
+    throughTurn: 2,
+    contextMode: "fork",
+    readOnly: true,
+    toolActivity: false,
+    createdAt: 1,
+    updatedAt: 2,
+    ...over,
+  });
+
+  it("sits after Background jobs and before Questions, one row per child, newest first as the server sends it", () => {
+    const cards = contextCards({
+      chat: { items: [], pending: [], workspace: { id: "ws" }, context: null, sideChats: [side({ id: "a" }), side({ id: "b", title: "why again?", status: "done" })] } as never,
+      races: [],
+      opinions: [],
+      threads: [],
+    });
+    const ids = cards.map((card) => card.id);
+    expect(ids.indexOf("sideChats")).toBe(ids.indexOf("jobs") + 1);
+    expect(ids.indexOf("sideChats")).toBeLessThan(ids.indexOf("memory"));
+    const card = cards.find((c) => c.id === "sideChats");
+    expect(card).toMatchObject({ label: "Side chats", count: 2, attention: "accent" });
+    expect(card?.rows.map((row) => [row.title, row.status.word, row.target])).toEqual([
+      ["why is it slow?", "Running", { kind: "side", sideId: "a" }],
+      ["why again?", "Done", { kind: "side", sideId: "b" }],
+    ]);
+    // A settled child is a row, not attention; its caveat line says what it is.
+    expect(card?.rows[1]?.meta).toBe("Read-only");
+  });
+
+  it("says a prompt-only child is not enforced, and a restart-interrupted one says so", () => {
+    expect(sideChatReadout("needs_attention")).toEqual({ tone: "waiting", word: "Needs attention" });
+    const cards = contextCards({
+      chat: { items: [], pending: [], workspace: { id: "ws" }, context: null, sideChats: [side({ readOnly: false, status: "needs_attention", interrupted: true })] } as never,
+      races: [],
+      opinions: [],
+      threads: [],
+    });
+    const row = cards.find((c) => c.id === "sideChats")?.rows[0];
+    expect(row?.meta).toBe("Stopped when awui restarted.");
+    expect(row?.status).toEqual({ tone: "waiting", word: "Needs attention" });
+  });
+
+  it("is left out when there are no side chats", () => {
+    const cards = contextCards({ chat: { items: [], pending: [], workspace: { id: "ws" }, context: null } as never, races: [], opinions: [], threads: [] });
+    expect(cards.some((card) => card.id === "sideChats")).toBe(false);
   });
 });

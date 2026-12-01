@@ -5,10 +5,10 @@
 // (Edit and Retry by branching, forks, file undo), so it keeps them.
 import type { HandoffOptions } from "../shared/handoff.js";
 import { handoffRequestBody } from "../shared/handoff.js";
-import type { ChatSnapshot, ConfigPatch, HandoffResult, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
-import { api, ApiError } from "./api.js";
+import type { ChatSnapshot, ConfigPatch, HandoffResult, ImageAttachment, InteractionAnswer, SendMode, SideThreadResult } from "../shared/protocol.js";
+import { api, ApiError, idempotencyKey } from "./api.js";
 import type { ChatState } from "./chat-state.js";
-import { appCommand } from "./commands.js";
+import { appCommand, sideCommand } from "./commands.js";
 
 export interface ChatActions {
   send: (text: string, mode: SendMode, images?: ImageAttachment[], options?: { compactFirst?: boolean; attachments?: string[]; idempotencyKey?: string }) => Promise<boolean>;
@@ -23,11 +23,37 @@ export interface ChatActions {
 export function chatActions(
   chat: ChatState,
   setChat: (update: (prev: ChatState | null) => ChatState | null) => void,
-  { fail, onReplaced }: { fail: (e: unknown) => void; onReplaced: (snapshot: ChatSnapshot) => void },
+  { fail, onReplaced, onSideOpened }: { fail: (e: unknown) => void; onReplaced: (snapshot: ChatSnapshot) => void; /** A `/btw` in this pane's chat made a side chat: the pane shows it in place of what it had. */ onSideOpened?: (snapshot: ChatSnapshot) => void },
 ): ChatActions {
   const id = chat.chatId;
   return {
     send: async (text, mode, images = [], options = {}) => {
+      // A side-chat command comes before the send mode, the images, and the attachments, so a `/btw`
+      // typed while this chat runs never lands in it as a steer (B2).
+      const side = sideCommand(text);
+      if (side) {
+        if (images.length > 0 || (options.attachments?.length ?? 0) > 0) {
+          fail(new Error("Side chats take a text question only. Remove the attachment."));
+          return false;
+        }
+        // The server refuses this too; here it is a sentence instead of a failed request.
+        if (chat.side) {
+          fail(new Error("Side chats cannot start inside a side chat."));
+          return false;
+        }
+        try {
+          const result = await api<SideThreadResult>(`/api/chats/${id}/side`, {
+            body: side.arg ? { question: side.arg } : {},
+            ...(side.arg ? { idempotencyKey: idempotencyKey() } : {}),
+          });
+          if (onSideOpened) onSideOpened(result.snapshot);
+          else fail(new Error("The side chat opened, but this pane cannot show it."));
+          return true;
+        } catch (e) {
+          fail(e);
+          return false;
+        }
+      }
       const command = mode === "normal" && images.length === 0 && (options.attachments?.length ?? 0) === 0 ? appCommand(text) : null;
       try {
         if (command?.name === "compact") await api(`/api/chats/${id}/compact`, { body: command.arg ? { instructions: command.arg } : {} });

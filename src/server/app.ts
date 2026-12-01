@@ -1215,6 +1215,8 @@ export async function createApp(deps: AppDeps) {
       agentProfiles: agentProfiles(userConfig()),
       pairing: { urls: deps.pairingUrls },
       limits: { maxMessageChars: MAX_MESSAGE_CHARS },
+      // What an older terminal client may rely on: `/btw` and `/side` exist here.
+      features: { sideChats: true },
     };
     res.json(payload);
   });
@@ -3671,6 +3673,14 @@ export async function createApp(deps: AppDeps) {
     res.status(201).json({ snapshot: started.snapshot(), readOnly: record.readOnly, side: sideChats.summary(record, started.chatId), reused: false } satisfies SideThreadResult);
   });
 
+  /** Discard one record: close its writer, hide its native session, and tell the parent's viewers. */
+  const discardSideRecord = async (record: SideChatRecord): Promise<void> => {
+    const live = liveSideChat(record.id);
+    if (live) await live.dispose("Side chat discarded");
+    await sideChats.discard(record.id);
+    announceSideChats(record.parentSessionId);
+  };
+
   /**
    * This chat's side chats, newest use first, as the right rail lists them. Never resumes one to
    * build the list: a row is stored metadata, and a live chat's id only when it is open here.
@@ -3690,10 +3700,19 @@ export async function createApp(deps: AppDeps) {
     if (chat.side) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     const record = sideChats.get(req.params.sideId);
     if (!record || !chat.sessionId || record.parentSessionId !== chat.sessionId) throw new ChatError(404, "side_not_found", "That side chat is not one of this chat's");
-    const live = liveSideChat(record.id);
-    if (live) await live.dispose("Side chat discarded");
-    await sideChats.discard(record.id);
-    announceSideChats(record.parentSessionId);
+    await discardSideRecord(record);
+    res.json({ discarded: true } satisfies SideDiscardResult);
+  });
+
+  /**
+   * A side chat discarding itself: the pane or tab that shows it knows its own chat id, never its
+   * parent's, so it names itself and the record supplies the parent to tell.
+   */
+  app.delete("/api/chats/:id/side", requireGrant("chat.write"), async (req, res) => {
+    const chat = manager.get(req.params.id);
+    const record = chat.side ? sideChats.get(chat.side.id) : undefined;
+    if (!record) throw new ChatError(400, "not_a_side_chat", "This chat is not a side chat; discard one from the chat it belongs to");
+    await discardSideRecord(record);
     res.json({ discarded: true } satisfies SideDiscardResult);
   });
   // The chain: what a chat runs after its run settles, kept here so it goes on with no browser open.

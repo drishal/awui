@@ -22,6 +22,7 @@ import { ago } from "../turns.js";
 import { Composer } from "./Composer.js";
 import { Conversation } from "./Conversation.js";
 import { Dot, dotted } from "./Dot.js";
+import { ConfirmButton } from "./ConfirmButton.js";
 import { LineageChip } from "./LineageChip.js";
 
 /** Sessions the picker lists at first; a search reaches the rest. */
@@ -151,7 +152,19 @@ export function SidePane({
   };
 
   const fail = (e: unknown) => setError(errorText(e));
-  const actions = chat ? chatActions(chat, setChat, { fail, onReplaced: (next) => setChat(next) }) : null;
+  const actions = chat ? chatActions(chat, setChat, { fail, onReplaced: (next) => setChat(next), onSideOpened: (next) => setChat(next) }) : null;
+  /** Discard this side chat: its record and native session stay hidden, and the pane goes back to its picker. */
+  const discardSide = async () => {
+    if (!chat?.side) return;
+    try {
+      // The side chat names itself: its own chat id is the one this pane has.
+      await api(`/api/chats/${chat.chatId}/side`, { method: "DELETE" });
+      clear();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   const harness = chat ? harnesses.find((h) => h.id === chat.harnessId) : undefined;
   const hasPrompt = chat ? chat.items.some((i) => i.kind === "user") : false;
   // In place (Hermes, Pi and omp through /rewind-to): Edit and Retry work here. Otherwise the main pane branches.
@@ -180,6 +193,11 @@ export function SidePane({
               <span className={`status status-${chat.status}`} data-testid="side-status">
                 <StatusWord text={STATUS_LABEL[chat.status] ?? chat.status} />
               </span>
+              {chat.side ? (
+                <span className="badge badge-side" title={chat.side.readOnly ? "This harness enforces read-only: the side chat has no writing or running tools." : "Read-only is requested in the prompt, but this harness can still offer write or command tools."}>
+                  Side chat · {chat.side.contextMode === "fork" ? "fork" : chat.side.contextMode === "seed" ? "seed" : "brief"} · {chat.side.readOnly ? "Read-only" : "Prompt-only"}
+                </span>
+              ) : null}
               {chat.lineage ? <LineageChip lineage={chat.lineage} onOpen={onOpenChat} /> : null}
               {conn !== "connected" && conn !== "connecting" ? <span className="muted">
                   <Dot />
@@ -193,6 +211,9 @@ export function SidePane({
             <h2>Beside</h2>
           </div>
         )}
+        {chat?.side ? (
+          <ConfirmButton label="Discard" confirmLabel="Discard" danger onConfirm={() => void discardSide()} />
+        ) : null}
         {chat ? (
           <button type="button" className="btn btn-small btn-ghost" onClick={() => onMakeMain(chat)} title="Swap: this chat on the left, the left one here">
             <IconSwap size={14} /> Make main

@@ -1,0 +1,263 @@
+// GRO-43: a question asked beside a chat. `/btw` and `/side` start a side chat in the parent's own
+// harness, it opens beside the chat (or in a tab on a phone), the right rail lists every one of them
+// with its own status, and a discard hides its session for good. A side question typed while the
+// parent runs is a side question: it is never steered into the parent.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectDraft, newChat, openChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+const sidePane = (page: Page) => page.getByRole("region", { name: "Chat beside" });
+const rail = (page: Page) => page.getByRole("complementary", { name: "Chat context" });
+const sideSection = (page: Page) => rail(page).locator(".context-section-sideChats");
+
+/**
+ * The rail has no width while a pane sits beside the chat (the pane takes it), so its groups are
+ * drawn only once the pane is closed. A test that reads a row closes the pane, then asks for the rail.
+ */
+async function openRail(page: Page): Promise<void> {
+  // The panel is a lazy chunk: after a reload it mounts behind the rail's own placeholder.
+  await expect(rail(page)).toBeVisible();
+  const close = sidePane(page).getByRole("button", { name: "Close the chat beside" });
+  if (await close.isVisible().catch(() => false)) await close.click();
+  const expand = rail(page).getByRole("button", { name: "Expand context panel" });
+  if (await expand.isVisible().catch(() => false)) await expand.click();
+  // The detail is drawn: its own heading is the one thing every chat has.
+  await expect(rail(page).getByRole("heading", { name: "Active work" })).toBeVisible();
+}
+const parentPrompts = (page: Page) => page.locator('[data-pane="main"] [data-testid="user-prompt"]');
+const sidePrompts = (page: Page) => sidePane(page).locator('[data-testid="user-prompt"]');
+
+/** The open chat's workspace id, for a route that is project-scoped. */
+async function workspaceOf(page: Page): Promise<string> {
+  const chatId = /chat=([^&]+)/.exec(new URL(page.url()).hash)?.[1] ?? "";
+  const snapshot = (await (await page.request.get(`/api/chats/${encodeURIComponent(chatId)}`)).json()) as { workspace: { id: string } };
+  return snapshot.workspace.id;
+}
+
+/** Type into a composer (the main one by default) and press `button` in that same composer. */
+async function command(page: Page, text: string, button = "Send", where: Locator = page.locator('[data-pane="main"]')): Promise<void> {
+  await where.getByRole("textbox", { name: "Message" }).fill(text);
+  await where.getByRole("button", { name: button, exact: true }).click();
+}
+
+/** Every chat request the page made, method and path, so a steer can be told from a side question. */
+function watchChatRequests(page: Page): Array<{ method: string; path: string; body: string }> {
+  const calls: Array<{ method: string; path: string; body: string }> = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/api/chats/")) return;
+    calls.push({ method: request.method(), path: url.pathname, body: request.postData() ?? "" });
+  });
+  return calls;
+}
+
+test("wide: /btw asks beside the chat, the rail lists it, and a follow-up stays in the side", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await expect(parentPrompts(page)).toHaveCount(1);
+
+  await command(page, "/btw why is it slow");
+  const pane = sidePane(page);
+  await expect(pane).toBeVisible();
+  await expect(pane.getByRole("heading", { name: "why is it slow" })).toBeVisible();
+  // The fake harness can enforce read-only, so the header says so, and the mode it used.
+  await expect(pane.getByText(/Side chat · fork · Read-only/)).toBeVisible();
+  await expect(pane.getByTestId("side-status")).toHaveText(/Working|Idle/);
+  await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
+
+  // A follow-up is the side chat's own: the parent's transcript keeps its one prompt.
+  await command(page, "and what changed?", "Send", pane);
+  await expect(sidePrompts(page)).toHaveCount(2);
+  await expect(sidePrompts(page).last()).toContainText("and what changed?");
+  await expect(parentPrompts(page)).toHaveCount(1);
+
+  // The rail lists it with its own status word, under a heading of its own, once the pane gives it room.
+  await openRail(page);
+  const group = rail(page).getByRole("button", { name: /^Side chats/ });
+  await expect(group).toBeVisible();
+  await expect(group).toHaveAttribute("aria-expanded", "true");
+  const row = sideSection(page).locator(".context-row").first();
+  await expect(row).toContainText("why is it slow");
+  await expect(row.locator(".context-status")).toHaveText("Done");
+  // The card has the rail's own face: a sibling card's radius (--r-lg, resolved), and the 6px stack gap.
+  const shape = await sideSection(page).evaluate((card) => {
+    const sibling = document.querySelector(".context-section-memory");
+    const next = card.nextElementSibling as HTMLElement | null;
+    return {
+      radius: getComputedStyle(card).borderTopLeftRadius,
+      siblingRadius: sibling ? getComputedStyle(sibling).borderTopLeftRadius : null,
+      gap: next ? Math.round(next.getBoundingClientRect().top - card.getBoundingClientRect().bottom) : null,
+      gapStyle: getComputedStyle(card.parentElement as Element).rowGap,
+    };
+  });
+  expect(shape.radius).toBe("12px");
+  expect(shape.siblingRadius).toBe(shape.radius);
+  expect(shape.gap).toBe(6);
+  expect(shape.gapStyle).toBe("6px");
+});
+
+test("a /btw typed while the parent runs is a side question, never a steer", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  const calls = watchChatRequests(page);
+  // A long run, so the composer offers Steer rather than Send.
+  await send(page, "slow turn");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  await command(page, "/btw why the slow turn?", "Steer");
+  await expect(sidePane(page)).toBeVisible();
+  await expect(sidePane(page).getByRole("heading", { name: "why the slow turn?" })).toBeVisible();
+  // The side route was called and no message carried the command into the parent.
+  expect(calls.some((call) => call.path.endsWith("/side") && call.method === "POST")).toBe(true);
+  expect(calls.some((call) => call.path.endsWith("/messages") && call.body.includes("/btw"))).toBe(false);
+  // The parent is still running the turn it had, with only its own two prompts.
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  await expect(parentPrompts(page)).toHaveCount(2);
+});
+
+test("a side command with an image sends nothing at all", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  const calls = watchChatRequests(page);
+  // A one-pixel PNG, attached the way the composer's own image button reads it.
+  await page.locator('[data-pane="main"] input[type="file"]').first().setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
+  await expect(page.locator(".composer-images li")).toHaveCount(1);
+  await command(page, "/btw with a picture");
+  await expect(page.getByRole("alert").filter({ hasText: "Side chats take a text question only. Remove the attachment." })).toBeVisible();
+  expect(calls.some((call) => call.path.endsWith("/side"))).toBe(false);
+  expect(calls.some((call) => call.path.endsWith("/messages") && call.body.includes("/btw"))).toBe(false);
+});
+
+test("bare /btw reopens the latest side chat without adding a turn, and /side is the same object", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await command(page, "/btw first question");
+  const pane = sidePane(page);
+  await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
+  const prompts = await sidePrompts(page).count();
+  // Close the pane, then ask for it back with no question: no model call, the same child.
+  await sidePane(page).getByRole("button", { name: "Close the chat beside" }).click();
+  await expect(pane).toHaveCount(0);
+  await command(page, "/btw");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByRole("heading", { name: "first question" })).toBeVisible();
+  await expect(sidePrompts(page)).toHaveCount(prompts);
+  // The alias makes another side chat of the same kind, and the rail carries both rows.
+  await command(page, "/side second question");
+  await expect(sidePane(page).getByRole("heading", { name: "second question" })).toBeVisible();
+  await openRail(page);
+  await expect(sideSection(page).locator(".context-row")).toHaveCount(2);
+});
+
+test("Ask about this turn makes a row with that turn's scope", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await sendAndWait(page, "second turn");
+  await page.locator('[data-testid="turn"]').first().getByRole("button", { name: "More actions for this reply" }).click();
+  await page.getByRole("menuitem", { name: "Ask about this turn" }).click();
+  const dialog = page.getByRole("dialog", { name: /Ask about turn 1/ });
+  await expect(dialog).toBeVisible();
+  // The fake enforces read-only, so the dialog promises no write surface, and no change to this chat.
+  await expect(dialog).toContainText("It reads and answers in a separate side chat. Nothing is added to this conversation.");
+  await dialog.getByLabel("Question about this turn").fill("why that way?");
+  await dialog.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(sidePane(page)).toBeVisible();
+  await expect(sidePane(page).getByRole("heading", { name: "why that way?" })).toBeVisible();
+  await expect(parentPrompts(page)).toHaveCount(2);
+});
+
+test("a side approval shows Needs attention in the rail, and the row opens it", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await command(page, "/btw ask me something");
+  // Close the pane first: the row is the way back to the waiting card, and the rail has no width beside it.
+  await openRail(page);
+  const row = sideSection(page).locator(".context-row").first();
+  await expect(row.locator(".context-status")).toHaveText("Needs attention", { timeout: 20_000 });
+  await row.getByRole("button", { name: /^Open / }).click();
+  await expect(sidePane(page)).toBeVisible();
+  await expect(sidePane(page).locator('[data-testid="approval-card"]')).toBeVisible();
+  // The parent never saw the request.
+  await expect(page.locator('[data-pane="main"] [data-testid="approval-card"]')).toHaveCount(0);
+});
+
+test("discard hides the side chat for good, and a reload keeps the parent link and the list clean", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await command(page, "/btw a question worth discarding");
+  const pane = sidePane(page);
+  await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
+
+  // Reload first: the parent's snapshot carries its children again, so the rail still lists them.
+  await page.reload();
+  await openRail(page);
+  await expect(sideSection(page).locator(".context-row")).toHaveCount(1);
+  // …and the sidebar's own session list never shows the side chat.
+  const sessions = (await (await page.request.get("/api/sessions")).json()) as { sessions: Array<{ title: string }> };
+  expect(sessions.sessions.some((s) => s.title.startsWith("a question worth discarding"))).toBe(false);
+
+  await rail(page).getByRole("button", { name: /^Open a question worth discarding/ }).click();
+  await expect(pane.getByTestId("side-status")).toHaveText("Idle");
+  // The pane's own discard asks once, then hides the session and the row.
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm: Discard" }).click();
+  await expect(sideSection(page)).toHaveCount(0);
+  await page.reload();
+  await openRail(page);
+  await expect(sideSection(page)).toHaveCount(0);
+  // A discarded session cannot be resumed as an ordinary chat either.
+  const native = (await (await page.request.get(`/api/harnesses/fake/sessions?workspaceId=${await workspaceOf(page)}`)).json()) as { sessions: Array<{ title: string }> };
+  expect(native.sessions.some((s) => s.title.startsWith("a question worth discarding"))).toBe(false);
+});
+
+test("the parent's draft and transcript are untouched by a side question", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  // A draft the person is still writing, in the main composer.
+  await page.locator('[data-pane="main"]').getByRole("textbox", { name: "Message" }).fill("a draft I am still writing");
+  // Ask from the reply's menu: nothing is typed into this composer, so its draft is the witness.
+  await page.locator('[data-testid="turn"]').first().getByRole("button", { name: "More actions for this reply" }).click();
+  await page.getByRole("menuitem", { name: "Ask about this turn" }).click();
+  const dialog = page.getByRole("dialog", { name: /Ask about turn 1/ });
+  await dialog.getByLabel("Question about this turn").fill("a side question");
+  await dialog.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(sidePane(page)).toBeVisible();
+  await expectDraft(page.locator('[data-pane="main"]').getByRole("textbox", { name: "Message" })).toBe("a draft I am still writing");
+  await expect(parentPrompts(page)).toHaveCount(1);
+});
+
+test("a harness that cannot enforce read-only says Prompt-only, in the pane and in the dialog", async ({ page }) => {
+  // OpenCode has no read-only open: its side chats are instructed, not enforced.
+  await signInAndOpen(page);
+  await newChat(page, "OpenCode");
+  await sendAndWait(page, "hello");
+  await command(page, "/btw why prompt only");
+  const pane = sidePane(page);
+  await expect(pane).toBeVisible();
+  await expect(pane.getByText(/Side chat · fork · Prompt-only/)).toBeVisible();
+  await expect(pane.getByText(/Read-only/)).toHaveCount(0);
+  // The turn dialog says the same before it starts anything.
+  await sidePane(page).getByRole("button", { name: "Close the chat beside" }).click();
+  await page.locator('[data-testid="turn"]').first().getByRole("button", { name: "More actions for this reply" }).click();
+  await page.getByRole("menuitem", { name: "Ask about this turn" }).click();
+  const dialog = page.getByRole("dialog", { name: /Ask about turn 1/ });
+  await expect(dialog).toContainText("This harness cannot enforce read-only. The side chat is instructed to change nothing and may ask for approvals.");
+  await page.keyboard.press("Escape");
+});
+
+test.describe("a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("a side command opens a tab, not a floating pane, and its session stays out of the sidebar", async ({ page }) => {
+    await signInAndOpen(page);
+    await openChat(page);
+    await command(page, "/btw a question on a phone");
+    // A tab takes the screen: the question is the prompt on show, and no pane sits beside the chat.
+    await expect(page.getByTestId("user-prompt").last()).toContainText("a question on a phone", { timeout: 15_000 });
+    await expect(page.locator('[data-pane="side"]')).toHaveCount(0);
+    await expect(page.getByTestId("chat-status")).toBeVisible();
+    // Its session still stays out of the sidebar's own list.
+    const sessions = (await (await page.request.get("/api/sessions")).json()) as { sessions: Array<{ title: string }> };
+    expect(sessions.sessions.some((s) => s.title.startsWith("a question on a phone"))).toBe(false);
+  });
+});

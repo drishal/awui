@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SlashCommand } from "../../src/shared/protocol.js";
-import { appCommand, isSkill, matchCommands, mergeCommands, skillMenu, skillName, slashMenu } from "../../src/web/commands.js";
+import { appCommand, isSkill, matchCommands, mergeCommands, sideCommand, skillMenu, skillName, slashMenu } from "../../src/web/commands.js";
 
 const harness: SlashCommand[] = [
   { name: "review", description: "Review the work so far", source: "skill" },
@@ -12,13 +12,13 @@ const harness: SlashCommand[] = [
 describe("the / menu", () => {
   it("puts the app's commands first and hides a harness command the app runs itself", () => {
     const names = mergeCommands(harness).map((c) => `${c.source}:${c.name}`);
-    expect(names).toEqual(["app:new", "app:compact", "app:rename", "skill:review", "builtin:usage", "builtin:retry"]);
+    expect(names).toEqual(["app:new", "app:btw", "app:side", "app:compact", "app:rename", "skill:review", "builtin:usage", "builtin:retry"]);
   });
 
   it("ranks a name prefix, then a name substring, then a description match", () => {
     const all = mergeCommands(harness);
-    // compact matches only by its description ("free up context"), so it comes last.
-    expect(matchCommands(all, "re").map((c) => c.name)).toEqual(["rename", "review", "retry", "compact"]);
+    // After the name prefixes: /btw's description holds "reopens", then compact's ("free up context").
+    expect(matchCommands(all, "re").map((c) => c.name)).toEqual(["rename", "review", "retry", "btw", "compact"]);
     // "sag": inside the name usage, but only in retry's description ("message").
     expect(matchCommands(all, "sag").map((c) => c.name)).toEqual(["usage", "retry"]);
     expect(matchCommands(all, "token").map((c) => c.name)).toEqual(["usage"]);
@@ -48,6 +48,23 @@ describe("the / menu", () => {
     expect(appCommand("/rename A better title")).toEqual({ name: "rename", arg: "A better title" });
     expect(appCommand("/review the tests")).toBeNull();
     expect(appCommand("new chat please")).toBeNull();
+    // A side-chat command is not an app command: `sideCommand` answers it before any send gate.
+    expect(appCommand("/btw why is it slow?")).toBeNull();
+    expect(appCommand("/side")).toBeNull();
+  });
+
+  it("offers /btw and /side in the menu, with their hint, and answers both aliases", () => {
+    const names = mergeCommands(harness).map((c) => c.name);
+    expect(names.slice(0, 5)).toEqual(["new", "btw", "side", "compact", "rename"]);
+    expect(mergeCommands([{ name: "btw", description: "the harness's own", source: "builtin" }]).filter((c) => c.name === "btw")).toHaveLength(1);
+    expect(sideCommand("/btw why is it slow?")).toEqual({ name: "btw", arg: "why is it slow?" });
+    expect(sideCommand("  /side  what changed?  ")).toEqual({ name: "side", arg: "what changed?" });
+    // A bare command reopens the latest side chat; the question after a newline stays whole.
+    expect(sideCommand("/btw")).toEqual({ name: "btw", arg: "" });
+    expect(sideCommand("/side one line\nand a second")).toEqual({ name: "side", arg: "one line\nand a second" });
+    expect(sideCommand("/btwx no")).toBeNull();
+    expect(sideCommand("/compact")).toBeNull();
+    expect(sideCommand("btw no slash")).toBeNull();
   });
 });
 

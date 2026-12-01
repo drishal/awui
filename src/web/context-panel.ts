@@ -1,9 +1,9 @@
 // Pure selectors for the right panel: the harness snapshot and current records decide what exists.
-import type { ChatSnapshot, DelegatedTaskView, GitStatus, InteractionKind, RaceSummary, ReviewThread, SecondOpinion } from "../shared/protocol.js";
+import type { ChatSnapshot, DelegatedTaskView, GitStatus, InteractionKind, RaceSummary, ReviewThread, SecondOpinion, SideChatStatus, SideChatSummary } from "../shared/protocol.js";
 
-export type ContextSectionId = "chapters" | "agents" | "tasks" | "jobs" | "questions" | "races" | "opinions" | "review" | "memory";
+export type ContextSectionId = "chapters" | "agents" | "tasks" | "jobs" | "sideChats" | "questions" | "races" | "opinions" | "review" | "memory";
 
-const SECTION_IDS = ["chapters", "agents", "tasks", "jobs", "questions", "races", "opinions", "review", "memory"] as const;
+const SECTION_IDS = ["chapters", "agents", "tasks", "jobs", "sideChats", "questions", "races", "opinions", "review", "memory"] as const;
 export function validatedFolds(raw: Partial<Record<ContextSectionId, boolean>>): Partial<Record<ContextSectionId, boolean>> {
   const out: Partial<Record<ContextSectionId, boolean>> = {};
   for (const id of SECTION_IDS) {
@@ -73,6 +73,23 @@ export function runReadout(status: RunSummary["status"]): StatusReadout {
       return { tone: "quiet", word: "Stopped" };
   }
 }
+
+/** A side chat's status in words: the same four words its row and its pane use. */
+export function sideChatReadout(status: SideChatStatus): StatusReadout {
+  switch (status) {
+    case "running":
+      return { tone: "working", word: "Running" };
+    case "done":
+      return { tone: "done", word: "Done" };
+    case "error":
+      return { tone: "failed", word: "Error" };
+    case "needs_attention":
+      return { tone: "waiting", word: "Needs attention" };
+  }
+}
+
+/** Whether a side chat's row wants the person: a run in progress or one waiting on them. */
+export const sideChatWantsAttention = (side: SideChatSummary): boolean => side.status === "running" || side.status === "needs_attention";
 
 export function jobReadout(status: JobSummary["status"]): StatusReadout {
   switch (status) {
@@ -149,6 +166,7 @@ export const CONTEXT_LABELS: Record<ContextSectionId, string> = {
   agents: "Agents and lineage",
   tasks: "Delegated work",
   jobs: "Background jobs",
+  sideChats: "Side chats",
   questions: "Questions and permissions",
   races: "Comparisons and races",
   opinions: "Second opinions",
@@ -165,6 +183,8 @@ const REQUEST_NOUN: Record<InteractionKind, string> = { confirm: "Approval", sel
  */
 export type ContextTarget =
   | { kind: "chat"; chatId: string }
+  /** A side chat, opened through its parent's own route by this durable id. */
+  | { kind: "side"; sideId: string }
   | { kind: "tool"; toolId: string }
   | { kind: "review"; threadId: string }
   | { kind: "race"; raceId: string }
@@ -195,7 +215,7 @@ export interface ContextCard {
 }
 
 export interface ContextCardsInput {
-  chat: Pick<ChatSnapshot, "items" | "pending" | "delegated" | "lineage" | "workspace" | "context">;
+  chat: Pick<ChatSnapshot, "items" | "pending" | "delegated" | "lineage" | "workspace" | "context" | "sideChats">;
   /** The project's comparisons as `/api/races` answered, or null before the read comes back. */
   races: RaceSummary[] | null;
   opinions: SecondOpinion[] | null;
@@ -271,6 +291,26 @@ export function contextCards(input: ContextCardsInput): ContextCard[] {
         status: jobReadout(job.status),
         target: { kind: "tool", toolId: job.toolId },
       })),
+    });
+  }
+
+  const sides = chat.sideChats ?? [];
+  if (sides.length > 0) {
+    cards.push({
+      id: "sideChats",
+      label: CONTEXT_LABELS.sideChats,
+      count: sides.length,
+      attention: sides.some(sideChatWantsAttention) ? "accent" : false,
+      rows: sides.slice(0, CARD_ROWS).map((side) => {
+        const readout = sideChatReadout(side.status);
+        return {
+          key: `side:${side.id}`,
+          title: side.title || "Side chat",
+          meta: side.interrupted ? "Stopped when awui restarted." : side.readOnly ? "Read-only" : "Prompt-only",
+          status: readout,
+          target: { kind: "side", sideId: side.id },
+        };
+      }),
     });
   }
 

@@ -1659,6 +1659,11 @@ export interface Bootstrap {
   /** From config.yml's `agent_profiles:`: the shared seats every room and delegation can use. */
   agentProfiles: AgentProfileSettings[];
   limits: { maxMessageChars: number };
+  /**
+   * What this server can do that a client of an older server must not assume it can. Absent means
+   * an old server: the terminal clients then hide the commands it would refuse.
+   */
+  features?: { sideChats?: true };
 }
 
 export const MAX_MESSAGE_CHARS = 100_000;

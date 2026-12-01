@@ -1513,6 +1513,10 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
           return say("A comparison opens in the browser: its chats and their diffs are the web UI's Race panel");
         case "usage":
           return openContext();
+        case "side":
+          // A side chat is hidden from every ordinary route: it opens through its parent, which the
+          // browser's rail does. The Tern rail names the row rather than offering a dead action.
+          return say("A side chat opens in the browser, or with /btw in this chat");
         case "questions":
           return; // The request card is in the dock already.
       }

@@ -78,6 +78,9 @@ export function ContextRailView(p: RailActions) {
         return p.onReview();
       case "usage":
         return p.onUsage();
+      case "side":
+        // A side chat opens through its parent's route; the rail names it without pretending to open it here.
+        return setNote("Open it in the browser, or ask /btw in that chat.");
       case "questions":
         return p.onClose();
       case "race":

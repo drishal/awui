@@ -41,6 +41,7 @@ import type {
   SecondOpinion,
   SecondOpinionResult,
   SideThreadResult,
+  SideChatSummary,
   SendMode,
   ServerSettings,
   ThemeChoice,
@@ -56,7 +57,7 @@ import type { ChatState } from "./chat-state.js";
 import { StatusWord } from "./components/StatusWord.js";
 import { chatIdFromHash, CONN_BANNER, setHash, STATUS_LABEL, useChatStream } from "./chat-stream.js";
 import { chatLink, chatLinkKey, linkedSnapshot, resolveChatKey } from "./chat-link.js";
-import { appCommand } from "./commands.js";
+import { appCommand, sideCommand } from "./commands.js";
 import { mergeHarnesses, useHarnessRecheck } from "./harness-status.js";
 import { CommandPalette } from "./components/CommandPalette.js";
 import { Dialog } from "./components/Dialog.js";
@@ -330,6 +331,8 @@ export function App() {
   const [shareBusy, setShareBusy] = useState(false);
   const [closingChat, setClosingChat] = useState<ChatState | null>(null);
   const [closingBusy, setClosingBusy] = useState(false);
+  /** The side chat a discard is being confirmed for. */
+  const [discardSide, setDiscardSide] = useState<ChatState | null>(null);
   const [pairOpen, setPairOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** The section a `?settings=<id>` link asked for; undefined opens the one this browser used last. */
@@ -1661,6 +1664,16 @@ export function App() {
   usePresenceReporting(Boolean(boot), room.roomId ? null : chatId, room.roomId ?? null);
   const send = async (text: string, mode: SendMode, images: ImageAttachment[] = [], options: { compactFirst?: boolean; attachments?: string[]; idempotencyKey?: string } = {}): Promise<boolean> => {
     if (!chat) return false;
+    // A side-chat command comes before the send mode, the images, and the attachments: a `/btw` typed
+    // while this chat runs must start a side chat, never be steered into this one (B2).
+    const side = sideCommand(text);
+    if (side) {
+      if (images.length > 0 || (options.attachments?.length ?? 0) > 0) {
+        fail(new Error("Side chats take a text question only. Remove the attachment."));
+        return false;
+      }
+      return sideAsk(side);
+    }
     const command = mode === "normal" && images.length === 0 && (options.attachments?.length ?? 0) === 0 ? appCommand(text) : null;
     if (command) return runAppCommand(command.name, command.arg);
     try {
@@ -1898,10 +1911,33 @@ export function App() {
   /** Ask a side question about a turn: the answer arrives in a chat of its own, opened beside this one. */
   const askSideThread = async (question: string) => {
     if (!chat || sideThreadTurn === null) return;
-    const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { turn: sideThreadTurn, question } });
+    const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { turn: sideThreadTurn, question }, idempotencyKey: idempotencyKey() });
     setSideThreadTurn(null);
     if (wide) setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 }));
     else showChat(result.snapshot, { newTab: true });
+  };
+
+  /**
+   * `/btw [question]` and `/side [question]`: a new side chat in the parent's own harness, or the
+   * most recently used one when the command has no question. It opens beside this chat on a wide
+   * window and in a new tab on a narrow one; the parent keeps running either way.
+   */
+  const sideAsk = async (command: { name: "btw" | "side"; arg: string }): Promise<boolean> => {
+    if (!chat) return false;
+    try {
+      const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, {
+        body: command.arg ? { question: command.arg } : {},
+        // A retried create asks for the same child; an open has nothing to duplicate.
+        ...(command.arg ? { idempotencyKey: idempotencyKey() } : {}),
+      });
+      setBanner(null);
+      if (wide) setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 }));
+      else showChat(result.snapshot, { newTab: true });
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
   };
 
   const compact = async () => {
@@ -2213,6 +2249,47 @@ export function App() {
       await api(`/api/chats/${chatId}/dispose`, { body: {} });
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) throw e;
+    }
+  };
+
+  /**
+   * Discard a side chat: the server hides its native session and closes the writer, then its tab
+   * goes. The files it changed were never checkpointed, which the confirmation says.
+   */
+  const discardSideChat = async (snapshot: ChatState) => {
+    if (!snapshot.side) return;
+    try {
+      // The side chat discards itself: its own chat id is the one this tab holds.
+      await api(`/api/chats/${snapshot.chatId}/side`, { method: "DELETE" });
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    resumedGone.current.add(snapshot.chatId);
+    const index = tabsRef.current.tabs.findIndex((t) => t.chatId === snapshot.chatId);
+    if (index >= 0) finishClosedTab(tabsRef.current.tabs[index]!);
+    else if (snapshot.chatId === chat?.chatId) {
+      setChat(null);
+      setHash(null);
+    }
+  };
+
+  /**
+   * Open one row of the Side chats rail: the parent-scoped route attaches to a live child or
+   * resumes its session with its own attachment. Wide: beside this chat. Narrow: a new tab, and
+   * the context sheet closes so the parent stays where it was.
+   */
+  const openSide = async (side: SideChatSummary) => {
+    if (!chat) return;
+    try {
+      const result = await api<SideThreadResult>(`/api/chats/${chat.chatId}/side`, { body: { sideId: side.id } });
+      if (wide) setSide((v) => ({ initial: result.snapshot, n: (v?.n ?? 0) + 1 }));
+      else {
+        setContextSheet(false);
+        showChat(result.snapshot, { newTab: true });
+      }
+    } catch (e) {
+      fail(e);
     }
   };
 
@@ -2684,6 +2761,20 @@ export function App() {
                             </button>
                           </li>
                         ) : null}
+                        {chat.side ? (
+                          <li role="none">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMenuOpen(false);
+                                setDiscardSide(chat);
+                              }}
+                            >
+                              Discard side chat
+                            </button>
+                          </li>
+                        ) : null}
                         <li role="none" className="menu-phone-only">
                           <button
                             type="button"
@@ -2781,6 +2872,13 @@ export function App() {
             {CONN_BANNER[conn]}…
           </div>
         ) : null}
+        {discardSide?.side ? <Dialog title="Discard side chat?" onClose={() => setDiscardSide(null)}>
+        <p>Discard this side chat? Its native transcript stays hidden. Any file changes it made were not checkpointed. Review the worktree before using parent file restore.</p>
+        <div className="dialog-actions">
+          <button type="button" className="btn btn-quiet" onClick={() => setDiscardSide(null)}>Keep it</button>
+          <button type="button" className="btn btn-danger" onClick={() => { const going = discardSide; setDiscardSide(null); if (going) void discardSideChat(going); }}>Discard</button>
+        </div>
+      </Dialog> : null}
         {closingChat ? <Dialog title="Stop and close chat" onClose={() => { if (!closingBusy) setClosingChat(null) }}>
         <p>This stops {isBusy(closingChat.status) ? "the running turn and " : ""}closes the chat. Tools already ran may have changed files; closing never reverts those changes.</p>
         <p className="muted">The harness keeps its session file. You can reopen the session from the next notice or the sidebar.</p>
@@ -3054,7 +3152,7 @@ export function App() {
             // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
             setContextSheet(false);
             setChapterJump({ id, nonce: ++chapterNonce.current });
-          }} onOpen={() => setContextSheet(true)} onClose={() => setContextSheet(false)} mode={!wide ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
+          }} onOpen={() => setContextSheet(true)} onClose={() => setContextSheet(false)} mode={!wide ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
             const button = document.querySelector<HTMLButtonElement>(`[data-pane="main"] [data-testid="context-ring"]`);
             // Not a click: that opens the ring's small popover. This asks for the full view (ContextRing.tsx listens).
             button?.dispatchEvent(new CustomEvent("awui:context-details"));

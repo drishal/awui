@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asHarnessId, MAX_DELEGATED_TASKS, type ChatSnapshot, type DelegatedTaskView } from "../../src/shared/protocol.js";
+import { asHarnessId, MAX_DELEGATED_TASKS, type ChatSnapshot, type DelegatedTaskView, type SideChatStatus } from "../../src/shared/protocol.js";
 import { applyEvents } from "../../src/web/chat-state.js";
 
 /** Only what this fold reads is real; the rest of a snapshot is the server's business. */
@@ -65,5 +65,31 @@ describe("the status fold", () => {
     const settled = applyEvents(started, [{ type: "status", status: "idle", runStartedAt: null }]);
     expect(settled?.status).toBe("idle");
     expect(settled?.runStartedAt).toBeNull();
+  });
+});
+
+describe("the side chats fold", () => {
+  const side = (id: string, status: SideChatStatus = "running") => ({
+    id,
+    chatId: `child-${id}`,
+    sessionId: `fake:${id}`,
+    title: `Question ${id}`,
+    status,
+    anchorTurn: null,
+    throughTurn: 1,
+    contextMode: "fork" as const,
+    readOnly: true,
+    toolActivity: false,
+    createdAt: 1,
+    updatedAt: 2,
+  });
+
+  it("replaces the bounded list on each event, never merging", () => {
+    const started = applyEvents(null, [{ type: "snapshot", snapshot: { ...(snapshot() as object), sideChats: [side("a"), side("b", "done")] } as ChatSnapshot }]);
+    expect(started?.sideChats?.map((s) => s.id)).toEqual(["a", "b"]);
+    const next = applyEvents(started, [{ type: "side_chats", sideChats: [side("b", "done")] }]);
+    expect(next?.sideChats?.map((s) => [s.id, s.status])).toEqual([["b", "done"]]);
+    // An empty list is a real answer: every child was discarded.
+    expect(applyEvents(next, [{ type: "side_chats", sideChats: [] }])?.sideChats).toEqual([]);
   });
 });
