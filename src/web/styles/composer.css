@@ -1102,8 +1102,23 @@
   cursor: pointer;
 }
 
-.handoff-option:hover:not(.is-disabled) {
-  background: var(--hover);
+/* The chosen way is the one with an accent edge (and its radio filled). A touch screen leaves :hover on the last
+   row tapped, so the tint is for a pointer that can hover only, and never reads as the other row being chosen. */
+.handoff-option:has(input:checked) {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+@media (hover: hover) {
+  .handoff-option:hover:not(.is-disabled, :has(input:checked)) {
+    background: var(--hover);
+  }
+}
+
+/* The keyboard's place is a ring, not a fill: a fill is what a chosen row looks like. */
+.handoff-option:has(input:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 1px;
 }
 
 .handoff-option.is-disabled {
