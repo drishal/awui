@@ -757,13 +757,74 @@ describe("atui", () => {
     expect(picker).toContain("Harness for new chats");
     await ui.type("fake b");
     ui.keys.pressEnter();
+    // Picking a target asks how it continues: the same choices, in the same words, as the web's dialog.
+    const how = await ui.until("Hand off to Fake B");
+    expect(how).toContain("Copy the turns");
+    expect(how).toContain("Send a summary");
+    expect(how).toMatch(/Model: \S.* ▸/);
+    // The chat has not moved yet; Enter on the summary row hands it off.
+    expect(ui.app.chat()?.harnessId === "fake").toBe(true);
+    await ui.type("summary");
+    ui.keys.pressEnter();
     await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
     expect(await ui.until("Fake B ▾")).toContain("remember the harness");
+    expect(await ui.until("Continued in Fake B · summary of 1 turn")).toContain("Continued in Fake B · summary of 1 turn");
     // Ctrl+R: every session, under its project.
     ui.keys.pressKey("r", { ctrl: true });
     const history = await ui.until("Search sessions, projects, harnesses…");
     expect(history).toContain("remember the harness");
     expect(history).toContain("alpha");
+  }, 40_000);
+
+  it("hands off with Enter on the first row, copying the turns, and keeps the first choice open until then", async () => {
+    ui = await mount(path.join(server.root, "alpha"), { height: 50 });
+    await ui.type("copy me over");
+    ui.keys.pressEnter();
+    await ui.until("Echo: copy me over");
+    await idle(ui);
+    await ui.click("Fake ▾");
+    await ui.until("Hand off this chat to");
+    await ui.type("fake b");
+    ui.keys.pressEnter();
+    await ui.until("Hand off to Fake B");
+    // Escape leaves the chat where it was.
+    await ui.escape();
+    await wait(200);
+    expect(ui.app.chat()?.harnessId === "fake").toBe(true);
+    await ui.click("Fake ▾");
+    await ui.until("Hand off this chat to");
+    await ui.type("fake b");
+    ui.keys.pressEnter();
+    await ui.until("Hand off to Fake B");
+    // Enter, Enter: the default row is the copy, where the target can take turns.
+    ui.keys.pressEnter();
+    await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
+    expect(await ui.until("Continued in Fake B · copied 1 turn")).toContain("copied 1 turn");
+  }, 40_000);
+
+  it("picks the target's model in the handoff's second picker", async () => {
+    ui = await mount(path.join(server.root, "alpha"), { height: 50 });
+    await ui.type("which model next");
+    ui.keys.pressEnter();
+    await ui.until("Echo: which model next");
+    await idle(ui);
+    await ui.click("Fake ▾");
+    await ui.until("Hand off this chat to");
+    await ui.type("fake b");
+    ui.keys.pressEnter();
+    await ui.until("Hand off to Fake B");
+    await ui.type("model");
+    ui.keys.pressEnter();
+    await ui.until("Search models…");
+    await ui.type("slow");
+    ui.keys.pressEnter();
+    // Back on the how picker, with the model named on its row.
+    expect(await ui.until("Model: Fake Slow ▸")).toContain("Hand off to Fake B");
+    await ui.type("summary");
+    ui.keys.pressEnter();
+    await ui.until(() => ui?.app.chat()?.harnessId === "fake-b", 15_000);
+    expect(await ui.until("Continued in Fake B · summary of 1 turn · Fake Slow")).toContain("Fake Slow");
+    expect(ui.app.chat()?.config.model).toBe("fake/slow");
   }, 40_000);
 
   it("lives in the vim keybind style: NORMAL at start, i to type, motions, : and the jumplist", async () => {

@@ -12,7 +12,7 @@ import { ago } from "../web/turns.js";
 import { plainTitle } from "../web/plain-title.js";
 import { EDITOR_ID } from "./dock.js";
 
-export type MenuKind = "palette" | "sessions" | "model" | "thinking" | "permission" | "harness" | "find" | "slash" | "skill" | "prompts" | "files" | "leader";
+export type MenuKind = "palette" | "sessions" | "model" | "thinking" | "permission" | "harness" | "handoff" | "handoff-model" | "find" | "slash" | "skill" | "prompts" | "files" | "leader";
 
 /** One row of a menu. */
 export interface MenuItem {
@@ -37,6 +37,8 @@ export interface MenuItem {
 /** A menu that is open: which one, what is typed, which row is selected. */
 export interface Menu {
   kind: MenuKind;
+  /** Replaces the kind's own title (the handoff's names its target). */
+  title?: string;
   query: string;
   selected: number;
 }
@@ -48,6 +50,8 @@ const TITLES: Record<MenuKind, string> = {
   thinking: "Thinking",
   permission: "Permissions",
   harness: "Harness",
+  handoff: "Hand off",
+  "handoff-model": "Model",
   find: "Find in chat",
   slash: "Commands",
   skill: "Skills",
@@ -63,6 +67,8 @@ const NOUNS: Record<MenuKind, string> = {
   thinking: "levels",
   permission: "modes",
   harness: "harnesses",
+  handoff: "choices",
+  "handoff-model": "models",
   find: "matches",
   slash: "commands",
   skill: "skills",
@@ -105,7 +111,7 @@ export function sessionRows(overview: SessionsOverview, at: { here: string | nul
 }
 
 /** Menus drawn as Tern's picker sheet (searchable); the rest are small lists. */
-export const SHEETS: ReadonlySet<MenuKind> = new Set(["palette", "sessions", "model", "thinking", "permission", "harness", "find"]);
+export const SHEETS: ReadonlySet<MenuKind> = new Set(["palette", "sessions", "model", "thinking", "permission", "harness", "handoff", "handoff-model", "find"]);
 
 /** Menus whose query is what the composer holds after its trigger, not typed into the menu. */
 export const AT_CARET: ReadonlySet<MenuKind> = new Set(["slash", "skill", "prompts", "files"]);
@@ -199,7 +205,7 @@ function sheet(cx: MenuCx): Node {
     key: menu.kind,
     size: menu.kind === "sessions" ? "lg" : "md",
     preview: "none",
-    title: TITLES[menu.kind],
+    title: menu.title ?? TITLES[menu.kind],
     noun: NOUNS[menu.kind],
     query: menu.query,
     cursor: menu.query.length,
@@ -249,7 +255,7 @@ function list(cx: MenuCx): Node {
       key: menu.kind,
       anchor: at ? { caret: EDITOR_ID } : menu.kind === "leader" ? "bottom" : "center",
       size: at ? "md" : "sm",
-      ...(at ? {} : { head: TITLES[menu.kind] }),
+      ...(at ? {} : { head: menu.title ?? TITLES[menu.kind] }),
     },
     ui.list({
       key: "l",

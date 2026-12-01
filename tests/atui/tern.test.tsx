@@ -523,6 +523,48 @@ describe("awui tern", () => {
     expect(app.chat()?.config.thinkingLevel).toBe("high");
   });
 
+  it("asks how a handoff continues in a second menu with the same rows as atui, then hands off", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    tern.type("remember this\r");
+    await until(() => app.chat()?.status === "idle" && tern.text("main").includes("Echo: remember this"), "the answer");
+    const labels = () => ((tern.find("picker", "layer")[0]?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label);
+    // C-x h: the harness menu; picking another one asks how first, and the chat stays where it was.
+    tern.type("\x18");
+    tern.type("h");
+    await until(() => labels().includes("Fake B"), "the harness menu");
+    tern.type("fake b\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B", "the handoff menu");
+    expect(labels().slice(0, 2)).toEqual(["Copy the turns", "Send a summary"]);
+    expect(labels()[2]).toMatch(/^Model: .* ▸$/);
+    expect(app.chat()?.harnessId === "fake").toBe(true);
+    // The summary row is picked by typing; Enter on the first row would copy, Fake B being able to.
+    tern.type("summary\r");
+    await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
+    expect(app.banner()?.text).toContain("Continued in Fake B · summary of 1 turn");
+  });
+
+  it("offers the target's models in the handoff menu and starts the new chat on the one picked", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    tern.type("pick a model\r");
+    await until(() => app.chat()?.status === "idle" && tern.text("main").includes("Echo: pick a model"), "the answer");
+    const labels = () => ((tern.find("picker", "layer")[0]?.p.items ?? []) as Array<{ label: string }>).map((i) => i.label);
+    tern.type("\x18");
+    tern.type("h");
+    await until(() => labels().includes("Fake B"), "the harness menu");
+    tern.type("fake b\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B", "the handoff menu");
+    tern.type("model\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Model for Fake B" && labels().includes("Fake Slow"), "the model menu");
+    tern.type("slow\r");
+    await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B" && labels().some((l) => l === "Model: Fake Slow ▸"), "the choice on the model row");
+    tern.type("copy\r");
+    await until(() => app.chat()?.harnessId === "fake-b", "the chat in Fake B", 15_000);
+    expect(app.banner()?.text).toBe("Continued in Fake B · copied 1 turn · Fake Slow");
+    expect(app.chat()?.config.model).toBe("fake/slow");
+  });
+
   it("words the live line with the run's phase once it has held steady", async () => {
     client = await start();
     const { tern, app, until } = client;

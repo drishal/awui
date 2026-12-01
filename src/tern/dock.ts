@@ -2,6 +2,7 @@
 // agent's questions and approvals, what waits to run next, the git row, the
 // composer card (Tern's editor and the chips under it, as the web UI's
 // composer), and a status strip. Pure apart from the handlers it attaches.
+import { handoffBusyFor } from "../shared/handoff.js";
 import { span, ui, html, type Node, type Span } from "@stencil-hq/tern";
 import type { GitStatus, HarnessStatus, InteractionRequest, UsageLimits } from "../shared/protocol.js";
 import { countsLine } from "../shared/git-words.js";
@@ -55,6 +56,8 @@ export interface DockCx {
   denying: boolean;
   /** The C-x prefix is waiting for its key. */
   leader: boolean;
+  /** The target's name while a handoff is on its way ("Handing off to Fake B…" in the strip). */
+  handingOff: string | null;
   /** The todo card is open (it starts open, as the web UI's does). */
   todosOpen: boolean;
   on: {
@@ -410,6 +413,7 @@ function statusNode(cx: DockCx): Node {
   return ui.status(
     { key: "st", role: "awui.strip" },
     ui.seg({ key: "conn", icon: cx.connected ? "success" : "warning", tone: cx.connected ? "success" : "warning", priority: 9 }, cx.connected ? "Connected" : "Reconnecting"),
+    cx.handingOff ? ui.seg({ key: "handoff", icon: "handoff", tone: "warning", priority: 8 }, handoffBusyFor(cx.handingOff)) : null,
     cx.project ? ui.seg({ key: "proj", icon: "folder", priority: 3, min: { w: "14ch" } }, cx.project) : null,
     usage && usage.tokensPerSecond && chat && isBusy(chat.status) ? ui.seg({ key: "rate", icon: "fast", priority: 2 }, ui.rate({ key: "r", value: Math.round(usage.tokensPerSecond), unit: "tok/s" })) : null,
     usage?.cost ? ui.seg({ key: "cost", icon: "cost", priority: 2 }, usage.cost < 0.01 ? "<$0.01" : `$${usage.cost.toFixed(2)}`) : null,

@@ -42,6 +42,7 @@ import { collectChanges } from "../web/review.js";
 import { pinMoves } from "../shared/review.js";
 import { newsBetween, type News } from "./assist.js";
 import { imageModeFrom, imageProtocol, type ImageMode } from "./images.js";
+import { handoffAnswered, handoffFailureText, handoffModelName, handoffNotice, type HandoffOptions } from "../shared/handoff.js";
 import { followChat, idempotencyKey, Server, ServerError, type Connection } from "./client.js";
 import { themeFrom, type Theme } from "./theme.js";
 import { parsePresets, presetName, withPreset, withPresetAt, withoutPreset, type Preset } from "./presets.js";
@@ -886,20 +887,56 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     return f.preset;
   };
 
-  /** Move the open chat to another harness: a copy of the conversation, or a summary its first prompt carries. */
-  const handoff = async (id: string) => {
+  /** The target's name while a handoff is on its way: the status line says "Handing off to <name>…". */
+  const [handingOff, setHandingOff] = createSignal<string | null>(null);
+  /** The confirmation in flight: a retry of the same one keeps its key, so a lost answer cannot make a second chat. */
+  let handoffAttempt: { signature: string; key: string } | null = null;
+
+  /** The target's own models and default for the open chat's project, for the handoff's model row; empty when it cannot say. */
+  const handoffCatalog = async (id: string): Promise<{ models: ModelInfo[]; defaultModel: { model: string; thinkingLevel: string | null } | null }> => {
+    const c = chat();
+    if (!c) return { models: [], defaultModel: null };
+    try {
+      const answer = await server.call<CatalogAnswer>(`/api/harnesses/${encodeURIComponent(id)}/models?workspaceId=${encodeURIComponent(c.workspace.id)}`);
+      const defaultModel = answer.defaultModel && answer.models.some((m) => m.key === answer.defaultModel?.model) ? answer.defaultModel : null;
+      return { models: answer.models, defaultModel };
+    } catch {
+      return { models: [], defaultModel: null };
+    }
+  };
+
+  /**
+   * Move the open chat to another harness: how it continues (a copy of the turns, or a summary its first prompt
+   * carries) and the model it starts on come from the handoff picker; left out, the server's own default is used,
+   * as a chain step's is. A failure says what happened to this chat, which is left as it was.
+   */
+  const handoff = async (id: string, opts?: HandoffOptions) => {
     const c = chat();
     if (!c) return chooseHarness(id);
+    const name = boot()?.harnesses.find((h) => h.id === id)?.displayName ?? id;
+    const running = isBusy(c.status);
+    const signature = JSON.stringify({ chat: c.chatId, id, opts: opts ?? null });
+    if (handoffAttempt?.signature !== signature) handoffAttempt = { signature, key: idempotencyKey() };
     setOpening({ title: c.title || "New chat", harnessId: id });
+    setHandingOff(name);
     try {
-      const { snapshot: moved } = await server.call<HandoffResult>(`/api/chats/${c.chatId}/handoff`, { body: { harness: id } });
+      const result = await server.call<HandoffResult>(`/api/chats/${c.chatId}/handoff`, {
+        body: { harness: id, ...(opts ? { how: opts.how, ...(opts.model ? { model: opts.model } : {}) } : {}) },
+        idempotencyKey: handoffAttempt.key,
+      });
+      handoffAttempt = null;
       setHarnessId(id);
-      show(moved);
+      show(result.snapshot);
+      setBanner({ level: "info", text: handoffNotice({ target: name, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config) }) });
       void refreshSessions();
     } catch (error) {
-      fail(error);
+      const failure = error instanceof ServerError ? { status: error.status, code: error.code, message: error.message } : { status: 0, code: "network", message: message(error) };
+      if (handoffAnswered(failure)) handoffAttempt = null;
+      if (failure.code === "handoff_chat_gone") void refreshSessions();
+      setBanner({ level: "error", text: handoffFailureText(name, failure, running) });
     } finally {
       setOpening(null);
+      setHandingOff(null);
     }
   };
 
@@ -1239,6 +1276,8 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     restorePreset,
     forgotten,
     handoff,
+    handoffCatalog,
+    handingOff,
     dispose,
   };
 }

@@ -10,7 +10,8 @@
 import { appendFileSync } from "node:fs";
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { blobId, span, ui, html, type Key, type Node, type PropsOf, type Session, type Surface } from "@stencil-hq/tern";
-import type { ChatSnapshot, GitDiffSide, GitFileDiff, GitHubCheckView, HarnessStatus, IntegrationRecord, InteractionRequest, PrStack, RaceSummary, ReviewThread, SavedPrompt, SecondOpinion, SlashCommand, Tour } from "../shared/protocol.js";
+import { canCopy, cannotCopyReason, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, howFor } from "../shared/handoff.js";
+import type { ChatSnapshot, GitDiffSide, GitFileDiff, GitHubCheckView, HarnessStatus, IntegrationRecord, InteractionRequest, ModelInfo, PrStack, RaceSummary, ReviewThread, SavedPrompt, SecondOpinion, SlashCommand, Tour } from "../shared/protocol.js";
 import type { ChatState } from "../web/chat-state.js";
 import { buildTurns, ago as agoMs, shortAgo } from "../web/turns.js";
 import { turnMarkdown } from "../web/turn-markdown.js";
@@ -432,10 +433,44 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       (app.boot()?.harnesses ?? []).map((h) => ({
         id: h.id,
         label: h.displayName,
-        detail: app.chat() && h.id !== harness()?.id ? "hand this chat off" : (h.version ?? ""),
+        detail: app.chat() && h.id !== harness()?.id ? `hand this chat off · ${HANDOFF_SHORT_HINTS[howFor(h)]}` : (h.version ?? ""),
         current: h.id === harness()?.id,
         ...(h.available ? {} : { disabled: h.reason ?? "Not available" }),
       }));
+
+    /** The handoff's target, the model picked for it (null: its default), and its models once read. */
+    const [handoffTo, setHandoffTo] = createSignal<HarnessStatus | null>(null);
+    const [handoffModel, setHandoffModel] = createSignal<string | null>(null);
+    const [handoffModels, setHandoffModels] = createSignal<{ models: ModelInfo[]; defaultModel: { model: string; thinkingLevel: string | null } | null } | null>(null);
+    const handoffModelLabel = () => {
+      const key = handoffModel() ?? handoffModels()?.defaultModel?.model ?? null;
+      return key ? (handoffModels()?.models.find((m) => m.key === key)?.name ?? key) : "default";
+    };
+    /** The second step of a handoff, as atui's second picker: how it continues, then the model; the first row Enter takes is the target's default way. */
+    const handoffItems = (): MenuItem[] => {
+      const target = handoffTo();
+      if (!target) return [];
+      const rows: MenuItem[] = (["copy", "summary"] as const).map((how) => ({
+        id: how,
+        label: HANDOFF_LABELS[how],
+        detail: how === "copy" && !canCopy(target) ? cannotCopyReason(target.displayName) : HANDOFF_SHORT_HINTS[how],
+        current: howFor(target) === how,
+        ...(how === "copy" && !canCopy(target) ? { disabled: cannotCopyReason(target.displayName) } : {}),
+      }));
+      if (target.capabilities.supportsModelSelection) rows.push({ id: "model", label: `Model: ${handoffModelLabel()} ▸`, detail: "pick one" });
+      return rows;
+    };
+    const handoffModelItems = (): MenuItem[] =>
+      (handoffModels()?.models ?? []).map((m) => ({ id: m.key, label: m.name, detail: m.provider, keywords: m.key, current: m.key === (handoffModel() ?? handoffModels()?.defaultModel?.model) }));
+    /** Handing a chat off asks first: picking its target opens this step. */
+    const openHandoff = (target: HarnessStatus) => {
+      setHandoffTo(target);
+      setHandoffModel(null);
+      setHandoffModels(null);
+      if (target.capabilities.supportsModelSelection) void app.handoffCatalog(target.id).then((catalog) => handoffTo()?.id === target.id && setHandoffModels(catalog));
+      const items = handoffItems();
+      setMenu({ kind: "handoff", title: `Hand off to ${target.displayName}`, query: "", selected: Math.max(0, items.findIndex((i) => i.current)) });
+    };
 
     const leaderItems = (): MenuItem[] => LEADER.map((k) => ({ id: k.key, label: k.label, value: `C-x ${k.key}` }));
 
@@ -492,7 +527,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     const menuItems = createMemo((): MenuItem[] => {
       const m = menu();
       if (!m) return caretItems();
-      const rows: Partial<Record<MenuKind, () => MenuItem[]>> = { palette: paletteItems, sessions: sessionItems, model: modelItems, thinking: thinkingItems, permission: permissionItems, harness: harnessItems, find: () => findItems(m.query), leader: leaderItems };
+      const rows: Partial<Record<MenuKind, () => MenuItem[]>> = { palette: paletteItems, sessions: sessionItems, model: modelItems, thinking: thinkingItems, permission: permissionItems, harness: harnessItems, handoff: handoffItems, "handoff-model": handoffModelItems, find: () => findItems(m.query), leader: leaderItems };
       const all = rows[m.kind]?.() ?? [];
       // Find's rows are already the query's hits: filtering them again would drop a row whose label lacks a word.
       if (m.kind === "palette" && !m.query.trim()) return groupPalette(all);
@@ -1119,7 +1154,32 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
           return void app.configure({ permissionMode: item.id });
         case "harness":
           if (item.id === harness()?.id) return;
-          return app.chat() ? void app.handoff(item.id) : app.chooseHarness(item.id);
+          if (!app.chat()) return app.chooseHarness(item.id);
+          {
+            const target = app.boot()?.harnesses.find((h) => h.id === item.id);
+            if (target) openHandoff(target);
+          }
+          return;
+        case "handoff": {
+          const target = handoffTo();
+          if (!target) return;
+          if (item.id === "model") {
+            setMenu({ kind: "handoff-model", title: `Model for ${target.displayName}`, query: "", selected: Math.max(0, handoffModelItems().findIndex((i) => i.current)) });
+            return;
+          }
+          if (item.id !== "copy" && item.id !== "summary") return;
+          const model = handoffModel();
+          return void app.handoff(target.id, { how: item.id, ...(model ? { model } : {}) });
+        }
+        case "handoff-model": {
+          const target = handoffTo();
+          setHandoffModel(item.id);
+          if (target) {
+            const items = handoffItems();
+            setMenu({ kind: "handoff", title: `Hand off to ${target.displayName}`, query: "", selected: Math.max(0, items.findIndex((i) => i.id === "model")) });
+          }
+          return;
+        }
         case "find": {
           const c = app.chat();
           if (!c) return;
@@ -1741,6 +1801,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         limits: app.limits(),
         connected: app.conn() !== "reconnecting",
         version: opts.version,
+        handingOff: app.handingOff(),
         typeahead: typeahead(),
         // The folder's name, as the web status bar shows it: the whole path is long and mostly repeated in a strip this small.
         project: app.workspace()?.path.split(/[\\/]/).filter(Boolean).pop() ?? null,

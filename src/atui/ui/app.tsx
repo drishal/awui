@@ -24,7 +24,7 @@ import type { BranchInfo, ChatSearch, CheckpointComparison, RaceCleanupResult, R
 import { runnable } from "../../web/code-blocks.js";
 import { codeBlocks, quoteText, runForMessage, runStatus } from "../assist.js";
 import { RunOutput } from "./runout.js";
-import type { UserItem } from "../../shared/protocol.js";
+import type { HarnessStatus, UserItem } from "../../shared/protocol.js";
 import type { PaletteItem } from "../../web/palette.js";
 import { isBusy } from "../../web/session-groups.js";
 import { atuiColumn, chatWidthLabel, CHAT_WIDTHS, nextChatWidth } from "../../shared/chat-width.js";
@@ -44,6 +44,7 @@ import { findTurns } from "../../web/find.js";
 import { turnMarkdown } from "../../web/turn-markdown.js";
 import { SwitchGhost } from "./ghost.js";
 import { Picker, type PickerItem, type PreviewText } from "./picker.js";
+import { canCopy, cannotCopyReason, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, handoffBusyFor, howFor, type HandoffHow } from "../../shared/handoff.js";
 import { presetName, presetWords, type Preset } from "../presets.js";
 import { CLEANUP_WORD, STATUS_WORD, loserState } from "../../web/race-words.js";
 import { RequestCard } from "./request.js";
@@ -69,7 +70,7 @@ import { buildTurns, turnOfTool } from "../../web/turns.js";
 import { atLabel, turnWaterfall } from "../../web/waterfall.js";
 import { cacheShare, dollars, shortTokens, tokensOf } from "../../web/usage.js";
 
-type Dialog = "palette" | "timeline" | "files" | "worktrees" | "compare" | "race" | "branches" | "presets" | "preset-save" | "models" | "harness" | "thinking" | "permission" | "queue" | "timing" | "usage" | "history" | "find" | "chats" | "run" | null;
+type Dialog = "palette" | "handoff" | "handoff-model" | "timeline" | "files" | "worktrees" | "compare" | "race" | "branches" | "presets" | "preset-save" | "models" | "harness" | "thinking" | "permission" | "queue" | "timing" | "usage" | "history" | "find" | "chats" | "run" | null;
 
 /**
  * The palette's headings, as Tern's palette groups its commands (Chats, Agent, View, Project, More): a flat list of
@@ -856,10 +857,10 @@ export function App(p: {
               id: `move:${h.id}`,
               section: "Hand off this chat to",
               label: h.displayName,
-              // The picker's hint column is short: a copy of the turns, or a fresh chat briefed with a summary.
-              hint: h.capabilities.supportsHandoff ? "keeps the turns" : "from a summary",
+              // The picker's hint column is short: the turns copied, or a summary sent. Picking one asks how (and which model).
+              hint: HANDOFF_SHORT_HINTS[howFor(h)],
               disabled: h.available ? undefined : (h.reason ?? "Not available"),
-              run: () => void app.handoff(h.id),
+              run: () => { setHandoffTo(h); setHandoffModel(null); setDialog("handoff"); },
             }))
         : [];
     const fresh = harnesses.map((h) => ({
@@ -873,6 +874,46 @@ export function App(p: {
     }));
     return [...moves, ...fresh];
   };
+
+  /** The harness whose handoff is being asked about, and the model picked for it (null: the target's default). */
+  const [handoffTo, setHandoffTo] = createSignal<HarnessStatus | null>(null);
+  const [handoffModel, setHandoffModel] = createSignal<string | null>(null);
+  /** The target's models and default for this project, read when its handoff picker opens. */
+  const [handoffModels] = createResource(
+    () => ((dialog() === "handoff" || dialog() === "handoff-model") && handoffTo()?.capabilities.supportsModelSelection ? handoffTo()?.id : undefined),
+    (id) => app.handoffCatalog(id),
+  );
+  const handoffModelName = () => {
+    const key = handoffModel() ?? handoffModels()?.defaultModel?.model ?? null;
+    return key ? (handoffModels()?.models.find((m) => m.key === key)?.name ?? key) : "default";
+  };
+  /** The second picker, "Hand off to <name>": how it continues, then the model it starts on; Enter on a how-row hands off. */
+  const handoffItems = (): PaletteItem[] => {
+    const target = handoffTo();
+    if (!target) return [];
+    const go = (how: HandoffHow) => () => void app.handoff(target.id, { how, ...(handoffModel() ? { model: handoffModel() as string } : {}) });
+    const rows: PaletteItem[] = (["copy", "summary"] as const).map((how) => ({
+      id: how,
+      section: "How it continues",
+      label: HANDOFF_LABELS[how],
+      hint: how === "copy" && !canCopy(target) ? cannotCopyReason(target.displayName) : HANDOFF_SHORT_HINTS[how],
+      current: howFor(target) === how,
+      disabled: how === "copy" && !canCopy(target) ? cannotCopyReason(target.displayName) : undefined,
+      run: go(how),
+    }));
+    if (target.capabilities.supportsModelSelection) rows.push({ id: "model", section: "Model", label: `Model: ${handoffModelName()} ▸`, hint: "pick one", run: () => setDialog("handoff-model") });
+    return rows;
+  };
+  const handoffModelItems = (): PaletteItem[] =>
+    (handoffModels()?.models ?? []).map((m) => ({
+      id: m.key,
+      section: m.provider,
+      label: m.name,
+      hint: m.provider,
+      keywords: m.key,
+      current: m.key === (handoffModel() ?? handoffModels()?.defaultModel?.model),
+      run: () => { setHandoffModel(m.key); setDialog("handoff"); },
+    }));
 
   const thinkingItems = (): PaletteItem[] => {
     const c = app.chat();
@@ -1688,6 +1729,13 @@ export function App(p: {
                       </box>
                     )}
                   </Show>
+                  <Show when={app.handingOff()}>
+                    {(name) => (
+                      <box flexShrink={0} paddingLeft={2} paddingRight={2}>
+                        <text fg={t().info}>{handoffBusyFor(name())}</text>
+                      </box>
+                    )}
+                  </Show>
                   <Show when={app.chat()?.gone}>
                     {(gone) => (
                       <box flexShrink={0} paddingLeft={2}>
@@ -1707,6 +1755,12 @@ export function App(p: {
                 </Show>
                 <Show when={dialog() === "harness"}>
                   <Picker title="Harness" placeholder="Search harnesses…" items={harnessItems()} onClose={() => setDialog(null)} firstHeading={hasPrompt()} side={room()} />
+                </Show>
+                <Show when={dialog() === "handoff"}>
+                  <Picker title={`Hand off to ${handoffTo()?.displayName ?? "…"}`} placeholder="Choose how it continues…" items={handoffItems()} firstHeading noun={["choice", "choices"]} onClose={() => setDialog(null)} side={room()} />
+                </Show>
+                <Show when={dialog() === "handoff-model"}>
+                  <Picker title={`Model for ${handoffTo()?.displayName ?? "…"}`} placeholder="Search models…" empty={handoffModels.loading ? "Reading the models…" : "No models to pick"} items={handoffModelItems()} onClose={() => setDialog("handoff")} side={room()} />
                 </Show>
                 <Show when={dialog() === "find"}>
                   <Picker title="Find in chat" placeholder="Type to find text in this chat…" items={[]} search={findItems} noun={["turn", "turns"]} onClose={() => setDialog(null)} side={room()} />
