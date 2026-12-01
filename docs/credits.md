@@ -32,6 +32,10 @@ The interface borrows patterns, not code, from five MIT-licensed projects:
 
 The built binary uses Bun's native `Bun.Terminal`; source/Node uses `@lydell/node-pty` (both native PTY/ConPTY), while xterm and the Fit addon render a workspace's interactive shell inside a separately trusted iframe. Playwright provides isolated Chromium screenshot capture. These are actual runtime dependencies, not concept-only borrowings; their installed package licenses remain distinct.
 
+## The terminal's engine
+
+The terminal panel is moving from xterm to **[libghostty-vt](https://github.com/ghostty-org/ghostty)** (MIT, © 2024 Mitchell Hashimoto and Ghostty contributors), Ghostty's terminal emulator as a library. The official 1.0.2 WebAssembly build is vendored unmodified in `src/web/terminal/` (with its licence in `GHOSTTY-LICENSE`); `scripts/fetch-ghostty-vt.mjs` re-downloads it and checks its SHA-256. `src/web/terminal/vt.ts` is awui's own binding over its C API. The idea of reading every struct layout from the module's `ghostty_type_json()` at load, and of turning a JavaScript function into a table entry with a tiny hand-assembled module, comes from reading **[aurigax-ai/ghostty-web](https://github.com/aurigax-ai/ghostty-web)** (MIT); no code was copied, and its renderer, selection and addon layers are not used.
+
 ## Not included (by design)
 
 Profiles, voice, side agents, browser editing of auth, settings, trust, or theme files, a remote file editor, direct provider APIs, a second database, a full session-tree UI (only the active branch is shown), a generic ACP adapter (designed for, not built), public deploy or Funnel, telemetry, and share links.
