@@ -35,6 +35,7 @@
 //   "todolist" a rpiv-todo `todo` call whose result carries the whole numbered list (the status stack's source)
 //   "alignexamples" repeated short/long/failed calls with interspersed thoughts, for row-geometry evidence
 //   "widethought" a call, thinking shaped like narration with a code line wider than the column, another call
+//   "labeledthought" a call, thinking with one labelled fence and one without, another call (a thought's code header)
 //   "tailthought" a call, then a thought as the run's last word (the card's tail is a collapsed thought row)
 //   "moaref" a MoA turn's reference advice as Markdown notice folds, and its status line
 //   "noticefold" a reply, an extension's notice, then a second reply (a tool-less stretch between replies)
@@ -168,6 +169,24 @@ const WIDE_THOUGHT = [
   "```",
   "",
   "Which is better? Both match by name; combine them for robustness.",
+].join("\n");
+/** Thinking with one labelled fence and one without: a thought's code block has to show a language it has and no header when it has none. */
+const FENCED_THOUGHT = [
+  "Comparing the two definitions:",
+  "",
+  "```nix",
+  "services.udev.extraRules = ''",
+  '  SUBSYSTEM=="sound", KERNEL=="card*", ENV{ID_MODEL}=="ACCENTUM_Plus"',
+  "'';",
+  "```",
+  "",
+  "The rule on its own says the same:",
+  "",
+  "```",
+  'SUBSYSTEM=="sound", KERNEL=="card*", ENV{ID_MODEL}=="ACCENTUM_Plus"',
+  "```",
+  "",
+  "Either form works.",
 ].join("\n");
 const FAKE_PERMISSION_MODES: PermissionModeInfo[] = [
   { id: "default", label: "Ask first", description: "Asks before edits and commands" },
@@ -829,6 +848,13 @@ class FakeLiveChat implements LiveChat {
         // A call, then a step that only thinks, shaped like narration (it still folds as a Thought), then another call.
         await this.call({ name: "bash", args: { command: "ls -l /sys/class/sound/card0" }, output: "card0 -> ../../devices/usb5/5-1.1/5-1.1:1.1/sound/card0" }, signal);
         await this.think(WIDE_THOUGHT, signal);
+        await this.call({ name: "bash", args: { command: "udevadm info /sys/class/sound/card0" }, output: "E: ID_MODEL=ACCENTUM_Plus" }, signal);
+      }
+      if (/\blabeledthought\b/i.test(text)) {
+        // A call, thinking with a labelled fence and an unlabeled one, another call: the labelled block keeps its
+        // slim header and names its language, and the unlabeled one has no header band at all.
+        await this.call({ name: "bash", args: { command: "ls -l /sys/class/sound/card0" }, output: "card0 -> ../../devices/usb5/5-1.1/5-1.1:1.1/sound/card0" }, signal);
+        await this.think(FENCED_THOUGHT, signal);
         await this.call({ name: "bash", args: { command: "udevadm info /sys/class/sound/card0" }, output: "E: ID_MODEL=ACCENTUM_Plus" }, signal);
       }
       if (/\bslowthought\b/i.test(text)) {

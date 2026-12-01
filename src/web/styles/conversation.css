@@ -1034,10 +1034,27 @@
   position: relative;
 }
 
-/* An unlabelled thought block still keeps Copy clear of the first line, without a large empty language bar.
- * Touch reserves a 44px real click target; the icon remains small and quiet. */
+/* A thought's code block is the reply's, one size quieter: a labelled block keeps its slim header, naming the
+   language, and a block with no language has no header band at all — its actions float in the block's corner as
+   they do in an answer. Head and body read as one card, so the body gives up the top rounding the header holds. */
+.thought-body .md .code-block pre {
+  margin: 0;
+  border-top-width: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.thought-body .md .code-block .code-head {
+  min-height: 26px;
+  padding: 1px 4px 1px 10px;
+}
+
+/* An unlabelled block keeps Copy clear of the first code line, on a patch of the block's own colour. Touch keeps
+   a 44px real click target in the corner; the icon stays small and quiet. */
 .thought-body .md .code-block.is-bare pre {
   padding-right: 48px;
+  border-top-width: 1px;
+  border-radius: var(--r-md);
 }
 
 .thought-body .md .code-block.is-bare .code-head {
@@ -1045,21 +1062,25 @@
   z-index: 1;
   top: 3px;
   right: 5px;
-  min-height: 26px;
+  width: max-content;
+  min-height: 0;
   padding: 0;
   border: 0;
-  border-radius: var(--r-sm);
-  background: var(--code-bg);
+  background: none;
 }
 
-.thought-body .md .code-lang { display: none; }
+.thought-body .md .code-block.is-bare .code-actions {
+  border-radius: 9px;
+  background: var(--code-bg);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+
 .thought-body .md .code-actions { margin-left: auto; }
 .thought-body .md .code-actions:not(:hover):not(:focus-within) { opacity: 0.65; }
 .thought-body .md .code-action[title="Wrap long lines"],
 .thought-body .md .code-action[title="Scroll long lines sideways"] { display: none; }
 
 @media (pointer: coarse) {
-  .thought-body .md .code-block.is-bare .code-head { min-height: 44px; }
   .thought-body .md .code-block.is-bare .code-action { min-width: 44px; min-height: 44px; }
 }
 

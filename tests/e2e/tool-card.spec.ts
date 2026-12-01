@@ -281,6 +281,60 @@ test("thinking shaped like narration folds as a Thought, and its wide line scrol
   expect(bodyLayout.textLeft ?? 0).toBeGreaterThan(bodyLayout.left);
 });
 
+test("a thought's code block names a language it has, and one with no language has no header band at all", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  // One thought with a labelled fence and an unlabeled one (fake.ts, "labeledthought").
+  await sendAndWait(page, "labeledthought");
+  const card = page.locator(".process-card").last();
+  const toggle = card.getByTestId("process-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const thought = card.getByTestId("thought-row").filter({ hasText: "Comparing the two definitions:" });
+  const body = thought.locator(".thought-body");
+  await expect(body).toBeHidden();
+  await thought.getByRole("button").first().click();
+  await expect(body).toBeVisible();
+  const blocks = body.locator(".code-block");
+  await expect(blocks).toHaveCount(2);
+  const [labeled, bare] = [blocks.nth(0), blocks.nth(1)];
+
+  // A labelled block keeps its slim header, and the header names the language: no blank strip above the code.
+  await expect(labeled).not.toHaveClass(/is-bare/);
+  await expect(labeled.locator(".code-lang")).toBeVisible();
+  await expect(labeled.locator(".code-lang")).toHaveText("Nix");
+  const [labeledBox, head, labeledPre] = [await labeled.boundingBox(), await labeled.locator(".code-head").boundingBox(), await labeled.locator("pre").boundingBox()];
+  expect(head!.height).toBeGreaterThanOrEqual(24);
+  // Header and body are one card: the body starts where the header ends, and both end together.
+  expect(Math.abs(labeledPre!.y - (head!.y + head!.height))).toBeLessThan(1);
+  expect(Math.abs(labeledPre!.y + labeledPre!.height - (labeledBox!.y + labeledBox!.height))).toBeLessThan(1);
+
+  // No language, no header: the code starts at the block's own top and the body is one rounded box.
+  await expect(bare).toHaveClass(/is-bare/);
+  const [bareBox, barePre] = [await bare.boundingBox(), await bare.locator("pre").boundingBox()];
+  expect(Math.abs(barePre!.y - bareBox!.y)).toBeLessThan(1);
+  const radii = await bare.locator("pre").evaluate((el) => { const s = getComputedStyle(el); return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]; });
+  expect(new Set(radii).size).toBe(1);
+  // The head paints nothing over the code (only the actions' patch has the block's colour), and it is a corner
+  // control rather than a second full-width bar.
+  const headPaint = await bare.locator(".code-head").evaluate((el) => { const s = getComputedStyle(el); return { background: s.backgroundColor, border: s.borderTopWidth, minHeight: s.minHeight }; });
+  expect(headPaint).toEqual({ background: "rgba(0, 0, 0, 0)", border: "0px", minHeight: "0px" });
+  const bareHead = (await bare.locator(".code-head").boundingBox())!;
+  expect(bareHead.width).toBeLessThan(bareBox!.width / 2);
+  expect(bareHead.height).toBeLessThanOrEqual(24);
+  const patch = await bare.locator(".code-actions").evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(patch).not.toBe("rgba(0, 0, 0, 0)");
+
+  // Copy sits in that corner, stays in it while the pointer is on the block, and leaves no empty bar behind.
+  await bare.hover();
+  const copy = bare.getByRole("button", { name: "Copy code" });
+  await expect(copy).toBeVisible();
+  const copyBox = (await copy.boundingBox())!;
+  expect(bareBox!.x + bareBox!.width - (copyBox.x + copyBox.width)).toBeLessThanOrEqual(8);
+  expect(copyBox.y - bareBox!.y).toBeLessThanOrEqual(8);
+  // A thought's column is narrow, so Wrap stays folded away there; the language is not.
+  await expect(bare.getByRole("button", { name: "Wrap" })).toBeHidden();
+});
+
 test("a failed call tints its row with the reason, opens its card, and the tally goes to it", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
