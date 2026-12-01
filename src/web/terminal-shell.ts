@@ -68,8 +68,11 @@ const ready: Promise<TerminalSurface | null> = (async () => {
     return await TerminalSurface.create({
       root,
       vt,
-      // Until the app's `start` brings its theme: the browser's own colours (they follow light and dark).
-      theme: { background: "Canvas", foreground: "CanvasText", cursor: "CanvasText", cursorAccent: "Canvas", selectionBackground: "Highlight" },
+      // Until the app's `start` brings its theme: neutral colours for the browser's light or dark setting, so a dark-mode
+      // user does not see a white frame first. (System colours would not do: on a canvas they always resolve to light.)
+      theme: window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? { background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#d4d4d4", cursorAccent: "#1e1e1e", selectionBackground: "rgba(120, 150, 255, 0.35)" }
+        : { background: "#ffffff", foreground: "#1e1e1e", cursor: "#1e1e1e", cursorAccent: "#ffffff", selectionBackground: "rgba(0, 90, 200, 0.25)" },
       onInput: sendInput,
       onGrid: (grid) => { if (identifier) parent.postMessage({ method: "resize", cols: grid.cols, rows: grid.rows }, window.location.origin); },
       optionAsAlt,

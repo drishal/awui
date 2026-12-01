@@ -1,6 +1,9 @@
 /* The terminal frame (terminal-shell.html): one canvas the engine's screen is painted on, a cursor element drawn over it, a
    hidden textarea that takes the keyboard, and a visually hidden copy of the screen's text. Colours are set from the app's
    theme by the script (they arrive in the start message), not here: this document has none of the app's tokens. */
+/* The frame follows the browser's light or dark setting before the app's theme arrives: with the same colour-scheme as the
+   page around it the frame is transparent instead of an opaque white box, and Canvas / CanvasText below follow it. */
+:root { color-scheme: light dark; }
 html, body, #terminal { height: 100%; margin: 0; overflow: hidden; }
 body { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 
@@ -25,6 +28,6 @@ body { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 
 /* The theme's own colours (set on the root by the script): a bar in the foreground's tint over the background. */
 .term-notice { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 6px 10px; border-radius: 6px; font: 12px/1.4 system-ui, sans-serif; color: var(--term-fg, CanvasText); background: color-mix(in srgb, var(--term-bg, Canvas) 82%, var(--term-fg, CanvasText)); border: 1px solid color-mix(in srgb, var(--term-bg, Canvas) 55%, var(--term-fg, CanvasText)); display: none; pointer-events: none; }
-/* Shown before any theme has arrived, when the engine could not load: the browser's own colours. */
+/* Shown when the engine could not load, before any theme has arrived: the document's own colours (they follow light and dark). */
 .term-error { padding: 12px; font: 13px/1.4 system-ui, sans-serif; color: CanvasText; background: Canvas; white-space: pre-wrap; }
 .term-notice.is-shown { display: block; }

@@ -309,3 +309,26 @@ test("box-drawing characters join between rows (screenshot kept for review)", as
   await canvas.screenshot({ path: testInfo.outputPath("terminal-box.png") });
   await testInfo.attach("terminal-box", { path: testInfo.outputPath("terminal-box.png"), contentType: "image/png" });
 });
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`the frame's first paint is ${scheme} for a ${scheme} browser, before the app's theme arrives`, async ({ page }) => {
+    // The frame page on its own: no `start` message ever comes, so what it shows is its pre-theme default.
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/terminal-shell.html");
+    await expect(page.locator("canvas.term-canvas")).toBeVisible();
+    const look = await page.evaluate(() => {
+      const canvas = document.querySelector("canvas.term-canvas") as HTMLCanvasElement;
+      const px = canvas.getContext("2d")?.getImageData(canvas.width - 2, canvas.height - 2, 1, 1).data ?? [0, 0, 0];
+      return { canvas: [px[0] ?? 0, px[1] ?? 0, px[2] ?? 0], root: getComputedStyle(document.getElementById("terminal") as HTMLElement).backgroundColor };
+    });
+    const luminance = ([r, g, b]: number[]) => (0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0)) / 255;
+    const rootRgb = look.root.match(/\d+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
+    if (scheme === "dark") {
+      expect(luminance(look.canvas)).toBeLessThan(0.3);
+      expect(luminance(rootRgb)).toBeLessThan(0.3);
+    } else {
+      expect(luminance(look.canvas)).toBeGreaterThan(0.7);
+      expect(luminance(rootRgb)).toBeGreaterThan(0.7);
+    }
+  });
+}
