@@ -201,3 +201,20 @@ export function buildInvocationPrompt(input: InvocationContextInput): BuiltPromp
   return { prompt, throughSeq: history.throughSeq };
 }
 
+/**
+ * The contract a chat started as a bot carries on every send (chats/chat.ts wraps its
+ * prompts with it). A native session keeps what it was told, but a compaction can erase
+ * that; re-sending the identity and the instructions in the hidden envelope is what keeps
+ * the bot's behaviour across one. It is the envelope shape the Board uses (`envelope.ts`),
+ * so the transcript drops it the way a room drops a control document: the user's own text
+ * follows the end marker and is the only part anyone sees.
+ */
+export function botChatContract(bot: BotProfile): string {
+  const instructions = escapeMarkers(bot.instructions.trim());
+  const contract = {
+    version: 1,
+    bot: { id: bot.id, name: bot.name, role: bot.role.trim() || "assistant" },
+    ...(instructions.length > 0 ? { instructions } : {}),
+  };
+  return `${CONSULT_MARKER_BEGIN}\n${JSON.stringify(contract)}\n${CONSULT_MARKER_END}`;
+}

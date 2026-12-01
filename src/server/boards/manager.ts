@@ -418,6 +418,11 @@ export class RoomManager implements BoardManager {
 
   // ---- bots -----------------------------------------------------------------
 
+  /** One profile by id, for a caller outside the room rules (a chat started as this bot); a gone profile is the same 404 a room member gets. */
+  async getBot(id: string): Promise<BotProfile> {
+    return { ...this.requireBot(id) };
+  }
+
   async listBots(): Promise<BotProfile[]> {
     return [...this.bots.values()].sort((a, b) => a.createdAt - b.createdAt).map((bot) => ({ ...bot }));
   }

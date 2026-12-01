@@ -53,6 +53,7 @@ import type { ChatCheckpoints, CheckpointHost } from "../checkpoints.js";
 import { REWIND_COMMAND } from "../harness/rewind-extension.js";
 import { SIDE_READ_ONLY_LINE } from "../harness/handoff.js";
 import { CONTINUE_TEXT } from "../../shared/limit-stop.js";
+import { ENVELOPE_BEGIN, visibleOfEnvelope } from "../envelope.js";
 import { isDenial } from "../../shared/approval.js";
 import { GATE_REQUEST_PREFIX } from "../orchestration/decisions.js";
 import { noteChat, noteSessionOfChat } from "../overview-events.js";
@@ -402,10 +403,23 @@ class EventReducer {
   /** Seed from the harness's stored history: its items and the title it knows. */
   load(items: ChatItem[], title: string | null): void {
     for (const item of items) {
-      this.upsert(item);
+      // The harness keeps what was sent, contract and all: a reload shows the user's own words,
+      // exactly as the live echo did (envelope.ts).
+      this.upsert(item.kind === "user" ? { ...item, text: visibleOfEnvelope(item.text) } : item);
       this.noteLoadedId(item.id);
     }
-    this.title = title ?? this.firstUserText() ?? "";
+    const stored = this.titleOf(title);
+    this.title = stored !== null && stored.trim().length > 0 ? stored : (this.firstUserText() ?? "");
+  }
+
+  /**
+   * A title a hidden contract touched is no title: a harness that words one from the prompt's
+   * own first characters carries only the contract's marker, and the user's words stand in.
+   */
+  private titleOf(text: string | null): string | null {
+    if (text === null) return null;
+    const visible = visibleOfEnvelope(text);
+    return visible.includes(ENVELOPE_BEGIN) ? null : visible;
   }
 
   /**
@@ -432,10 +446,14 @@ class EventReducer {
         // The oldest pending non-user mark names this one (a delegation brief, a wake
         // report, a guest release): its provenance, when there is one.
         const source = event.command ? undefined : this.pendingSources.shift();
+        // A prompt that carried a hidden contract (a bot chat's profile, a delegation's assignment)
+        // shows the words after it and nothing else: the contract is the agent's business, never the
+        // transcript's, and an ordinary prompt is unchanged (envelope.ts).
+        const visible = visibleOfEnvelope(event.text);
         this.put({
           kind: "user",
           id: this.nextId("u"),
-          text: event.text,
+          text: visible,
           ...(event.imageCount ? { imageCount: event.imageCount } : {}),
           ...(event.images?.length ? { images: event.images } : {}),
           ...(event.command ? { command: true as const } : {}),
@@ -443,7 +461,7 @@ class EventReducer {
           ...(source ? { source } : {}),
           at: Date.now(),
         });
-        if (!this.title && !event.command) this.setTitle(event.text.slice(0, 80));
+        if (!this.title && !event.command && visible.trim().length > 0) this.setTitle(visible.slice(0, 80));
         break;
       }
       case "assistant_start":
@@ -659,9 +677,11 @@ class EventReducer {
         this.config = { ...this.config, ...event.config };
         this.emit({ type: "config", config: this.config });
         break;
-      case "title":
-        this.setTitle(event.title);
+      case "title": {
+        const title = this.titleOf(event.title);
+        if (title !== null) this.setTitle(title);
         break;
+      }
       case "session":
         if (this.nativeId !== event.nativeId) {
           this.nativeId = event.nativeId;
@@ -994,6 +1014,13 @@ export class Chat implements CheckpointHost {
    * and it is created with no awui tools. Server-only, never serialized.
    */
   purpose?: "handoff-writer";
+  /**
+   * Set when the chat was started as a bot profile (`POST /api/chats` with a `botId`): the
+   * profile's id, which tags its session, and the contract every send carries so a native
+   * compaction cannot erase the bot's instructions. Server-only, never serialized, and
+   * deliberately not `owner`: a room-owned chat is a different thing, with its own envelope.
+   */
+  bot?: { id: string; contract: string };
   /**
    * This chat's side chats as the snapshot carries them, stamped by the manager when the store
    * is wired. Absent on a chat nobody asked a side question of, which is most of them.
@@ -1512,6 +1539,12 @@ export class Chat implements CheckpointHost {
     // queued follow-up alike): the harness has no mode to enforce it, so the one line goes where the
     // work would start. A chat the harness really opens read-only gets none — its badge is enforced.
     if (this.side && !this.side.readOnly) text = `${SIDE_READ_ONLY_LINE}\n\n${text}`;
+    // A chat started as a bot profile re-states that profile on every send, in the hidden
+    // envelope (envelope.ts): a native compaction can drop what the session was once told, so
+    // the identity and instructions go again, after the last marker is the only visible text.
+    // Every mode goes through here (normal, steer, follow-up), and a room-owned chat never
+    // carries one: a room builds its own envelope.
+    if (this.bot) text = `${this.bot.contract}\n\n${text}`;
     // A prompt of the user's own takes the place of a scheduled continuation.
     this.clearContinue(true);
     // The harness echoes the prompt back as a user_message; remember that this one is not the

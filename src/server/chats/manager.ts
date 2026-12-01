@@ -291,7 +291,7 @@ export class ChatManager {
   }
 
 
-  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment }): Promise<Chat> {
+  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: { id: string; contract: string } }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     // A board-owned chat gets neither token: a room's scope for these tools is its own question. A bare chat (a
@@ -310,6 +310,8 @@ export class ChatManager {
     }
     const chat = await this.load(adapter, workspace, live, owner, spawn?.side);
     this.stampTools(chat, tools);
+    // Before register: the chat's own session may already exist, and registering is what tags it.
+    if (spawn?.bot) chat.bot = spawn.bot;
     if (spawn?.purpose) chat.purpose = spawn.purpose;
     this.register(chat);
     return chat;

@@ -1746,6 +1746,8 @@ export const createChatSchema = z.object({
   thinkingLevel: z.string().min(1).max(64).optional(),
   /** A primary-role id picked before the chat existed; the adapter applies it on session creation. */
   agent: z.string().min(1).max(128).optional(),
+  /** Start the chat as this bot profile on its own harness: its settings apply and its instructions travel on every send. */
+  botId: z.string().min(1).max(64).optional(),
 });
 export const resumeChatSchema = z.object({
   harnessId: z.string().min(1).max(64),

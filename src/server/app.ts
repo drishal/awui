@@ -134,6 +134,7 @@ import {
 import { approvalAnswers } from "../shared/approval.js";
 import { ChatError, errorMessage, sideStatusOf, type Chat, type SideAttachment } from "./chats/chat.js";
 import type { BoardManager } from "./boards/types.js";
+import { botChatContract } from "./boards/context.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
 import { interactionFormDocument } from "../shared/interaction-form.js";
@@ -491,10 +492,17 @@ export async function createApp(deps: AppDeps) {
   };
   // A pending record (no native session yet) becomes durable on its first assignment.
   manager.onSessionOfChat = (chat) => {
+    const sessionId = chat.sessionId;
+    if (!sessionId) return;
+    // A chat started as a bot profile tags its session here: the id can appear long after the
+    // chat did (on its first prompt, on most harnesses), and this hook runs for both the case
+    // where it was already there at registration and the one where it arrived later. First tag
+    // wins, so a re-tag can never move work to another bot.
+    if (chat.bot) void marks.setBot(sessionId, chat.bot.id).catch((error: unknown) => log(`bot tag for ${sessionId}: ${errorMessage(error)}`));
     const side = chat.side;
-    if (!side || !chat.sessionId) return;
+    if (!side) return;
     void sideChats
-      .assignSession(side.id, chat.sessionId)
+      .assignSession(side.id, sessionId)
       .then((changed) => {
         if (changed) announceSideChats(side.parentSessionId);
       })
@@ -2683,13 +2691,30 @@ export async function createApp(deps: AppDeps) {
 
   app.post("/api/chats", requireGrant("chat.write"), async (req, res) => {
     const input = body(createChatSchema, req);
+    // A bot profile first: an unknown one is a 404, and one that names another harness is a
+    // refusal in words rather than a chat quietly moved to the harness the request asked for.
+    // The profile's model, modes, and instructions belong to the harness it was made for.
+    const bot = input.botId ? await board().getBot(input.botId) : null;
+    if (bot && bot.harnessId !== input.harnessId) {
+      throw new ChatError(400, "wrong_harness", `${bot.name} runs on ${bot.harnessId}; start this chat on that harness`);
+    }
     const adapter = await availableAdapter(input.harnessId);
     const ws = await workspaces.get(input.workspaceId);
-    const chat = await manager.create(adapter, ws);
-    if (input.model || input.thinkingLevel || input.agent) {
+    const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot) } } : undefined);
+    // The start screen's own picks win; what the request did not pick comes from the profile. A
+    // permission mode only where the adapter has them, as the profile itself was checked.
+    const model = input.model ?? bot?.model ?? null;
+    const thinkingLevel = input.thinkingLevel ?? bot?.thinkingLevel ?? null;
+    const config = {
+      ...(model ? { model } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+      ...(input.agent ? { agent: input.agent } : {}),
+      ...(bot?.permissionMode && adapter.capabilities.supportsPermissionMode ? { permissionMode: bot.permissionMode } : {}),
+    };
+    if (Object.keys(config).length > 0) {
       // A start-screen pick applies now, before any model call—including a primary role alone.
       try {
-        await chat.setConfig({ ...(input.model ? { model: input.model } : {}), ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}), ...(input.agent ? { agent: input.agent } : {}) });
+        await chat.setConfig(config);
       } catch (error) {
         await chat.dispose("The chosen model, thinking level, or primary agent was refused").catch(() => undefined);
         throw error;

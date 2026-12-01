@@ -104,7 +104,7 @@ import type {
   RecentNativeSession,
   UsageEntry,
 } from "./types.js";
-import { ENVELOPE_BEGIN as CONSULT_MARKER_BEGIN, ENVELOPE_END as CONSULT_MARKER_END } from "../envelope.js";
+import { ENVELOPE_BEGIN as CONSULT_MARKER_BEGIN, ENVELOPE_END as CONSULT_MARKER_END, visibleOfEnvelope } from "../envelope.js";
 import { CONSULT_RESULTS_MARKER } from "../boards/consult.js";
 
 interface FakeCall {
@@ -1169,7 +1169,9 @@ class FakeLiveChat implements LiveChat {
         this.emit({ type: "assistant_end", text: "", thinking: "", error: "Fake failure" });
         return;
       }
-      await this.reply(`Echo: ${text}`, signal, /\bslow\b/i.test(text) ? 60 : 1);
+      // The answer is about the user's words: a prompt may carry a hidden contract (envelope.ts),
+      // and a fixture that repeated it would put it in the transcript the app promises to keep clean.
+      await this.reply(`Echo: ${visibleOfEnvelope(text)}`, signal, /\bslow\b/i.test(text) ? 60 : 1);
       while (this.steering.length > 0) {
         const steer = this.steering.shift() as string;
         this.emitQueue();

@@ -295,6 +295,8 @@ export interface BoardManager {
   /** Stop every scheduler and dispose room chats; runs before ChatManager.shutdown. */
   shutdown(): Promise<void>;
 
+  /** One profile by id (a chat started as it); a missing one is a 404 `no_bot`. */
+  getBot(id: string): Promise<BotProfile>;
   listBots(): Promise<BotProfile[]>;
   createBot(input: BotCreateInput): Promise<BotProfile>;
   patchBot(id: string, input: BotPatchInput): Promise<BotProfile>;
