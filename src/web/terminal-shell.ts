@@ -6,6 +6,7 @@ import wasmUrl from "./terminal/ghostty-vt-1.0.2-small.wasm?url";
 import { TerminalSurface, type SurfaceTheme } from "./terminal/surface.js";
 import { writePieces } from "./terminal/paste.js";
 import { ReplayGuard } from "./terminal/replay-guard.js";
+import { themeFromTokens, themeIsComplete } from "./terminal/theme-tokens.js";
 import { loadVt, onMac } from "./terminal/vt.js";
 import "./styles/terminal-shell.css";
 
@@ -60,6 +61,17 @@ function sendInput(bytes: Uint8Array): void {
   }
 }
 
+/** The app's theme read from the same-origin parent document, or null when there is no parent or it carries none. */
+function parentTheme(): SurfaceTheme | null {
+  try {
+    if (parent === window) return null;
+    const theme = themeFromTokens(parent.document.documentElement);
+    return themeIsComplete(theme) ? theme : null;
+  } catch {
+    return null; // a parent that is not readable
+  }
+}
+
 /** The engine and the surface, made before any `start` is handled; null when the engine could not be loaded. */
 const ready: Promise<TerminalSurface | null> = (async () => {
   try {
@@ -68,11 +80,13 @@ const ready: Promise<TerminalSurface | null> = (async () => {
     return await TerminalSurface.create({
       root,
       vt,
-      // Until the app's `start` brings its theme: neutral colours for the browser's light or dark setting, so a dark-mode
-      // user does not see a white frame first. (System colours would not do: on a canvas they always resolve to light.)
-      theme: window.matchMedia("(prefers-color-scheme: dark)").matches
+      // Until the app's `start` brings its theme: the app's own colours, read from the same-origin parent (the panel reads the
+      // same variables for `start`), so the first paint is already the right one. Where the parent cannot be read, or has none
+      // (the frame opened on its own), neutral colours for the browser's light or dark setting. System colours would not do:
+      // on a canvas they always resolve to light.
+      theme: parentTheme() ?? (window.matchMedia("(prefers-color-scheme: dark)").matches
         ? { background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#d4d4d4", cursorAccent: "#1e1e1e", selectionBackground: "rgba(120, 150, 255, 0.35)" }
-        : { background: "#ffffff", foreground: "#1e1e1e", cursor: "#1e1e1e", cursorAccent: "#ffffff", selectionBackground: "rgba(0, 90, 200, 0.25)" },
+        : { background: "#ffffff", foreground: "#1e1e1e", cursor: "#1e1e1e", cursorAccent: "#ffffff", selectionBackground: "rgba(0, 90, 200, 0.25)" }),
       onInput: sendInput,
       onGrid: (grid) => { if (identifier) parent.postMessage({ method: "resize", cols: grid.cols, rows: grid.rows }, window.location.origin); },
       optionAsAlt,

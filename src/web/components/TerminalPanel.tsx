@@ -8,7 +8,7 @@
 // PTY lives on the peer, and a link that drops shows the failed state with
 // Retry, which reopens it through the same create route.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SurfaceTheme } from "../terminal/surface.js";
+import { themeFromTokens } from "../terminal/theme-tokens.js";
 import type { WorkspaceInfo } from "../../shared/protocol.js";
 import { IconX } from "../icons.js";
 import { api } from "../api.js";
@@ -60,11 +60,7 @@ export function TerminalPanel({ workspace, onClose }: { workspace: WorkspaceInfo
     return () => { gone = true; };
   }, []);
 
-  const theme = () => {
-    const styles = getComputedStyle(document.documentElement);
-    const read = (name: string) => styles.getPropertyValue(name).trim();
-    return { background: read("--surface-2"), foreground: read("--text"), cursor: read("--accent"), cursorAccent: read("--surface-2"), selectionBackground: read("--selection") } satisfies SurfaceTheme;
-  };
+  const theme = () => themeFromTokens(document.documentElement);
   const resize = useCallback((cols: number, rows: number) => {
     if (id.current === null) return;
     void api(`/api/workspaces/${workspace.id}/terminal/${id.current}/resize`, { method: "POST", body: { cols, rows } }).catch(() => undefined);

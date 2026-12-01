@@ -61,7 +61,10 @@
 }
 
 /* The frame fills the pane; its screen takes the theme's colours (computed). */
+/* color-scheme matches the frame document's own (terminal-shell.css): with the app dark and the OS light the two would
+   differ, and the browser paints an opaque white backdrop behind a frame whose scheme differs from the element's. */
 .terminal-shell {
+  color-scheme: light dark;
   display: block;
   width: 100%;
   height: 100%;

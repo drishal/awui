@@ -325,6 +325,8 @@ for (const scheme of ["dark", "light"] as const) {
     });
     const luminance = ([r, g, b]: number[]) => (0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0)) / 255;
     const rootRgb = look.root.match(/\d+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
+    // The light run is the one that proves the sampled bottom-right pixel was painted at all: a canvas never painted reads
+    // as transparent black, which the dark run alone would accept.
     if (scheme === "dark") {
       expect(luminance(look.canvas)).toBeLessThan(0.3);
       expect(luminance(rootRgb)).toBeLessThan(0.3);
@@ -334,3 +336,42 @@ for (const scheme of ["dark", "light"] as const) {
     }
   });
 }
+
+test("the frame stays transparent over a dark app when the OS is light", async ({ page }) => {
+  // The app is forced dark while the browser says light: the frame document and its iframe element must still resolve the
+  // same colour scheme, or the browser paints an opaque white backdrop behind a frame that has not painted yet.
+  await page.emulateMedia({ colorScheme: "light" });
+  // Hold the frame's script back, so the document exists but nothing has painted and no `start` has arrived.
+  await page.route(/\/assets\/terminal-shell-[^/]+\.js$/, async (route) => { await new Promise((r) => setTimeout(r, 2500)); await route.continue(); });
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  const iframe = page.locator('iframe[title="Terminal"]');
+  await expect(iframe).toBeVisible();
+  await page.waitForTimeout(700);
+  const schemes = await iframe.evaluate((el: HTMLIFrameElement) => ({ element: getComputedStyle(el).colorScheme, frame: getComputedStyle(el.contentDocument?.documentElement as HTMLElement).colorScheme }));
+  expect(schemes.element).toBe(schemes.frame);
+  // What is on screen where the frame is: the app's dark surface, not white.
+  const shot = (await iframe.screenshot()).toString("base64");
+  const luminance = await page.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+    ctx.drawImage(bitmap, 0, 0);
+    const [r = 0, g = 0, b = 0] = ctx.getImageData(Math.floor(bitmap.width / 2), Math.floor(bitmap.height / 2), 1, 1).data;
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }, shot);
+  expect(luminance).toBeLessThan(0.5);
+  // Let the script arrive and the terminal start, then close it (the real PTY would otherwise count against the five).
+  const frame = page.frameLocator('iframe[title="Terminal"]');
+  try {
+    await expectScreen(frame, /\S/);
+  } finally {
+    await page.getByRole("button", { name: "Close terminal" }).click();
+    await expect(page.getByRole("region", { name: /^Terminal for / })).toBeHidden();
+  }
+});
