@@ -733,11 +733,19 @@ export class PiAdapter implements HarnessAdapter {
       const found = (await listSessionFiles(dir)).some((m) => m.id === req.resumeNativeId);
       if (!found) throw new Error("Session not found in Pi's session list");
     }
-    const args = ["--mode", "rpc", ...this.toolArgs(req.readOnly === true), ...this.extensionArgs(req.toolEnv), ...this.launchArgs(), "--session-dir", this.sessionDirFor(req.cwd, await this.resolveAgentDir())];
+    const args = this.spawnArgs(req, this.sessionDirFor(req.cwd, await this.resolveAgentDir()));
     if (req.resumeNativeId) args.push("--session", req.resumeNativeId);
     const chat = new PiLiveChat(this.cliCommand, args, this.spawnEnv(req.cwd, req.toolEnv), req.cwd);
     await chat.start();
     return chat;
+  }
+
+  /**
+   * The command line of a chat child. The tool flags come after config.yml's own arguments, as omp's do and the
+   * session directory's do: a `--tools …` there must not be able to give a read-only chat its writing tools back.
+   */
+  protected spawnArgs(req: OpenChatRequest, sessionDir: string): string[] {
+    return ["--mode", "rpc", ...this.extensionArgs(req.toolEnv), ...this.launchArgs(), ...this.toolArgs(req.readOnly === true), "--session-dir", sessionDir];
   }
 
   /** config.yml's own arguments for a chat child (before awui's --session-dir, which must win). */

@@ -17,11 +17,36 @@ describe("opening a harness read-only", () => {
       args(readOnly: boolean) {
         return this.toolArgs(readOnly);
       }
+      argv(readOnly: boolean) {
+        return this.spawnArgs({ cwd: "/p", readOnly }, "/sessions");
+      }
     }
     const pi = new Probe({ command: "pi", home: "/nowhere" } as never);
     expect(pi.args(true)).toEqual([...PI_READ_ONLY_ARGS]);
     expect(pi.args(false)).toEqual([]);
     expect(pi.capabilities.supportsReadOnlyOpen).toBe(true);
+  });
+
+  it("puts a read-only Pi chat's tool flags after config.yml's own arguments, so a --tools there cannot undo them", () => {
+    class Probe extends PiAdapter {
+      argv(readOnly: boolean) {
+        return this.spawnArgs({ cwd: "/p", readOnly }, "/sessions");
+      }
+    }
+    const pi = new Probe({ command: "pi", args: ["--tools", "read,bash,edit,write", "--verbose"] });
+    const argv = pi.argv(true);
+    // The last --tools is the allowlist; the config's own came first.
+    expect(argv.lastIndexOf("--tools")).toBeGreaterThan(argv.indexOf("--verbose"));
+    expect(argv[argv.lastIndexOf("--tools") + 1]).toBe("read,grep,find,ls");
+    expect(argv.indexOf("--no-tools")).toBeGreaterThan(argv.indexOf("--verbose"));
+    // And the session directory still comes last of all.
+    expect(argv.slice(-2)).toEqual(["--session-dir", "/sessions"]);
+    // An ordinary chat gets only the config's own tool flags, and the session directory last.
+    const plain = pi.argv(false);
+    expect(plain).not.toContain("--no-tools");
+    expect(plain).not.toContain("--no-mcp");
+    expect(plain.filter((a) => a === "--tools")).toHaveLength(1);
+    expect(plain.slice(-2)).toEqual(["--session-dir", "/sessions"]);
   });
 
   it("gives omp an allowlist of its three reading built-ins (it has no denylist), no extensions, and approval for the rest", () => {
