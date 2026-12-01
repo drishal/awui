@@ -35,7 +35,7 @@ import { runHeadlessCli } from "./cli-run.js";
 import { SessionMarks, staleSessions, type SweepCandidate } from "./session-marks.js";
 import { AgentStatuses } from "./agent-status.js";
 import { ProjectConfigTrust } from "./project-config.js";
-import { ResumeIntents } from "./resume-intent.js";
+import { ResumeIntents, sessionsToResume } from "./resume-intent.js";
 import { Handovers } from "./handover.js";
 import { TerminalManager } from "./terminal.js";
 import { Routines } from "./routines.js";
@@ -630,10 +630,7 @@ async function main(): Promise<void> {
     try {
       // A chat that is running right now loses its child with this process: record the intent
       // to carry on, so the first open after the restart sends "Resume working." once.
-      const running = manager
-        .list()
-        .filter((chat) => !chat.owner && chat.sessionId && chat.status !== "idle" && chat.status !== "error" && chat.status !== "disposed")
-        .map((chat) => chat.sessionId as string);
+      const running = sessionsToResume(manager.list());
       if (running.length > 0) await resumeIntents.markMany(running).catch(() => undefined);
       // Rooms first: their schedulers may still reach chats the manager is about to close.
       await boards.shutdown();

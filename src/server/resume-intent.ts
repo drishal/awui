@@ -15,6 +15,21 @@ export const MAX_INTENTS = 50;
 /** An intent older than this is dropped: work from last week is not what this chat was doing. */
 export const INTENT_TTL_MS = 24 * 60 * 60_000;
 
+/**
+ * The sessions whose run a shutdown interrupts and the next open should carry on: the user's own chats that are
+ * running right now. Not a chat the server drives itself (a Board room's bot, a peer's task, a side thread, a
+ * handoff's briefing writer): resuming one would spend a model call on work nobody asked to continue.
+ */
+export function sessionsToResume(chats: Iterable<{ owner?: unknown; side?: unknown; purpose?: unknown; sessionId: string | null; status: string }>): string[] {
+  const out: string[] = [];
+  for (const chat of chats) {
+    if (chat.owner || chat.side || chat.purpose || !chat.sessionId) continue;
+    if (chat.status === "idle" || chat.status === "error" || chat.status === "disposed") continue;
+    out.push(chat.sessionId);
+  }
+  return out;
+}
+
 export class ResumeIntents {
   /** Session id → when it was recorded. */
   private readonly bySession = new Map<string, number>();

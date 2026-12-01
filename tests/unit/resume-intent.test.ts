@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { INTENT_TTL_MS, MAX_INTENTS, ResumeIntents } from "../../src/server/resume-intent.js";
+import { INTENT_TTL_MS, MAX_INTENTS, ResumeIntents, sessionsToResume } from "../../src/server/resume-intent.js";
 
 describe("a run interrupted by a restart", () => {
   it("is recorded once, and taken once", async () => {
@@ -52,5 +52,15 @@ describe("a run interrupted by a restart", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("which sessions a shutdown marks to resume", () => {
+  const chat = (over: Record<string, unknown>) => ({ sessionId: "fake:s", status: "running", ...over });
+  it("is the user's own running chats, and no chat the server drives itself", () => {
+    expect(sessionsToResume([chat({ sessionId: "fake:a" }), chat({ sessionId: "fake:b", status: "compacting" })])).toEqual(["fake:a", "fake:b"]);
+    expect(sessionsToResume([chat({ status: "idle" }), chat({ status: "error" }), chat({ status: "disposed" }), chat({ sessionId: null })])).toEqual([]);
+    // A Board bot or a peer's task, a side thread, a handoff's briefing writer: none is resumed.
+    expect(sessionsToResume([chat({ owner: { kind: "room" } }), chat({ side: "chat-1" }), chat({ purpose: "handoff-writer" })])).toEqual([]);
   });
 });
