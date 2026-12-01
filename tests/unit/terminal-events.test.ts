@@ -79,8 +79,10 @@ describe("the event stream of a real terminal", () => {
     await write("printf replay-mark-%s '1'\n");
     await vi.waitFor(() => expect(kept).toContain("replay-mark-1"), { timeout: 6000 });
     try {
-      const second = read(app.port, url, (all) => all.includes("event: replay") && all.includes("live-mark-2"));
-      await new Promise((r) => setTimeout(r, 300));
+      let seen = "";
+      const second = read(app.port, url, (all) => { seen = all; return all.includes("event: replay") && all.includes("live-mark-2"); });
+      // The replay arrives first: only then is the second subscriber attached, and only then is the live output new to it.
+      await vi.waitFor(() => expect(seen).toContain("event: replay"), { timeout: 6000 });
       await write("printf live-mark-%s '2'\n");
       const all = await second;
       const events = all.split("\n\n").filter((e) => e.startsWith("event: terminal") || e.startsWith("event: replay"));
