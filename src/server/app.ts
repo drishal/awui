@@ -3189,8 +3189,11 @@ export async function createApp(deps: AppDeps) {
         let fallback: string | null = null;
         if (writer !== undefined) {
           const outcome = await writeSummary(chat, target, snap, { seed, draft, through, model, writer, running });
-          // A Stop is not a failure to fall back from: no summary goes, and no chat is made.
-          if (!outcome.ok && outcome.stopped) throw new ChatError(409, "handoff_stopped", "The handoff was stopped; no new chat was made");
+          // A Stop is not a failure to fall back from: no summary goes, and no chat is made. It counts whatever the
+          // writer made of it: a Stop that came while the writer was already cleaning up (closing a real child can
+          // take a second) found a finished briefing or a fallback, and still means "do not make a chat". A finished
+          // briefing stays held, so a later retry may use it.
+          if (running.stop.signal.aborted || (!outcome.ok && outcome.stopped)) throw new ChatError(409, "handoff_stopped", "The handoff was stopped; no new chat was made");
           if (outcome.ok) {
             text = outcome.text;
             images = [];

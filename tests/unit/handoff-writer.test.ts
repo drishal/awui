@@ -318,6 +318,30 @@ describe("stopping a handoff that waits on its writer", () => {
     expect((await agent.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "copy" })).status).toBe(201);
   });
 
+  it("counts a Stop that came while the writer was cleaning up, after it had its briefing: no chat, no summary", async () => {
+    // The writer's rename (one of the steps before it is closed) takes a moment, as closing a real child does.
+    const slow = new FakeAdapter({ id: "fake-slow", displayName: "Fake Slow Close", renameDelayMs: 900, chunkDelayMs: 2 });
+    const { app, agent, chat, handoff } = await sourceChat({ extraHarnesses: [slow], handoffWriterTimeoutMs: 60_000 }, "first tool question", "fake-slow");
+    const first = handoff({ prompt: "carry on" }).then((r) => r);
+    // The writer has answered and is idle: what is left is its cleanup.
+    await until(() => app.manager.list().some((c) => c.purpose && c.status === "idle" && c.snapshot().items.some((i) => i.kind === "assistant" && i.text.length > 0)));
+    // Past the writer's own wait loop (it looks every 25 ms), so it has its briefing and is inside the rename.
+    await wait(200);
+    const stop = await agent.delete(`/api/chats/${chat.chatId}/handoff`);
+    expect(stop.status).toBe(202);
+    const res = await first;
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("handoff_stopped");
+    expect(app.manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
+    // The briefing the writer finished is still held, so a retry does not pay for a second writer.
+    const opened = slow.opened.length;
+    const retry = await handoff({ prompt: "carry on" });
+    expect(retry.status).toBe(201);
+    expect((retry.body as HandoffResult).how).toBe("written");
+    expect(slow.opened.length).toBe(opened);
+  });
+
   it("is a 404 when nothing is running, and for a handoff that has no writer to stop", async () => {
     const { agent, chat } = await sourceChat();
     expect((await agent.delete(`/api/chats/${chat.chatId}/handoff`)).status).toBe(404);

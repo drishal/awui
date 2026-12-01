@@ -198,6 +198,8 @@ export interface FakeAdapterOptions {
   stopDelayMs?: number;
   /** A new chat learns its session id only once its first prompt is in, as Hermes does (a chat's own `session` event). */
   lateSessionId?: boolean;
+  /** How long renaming a session takes (a real harness writes a file or asks its server): a test stops a handoff while it waits. */
+  renameDelayMs?: number;
   capabilities?: Partial<HarnessCapabilities>;
 }
 
@@ -231,11 +233,13 @@ export class FakeAdapter implements HarnessAdapter {
   private readonly resumeDelayMs: number;
   private readonly stopDelayMs: number;
   private readonly lateSessionId: boolean;
+  private readonly renameDelayMs: number;
 
   constructor(options: FakeAdapterOptions = {}) {
     this.resumeDelayMs = options.resumeDelayMs ?? 0;
     this.stopDelayMs = options.stopDelayMs ?? 0;
     this.lateSessionId = options.lateSessionId === true;
+    this.renameDelayMs = options.renameDelayMs ?? 0;
     this.id = asHarnessId(options.id ?? "fake");
     this.displayName = options.displayName ?? "Fake";
     this.chunkDelayMs = options.chunkDelayMs ?? 15;
@@ -429,6 +433,7 @@ export class FakeAdapter implements HarnessAdapter {
     }
     const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests);
     if (this.lateSessionId && !req.resumeNativeId) live.withholdSessionId();
+    live.renameDelayMs = this.renameDelayMs;
     return live;
   }
 
@@ -664,7 +669,11 @@ class FakeLiveChat implements LiveChat {
     this.emit({ type: "config", config: await this.getConfig() });
   }
 
+  /** How long a rename takes, for an adapter with `renameDelayMs`. */
+  renameDelayMs = 0;
+
   async rename(name: string): Promise<void> {
+    if (this.renameDelayMs > 0) await sleep(this.renameDelayMs);
     this.session.title = name;
     this.emit({ type: "title", title: name });
   }
