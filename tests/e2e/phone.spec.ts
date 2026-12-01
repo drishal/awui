@@ -219,7 +219,7 @@ test("a phone composer folds its pickers into one settings chip", async ({ page 
   await expect(sheet).toBeVisible();
   // The harness is inline (changing it is a handoff); the chat's own one is checked.
   await expect(sheet.getByRole("button", { name: /^Fake This chat/ })).toBeDisabled();
-  await expect(sheet.getByRole("button", { name: /Fake B/ })).toContainText("Copies the conversation");
+  await expect(sheet.getByRole("button", { name: /Fake B/ })).toContainText("Copies the turns");
   // A row opens that picker's own sheet over this one; picking closes both.
   await sheet.getByRole("button", { name: /Fake Echo/ }).click();
   const models = page.getByRole("listbox", { name: "Models" });
@@ -227,6 +227,41 @@ test("a phone composer folds its pickers into one settings chip", async ({ page 
   await models.getByRole("option", { name: /Fake Slow/ }).click();
   await expect(sheet).toBeHidden();
   await expect(chip).toContainText("Fake Slow");
+});
+
+test("a handoff opens as a pane inside the settings sheet, and Back returns to its row", async ({ page }) => {
+  await signInAndOpen(page);
+  await page.keyboard.press("Escape");
+  await newChat(page);
+  await page.keyboard.press("Escape");
+  await sendAndWait(page, "first tool question");
+  await page.getByTestId("config-chip").click();
+  const sheet = page.getByRole("dialog", { name: "Chat settings" });
+  const row = sheet.getByRole("button", { name: /Fake B/ });
+  await row.click();
+  // The same sheet, now the handoff pane: no second dialog opened over it.
+  const pane = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await expect(pane).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(pane.getByRole("radio", { name: /Copy the turns/ })).toBeChecked();
+  await expect(pane.getByRole("radio", { name: /Send a summary/ })).toBeVisible();
+  // Hand off is the sheet's full width, a thumb-sized row.
+  const action = await pane.getByRole("button", { name: "Hand off", exact: true }).boundingBox();
+  const body = await pane.locator(".handoff-form").boundingBox();
+  expect(action!.height).toBeGreaterThanOrEqual(44);
+  expect(Math.abs(action!.width - body!.width)).toBeLessThan(2);
+  // Back goes to the settings and puts focus on the row that opened the pane; nothing was handed off.
+  await pane.getByRole("button", { name: "Back to chat settings" }).click();
+  await expect(page.getByRole("dialog", { name: "Chat settings" })).toBeVisible();
+  await expect(row).toBeFocused();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  // Again, and this time hand off, picking the summary.
+  await row.click();
+  await page.getByRole("dialog", { name: "Hand off to Fake B" }).getByRole("radio", { name: /Send a summary/ }).check();
+  await page.getByRole("dialog", { name: "Hand off to Fake B" }).getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  await expect(page.getByText(/^Continued in Fake B · summary of 1 turn/)).toBeVisible();
 });
 
 test("a phone keeps prompts and tool rows compact", async ({ page }) => {

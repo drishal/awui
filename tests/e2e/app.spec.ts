@@ -1651,12 +1651,113 @@ test("composer harness chip hands the chat off to another harness", async ({ pag
   const targets = page.getByRole("listbox", { name: "Hand off to" });
   // The chat's own harness is listed but cannot be picked; a target says how it continues.
   await expect(targets.getByRole("option", { name: "Fake", exact: true })).toHaveAttribute("aria-disabled", "true");
-  await expect(targets.getByRole("option", { name: "Fake B", exact: true })).toContainText("Copies the conversation");
+  await expect(targets.getByRole("option", { name: "Fake B", exact: true })).toContainText("Copies the turns");
   await targets.getByRole("option", { name: "Fake B", exact: true }).click();
+  // Picking only opens the dialog: the chat has not moved, and Hand off has the focus, so Enter is the fast path.
+  const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await expect(dialog).toBeVisible();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  await expect(dialog.getByRole("radio", { name: /Copy the turns/ })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: /Send a summary/ })).not.toBeChecked();
+  await expect(dialog.getByRole("button", { name: "Hand off", exact: true })).toBeFocused();
+  // Fake B takes a model, so the dialog offers one; left alone, the new chat starts on its own default.
+  await expect(dialog.getByTestId("model-picker")).toBeVisible();
+  await page.keyboard.press("Enter");
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
   await expect(prompts(page)).toHaveText(["first tool question"]);
   await expect(status(page)).toHaveText("Idle");
-  await expect(page.getByText(/Continued in .*model reset to default/)).toBeVisible();
+  await expect(page.getByText("Continued in Fake B · copied 1 turn")).toBeVisible();
+  await expect(page.getByText(/model reset to default/)).toHaveCount(0);
+});
+
+test("the handoff dialog can be cancelled and leaves the chat as it was", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake B", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  // Escape does the same.
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake B", exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  await expect(page.getByText(/Continued in/)).toHaveCount(0);
+});
+
+test("the handoff dialog sends a summary and the draft to the model it was told", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  await page.getByRole("textbox", { name: "Message" }).fill("now finish it");
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake B", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await expect(dialog.getByText("Your draft goes with it as the first request.")).toBeVisible();
+  await dialog.getByRole("radio", { name: /Send a summary/ }).check();
+  await dialog.getByTestId("model-picker").click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("option", { name: /Fake Slow/ }).click();
+  await expect(dialog.getByTestId("model-picker")).toContainText("Fake Slow");
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  await expect(page.getByText("Continued in Fake B · summary of 1 turn · Fake Slow")).toBeVisible();
+  // One prompt, framed as context, ending on the draft; no copied turns.
+  await expect(prompts(page)).toHaveCount(1);
+  await expect(prompts(page).first()).toContainText("continuing here from Fake");
+  await expect(prompts(page).first()).toContainText("now finish it");
+  await expect(page.getByTestId("model-picker")).toContainText("Fake Slow");
+});
+
+test("a failed handoff stays in the dialog with its reason, and a retry of the same choice keeps its key", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  const keys: string[] = [];
+  let calls = 0;
+  await page.route("**/api/chats/*/handoff", async (route) => {
+    calls += 1;
+    keys.push(route.request().headers()["idempotency-key"] ?? "");
+    // The server answers an error; then the answer is lost on the way; then the request goes through.
+    if (calls === 1) return route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "It would not start.", code: "handoff_failed" }) });
+    if (calls === 2) return route.abort();
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  await page.getByRole("listbox", { name: "Hand off to" }).getByRole("option", { name: "Fake B", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Fake B could not start: It would not start. This chat is unchanged.");
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake");
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Cannot reach the server");
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
+  expect(calls).toBe(3);
+  // A 502 is no answer worth keeping, so its retry is the same confirmation; a lost one is the same too.
+  expect(new Set(keys).size).toBe(1);
+  expect(keys[0]).not.toBe("");
+});
+
+test("a harness that cannot keep past turns offers only the summary, with the reason", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "first tool question");
+  await page.getByRole("button", { name: "Hand off from Fake to another harness", exact: true }).click();
+  const menu = page.getByRole("listbox", { name: "Hand off to" });
+  await expect(menu.getByRole("option", { name: "OpenCode", exact: true })).toContainText("Sends a summary");
+  await menu.getByRole("option", { name: "OpenCode", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Hand off to OpenCode" });
+  await expect(dialog.getByRole("radio", { name: /Copy the turns/ })).toBeDisabled();
+  await expect(dialog.getByText("OpenCode cannot take past turns.")).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: /Send a summary/ })).toBeChecked();
+  await dialog.getByRole("button", { name: "Hand off", exact: true }).click();
+  await expect(page.locator(".chat-sub .badge")).toHaveText("OpenCode");
+  await expect(page.getByText(/^Continued in OpenCode · summary of 1 turn/)).toBeVisible();
 });
 
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

@@ -48,6 +48,7 @@ import type {
   WorkspaceInfo,
 } from "../shared/protocol.js";
 import { api, ApiError, errorText, idempotencyKey } from "./api.js";
+import { handoffModelName, handoffNotice, type HandoffOptions } from "../shared/handoff.js";
 import { checkForNewBuild, rememberBuild, reloadApp, watchForNewBuild } from "./app-update.js";
 import { useBanner } from "./banner.js";
 import { useBootstrap } from "./bootstrap.js";
@@ -1801,22 +1802,26 @@ export function App() {
     }
   };
 
-  /** Continue this chat in another harness; the draft (if any) seeds its first turn. */
-  const handoffChat = async (harnessId: string, draft: string): Promise<void> => {
+  /**
+   * Continue this chat in another harness, the way the dialog chose; the draft (if any) seeds its first turn.
+   * It throws what the server said, for the dialog to show beside the chat it left unchanged; `key` is the
+   * confirmation's own, so a retry after a lost answer returns the same new chat.
+   */
+  const handoffChat = async (harnessId: string, draft: string, opts: HandoffOptions, key: string): Promise<void> => {
     if (!chat) return;
     const prompt = draft.trim() ? draft : undefined;
+    let result: HandoffResult;
     try {
-      const { snapshot: next } = await api<HandoffResult>(`/api/chats/${chat.chatId}/handoff`, { body: { harness: harnessId, ...(prompt ? { prompt } : {}) } });
-      const target = boot?.harnesses.find((h) => h.id === harnessId);
-      const turns = chat.items.filter((i) => i.kind === "user" && !i.command).length;
-      showChat(next);
-      // A harness that keeps past turns got a copy; any other was briefed in its first prompt.
-      const how = target?.capabilities.supportsHandoff ? "" : ` from a summary of ${turns} ${turns === 1 ? "turn" : "turns"}`;
-      setBanner({ level: "info", text: `Continued in ${target?.displayName ?? harnessId}${how} · model reset to default` });
-      void refreshSessions();
+      result = await api<HandoffResult>(`/api/chats/${chat.chatId}/handoff`, { body: { harness: harnessId, how: opts.how, ...(opts.model ? { model: opts.model } : {}), ...(prompt ? { prompt } : {}) }, idempotencyKey: key });
     } catch (e) {
-      fail(e);
+      // It went through and the new chat has closed since: the list is where it is now.
+      if (e instanceof ApiError && e.code === "handoff_chat_gone") void refreshSessions();
+      throw e;
     }
+    const target = boot?.harnesses.find((h) => h.id === harnessId);
+    showChat(result.snapshot);
+    setBanner({ level: "info", text: handoffNotice({ target: target?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config) }) });
+    void refreshSessions();
   };
 
   /** Shares this chat as an expiring guest link; the URL is shown once for copying. */
@@ -2886,7 +2891,7 @@ export function App() {
                     onAnswer={answer}
                     onConfig={configure}
                     onConfigError={fail}
-                    onHandoff={(id, draft) => handoffChat(id, draft)}
+                    onHandoff={handoffChat}
                     draftTransfer={mainDraft}
                     onNewChat={() => void newChat(chat.workspace, { newTab: true })}
                     onDefaultChat={(quiet) => newDefaultChat(quiet)}
@@ -2942,7 +2947,7 @@ export function App() {
                   onAnswer={answer}
                   onConfig={configure}
                     onConfigError={fail}
-                  onHandoff={(id, draft) => handoffChat(id, draft)}
+                  onHandoff={handoffChat}
                   onNewChat={() => void newChat(chat.workspace, { newTab: true })}
                   onDefaultChat={(quiet) => newDefaultChat(quiet)}
                   onOpenTask={(task) => void openDelegated(task)}

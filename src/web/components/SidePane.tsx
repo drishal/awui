@@ -118,6 +118,8 @@ export function SidePane({
   const { chat, setChat, conn } = useChatStream({ onSignedOut, hash: false });
   const [opening, setOpening] = useState<ProjectSession | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** What the last handoff in this pane did, shown until the next action. */
+  const [note, setNote] = useState<string | null>(null);
   // A slow earlier pick must not replace the chat the user picked next.
   const picking = useRef(0);
   useEffect(() => {
@@ -150,7 +152,7 @@ export function SidePane({
   };
 
   const fail = (e: unknown) => setError(errorText(e));
-  const actions = chat ? chatActions(chat, setChat, { fail, onReplaced: (next) => setChat(next) }) : null;
+  const actions = chat ? chatActions(chat, setChat, { fail, onReplaced: (next) => setChat(next), onHandedOff: setNote, harnesses }) : null;
   const harness = chat ? harnesses.find((h) => h.id === chat.harnessId) : undefined;
   const hasPrompt = chat ? chat.items.some((i) => i.kind === "user") : false;
   // In place (Hermes, Pi and omp through /rewind-to): Edit and Retry work here. Otherwise the main pane branches.
@@ -206,6 +208,14 @@ export function SidePane({
           <IconX size={15} />
         </button>
       </header>
+      {note ? (
+        <div className="banner banner-info">
+          <span>{note}</span>
+          <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setNote(null)}>
+            ✕
+          </button>
+        </div>
+      ) : null}
       {error ? (
         <div className="banner banner-error" role="alert">
           <span>{error}</span>

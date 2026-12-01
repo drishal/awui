@@ -949,6 +949,14 @@ test("the desktop handoff names its action and opens the real native choices", a
   await expect(menu.getByRole("option", { name: "Fake B", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
+  // Picking a target asks how first; Escape leaves the chat where it was.
+  await trigger.click();
+  await menu.getByRole("option", { name: "Fake B", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
+  await expect(dialog.getByRole("button", { name: "Hand off", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toContainText("OpenCode");
 });
 
 

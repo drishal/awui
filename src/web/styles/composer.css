@@ -1054,6 +1054,112 @@
   font-size: 12px;
 }
 
+/* The handoff form: the dialog on a wide screen, and a pane of the phone's settings sheet. One model row, the
+   two ways to continue as radios with their hint under the name, then the notes and the actions. */
+.handoff-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: min(380px, 100%);
+}
+
+.handoff-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.handoff-label {
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+  color: var(--muted-text);
+}
+
+.handoff-how {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.handoff-how > .handoff-label {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.handoff-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+}
+
+.handoff-option:hover:not(.is-disabled) {
+  background: var(--hover);
+}
+
+.handoff-option.is-disabled {
+  cursor: default;
+}
+
+.handoff-option input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.handoff-option-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.handoff-option-name {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.handoff-option.is-disabled .handoff-option-name {
+  color: var(--muted-text);
+}
+
+.handoff-option-hint,
+.handoff-note {
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.handoff-note {
+  margin: 0;
+}
+
+.handoff-form .dialog-actions {
+  margin-top: 4px;
+}
+
+/* On the phone the pane's one action is the sheet's width, a thumb-sized row like the choices above it. */
+.handoff-form.is-pane .handoff-actions .btn {
+  width: 100%;
+  min-height: 44px;
+}
+
+.handoff-form.is-pane {
+  min-width: 0;
+}
+
+.handoff-form.is-pane .handoff-option {
+  min-height: 48px;
+  align-items: center;
+}
+
 .config-row {
   display: flex;
   align-items: center;

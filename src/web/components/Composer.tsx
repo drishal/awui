@@ -43,6 +43,7 @@ import { ROTATION_OFF_KEY, chatRotation } from "../rotation.js";
 import { fluidEffectsOn } from "../capillary.js";
 import { boxOf } from "../measure.js";
 import { useDismiss, useLeave, useMediaQuery, useMorph, useNow } from "../hooks.js";
+import type { HandoffOptions } from "../../shared/handoff.js";
 import { durationMs, glide, handheld, land, motionOff, peekBox, pending as pendingHandoff, takeBox, type Box } from "../morph.js";
 import { composerFolded } from "../composer-fold.js";
 import { DirenvRow, GitPanel, GitRow } from "./GitStatusView.js";
@@ -140,7 +141,8 @@ export function Composer({
   onConfig: (patch: ConfigPatch) => Promise<void>;
   onConfigError: (error: unknown) => void;
   onRefreshModels: () => Promise<void>;
-  onHandoff: (harnessId: string, draft: string) => Promise<void>;
+  /** Hand the chat off the way the dialog chose, carrying the draft; throws what the server said. */
+  onHandoff: (harnessId: string, draft: string, opts: HandoffOptions, key: string) => Promise<void>;
   /** Starts a fresh chat on the harness's default primary role, when this harness supports that inverse. */
   onDefaultChat?: (quiet?: boolean) => Promise<void>;
   /** Ctrl+Alt+Enter: once the message is sent, open a new chat. */
@@ -1411,7 +1413,7 @@ export function Composer({
                 </>
               ) : null}
             </div>
-            <ComposerControls chat={chat} harnesses={harnesses} onConfig={onConfig} onConfigError={onConfigError} onRefreshModels={onRefreshModels} onHandoff={(id) => onHandoff(id, text)} onDefaultChat={onDefaultChat} />
+            <ComposerControls chat={chat} harnesses={harnesses} onConfig={onConfig} onConfigError={onConfigError} onRefreshModels={onRefreshModels} draft={text} onHandoff={(id, opts, key) => onHandoff(id, text, opts, key)} onDefaultChat={onDefaultChat} />
             <div className="composer-actions">
               {tooLong ? (
                 <span className="composer-error">

@@ -5,6 +5,12 @@
 /** How the new chat gets the conversation: its turns copied into the target's own store, or a summary as its first message. */
 export type HandoffHow = "copy" | "summary";
 
+/** What a client asks of a handoff besides its target: how, and the model the new chat starts on (absent: the target's default). */
+export interface HandoffOptions {
+  how: HandoffHow;
+  model?: string;
+}
+
 /** What a finished handoff did: `copied` and `summary` are the two requests; `written` is a summary a model wrote (a later phase). */
 export type HandoffDone = "copied" | "summary" | "written";
 
@@ -44,3 +50,48 @@ export const howFor = (target: Copyable): HandoffHow => (canCopy(target) ? "copy
 
 /** Whether `how` is allowed for this target: a summary always is, a copy only where the target stores turns. */
 export const howAllowed = (how: HandoffHow, target: Copyable): boolean => how === "summary" || canCopy(target);
+
+/** The button's and the status line's words while a handoff runs, with the target's name where there is room for it. */
+export const HANDOFF_BUSY = "Handing off…";
+export const handoffBusyFor = (displayName: string): string => `Handing off to ${displayName}…`;
+
+/** The line a new chat opens with, from what the server said it did: "Continued in Fake B · copied 1 turn · Fake Echo". */
+export function handoffNotice(done: { target: string; how: HandoffDone; turns: number; model?: string | null }): string {
+  const turns = `${done.turns} ${done.turns === 1 ? "turn" : "turns"}`;
+  const what = done.how === "copied" ? `copied ${turns}` : done.how === "written" ? `summary of ${turns}, written by a model` : `summary of ${turns}`;
+  return `Continued in ${done.target} · ${what}${done.model ? ` · ${done.model}` : ""}`;
+}
+
+/** A model's name as the user knows it: the catalog's name for the key, else the key itself, or null for none. */
+export function handoffModelName(config: { model: string | null; models: Array<{ key: string; name: string }> }): string | null {
+  if (!config.model) return null;
+  return config.models.find((m) => m.key === config.model)?.name ?? config.model;
+}
+
+/** What a failed handoff request looked like, as a client sees it (an ApiError's three fields). */
+export interface HandoffFailure {
+  status: number;
+  code: string;
+  message: string;
+}
+
+/**
+ * Words for a handoff the server did not carry out, always ending with what happened to the source. `running`
+ * is whether the chat was running when the user confirmed: only then can the server have stopped it, and it did
+ * so only once its early checks passed (a refused draft, a duplicate, an unavailable target did not stop it).
+ */
+export function handoffFailureText(target: string, failure: HandoffFailure, running: boolean): string {
+  if (failure.code === "handoff_running") return "A handoff of this chat is already in progress. This chat is unchanged.";
+  if (failure.code === "handoff_chat_gone") return `The handoff to ${target} went through, but its new chat has since been closed; find it in the session list. This chat is unchanged.`;
+  if (failure.code === "message_too_long") return `Your draft is too long to carry into ${target}. Shorten it and try again. This chat is unchanged.`;
+  const stopped = running && (failure.status >= 500 || failure.code === "empty_handoff");
+  const why = failure.message.replace(/[.\s]+$/, "");
+  return `${target} could not start: ${why}. This chat is unchanged${stopped ? ", but its run was already stopped" : ""}.`;
+}
+
+/**
+ * Whether the server gave a definite answer to the request: its key is then spent (a 4xx is kept for ten minutes,
+ * so asking again with it would only hear the same thing), and a retry after the user changes something needs a new
+ * one. No answer, a 5xx, and "still running" leave it unknown, so a retry keeps its key and cannot make a second chat.
+ */
+export const handoffAnswered = (failure: Pick<HandoffFailure, "status" | "code">): boolean => failure.status >= 400 && failure.status < 500 && failure.code !== "request_in_progress";

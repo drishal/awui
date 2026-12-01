@@ -3,7 +3,9 @@
 // thinking level, re-read the models, and hand the chat off. The chat beside
 // the main one uses these; the main pane's own versions in App.tsx do more
 // (Edit and Retry by branching, forks, file undo), so it keeps them.
-import type { ChatSnapshot, ConfigPatch, HandoffResult, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
+import type { HandoffOptions } from "../shared/handoff.js";
+import { handoffModelName, handoffNotice } from "../shared/handoff.js";
+import type { ChatSnapshot, ConfigPatch, HandoffResult, HarnessStatus, ImageAttachment, InteractionAnswer, SendMode } from "../shared/protocol.js";
 import { api, ApiError } from "./api.js";
 import type { ChatState } from "./chat-state.js";
 import { appCommand } from "./commands.js";
@@ -14,13 +16,14 @@ export interface ChatActions {
   answer: (requestId: string, answer: InteractionAnswer) => Promise<void>;
   configure: (patch: ConfigPatch) => Promise<void>;
   refreshModels: () => Promise<void>;
-  handoff: (harnessId: string, draft: string) => Promise<void>;
+  /** Hand the chat off the way the dialog chose; throws what the server said, for the dialog to show. */
+  handoff: (harnessId: string, draft: string, opts: HandoffOptions, key: string) => Promise<void>;
 }
 
 export function chatActions(
   chat: ChatState,
   setChat: (update: (prev: ChatState | null) => ChatState | null) => void,
-  { fail, onReplaced }: { fail: (e: unknown) => void; onReplaced: (snapshot: ChatSnapshot) => void },
+  { fail, onReplaced, onHandedOff, harnesses }: { fail: (e: unknown) => void; onReplaced: (snapshot: ChatSnapshot) => void; /** The line the new chat opens with ("Continued in Fake B · copied 1 turn"). */ onHandedOff?: (notice: string) => void; /** The names the notice uses. */ harnesses?: HarnessStatus[] },
 ): ChatActions {
   const id = chat.chatId;
   return {
@@ -74,12 +77,11 @@ export function chatActions(
         fail(e);
       }
     },
-    handoff: async (harnessId, draft) => {
-      try {
-        onReplaced((await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: { harness: harnessId, ...(draft.trim() ? { prompt: draft } : {}) } })).snapshot);
-      } catch (e) {
-        fail(e);
-      }
+    handoff: async (harnessId, draft, opts, key) => {
+      const prompt = draft.trim() ? draft : undefined;
+      const result = await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: { harness: harnessId, how: opts.how, ...(opts.model ? { model: opts.model } : {}), ...(prompt ? { prompt } : {}) }, idempotencyKey: key });
+      onReplaced(result.snapshot);
+      onHandedOff?.(handoffNotice({ target: harnesses?.find((h) => h.id === harnessId)?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config) }));
     },
   };
 }

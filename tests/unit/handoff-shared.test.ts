@@ -1,6 +1,6 @@
 // The handoff choices every client and the server share: the labels, the default way, and what is allowed.
 import { describe, expect, it } from "vitest";
-import { HANDOFF_HINTS, HANDOFF_LABELS, HANDOFF_NOTES, HANDOFF_SHORT_HINTS, cannotCopyReason, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
+import { HANDOFF_BUSY, handoffAnswered, handoffBusyFor, handoffFailureText, handoffModelName, handoffNotice, HANDOFF_HINTS, HANDOFF_LABELS, HANDOFF_NOTES, HANDOFF_SHORT_HINTS, cannotCopyReason, canCopy, howAllowed, howFor } from "../../src/shared/handoff.js";
 
 const keeps = { capabilities: { supportsHandoff: true } };
 const cannot = { capabilities: { supportsHandoff: false } };
@@ -30,5 +30,34 @@ describe("handoff choices", () => {
     expect(HANDOFF_NOTES).toEqual({ copy: "Copies the turns", summary: "Sends a summary" });
     expect(HANDOFF_SHORT_HINTS).toEqual({ copy: "copies turns", summary: "sends summary" });
     expect(cannotCopyReason("Claude Code")).toBe("Claude Code cannot take past turns.");
+  });
+
+  it("words the notice a new chat opens with", () => {
+    expect(handoffNotice({ target: "Fake B", how: "copied", turns: 1, model: "Fake Echo" })).toBe("Continued in Fake B · copied 1 turn · Fake Echo");
+    expect(handoffNotice({ target: "Claude Code", how: "summary", turns: 12 })).toBe("Continued in Claude Code · summary of 12 turns");
+    expect(handoffNotice({ target: "Claude Code", how: "summary", turns: 2, model: null })).not.toContain("null");
+    expect(handoffModelName({ model: "a/b", models: [{ key: "a/b", name: "B" }] })).toBe("B");
+    expect(handoffModelName({ model: "x/y", models: [] })).toBe("x/y");
+    expect(handoffModelName({ model: null, models: [] })).toBeNull();
+    expect(HANDOFF_BUSY).toBe("Handing off…");
+    expect(handoffBusyFor("Fake B")).toBe("Handing off to Fake B…");
+  });
+
+  it("says what happened to the source only when it could have been stopped", () => {
+    const bad = (status: number, code: string, message = "The target broke.") => ({ status, code, message });
+    expect(handoffFailureText("Fake B", bad(502, "handoff_failed", "It could not start."), true)).toBe("Fake B could not start: It could not start. This chat is unchanged, but its run was already stopped.");
+    expect(handoffFailureText("Fake B", bad(502, "handoff_failed"), false)).toBe("Fake B could not start: The target broke. This chat is unchanged.");
+    expect(handoffFailureText("Fake B", bad(400, "cannot_copy"), true)).not.toContain("stopped");
+    expect(handoffFailureText("Fake B", bad(413, "message_too_long"), true)).toMatch(/too long.*unchanged/);
+    expect(handoffFailureText("Fake B", bad(409, "handoff_running"), true)).toMatch(/already in progress/);
+    expect(handoffFailureText("Fake B", bad(409, "handoff_chat_gone"), false)).toMatch(/went through/);
+  });
+
+  it("keeps a key for a request whose answer is unknown and drops it once the server answered", () => {
+    expect(handoffAnswered({ status: 0, code: "network" })).toBe(false);
+    expect(handoffAnswered({ status: 502, code: "handoff_failed" })).toBe(false);
+    expect(handoffAnswered({ status: 409, code: "request_in_progress" })).toBe(false);
+    expect(handoffAnswered({ status: 409, code: "handoff_running" })).toBe(true);
+    expect(handoffAnswered({ status: 400, code: "cannot_copy" })).toBe(true);
   });
 });

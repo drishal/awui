@@ -2,6 +2,7 @@
 // A primary-agent choice opens a sub-pane of this same native Dialog, not an
 // overlay that can escape the parent sheet. Back restores the settings list.
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { HandoffForm, type RunHandoff } from "./HandoffDialog.js";
 import { AgentPicker } from "./AgentPicker.js";
 import { AgentOptions } from "./AgentOptions.js";
 import type { ChatState } from "../chat-state.js";
@@ -48,7 +49,46 @@ function AgentPane({ harnessName, agents, current, disabled, applying, returning
 
 
 
-export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandoff, onRefreshModels, onClose, morphFrom }: {
+/**
+ * "Hand off to <harness>" inside this same sheet, as Primary agent opens its own pane: the same form the desktop
+ * dialog has, stacked, with Hand off full width. Back returns to the list (the caller puts focus back on the row).
+ */
+function HandoffPane({ target, chat, draft, busy, onBack, onBusy, run, onClose, onError }: { target: HarnessStatus; chat: ChatState; draft: string; busy: boolean; onBack: () => void; onBusy: (busy: boolean) => void; run: RunHandoff; onClose: () => void; onError: (error: unknown) => void }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root || motionOff() || typeof root.animate !== "function") return;
+    const enter = root.animate(
+      [{ opacity: 0.72, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
+      { id: "morph:pane", duration: POPUP_ENTER_MS, easing: "cubic-bezier(.65,0,.35,1)" },
+    );
+    return () => enter.cancel();
+  }, []);
+  const onKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Escape" || busy) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onBack();
+  };
+  return (
+    <div className="config-handoff-pane" ref={rootRef} onKeyDown={onKey}>
+      <button type="button" className="btn btn-ghost config-back" disabled={busy} title={busy ? "Wait until the handoff starts" : "Back to chat settings"} onClick={onBack}><IconArrowLeft size={14} />Back to chat settings</button>
+      <HandoffForm
+        pane
+        target={target}
+        workspaceId={chat.workspace.id}
+        running={chat.status === "running" || chat.status === "compacting" || chat.status === "stopping"}
+        draft={draft}
+        run={run}
+        onBusy={onBusy}
+        onClose={onClose}
+        onDetachedError={onError}
+      />
+    </div>
+  );
+}
+
+export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, onHandoff, onHandoffError, onRefreshModels, onClose, morphFrom }: {
   chat: ChatState;
   /** The chip that opened this sheet: on a phone the sheet grows out of its box (Dialog). */
   morphFrom?: { current: HTMLElement | null };
@@ -56,14 +96,21 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandof
   onConfig: (patch: ConfigPatch) => Promise<void>;
   /** Starts a fresh native chat on the harness default; only supplied when the harness supports this inverse. */
   onDefaultChat?: () => Promise<void>;
-  onHandoff: (harnessId: string) => Promise<void>;
+  /** The composer's text: a handoff carries it as the new chat's first request. */
+  draft: string;
+  onHandoff: RunHandoff;
+  /** A handoff that fails after this sheet was closed (its request is not cancelled by closing). */
+  onHandoffError: (error: unknown) => void;
   onRefreshModels: () => Promise<void>;
   onClose: () => void;
 }) {
   const caps = chat.capabilities;
   const { config } = chat;
   const idle = chat.status === "idle" || chat.status === "error";
-  const [pending, setPending] = useState<string | null>(null);
+  /** The harness whose handoff pane is open, and whether its request is in flight (the one pending action). */
+  const [handingTo, setHandingTo] = useState<HarnessStatus | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const refocusChoice = useRef<string | null>(null);
   const [choosing, setChoosing] = useState(false);
   const [returning, setReturning] = useState(false);
   const transitioning = useRef(false);
@@ -85,6 +132,18 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandof
       ownerRef.current?.querySelector<HTMLElement>(".dialog-body")?.style.removeProperty("height");
     }
   }, [choosing, returning]);
+  // Back from the handoff pane: focus returns to the row that opened it.
+  useLayoutEffect(() => {
+    if (handingTo !== null || refocusChoice.current === null) return;
+    const id = refocusChoice.current;
+    refocusChoice.current = null;
+    ownerRef.current?.querySelector<HTMLButtonElement>(`[data-handoff-target="${CSS.escape(id)}"]`)?.focus();
+  }, [handingTo]);
+  const closeHandoff = () => {
+    if (handoffBusy) return;
+    refocusChoice.current = handingTo?.id ?? null;
+    setHandingTo(null);
+  };
   const settingsHeight = useRef<number | null>(null);
   const [applying, setApplying] = useState(false);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -170,8 +229,10 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandof
     setChoosing(true);
   };
   return (
-    <Dialog title={choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
-      {agents && choosing ? (
+    <Dialog title={handingTo ? `Hand off to ${handingTo.displayName}` : choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
+      {handingTo ? (
+        <HandoffPane target={handingTo} chat={chat} draft={draft} busy={handoffBusy} onBack={closeHandoff} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} />
+      ) : agents && choosing ? (
         <AgentPane harnessName={harnesses.find(h => h.id === chat.harnessId)?.displayName ?? chat.harnessId} agents={agents} current={config.agent ?? null} disabled={!idle || applying} applying={applying} returning={returning} error={configError} onBack={back} onSelect={(agent) => pick({ agent })} onDefault={useDefault} />
       ) : (
         <>
@@ -203,10 +264,10 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, onHandof
               const here = h.id === chat.harnessId;
               const note = here ? "This chat" : (choice.blocked ?? choice.note);
               return (
-                <button key={h.id} type="button" className="config-choice" disabled={here || choice.blocked !== null || pending !== null || applying} aria-current={here ? "true" : undefined}
-                  onClick={() => { setPending(h.id); void onHandoff(h.id).finally(() => setPending(null)); }}>
+                <button key={h.id} type="button" className="config-choice" disabled={here || choice.blocked !== null || applying} aria-current={here ? "true" : undefined} data-handoff-target={h.id}
+                  onClick={() => { setConfigError(null); setHandingTo(h); }}>
                   <span className="harness-dot" style={harnessColor(h.id)}><HarnessMark harness={h} /></span>
-                  <span className="config-choice-main"><span className="config-choice-name">{h.displayName}</span><span className="config-choice-note">{pending === h.id ? "Handing off…" : note}</span></span>
+                  <span className="config-choice-main"><span className="config-choice-name">{h.displayName}</span><span className="config-choice-note">{note}</span></span>
                   {here ? <IconCheck size={14} /> : null}
                 </button>
               );
