@@ -2104,7 +2104,7 @@ export const handoffSchema = z.object({
   how: z.enum(["copy", "summary"]).optional(),
   /** The target's model, set before its first message runs. */
   model: z.string().min(1).max(512).optional(),
-  /** Only with a summary. {} = the server's default writer. Accepted now and not used yet. */
+  /** Only with a summary (400 `writer_needs_summary` otherwise). {} = the server's default writer. Accepted now and not used yet. */
   writer: z.object({ harness: z.string().min(1).max(64).optional(), model: z.string().min(1).max(512).optional() }).strict().optional(),
 });
 /** What a handoff did: the new chat, and how it got the conversation. */

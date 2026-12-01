@@ -256,6 +256,24 @@ describe("chat lifecycle over HTTP + SSE", () => {
       sse.close();
     });
 
+    it("refuses a writer unless the handoff is a summary, before anything is stopped or made", async () => {
+      const { sse, handoff, open } = await oneTurn();
+      // How is copy, or left out where the target copies: either way there is no summary for a writer to write.
+      for (const body of [{ how: "copy", writer: {} }, { writer: {} }, { writer: { harness: "fake" } }]) {
+        const refused = await handoff(body);
+        expect(refused.status).toBe(400);
+        expect(refused.body.error?.code ?? refused.body.code).toBe("writer_needs_summary");
+      }
+      expect((t as TestApp).manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(0);
+      // With a summary it goes through as the summary the server builds itself: no model wrote it.
+      const moved = await handoff({ how: "summary", writer: {} });
+      expect(moved.status).toBe(201);
+      expect(moved.body).toMatchObject({ how: "summary", fallback: null });
+      expect(moved.body).not.toHaveProperty("writer");
+      expect(open(moved.body as HandoffResult).harnessId).toBe("fake-b");
+      sse.close();
+    });
+
     it("refuses a draft that cannot fit before stopping the running source", async () => {
       const { agent, ws } = await setup();
       const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;

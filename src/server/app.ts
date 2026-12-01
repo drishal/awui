@@ -3057,7 +3057,7 @@ export async function createApp(deps: AppDeps) {
   const handoffChat = async (
     chat: Chat,
     harness: string,
-    { through, prompt, how, model }: { through?: number; prompt?: string; how?: HandoffHow; model?: string } = {},
+    { through, prompt, how, model, writer }: { through?: number; prompt?: string; how?: HandoffHow; model?: string; writer?: unknown } = {},
   ): Promise<{ moved: Chat; how: "copied" | "summary"; turns: number }> => {
     // A Board room's bot or a peer's task runs under its owner's rules; a copy of it would carry on outside them.
     // The /api/chats/:id guard above already answers 404 for these; this is the check for a caller that never went through it (a chain step, a server without boards).
@@ -3067,6 +3067,8 @@ export async function createApp(deps: AppDeps) {
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to hand off yet");
     const chosen = how ?? howFor(target);
     if (!howAllowed(chosen, target)) throw new ChatError(400, "cannot_copy", `${target.displayName} cannot keep past turns: send a summary instead`);
+    // A model-written briefing is a kind of summary; with a copy there is nothing for a writer to write.
+    if (writer !== undefined && chosen !== "summary") throw new ChatError(400, "writer_needs_summary", "A writer goes only with a summary");
     if (model && !target.capabilities.supportsModelSelection) throw new ChatError(400, "model_unsupported", `${target.displayName} does not let a model be chosen`);
     if (handingOff.has(chat.chatId)) throw new ChatError(409, "handoff_running", "This chat is already being handed off");
     // A draft that cannot fit beside the briefing's frame is refused before the source is stopped: the stop cannot be undone.
@@ -3125,9 +3127,9 @@ export async function createApp(deps: AppDeps) {
     }
   };
   app.post("/api/chats/:id/handoff", requireGrant("chat.write"), async (req, res) => {
-    // `writer` is accepted and not acted on: a model never writes a briefing here yet.
-    const { harness, through, prompt, how, model } = body(handoffSchema, req);
-    const done = await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}), ...(how ? { how } : {}), ...(model ? { model } : {}) });
+    // `writer` is checked against `how` and then not acted on: a model never writes a briefing here yet.
+    const { harness, through, prompt, how, model, writer } = body(handoffSchema, req);
+    const done = await handoffChat(manager.get(req.params.id), harness, { ...(through ? { through } : {}), ...(prompt ? { prompt } : {}), ...(how ? { how } : {}), ...(model ? { model } : {}), ...(writer ? { writer } : {}) });
     res.status(201).json({ snapshot: done.moved.snapshot(), how: done.how, turns: done.turns, fallback: null } satisfies HandoffResult);
   });
 
