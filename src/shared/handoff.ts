@@ -95,11 +95,17 @@ export const howAllowed = (how: HandoffHow, target: Copyable): boolean => how ==
 export const HANDOFF_BUSY = "Handing off…";
 export const handoffBusyFor = (displayName: string): string => `Handing off to ${displayName}…`;
 
-/** The line a new chat opens with, from what the server said it did: "Continued in Fake B · copied 1 turn · Fake Echo". */
-export function handoffNotice(done: { target: string; how: HandoffDone; turns: number; model?: string | null }): string {
+/**
+ * The line a new chat opens with, from what the server said it did: "Continued in Fake B · copied 1 turn · Fake Echo".
+ * A summary a model wrote says who ("summary of 12 turns written by Claude Code"); one that was asked for and fell
+ * back to the summary built from code says why, after the rest ("… · no written summary (Fake stopped to ask a
+ * question)"). `writer` is the writer's display name; `fallback` is the result's own reason, as the server worded it.
+ */
+export function handoffNotice(done: { target: string; how: HandoffDone; turns: number; model?: string | null; writer?: string | null; fallback?: string | null }): string {
   const turns = `${done.turns} ${done.turns === 1 ? "turn" : "turns"}`;
-  const what = done.how === "copied" ? `copied ${turns}` : done.how === "written" ? `summary of ${turns}, written by a model` : `summary of ${turns}`;
-  return `Continued in ${done.target} · ${what}${done.model ? ` · ${done.model}` : ""}`;
+  const what = done.how === "copied" ? `copied ${turns}` : done.how === "written" ? `summary of ${turns} written by ${done.writer || "a model"}` : `summary of ${turns}`;
+  const fallback = done.fallback ? ` · no written summary (${done.fallback.replace(/[.\s]+$/, "")})` : "";
+  return `Continued in ${done.target} · ${what}${done.model ? ` · ${done.model}` : ""}${fallback}`;
 }
 
 /** A model's name as the user knows it: the catalog's name for the key, else the key itself, or null for none. */

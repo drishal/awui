@@ -37,6 +37,13 @@ describe("handoff choices", () => {
     expect(handoffNotice({ target: "Fake B", how: "copied", turns: 1, model: "Fake Echo" })).toBe("Continued in Fake B · copied 1 turn · Fake Echo");
     expect(handoffNotice({ target: "Claude Code", how: "summary", turns: 12 })).toBe("Continued in Claude Code · summary of 12 turns");
     expect(handoffNotice({ target: "Claude Code", how: "summary", turns: 2, model: null })).not.toContain("null");
+    // Copy and a plain summary read as before, with a fallback of null or nothing said.
+    expect(handoffNotice({ target: "Fake B", how: "copied", turns: 1, fallback: null, writer: null })).toBe("Continued in Fake B · copied 1 turn");
+    // A summary a model wrote says who, and the model the new chat runs on follows.
+    expect(handoffNotice({ target: "Fake B", how: "written", turns: 12, writer: "Claude Code", model: "Fake Echo", fallback: null })).toBe("Continued in Fake B · summary of 12 turns written by Claude Code · Fake Echo");
+    expect(handoffNotice({ target: "Fake B", how: "written", turns: 1, writer: null })).toBe("Continued in Fake B · summary of 1 turn written by a model");
+    // One that was asked for and fell back to the summary from code says why.
+    expect(handoffNotice({ target: "Fake B", how: "summary", turns: 3, fallback: "Fake stopped to ask a question." })).toBe("Continued in Fake B · summary of 3 turns · no written summary (Fake stopped to ask a question)");
     expect(handoffModelName({ model: "a/b", models: [{ key: "a/b", name: "B" }] })).toBe("B");
     expect(handoffModelName({ model: "x/y", models: [] })).toBe("x/y");
     expect(handoffModelName({ model: null, models: [] })).toBeNull();

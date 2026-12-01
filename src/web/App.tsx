@@ -1820,7 +1820,7 @@ export function App() {
     }
     const target = boot?.harnesses.find((h) => h.id === harnessId);
     showChat(result.snapshot);
-    setBanner({ level: "info", text: handoffNotice({ target: target?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config) }) });
+    setBanner({ level: "info", text: handoffNotice({ target: target?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config), writer: result.writer ? (boot?.harnesses.find((h) => h.id === result.writer?.harness)?.displayName ?? result.writer.harness) : null, fallback: result.fallback }) });
     void refreshSessions();
   };
 

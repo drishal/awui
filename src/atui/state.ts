@@ -927,7 +927,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
       handoffAttempt = null;
       setHarnessId(id);
       show(result.snapshot);
-      setBanner({ level: "info", text: handoffNotice({ target: name, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config) }) });
+      setBanner({ level: "info", text: handoffNotice({ target: name, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config), writer: result.writer ? (boot()?.harnesses.find((h) => h.id === result.writer?.harness)?.displayName ?? result.writer.harness) : null, fallback: result.fallback }) });
       void refreshSessions();
     } catch (error) {
       const failure = error instanceof ServerError ? { status: error.status, code: error.code, message: error.message } : { status: 0, code: "network", message: message(error) };

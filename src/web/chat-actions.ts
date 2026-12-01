@@ -81,7 +81,7 @@ export function chatActions(
       const prompt = draft.trim() ? draft : undefined;
       const result = await api<HandoffResult>(`/api/chats/${id}/handoff`, { body: { harness: harnessId, how: opts.how, ...(opts.model ? { model: opts.model } : {}), ...(prompt ? { prompt } : {}) }, idempotencyKey: key });
       onReplaced(result.snapshot);
-      onHandedOff?.(handoffNotice({ target: harnesses?.find((h) => h.id === harnessId)?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config) }));
+      onHandedOff?.(handoffNotice({ target: harnesses?.find((h) => h.id === harnessId)?.displayName ?? harnessId, how: result.how, turns: result.turns, model: handoffModelName(result.snapshot.config), writer: result.writer ? (harnesses?.find((h) => h.id === result.writer?.harness)?.displayName ?? result.writer.harness) : null, fallback: result.fallback }));
     },
   };
 }
