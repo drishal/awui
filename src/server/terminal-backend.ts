@@ -6,6 +6,7 @@ import type { IDisposable } from "@lydell/node-pty";
 import type * as NodePty from "@lydell/node-pty";
 import type { Terminal as BunTerminal } from "bun";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -55,20 +56,24 @@ export function spawnPty(file: string, options: Parameters<typeof NodePty.spawn>
       data: (_terminal: BunTerminal, data: Uint8Array) => { const text = decoder.decode(data, { stream: true }); if (text) for (const listener of listeners) listener(text); },
     },
     cwd: options.cwd,
-    // node-pty sets TERM from `name`; Bun's `name` leaves env alone, so do the same here.
-    env: { ...options.env, ...(options.name ? { TERM: options.name } : {}) },
+    // An undefined env means inherit, as in node-pty. node-pty sets TERM from `name`; Bun's `name` leaves env alone, so do the same here.
+    env: { ...(options.env ?? process.env), ...(options.name ? { TERM: options.name } : {}) },
   });
   const terminal = child.terminal;
   if (!terminal) { child.kill(); throw new Error("Bun did not attach a terminal to the shell"); }
-  void child.exited.then((exitCode: number) => {
-    for (const listener of exits) listener({ exitCode, signal: typeof child.signalCode === "number" ? child.signalCode : undefined });
+  void child.exited.then((code: number) => {
+    // Bun names the signal ("SIGTERM") and reports 128+n as the code; node-pty says {exitCode: 0, signal: n}.
+    const signal = child.signalCode ? os.constants.signals[child.signalCode as keyof typeof os.constants.signals] : undefined;
+    const event = signal ? { exitCode: 0, signal } : { exitCode: code };
+    for (const listener of exits) listener(event);
   });
   return {
     pid: child.pid,
     onData: (listener) => { listeners.add(listener); return { dispose: () => listeners.delete(listener) }; },
     onExit: (listener) => { exits.add(listener); return { dispose: () => exits.delete(listener) }; },
-    write: (data) => terminal.write(data),
-    resize: (cols, rows) => terminal.resize(cols, rows),
+    // Bun closes the terminal itself when the child exits, a moment before `exited` resolves; a write then throws.
+    write: (data) => { if (!terminal.closed) terminal.write(data); },
+    resize: (cols, rows) => { if (!terminal.closed) terminal.resize(cols, rows); },
     kill: () => { if (!terminal.closed) terminal.close(); child.kill(); },
   };
 }

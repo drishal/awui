@@ -15,9 +15,9 @@ const run = promisify(execFile);
 const hasBun = await run("bun", ["--version"]).then(() => true, () => false);
 const posix = process.platform !== "win32";
 
-function expectControllingTty(r: { ctty?: string; term?: string; size?: string; tpgid: number; status?: string }) {
+function expectControllingTty(r: { ctty?: string; term?: string; size?: string; tpgid?: number; status?: string }) {
   expect(r.ctty).toBe("yes"); // /dev/tty opens only for a session's controlling terminal
-  expect(r.tpgid).toBeGreaterThan(0); // the terminal has a foreground process group
+  if (r.tpgid !== undefined) expect(r.tpgid).toBeGreaterThan(0); // the terminal has a foreground process group (ps may be missing)
   expect(r.term).toBe("xterm-256color");
   expect(r.size).toBe("30 100");
   expect(r.status).toBe("130"); // ^C (0x03) became SIGINT for the foreground `sleep 30`
