@@ -423,23 +423,45 @@
     transform: scale(1.03);
   }
 }
-
-/* The blueprint behind that mark is a slow sheet under it: eight pixels of drift across 40 s, out and back. The
-   mask that ends the grid also softens the move, so an empty chat is a room with air in it, never a picture that
-   is obviously animating. */
-.hero-mark-grid {
-  animation: grid-drift 40s ease-in-out infinite alternate;
+/* The blueprint behind that mark is a sheet under a window that stays put: the hairline grid travels one whole
+   24px cell across 60 s, and nothing else. A cell per loop is what makes the seam invisible; a distance that is not
+   a whole cell would jump back at the end, and the easy way out (a few pixels out and back, eased) is what this
+   used to do — with the mask on the moving element, so the whole soft blob shifted and the lines never moved
+   against it. `linear` is the only honest curve for a loop: constant motion that eases would visibly stall at the
+   turn. Reduced motion stops it with every other animation (tokens.css), leaving the sheet where it started. */
+.hero-mark-grid::before {
+  animation: grid-drift 60s linear infinite;
 }
 
 @keyframes grid-drift {
   from {
-    transform: translate(-50%, -50%);
+    transform: translate(0, 0);
   }
   to {
-    transform: translate(-50%, calc(-50% - 8px));
+    transform: translate(24px, 24px);
   }
 }
 
+/* The accent wash behind the mark swells a little on its own clock: 11 s, never a multiple of the glyph's 4 s, so
+   the two never beat together. Opacity only, and shallow — the words are read over it, so it must not pump. */
+.hero-mark::before {
+  animation: wash-breathe 11s ease-in-out infinite;
+}
+
+@keyframes wash-breathe {
+  50% {
+    opacity: 0.88;
+  }
+}
+
+/* An empty box lets the room drift; a box you are writing in holds still, so nothing moves under your eyes while
+   you type. :placeholder-shown is the empty field, so typing pauses the sheet and clearing it lets it go again. */
+.start-screen:has(.composer-card:focus-within) .hero-mark-grid::before,
+.start-screen:has(.composer-card:focus-within) .hero-mark::before,
+.start-screen:has(.composer-input:not(:placeholder-shown)) .hero-mark-grid::before,
+.start-screen:has(.composer-input:not(:placeholder-shown)) .hero-mark::before {
+  animation-play-state: paused;
+}
 
 /* A call seen running: its icon pops when the spinner gives way. */
 .tool-row.is-live:not([data-status="running"]) .drow-icon > svg {
