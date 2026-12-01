@@ -980,7 +980,7 @@
 /* The quiet mode is one glyph: its mark, and neither its word nor its chevron. Named by class, not by
    `:last-child`, for the same reason the group's hidden chevron is: a ripple clip is a last child too. */
 .composer-controls .composer-policy.is-quiet .pill-trigger .pill-label,
-.composer-controls .composer-policy.is-quiet .pill-trigger .icon {
+.composer-controls .composer-policy.is-quiet .pill-trigger .pill-chevron {
   display: none;
 }
 

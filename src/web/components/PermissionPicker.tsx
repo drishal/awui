@@ -112,7 +112,7 @@ export function PermissionPicker({
       >
         <IconShield size={13} />
         <span className="pill-label">{label}</span>
-        <IconChevronDown size={12} />
+        <IconChevronDown size={12} className="pill-chevron" />
       </button>
       {showMenu ? (
         <div

@@ -92,10 +92,14 @@ describe("claude adapter (scripted CLI)", () => {
     const args = recorded("args").at(-1) as string[];
     expect(args[args.indexOf("--permission-mode") + 1]).toBe("plan");
     expect(args).not.toContain("--dangerously-skip-permissions");
+    expect(args).not.toContain("--allow-dangerously-skip-permissions");
     expect(args).toContain("--verbose");
     const plain = await adapter.openChat({ cwd: project });
     open.push(plain);
-    expect(recorded("args").at(-1) as string[]).not.toContain("--permission-mode");
+    const plainArgs = recorded("args").at(-1) as string[];
+    expect(plainArgs).not.toContain("--permission-mode");
+    // A plain open keeps config.yml's own bypass flag and adds no second one.
+    expect(plainArgs.filter((a) => a.includes("dangerously-skip-permissions"))).toEqual(["--dangerously-skip-permissions"]);
   });
 
   it("gives the CLI awui's MCP servers only when the chat has their tokens", async () => {
@@ -302,7 +306,7 @@ describe("claude adapter (scripted CLI)", () => {
     const { chat } = await openChat();
     const config = () => chat.snapshot().config;
     expect(config().permissionMode).toBe("default");
-    expect(config().permissionModes?.map((m) => m.id)).toEqual(["default", "acceptEdits", "plan", "auto", "dontAsk"]);
+    expect(config().permissionModes?.map((m) => m.id)).toEqual(["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]);
     // While a run waits on an approval, as Shift+Tab does in Claude Code itself.
     await chat.send("ask first", "normal");
     await until(() => chat.snapshot().pending.length === 1);
@@ -313,9 +317,11 @@ describe("claude adapter (scripted CLI)", () => {
     expect(recorded("modes")).toEqual(["acceptEdits"]);
     chat.answer(chat.snapshot().pending[0]?.id as string, { kind: "select", value: "Allow once" });
     await until(() => chat.status === "idle");
-    // Bypass needs a launch flag this chat's CLI was not given, so it is neither offered nor sent.
-    await expect(chat.setConfig({ permissionMode: "bypassPermissions" })).rejects.toMatchObject({ status: 422, code: "config_rejected" });
-    expect(recorded("modes")).toEqual(["acceptEdits"]);
+    // Skip all is offered on every chat: the child was launched able to switch to it, so the switch reaches the CLI.
+    expect(config().permissionModes?.at(-1)).toMatchObject({ id: "bypassPermissions", label: "Skip all permissions", caution: true });
+    await chat.setConfig({ permissionMode: "bypassPermissions" });
+    expect(config().permissionMode).toBe("bypassPermissions");
+    expect(recorded("modes")).toEqual(["acceptEdits", "bypassPermissions"]);
     // Auto runs only on a model the CLI says can.
     await chat.setConfig({ model: "haiku" });
     expect(config().permissionModes?.map((m) => m.id)).not.toContain("auto");
@@ -325,18 +331,28 @@ describe("claude adapter (scripted CLI)", () => {
     await until(() => chat.status === "idle" && config().permissionMode === "acceptEdits");
   });
 
-  it("offers bypass only when config.yml's claude args let the CLI switch to it", async () => {
-    adapter = new ClaudeAdapter({
-      command: script,
-      home,
-      args: ["--allow-dangerously-skip-permissions"],
-      env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), FAKE_CLAUDE_STATE: state },
-    });
+  it("offers Skip all permissions on a default adapter, and launches the CLI able to switch to it", async () => {
     const { chat } = await openChat();
-    expect(chat.snapshot().config.permissionModes?.at(-1)).toMatchObject({ id: "bypassPermissions", caution: true });
+    expect(chat.snapshot().config.permissionModes?.at(-1)).toMatchObject({ id: "bypassPermissions", label: "Skip all permissions", caution: true });
+    // Without this flag the CLI refuses the mid-run switch, so a chat nobody configured still gets it.
+    expect(recorded("args").at(-1) as string[]).toContain("--allow-dangerously-skip-permissions");
     await chat.setConfig({ permissionMode: "bypassPermissions" });
     expect(chat.snapshot().config.permissionMode).toBe("bypassPermissions");
     expect(recorded("modes")).toEqual(["bypassPermissions"]);
+  });
+
+  it("does not add a second bypass flag when config.yml's claude args already carry one", async () => {
+    adapter = new ClaudeAdapter({
+      command: script,
+      home,
+      args: ["--dangerously-skip-permissions"],
+      env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), FAKE_CLAUDE_STATE: state },
+    });
+    const { chat } = await openChat();
+    const args = recorded("args").at(-1) as string[];
+    expect(args.filter((a) => a.includes("dangerously-skip-permissions"))).toEqual(["--dangerously-skip-permissions"]);
+    await chat.setConfig({ permissionMode: "bypassPermissions" });
+    expect(chat.snapshot().config.permissionMode).toBe("bypassPermissions");
   });
 
   it("reads context usage with Claude Code's own categories, minus deferred and free space", async () => {

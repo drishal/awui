@@ -134,20 +134,23 @@ const PERMISSION_MODES: PermissionModeInfo[] = [
   { id: "dontAsk", label: "Don't ask", description: "Never asks: anything your rules do not allow is denied" },
 ];
 /**
- * Offered only when config.yml's claude args launch the CLI able to switch to
- * it: without one of these flags it refuses the mode.
+ * Offered on every chat: the child is launched able to switch to it (claudePermissionArgs), and the switch itself
+ * goes through set_permission_mode. The mode lasts for that process only.
  */
-const BYPASS_MODE: PermissionModeInfo = { id: "bypassPermissions", label: "Bypass", description: "Runs everything without asking or checking", caution: true };
+const BYPASS_MODE: PermissionModeInfo = { id: "bypassPermissions", label: "Skip all permissions", description: "Runs everything without asking or checking", caution: true };
 const BYPASS_FLAGS = ["--allow-dangerously-skip-permissions", "--dangerously-skip-permissions"];
 
 /**
- * The permission arguments of a chat opened read-only: Claude Code's plan mode, which researches and changes
- * nothing, and no bypass flag from config.yml (it would let plan mode be left). Not the first-listed mode ("Ask
- * first"), which still runs whatever the user's own settings allow without asking.
+ * The permission arguments of a chat's child. A read-only open is Claude Code's plan mode, which researches and
+ * changes nothing, and no bypass flag from config.yml (it would let plan mode be left); not the first-listed mode
+ * ("Ask first"), which still runs whatever the user's own settings allow without asking. Every other child is
+ * launched able to switch to bypassPermissions, because the CLI refuses a mid-run set_permission_mode to it unless
+ * one of these flags was given; a flag already in config.yml's args is not duplicated.
  */
 export function claudePermissionArgs(extra: readonly string[], readOnly: boolean): string[] {
-  if (!readOnly) return [...extra];
-  return [...extra.filter((a) => !BYPASS_FLAGS.includes(a)), "--permission-mode", "plan"];
+  if (readOnly) return [...extra.filter((a) => !BYPASS_FLAGS.includes(a)), "--permission-mode", "plan"];
+  if (extra.some((a) => BYPASS_FLAGS.includes(a))) return [...extra];
+  return [...extra, "--allow-dangerously-skip-permissions"];
 }
 
 /** The models (by alias and by id) the CLI says can run in auto mode. */
@@ -862,11 +865,11 @@ class ClaudeLiveChat implements LiveChat {
     this.emit({ type: "config", config: { permissionMode: mode, permissionModes: this.permissionModes() } });
   }
 
-  /** The modes this chat can switch to: auto only on a model that runs it, bypass only when the CLI was launched able to. */
+  /** The modes this chat can switch to: auto only on a model that runs it, skip-all always, since the child was launched able to. */
   private permissionModes(): PermissionModeInfo[] {
     const auto = this.autoModels.has(this.baseModel) || this.permissionMode === "auto";
     const modes = PERMISSION_MODES.filter((m) => m.id !== "auto" || auto);
-    if (this.adapter.allowsBypass || this.permissionMode === BYPASS_MODE.id) modes.push(BYPASS_MODE);
+    modes.push(BYPASS_MODE);
     // A mode this list does not know (a newer CLI's) still shows as the one in force.
     if (this.permissionMode && !modes.some((m) => m.id === this.permissionMode)) modes.push({ id: this.permissionMode, label: this.permissionMode, description: "Set by Claude Code" });
     return modes;
@@ -1095,11 +1098,6 @@ export class ClaudeAdapter implements HarnessAdapter {
 
   get extraArgs(): string[] {
     return this.options.args ?? [];
-  }
-
-  /** config.yml's claude args let the CLI switch to bypassPermissions. */
-  get allowsBypass(): boolean {
-    return this.extraArgs.some((a) => BYPASS_FLAGS.includes(a));
   }
 
   get subagentPromptCacheTtl(): "5m" | "1h" | undefined {

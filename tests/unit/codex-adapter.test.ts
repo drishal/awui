@@ -321,6 +321,15 @@ describe("the codex adapter (scripted app-server)", () => {
     expect(settings.at(-1)).toMatchObject({ approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly", networkAccess: false } });
   });
 
+  it("maps Full access onto approval never and the danger-full-access sandbox", async () => {
+    const { chat } = await openChat();
+    expect(chat.snapshot().config.permissionModes?.find((m) => m.id === "full-access")).toMatchObject({ label: "Full access", caution: true });
+    await chat.setConfig({ permissionMode: "full-access" });
+    expect(chat.snapshot().config.permissionMode).toBe("full-access");
+    // Codex's equivalent of --dangerously-bypass-approvals-and-sandbox, through the app-server's own settings.
+    expect(calls("thread/settings/update").at(-1)?.params).toMatchObject({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+  });
+
   it("renames the thread on Codex's own name, and shows the title it announces", async () => {
     const { chat } = await openChat();
     await chat.rename("a better name");

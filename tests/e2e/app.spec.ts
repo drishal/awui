@@ -1052,6 +1052,11 @@ test("the permission mode changes mid-run, from its picker, by keyboard, and fro
   await openChat(page);
   const picker = page.getByTestId("permission-picker");
   await expect(picker).toHaveAccessibleName("Permissions: Ask first");
+  // The default mode is a shield among the row's other glyphs: its mark shows, only the word and the chevron are
+  // hidden, so the control is visibly there before anyone opens it.
+  const shield = picker.locator("svg.icon").first();
+  await expect(shield).toBeVisible();
+  expect((await shield.boundingBox())?.width ?? 0).toBeGreaterThan(0);
   // While a run goes the model and thinking wait for it; the permission mode does not.
   await send(page, "slow permissions");
   await expect(status(page)).toHaveText("Working");
