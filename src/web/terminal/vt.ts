@@ -1082,9 +1082,14 @@ export class Terminal {
    */
   private flushReplies(): void {
     if (this.pending.length === 0) return;
-    for (const item of this.pending.splice(0)) {
+    const batch = this.pending.splice(0);
+    // The title is read at delivery, so several title changes in one write are one delivery (of the last one).
+    const lastTitle = batch.findLastIndex((item) => "event" in item && item.event === "title");
+    for (const [i, item] of batch.entries()) {
+      // A handler may dispose the terminal; nothing after that is delivered.
+      if (this.freed) return;
       if ("reply" in item) this.onReply?.(item.reply);
-      else if (item.event === "title") this.onTitle?.(this.title);
+      else if (item.event === "title") { if (i === lastTitle) this.onTitle?.(this.title); }
       else this.onBell?.();
     }
   }

@@ -265,10 +265,23 @@ describe("title and bell", () => {
       onBell: () => { term.write("!"); },
     });
     term.write("abc\x1b]2;one\x07\x07 and on");
-    // The title handler ran between the write's own steps in the order they happened, but never inside the parse:
-    // the rest of the write ("\x07 and on") was still applied to the terminal afterwards.
+    // The handlers ran after the write returned: the whole write ("\x07 and on" included) was applied first.
     expect(seen).toEqual(["one|30x6|abc"]);
     expect(term.text()).toBe("abc and on!");
+    term.dispose();
+  });
+});
+
+describe("title and bell delivery", () => {
+  it("delivers several title changes in one write once, with the last, and stops after a dispose", () => {
+    const titles: string[] = [];
+    const term = vt.createTerminal({ cols: 20, rows: 5, onTitle: (t) => titles.push(t) });
+    term.write("\x1b]2;a\x07\x1b]2;b\x07\x1b]2;c\x07");
+    expect(titles).toEqual(["c"]);
+    let bells = 0;
+    const second: Terminal = vt.createTerminal({ cols: 20, rows: 5, onBell: () => { bells++; second.dispose(); } });
+    second.write("\x07\x07\x07");
+    expect(bells).toBe(1);
     term.dispose();
   });
 });
