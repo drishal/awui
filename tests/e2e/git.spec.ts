@@ -128,7 +128,10 @@ test("the dock keeps its own frost, so its face does not pick up the hue of what
   // surfaces now; the stack around them is frameless.
   const frost = await page.getByTestId("git-row").evaluate((card) => {
     const cs = getComputedStyle(card);
-    return { tint: cs.getPropertyValue("--glass-tint").trim(), saturate: cs.getPropertyValue("--glass-saturate").trim(), filter: cs.backdropFilter };
+    const raw = cs.getPropertyValue("--glass-tint").trim();
+    const fromVar = /^var\((--[a-z0-9-]+)\)$/i.exec(raw);
+    const tint = fromVar ? cs.getPropertyValue(fromVar[1]).trim() : raw;
+    return { tint, saturate: cs.getPropertyValue("--glass-saturate").trim(), filter: cs.backdropFilter };
   });
   expect(frost.tint).toBe("92%");
   expect(frost.saturate).toBe("1");
