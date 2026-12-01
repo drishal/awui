@@ -79,7 +79,7 @@ async function until(predicate: () => boolean, ms = 8000) {
 }
 
 // A held turn's first words: by then its events have moved the link to the execution's generation, the fence a steer carries.
-// (A steer sent before that carries the older one, which the owner refuses and the adapter queues instead.)
+// (A steer sent before that carries the older one, which the owner refuses: the chat says so and queues the text as a follow-up.)
 const turnStarted = (chat: Chat) => until(() => chat.snapshot().items.some((i) => i.kind === "assistant" && i.text.startsWith("holding")));
 
 async function openChat() {
@@ -168,16 +168,63 @@ describe("a Hermes home whose gateway is running", () => {
     await until(() => chat.status === "idle");
   });
 
-  it("queues a steer the owner rejects as the next prompt, and a follow-up always as one", async () => {
+  it("lists an accepted steer under Steering until the turn ends, and never as a bubble", async () => {
     const { chat } = await openChat();
-    await chat.send("hold please", "normal");
-    await turnStarted(chat);
+    // A turn held open on an approval: it is still going when the steer arrives, so the list can be read.
+    await chat.send("ask please", "normal");
+    await until(() => chat.snapshot().pending.length === 1);
+    await chat.send("use the other file", "steer");
+    await until(() => chat.snapshot().queue.steering.length === 1);
+    expect(chat.snapshot().queue).toEqual({ steering: ["use the other file"], followUp: [] });
+    // A correction inside the run, not a prompt of its own: no user row while the turn goes.
+    expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "use the other file")).toBe(false);
+    const steer = canonical().filter((call) => call.name === "session.steer");
+    expect(steer).toHaveLength(1);
+    expect(steer[0]?.params).toMatchObject({ session_id: "4242", text: "use the other file", execution_generation: expect.any(Number) });
+    expect(canonical().filter((call) => call.name === "prompt.submit")).toHaveLength(1);
+    const request = chat.snapshot().pending[0];
+    expect(chat.answer(request?.id as string, { kind: "select", value: "once" })).toContain("once");
+    await until(() => chat.status === "idle");
+    // The turn is over: Hermes read the steer at a tool boundary or dropped it, and either way the list is empty.
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
+  });
+
+  it("lists a follow-up until its own turn starts, then opens that turn with its user row", async () => {
+    const { chat } = await openChat();
+    await chat.send("ask please", "normal");
+    await until(() => chat.snapshot().pending.length === 1);
+    // With a picture: the list shows only the text, and the row that opens the turn shows the count.
+    await chat.send("and then this", "followUp", [{ mimeType: "image/png", data: "iVBORw0KGgo=" }]);
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: ["and then this"] });
+    expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "and then this")).toBe(false);
+    const request = chat.snapshot().pending[0];
+    chat.answer(request?.id as string, { kind: "select", value: "once" });
+    await until(() => chat.snapshot().items.some((i) => i.kind === "user" && i.text === "and then this"));
+    // The turn that prompt opens carries its row: it is a prompt, not an interjection of the one before.
+    expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "and then this" && i.interjected === true)).toBe(false);
+    // The picture count survives the wait: the row shows the images the prompt carried.
+    expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "and then this" && i.imageCount === 1 && (i.images?.length ?? 0) === 1)).toBe(true);
+    expect(chat.snapshot().queue.followUp).toEqual([]);
+    await until(() => chat.status === "idle");
+  });
+
+  it("queues a steer the owner rejects as a visible follow-up, and says the steer was not taken", async () => {
+    const { chat } = await openChat();
+    await chat.send("ask please", "normal");
+    await until(() => chat.snapshot().pending.length === 1);
     await chat.send("reject this", "steer");
     await chat.send("and then this", "followUp");
     const submits = canonical().filter((call) => call.name === "prompt.submit");
-    expect(submits.map((call) => [call.params.text, call.params.queued])).toEqual([["hold please", true], ["reject this", true], ["and then this", true]]);
+    expect(submits.map((call) => [call.params.text, call.params.queued])).toEqual([["ask please", true], ["reject this", true], ["and then this", true]]);
+    // Never a silent demotion: the text waits as a follow-up and the chat says the steer was refused.
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: ["reject this", "and then this"] });
+    expect(chat.snapshot().items.some((i) => i.kind === "notice" && i.level === "warning" && i.text.includes("Could not steer"))).toBe(true);
+    expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "reject this")).toBe(false);
+    const request = chat.snapshot().pending[0];
+    chat.answer(request?.id as string, { kind: "select", value: "once" });
     await until(() => chat.snapshot().items.some((i) => i.kind === "assistant" && i.text === "hermes says and then this"));
     await until(() => chat.status === "idle");
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
   });
 
   it("asks the session to stream its reasoning on create and on resume", async () => {

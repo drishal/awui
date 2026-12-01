@@ -30,6 +30,7 @@ import {
   type ImageAttachment,
   type InteractionAnswer,
   type ModelInfo,
+  type QueueState,
   type SlashCommand,
   type TodoItem,
 } from "../../shared/protocol.js";
@@ -121,6 +122,21 @@ const atMs = (v: unknown): number | undefined => {
   const seconds = num(v);
   return seconds === null ? undefined : Math.round(seconds * 1000);
 };
+
+/**
+ * Why Hermes would not take a steer, in words the chat can show. Its refusals are codes
+ * (`stale_generation` means the turn moved on between the fence check and the request), so the
+ * fence is named rather than quoted.
+ */
+function steerRefusal(error: unknown): string {
+  if (error instanceof HermesRpcError) {
+    const reason = str(isObj(error.data) ? error.data.reason : "") || error.message;
+    if (reason === "stale_generation" || error.code === 4009) return "the turn moved on";
+    return boundText(reason).text || "Hermes refused it";
+  }
+  const message = error instanceof Error ? error.message : "";
+  return boundText(message).text || "Hermes refused it";
+}
 
 interface GatewayRuntime {
   /** The interpreter that can import tui_gateway. */
@@ -634,6 +650,17 @@ class HermesLiveChat implements LiveChat {
   private turns = 0;
   private running = false;
   private disposed = false;
+  /**
+   * What sits between the user and the turn: a steer Hermes holds for its next tool boundary, and a
+   * follow-up it runs as the next turn. Hermes keeps the real one and never echoes it, so this list is
+   * awui's own view (`supportsQueueEdit` stays false: nothing here can take the text back).
+   */
+  private queue: QueueState = { steering: [], followUp: [] };
+  /**
+   * Each queued follow-up's picture count, parallel to `queue.followUp`: the list shows only the text,
+   * and the row opens with the pictures that prompt carried.
+   */
+  private followUpImages: number[] = [];
   private pending = new Map<string, PendingRequest>();
   /** The number of model confirmations raised, for a card id no other request can take. */
   private modelConfirms = 0;
@@ -658,6 +685,36 @@ class HermesLiveChat implements LiveChat {
   private emit(event: HarnessEvent): void {
     if (this.disposed) return;
     this.hub.emit(event);
+  }
+
+  /** The queue as the chat's snapshot reads it: a copy, so no client can write into the live lists. */
+  private emitQueue(): void {
+    this.emit({ type: "queue", queue: { steering: [...this.queue.steering], followUp: [...this.queue.followUp] } });
+  }
+
+  /**
+   * Hermes splices a steer into the running turn's next tool result and has no event for that
+   * (nor for a leftover it drops when the turn ends), so the turn ending is the whole of what
+   * awui can see: the list empties then.
+   */
+  private clearSteering(): void {
+    if (this.queue.steering.length === 0) return;
+    this.queue.steering = [];
+    this.emitQueue();
+  }
+
+  /**
+   * A follow-up the harness took is the next turn's prompt: its user row opens that turn, not the
+   * one running now. Its turn starting is the signal, and the oldest queued text is the one that
+   * starts first (Hermes runs its queue in order).
+   */
+  private startFollowUp(): void {
+    const text = this.queue.followUp.shift();
+    if (text === undefined) return;
+    // The pictures the prompt carried, as a prompt echoed at submit time used to say them.
+    const imageCount = this.followUpImages.shift() ?? 0;
+    this.emit({ type: "user_message", text, ...(imageCount > 0 ? { imageCount } : {}) });
+    this.emitQueue();
   }
 
   private get live(): GatewayLink {
@@ -769,6 +826,7 @@ class HermesLiveChat implements LiveChat {
     // A turn that ends without `message.complete` (reclaimed session, crash) still settles the UI.
     if (!this.running && wasRunning) {
       this.statusLine("");
+      this.clearSteering();
       this.emit({ type: "settled" });
     }
   }
@@ -819,6 +877,8 @@ class HermesLiveChat implements LiveChat {
         // The turn is live from here whatever session.info says later; its running=false at the end is then
         // the same settle message.complete already made, not a second one.
         this.running = true;
+        // A follow-up runs as its own turn: its user row belongs here, before this turn's answer.
+        this.startFollowUp();
         this.emit({ type: "busy" });
         this.emit({ type: "assistant_start", ...(str(this.info.model) ? { model: str(this.info.model) } : {}) });
         break;
@@ -893,6 +953,7 @@ class HermesLiveChat implements LiveChat {
         });
         this.running = false;
         this.statusLine("");
+        this.clearSteering();
         this.emit({ type: "settled" });
         break;
       }
@@ -1191,9 +1252,33 @@ class HermesLiveChat implements LiveChat {
     }
     // `queued` says "run after this turn", which Hermes never turns into a live correction. Without it a
     // submit during a run follows the gateway's own `display.busy_input_mode` (redirect, by default).
-    await this.live.request("prompt.submit", { session_id: id, text, ...(queued ? { queued: true } : {}) });
+    if (queued) return this.queuedPrompt(id, text, images.length);
+    await this.live.request("prompt.submit", { session_id: id, text });
     // The gateway never echoes the user row, so the manager learns about it here.
     this.emit({ type: "user_message", text, ...(images.length > 0 ? { imageCount: images.length } : {}) });
+  }
+
+  /**
+   * A submit Hermes holds until this turn ends. Its user row belongs to the turn it opens, not to the
+   * one running now, so the text is listed as a follow-up and echoed when that turn starts (unlike a
+   * steer, it is not a correction: `chat.ts` reads the late echo as a fresh prompt, not an interjection).
+   * The entry is made before the submit: a turn may start before its receipt comes back.
+   */
+  private async queuedPrompt(id: string, text: string, imageCount: number): Promise<void> {
+    this.queue.followUp.push(text);
+    this.followUpImages.push(imageCount);
+    this.emitQueue();
+    try {
+      await this.live.request("prompt.submit", { session_id: id, text, queued: true });
+    } catch (error) {
+      const at = this.queue.followUp.lastIndexOf(text);
+      if (at >= 0) {
+        this.queue.followUp.splice(at, 1);
+        this.followUpImages.splice(at, 1);
+      }
+      this.emitQueue();
+      throw error;
+    }
   }
 
   /**
@@ -1284,17 +1369,32 @@ class HermesLiveChat implements LiveChat {
   /**
    * `session.steer`: Hermes puts the text into the running turn's next tool result, with no new user
    * turn and no interruption. The gateway answers `queued` when a live turn took it, and `rejected`
-   * when nothing could (the turn ended first, or its agent has no steer): Ink's `steerOrQueue` then
-   * sends it as the next prompt, and so does this. Images and "/" commands cannot be steered (Hermes's
-   * steer is text), so they wait for their own turn, as a follow-up does.
+   * when nothing could (the turn ended first, or its agent has no steer).
+   *
+   * An accepted steer is not a user row: it is a correction inside the running turn, so it waits in
+   * the read-only Steering list until the run ends (Hermes never echoes it, and it has no event for
+   * the tool boundary where the text is spliced in). A refused one (a fence the turn moved past
+   * included) is never dropped quietly into the next prompt: the chat says so, and the text waits as
+   * a follow-up. Images and "/" commands cannot be steered (Hermes's steer is text), so they wait for
+   * their own turn, as a follow-up does.
    */
   async steer(text: string, images?: ImageAttachment[]): Promise<void> {
     const id = this.requireSession();
     if ((images?.length ?? 0) > 0 || /^\/\S/.test(text.trim())) return this.prompt(text, images ?? [], true);
-    const result = await this.live.request<Obj>("session.steer", { session_id: id, text }).catch(() => null);
-    if (str(result?.status) !== "queued") return this.prompt(text, [], true);
-    // The gateway never echoes the user row, so the manager learns about it here, as for a prompt.
-    this.emit({ type: "user_message", text });
+    let refusal: string | null = null;
+    try {
+      const result = await this.live.request<Obj>("session.steer", { session_id: id, text });
+      if (str(result?.status) !== "queued") refusal = str(result?.status) === "rejected" ? "nothing was running to take it" : "Hermes did not take it";
+    } catch (error) {
+      refusal = steerRefusal(error);
+    }
+    if (refusal === null) {
+      this.queue.steering.push(text);
+      this.emitQueue();
+      return;
+    }
+    this.emit({ type: "notice", level: "warning", text: `Could not steer: ${refusal}. The message is queued as a follow-up.` });
+    await this.prompt(text, [], true);
   }
 
   /** Waits in the gateway's queue and runs as the next turn; never a correction of the one running. */

@@ -242,8 +242,10 @@ describe("hermes adapter (scripted gateway)", () => {
     await chat.send("use the other file", "steer");
     expect(recorded().steers).toEqual([{ text: "use the other file", status: "queued" }]);
     expect(recorded().busySubmits).toEqual([]);
-    expect(userTexts(chat)).toEqual(["hold please", "use the other file"]);
+    // A correction inside the run, not a prompt of its own: no bubble, and the list empties with the turn.
+    expect(userTexts(chat)).toEqual(["hold please"]);
     await until(() => chat.status === "idle");
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
   });
 
   it("queues a steer the gateway rejects as the next prompt, which then runs after the turn", async () => {
