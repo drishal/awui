@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatSnapshot, ToolItem } from "../../src/shared/protocol.js";
 import { NO_RESULT_TEXT } from "../../src/server/harness/agent-events.js";
+import { TOOL_STOPPED_NOTE, briefPrompt, toSeed } from "../../src/server/harness/handoff.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
@@ -64,6 +65,29 @@ describe("a call left open when its run ends", () => {
     const [tool] = tools(live().snapshot());
     expect(tool).toMatchObject({ name: "ask_user", status: "done", output: NO_RESULT_TEXT });
     expect(tool?.endedAt).toBeTypeOf("number");
+  });
+
+  it("reads as unfinished in a handoff of the stopped run", async () => {
+    t = await makeTestApp();
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const live = () => (t as TestApp).manager.get(chat.chatId);
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "stopstuck" });
+    await until(() => tools(live().snapshot()).length === 1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stopping = live().abort();
+      await vi.advanceTimersByTimeAsync(20_001);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+    // The row was closed as done, with no result: the seed must not let the target take it for an answered call.
+    const brief = briefPrompt(toSeed(live().snapshot().items), { from: "Fake", project: "proj", draft: null }).text;
+    expect(brief).toContain(`ask_user`);
+    expect(brief).toContain(TOOL_STOPPED_NOTE);
+    expect(brief).not.toContain(NO_RESULT_TEXT);
   });
 
   it("a task job it never heard back from stops at the settle, not at the stale cutoff", async () => {

@@ -3,7 +3,7 @@
 // build side lives here; the write side is per-adapter (file shape differs).
 import { IMAGE_MIME_TYPES, MAX_IMAGES, type ChatItem, type ImageAttachment, type ImageMimeType, type ImageRef, type TodoItem, type ToolDiff } from "../../shared/protocol.js";
 import { storedImage } from "../image-store.js";
-import { boundText, TOOL_RECORD_MARK } from "./agent-events.js";
+import { boundText, NO_RESULT_TEXT, TOOL_RECORD_MARK } from "./agent-events.js";
 
 /** One tool call collapsed to a record: never live state, never an id remap. */
 export interface HandoffTool {
@@ -12,7 +12,14 @@ export interface HandoffTool {
   output: string;
   /** An edit's change as unified-diff lines (bounded), or "": a result like "file updated" says nothing of what changed. */
   diff: string;
+  /** Absent for a call that finished. A stopped run closes its open calls as "done" with no result, so the seed must say it did not finish. */
+  status?: "stopped" | "failed";
 }
+
+/** What a target reads in place of a result for a call that did not finish, so a half-run write is never taken as done. */
+export const TOOL_STOPPED_NOTE = "(stopped before it finished; its effect is unknown)";
+export const TOOL_FAILED_NOTE = "(failed)";
+const statusNote = (tool: Pick<HandoffTool, "status">): string | null => (tool.status === "stopped" ? TOOL_STOPPED_NOTE : tool.status === "failed" ? TOOL_FAILED_NOTE : null);
 
 /** What happened after a prompt, in order: the agent's words, its calls, and anything the user added while it worked. */
 export type HandoffStep = { kind: "text"; text: string; thinking?: string } | { kind: "steer"; text: string } | ({ kind: "tool" } & HandoffTool);
@@ -59,7 +66,7 @@ export function answerOf(turn: HandoffTurn): { text: string; thinking?: string }
 
 /** A turn's tool records, in order. */
 export function toolsOf(turn: HandoffTurn): HandoffTool[] {
-  return turn.steps.flatMap((step) => (step.kind === "tool" ? [{ name: step.name, summary: step.summary, output: step.output, diff: step.diff }] : []));
+  return turn.steps.flatMap((step) => (step.kind === "tool" ? [{ name: step.name, summary: step.summary, output: step.output, diff: step.diff, ...(step.status ? { status: step.status } : {}) }] : []));
 }
 
 /** An edit's diff lines as unified-diff text, cut to a bound. */
@@ -91,7 +98,9 @@ function groupTurns(items: ChatItem[]): DraftTurn[] {
     } else if (item.kind === "assistant" && current) {
       if (item.text || item.thinking) current.steps.push({ kind: "text", text: item.text, ...(item.thinking ? { thinking: item.thinking } : {}) });
     } else if (item.kind === "tool" && current) {
-      current.steps.push({ kind: "tool", name: item.name, summary: item.summary || item.name, output: boundText(item.output).text, diff: diffText(item.diff) });
+      // A call still open, or closed by a stop with no result, did not finish; an erroring one failed.
+      const status = item.status === "running" || (item.status === "done" && item.output === NO_RESULT_TEXT) ? "stopped" : item.status === "error" ? "failed" : undefined;
+      current.steps.push({ kind: "tool", name: item.name, summary: item.summary || item.name, output: boundText(item.output).text, diff: diffText(item.diff), ...(status ? { status } : {}) });
     }
     // Notices/requests are live UI state, not transcript: dropped by construction.
   }
@@ -180,7 +189,7 @@ export function seedTranscript(seed: HandoffSeed): SeedEntry[] {
     for (const step of turn.steps) {
       if (step.kind === "steer") out.push({ role: "user", text: step.text });
       else if (step.kind === "text") out.push({ role: "assistant", text: step.text, ...(step.thinking ? { thinking: step.thinking } : {}) });
-      else out.push({ role: "tool", name: step.name, summary: step.summary, output: step.output, diff: step.diff });
+      else out.push({ role: "tool", name: step.name, summary: step.summary, output: step.output, diff: step.diff, ...(step.status ? { status: step.status } : {}) });
     }
     if (i === 0 && seed.summary) out.push({ role: "assistant", text: seed.summary });
   });
@@ -191,8 +200,11 @@ export function seedTranscript(seed: HandoffSeed): SeedEntry[] {
 
 /** Plain-text form of a tool record, for harnesses that cannot store a foreign tool call. */
 export function toolRecordText(tool: HandoffTool): string {
-  const diff = tool.diff ? `${tool.output ? "\n" : ""}${tool.diff}` : "";
-  return `${TOOL_RECORD_MARK}${tool.name}: ${tool.summary.replace(/\s+/g, " ")}\n${tool.output}${diff}`;
+  const note = statusNote(tool);
+  // A stop's "no result" text says the same as the note, so the note stands in for it; an error keeps its message after the note.
+  const output = note ? (tool.status === "stopped" && tool.output === NO_RESULT_TEXT ? note : tool.output ? `${note}\n${tool.output}` : note) : tool.output;
+  const diff = tool.diff ? `${output ? "\n" : ""}${tool.diff}` : "";
+  return `${TOOL_RECORD_MARK}${tool.name}: ${tool.summary.replace(/\s+/g, " ")}\n${output}${diff}`;
 }
 
 /** Seed has no turns worth opening a session for. */
@@ -232,9 +244,11 @@ function renderTurn(t: HandoffTurn, from: string, withOutput: boolean, toolOutpu
     else if (step.kind === "text") {
       if (step.text) lines.push(`${from}: ${clip(step.text, BRIEF_MESSAGE_CHARS)}`);
     } else {
-      lines.push(`  · ${step.name} ${step.summary.replace(/\s+/g, " ")}`.trimEnd());
+      const note = statusNote(step);
+      // The note stays even where output is dropped: it is what says the call may not have taken effect.
+      lines.push(`  · ${step.name} ${step.summary.replace(/\s+/g, " ")}${note ? ` ${note}` : ""}`.trimEnd());
       if (!withOutput) continue;
-      if (step.output.trim()) lines.push(indent(clip(step.output.trim(), toolOutputChars)));
+      if (step.output.trim() && !(step.status === "stopped" && step.output === NO_RESULT_TEXT)) lines.push(indent(clip(step.output.trim(), toolOutputChars)));
       if (step.diff) lines.push(indent(clip(step.diff, toolOutputChars)));
     }
   }

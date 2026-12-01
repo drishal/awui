@@ -1,8 +1,8 @@
 // toSeed: portable handoff seeds from normalized chat items.
 import { describe, expect, it } from "vitest";
 import type { ChatItem, ImageAttachment, ImageRef } from "../../src/shared/protocol.js";
-import { BRIEF_MAX_CHARS, answerOf, briefPrompt, isEmptySeed, seedTranscript, toSeed, toolRecordText, toolsOf } from "../../src/server/harness/handoff.js";
-import { historyToItems } from "../../src/server/harness/agent-events.js";
+import { BRIEF_MAX_CHARS, TOOL_FAILED_NOTE, TOOL_STOPPED_NOTE, answerOf, briefPrompt, isEmptySeed, seedTranscript, toSeed, toolRecordText, toolsOf } from "../../src/server/harness/handoff.js";
+import { historyToItems, NO_RESULT_TEXT } from "../../src/server/harness/agent-events.js";
 import { seedSessionText } from "../../src/server/harness/session-files.js";
 
 const user = (text: string): ChatItem => ({ kind: "user", id: `u-${text}`, text });
@@ -160,6 +160,44 @@ describe("toSeed", () => {
     expect(brief).not.toContain("xxxxxxxxxx");
     expect(brief).toContain("[Earlier turns, one line each]");
     expect(brief.endsWith("continue with this request:\n\ngo on")).toBe(true);
+  });
+});
+
+describe("a call that did not finish", () => {
+  const call = (name: string, status: "running" | "done" | "error", output: string): ChatItem => ({ ...(tool(name) as Extract<ChatItem, { kind: "tool" }>), status, output });
+  // After a stop the row is closed as done with the no-result text; a row still open or failed keeps its own status.
+  const items = [user("q"), call("write", "done", NO_RESULT_TEXT), call("ask", "running", ""), call("bash", "error", "exit 2"), call("read", "done", "fine"), assistant("a")];
+
+  it("records the status of a stopped, open, or failing call, and nothing for a finished one", () => {
+    const tools = toolsOf(toSeed(items).turns[0]!);
+    expect(tools.map((t) => t.status)).toEqual(["stopped", "stopped", "failed", undefined]);
+    expect(tools[3]).not.toHaveProperty("status");
+  });
+
+  it("marks them in the seed's records, in place of the no-result text", () => {
+    const records = seedTranscript(toSeed(items)).flatMap((e) => (e.role === "tool" ? [toolRecordText(e)] : []));
+    expect(records[0]).toContain(TOOL_STOPPED_NOTE);
+    expect(records[0]).not.toContain(NO_RESULT_TEXT);
+    expect(records[1]).toContain(TOOL_STOPPED_NOTE);
+    expect(records[2]).toContain(`${TOOL_FAILED_NOTE}\nexit 2`);
+    expect(records[3]).not.toMatch(/stopped|failed/);
+  });
+
+  it("marks them in the brief, even where tool output is dropped", () => {
+    const brief = briefPrompt(toSeed(items), { from: "Pi", project: "p", draft: null }).text;
+    expect(brief).toContain(`· write write ${TOOL_STOPPED_NOTE}`);
+    expect(brief).toContain(`· ask ask ${TOOL_STOPPED_NOTE}`);
+    expect(brief).toContain(`· bash bash ${TOOL_FAILED_NOTE}`);
+    expect(brief).not.toContain(NO_RESULT_TEXT);
+    expect(brief).toMatch(/· read read\n/);
+  });
+
+  it("survives the seeded session being read back and handed off again", () => {
+    const text = seedSessionText({ id: "s", cwd: "/p", now: new Date(0), entries: seedTranscript(toSeed(items)) });
+    const read = historyToItems(text.trim().split("\n").slice(1).map((l) => JSON.parse(l).message));
+    const tools = read.filter((i) => i.kind === "tool");
+    expect(tools[0]).toMatchObject({ name: "write", output: expect.stringContaining(TOOL_STOPPED_NOTE) });
+    expect(briefPrompt(toSeed(read), { from: "Pi", project: "p", draft: null }).text).toContain(TOOL_STOPPED_NOTE);
   });
 });
 
