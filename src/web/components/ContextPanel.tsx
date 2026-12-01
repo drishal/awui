@@ -198,6 +198,8 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
   // The outline can be 80 rows, so the chapter in view might sit below the card: the detail scrolls to it
   // when the reading position moves, never on a fold or a sheet open.
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => { if (!detail) setScrolled(false); }, [detail]);
   useEffect(() => {
     if (!activeChapterId || !detail || !open.chapters) return;
     scrollerRef.current?.querySelector<HTMLElement>(`[data-chapter="${CSS.escape(activeChapterId)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -341,7 +343,14 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
         <button type="button" className="context-rail-button" title="Project comparisons and races" aria-label="Inspect project races" onClick={() => { if (inWorkspace.length === 0) { onRace(null); return; } openDetail(); if (!open.races) toggle("races"); }}><IconFlask size={16} />{numberOfRaces > 0 ? <span className="context-rail-badge">{numberOfRaces > 9 ? "9+" : numberOfRaces}</span> : null}</button>
       </div> : null}
     </div>
-    {detail ? <div className="context-scroller" ref={scrollerRef}>{details}</div> : <div className="context-rail-foot">{chat.context && !composerVisible ? <button type="button" className="context-rail-usage" onClick={onUsage} title="Open context and model usage" aria-label={chat.context.percent === null ? "Open context and model usage" : `Context used: ${Math.round(chat.context.percent)}% of ${tokenCount(chat.context.window)}`}>
+    {detail ? <div
+      className="context-scroller"
+      ref={scrollerRef}
+      onScroll={(e) => {
+        const at = e.currentTarget.scrollTop > 0;
+        if (at !== scrolled) setScrolled(at);
+      }}
+    >{scrolled ? <div className="context-scrim" role="presentation" aria-hidden="true" /> : null}{details}</div> : <div className="context-rail-foot">{chat.context && !composerVisible ? <button type="button" className="context-rail-usage" onClick={onUsage} title="Open context and model usage" aria-label={chat.context.percent === null ? "Open context and model usage" : `Context used: ${Math.round(chat.context.percent)}% of ${tokenCount(chat.context.window)}`}>
       <span className={`context-pie tone-${contextTone(chat.context.percent ?? 0)}`}><ContextPie percent={chat.context.percent ?? 0} size={28} /></span>
     </button> : null}</div>}
   </aside>;

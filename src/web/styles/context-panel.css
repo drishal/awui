@@ -107,7 +107,18 @@
 .context-rail-usage > .context-pie { display: block; }
 /* Its accessible name carries the percentage, so the rail needs no second visible figure. */
 /* ---- the scrolled detail ---- */
-.context-scroller { flex: 1; min-height: 0; padding: 9px 10px 20px; overflow: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-text) 30%, transparent) transparent; }
+/* The scroller's top padding is 9px: a sticky scrim at top: 0 would sit 9px below the hairline, so pull it up to the padding edge. The scrim is painted only after scroll (ContextPanel.tsx), never a mask-image (R2). */
+.context-scroller { position: relative; flex: 1; min-height: 0; padding: 9px 10px 20px; overflow: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-text) 30%, transparent) transparent; }
+.context-scrim {
+  display: block;
+  position: sticky;
+  top: -9px;
+  z-index: 2;
+  height: var(--edge-scrim);
+  margin-bottom: calc(-1 * var(--edge-scrim));
+  background: linear-gradient(to bottom, var(--inset-well), transparent);
+  pointer-events: none;
+}
 
 /* The detail is one stack of cards: the shared 6px gap is what separates a group from the group below it, so no
    card carries its own outer margin. The same wrapper serves the inline scroller and the phone sheet. */
