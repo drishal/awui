@@ -3350,6 +3350,10 @@ export async function createApp(deps: AppDeps) {
     const target = await availableAdapter(harness);
     if (target.id === chat.adapter.id) throw new ChatError(400, "same_harness", "That chat is already in this harness");
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to hand off yet");
+    // A chat started as a bot continues as that bot: both ways of making the target stamp the source's
+    // profile on it before its session is registered, so the target is tagged by the same path that tags a
+    // started bot chat. First tag wins in the marks store, so a retried handoff cannot move the work.
+    const asBot = chat.bot ? { bot: chat.bot } : undefined;
     const chosen = how ?? howFor(target);
     if (!howAllowed(chosen, target)) throw new ChatError(400, "cannot_copy", `${target.displayName} cannot keep past turns: send a summary instead`);
     // A model-written briefing is a kind of summary; with a copy there is nothing for a writer to write.
@@ -3423,7 +3427,7 @@ export async function createApp(deps: AppDeps) {
         running.cancellable = false;
         let moved: Chat;
         try {
-          moved = await manager.create(target, chat.workspace);
+          moved = await manager.create(target, chat.workspace, undefined, asBot);
         } catch (error) {
           throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
         }
@@ -3447,7 +3451,7 @@ export async function createApp(deps: AppDeps) {
       } catch (error) {
         throw new ChatError(502, "handoff_failed", `${target.displayName} could not take this session: ${errorMessage(error)}`);
       }
-      const moved = await manager.seedOpen(target, chat.workspace, live);
+      const moved = await manager.seedOpen(target, chat.workspace, live, asBot);
       await choose(moved);
       announce(moved, { how: "copied", turns, fallback: null });
       // The draft is the target's first real turn: sent, not just recorded.

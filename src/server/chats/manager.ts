@@ -320,12 +320,15 @@ export class ChatManager {
   /**
    * Register an already-open seeded chat (handoff target, or a side chat's seed). Unlike
    * create, the LiveChat arrives started; load still attaches history/config the same way.
-   * A side attachment is set before register, so no list or checkpoint rule sees it free.
+   * A side attachment or a bot tag is set before register, so no list or checkpoint rule sees it
+   * free, and the session is tagged as it appears — a copy keeps the chat it came from's bot.
    */
-  async seedOpen(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, options?: { side?: SideAttachment }): Promise<Chat> {
+  async seedOpen(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, options?: { side?: SideAttachment; /** The chat continues as this bot profile, as create's spawn does. */ bot?: { id: string; contract: string } }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     const chat = await this.load(adapter, workspace, live, undefined, options?.side);
+    // Before register: registering is what tags the session, here and on a late native id.
+    if (options?.bot) chat.bot = options.bot;
     this.register(chat);
     return chat;
   }

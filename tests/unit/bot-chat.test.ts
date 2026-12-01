@@ -1,9 +1,10 @@
 // A chat started as a bot profile: it runs on that bot's own harness, takes the profile's
 // settings where the request picked none, tags its session once the harness names one, and
 // carries the profile's instructions in the hidden envelope on every send while the transcript
-// shows only the user's words (GRO-44 P0.3).
+// shows only the user's words (GRO-44 P0.3). The tag also survives the ways a chat continues: a handoff
+// on another harness, and a delegated child, belong to the same bot (P0.6).
 import { afterEach, describe, expect, it } from "vitest";
-import type { BotProfile, ChatSnapshot, SessionsOverview, UserItem } from "../../src/shared/protocol.js";
+import type { BotProfile, ChatSnapshot, HandoffResult, SessionsOverview, UserItem } from "../../src/shared/protocol.js";
 import { ENVELOPE_BEGIN } from "../../src/server/envelope.js";
 import { FakeAdapter } from "../../src/server/harness/fake.js";
 import { FakeAwuiAdapter } from "../../src/server/harness/fake-awui.js";
@@ -193,5 +194,75 @@ describe("a bot chat's hidden envelope", () => {
     await sendAndSettle(a, t, chat.chatId, "plain hello");
     const [sent] = promptsOf(t, t.manager.get(chat.chatId).sessionId as string);
     expect(sent).toBe("plain hello");
+  });
+});
+
+describe("a bot's tag through a handoff", () => {
+  it("hands the thread to another harness with the same bot, and a keyed retry leaves it tagged", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const instructions = "Always answer in a release note's voice.";
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake", instructions });
+    const chat = await startChat(a, { harnessId: "fake", workspaceId: ws.id, botId: bot.id });
+    await sendAndSettle(a, t, chat.chatId, "a thread to hand off");
+
+    const handoff = (key: string) => a.post(`/api/chats/${chat.chatId}/handoff`).set("Idempotency-Key", key).send({ harness: "fake-b", how: "copy", prompt: "and then?" });
+    const first = await handoff("bot-handoff-key-1");
+    expect(first.status).toBe(201);
+    const target = t.manager.get((first.body as HandoffResult).chatId);
+    await waitUntil(() => target.sessionId !== null);
+    const sessionId = target.sessionId as string;
+    await waitUntil(() => t?.marks.get(sessionId) !== undefined, 5_000);
+    expect(await tagOf(a, sessionId)).toBe(bot.id);
+    // The target continues as the same bot, so the draft it was handed still reaches its harness with the
+    // profile's own words in front of it (the seeded turns before it are the copy, not a second send).
+    await waitUntil(() => target.status === "idle" && target.snapshot().items.some((item) => item.kind === "assistant"));
+    const sent = promptsOf(t, sessionId).at(-1);
+    expect(sent).toContain(ENVELOPE_BEGIN);
+    expect(sent).toContain(instructions);
+    expect(sent?.endsWith("and then?")).toBe(true);
+
+    // The same key is the same handoff, not a second one, and it still answers with the tagged target.
+    const retry = await handoff("bot-handoff-key-1");
+    expect(retry.status).toBe(201);
+    expect(retry.headers["idempotent-replay"]).toBe("true");
+    expect((retry.body as HandoffResult).chatId).toBe(target.chatId);
+    expect(await tagOf(a, sessionId)).toBe(bot.id);
+    expect(t.manager.list().filter((c) => c.harnessId === "fake-b")).toHaveLength(1);
+  });
+
+  it("leaves the target untagged when the chat it came from has no bot", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const chat = await startChat(a, { harnessId: "fake", workspaceId: ws.id });
+    await sendAndSettle(a, t, chat.chatId, "a plain thread");
+
+    const moved = await a.post(`/api/chats/${chat.chatId}/handoff`).send({ harness: "fake-b", how: "copy" }).expect(201);
+    const target = t.manager.get((moved.body as HandoffResult).chatId);
+    await waitUntil(() => target.sessionId !== null);
+    expect(await tagOf(a, target.sessionId as string)).toBeUndefined();
+    expect(promptsOf(t, target.sessionId as string)[0]?.startsWith("<<<AWUI")).toBe(false);
+  });
+});
+
+describe("a bot's tag through delegation", () => {
+  it("tags a delegated child's session as the bot its parent runs as", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const chat = await startChat(a, { harnessId: "fake", workspaceId: ws.id, botId: bot.id });
+
+    await a.post(`/api/chats/${chat.chatId}/messages`).send({ text: "delegate a small task" }).expect(202);
+    // The fake's delegated child answers on its own, so the parent settles once the wait reports it.
+    await waitUntil(() => t?.manager.get(chat.chatId).status === "idle", 30_000);
+    const child = t.manager.list().find((c) => c.lineage?.parentChatId === chat.chatId);
+    expect(child).toBeTruthy();
+    await waitUntil(() => Boolean(child?.sessionId));
+    const sessionId = child?.sessionId as string;
+    await waitUntil(() => t?.marks.get(sessionId) !== undefined, 5_000);
+    expect(await tagOf(a, sessionId)).toBe(bot.id);
   });
 });

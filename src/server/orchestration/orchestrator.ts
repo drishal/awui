@@ -1525,7 +1525,9 @@ export class Orchestrator {
       // Marked delegated: the child's own harness treats its subagents differently (Claude Code's
       // prompt-cache lifetime), and it is spawned before the lineage record reaches the chat.
       // Isolated: the child's own checkout of the project, seeded like any managed worktree.
-      child = await this.deps.chats.create(adapter, iso === null ? workspace : iso.ws, undefined, { delegated: true });
+      // A child of a bot's chat is that bot's work: the same tag is stamped before registration, so the
+      // child's session appears under the bot in Team without a new tool argument or a second write.
+      child = await this.deps.chats.create(adapter, iso === null ? workspace : iso.ws, undefined, { delegated: true, ...(caller.bot ? { bot: caller.bot } : {}) });
     } catch (error) {
       // A worktree created for a child that never started is this call's own to undo:
       // git's registration and the project's record both go, so no orphan tree is left.
