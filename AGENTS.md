@@ -426,7 +426,7 @@ if every test passes.
   `interleaved` (a reply, a command, then the answer), `ticking` (a command
   whose output arrives a line at a time), `toolchain` (three calls in one live card, with the last one at its tail),
   `afterreply` (the answer, then a tool call after it), `unfinished` (a call whose result never comes: the run
-  settles with it open), `halfdone` (a command that has streamed some output and waits for a stop), `brieffail` / `briefslow` / `brieflong` (in a chat that is handed off with a model-written briefing: the writer errors, never answers until stopped, or writes 40 000 characters), `stopstuck` (a call left open and a stop the harness
+  settles with it open), `halfdone` (a command that has streamed some output and waits for a stop), `brieffail` / `briefslow` / `briefask` / `brieflong` (in a chat that is handed off with a model-written briefing: the writer errors, never answers until stopped, stops to ask for an approval, or writes 40 000 characters), `stopstuck` (a call left open and a stop the harness
   takes but never settles), `midcompact` (compact inside a run, then carry on),
   `contended` (refuse a prompt while a run is going), `testrun` (a command
   printing a Vitest summary with one failure), `toolfail` (a command call that

@@ -100,6 +100,22 @@ describe("a handoff with a model-written briefing", () => {
     expect(first.length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
   });
 
+  it("stops a writer that stops to ask a question, and sends the summary from code instead of pretending it wrote one", async () => {
+    const { app, handoff, firstMessage, chat } = await sourceChat({ handoffWriterTimeoutMs: 20_000 }, "briefask please");
+    const started = Date.now();
+    const res = await handoff({ prompt: "carry on" });
+    // It did not wait out the writer's two minutes (here twenty seconds) for an answer nobody could give.
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const result = res.body as HandoffResult;
+    expect(result.how).toBe("summary");
+    expect(result.fallback).toBe("Fake stopped to ask a question");
+    expect(result).not.toHaveProperty("writer");
+    expect(firstMessage(result)).toContain("<transcript>");
+    expect(firstMessage(result)).not.toContain("<briefing>");
+    expect(app.manager.get(chat.chatId).status).toBe("idle");
+    expect(app.manager.list().filter((c) => c.purpose)).toHaveLength(0);
+  });
+
   it("stops a writer that does not finish in time and sends the summary from code, without hanging", async () => {
     const { app, handoff, chat } = await sourceChat({ handoffWriterTimeoutMs: 400 }, "briefslow please");
     const started = Date.now();

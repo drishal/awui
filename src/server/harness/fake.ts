@@ -15,8 +15,9 @@
 //   "interleaved" reply, run a command, then answer (a reply between tool calls)
 //   "afterreply" the answer first, then a tool call after it
 //   "unfinished" a call whose result never comes; the run settles with it open
-//   "brieffail", "briefslow", "brieflong" in a chat that is handed off with a model-written briefing: the writer
-//              (which reads the chat as a record) errors, never answers until stopped, or writes 40 000 characters
+//   "brieffail", "briefslow", "briefask", "brieflong" in a chat that is handed off with a model-written briefing: the
+//              writer (which reads the chat as a record) errors, never answers until stopped, stops to ask for an
+//              approval, or writes 40 000 characters
 //   "halfdone" a command that streams some output and then waits for a stop, so the stop closes it with output
 //   "stopstuck" a call left open, and a stop the harness takes but never settles (until the chat closes)
 //   "midcompact" compact the context inside the run, then carry on
@@ -1225,6 +1226,12 @@ class FakeLiveChat implements LiveChat {
         await this.pause(signal);
         this.record({ role: "assistant", content: [], stopReason: "error", errorMessage: error });
         this.emit({ type: "assistant_end", text: "", thinking: "", error });
+        return;
+      }
+      if (/\bbriefask\b/i.test(text)) {
+        // A writer that stops for an approval nobody will see: it must be stopped, not waited for.
+        await this.ask(signal);
+        await this.reply("Asked and answered.", signal);
         return;
       }
       if (/\bbriefslow\b/i.test(text)) {
