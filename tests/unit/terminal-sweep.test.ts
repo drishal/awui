@@ -1,0 +1,155 @@
+// Closing a terminal hangs up what its shell started, with a real PTY and real shells (Linux, or macOS where ps exists):
+// a plain background job is gone, a nohup'd one and one that left the session by itself (setsid) are not touched, and
+// only the shell's own group is ever killed. Everything started here is killed afterwards, whatever the test did.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { sessionGroups } from "../../src/server/session-sweep.js";
+import { TerminalManager } from "../../src/server/terminal.js";
+
+const supported = process.platform === "linux" || (process.platform === "darwin" && spawnSync("ps", ["-o", "pid=", "-p", "1"]).status === 0);
+const hasBash = existsSync("/bin/bash") || existsSync("/usr/bin/bash");
+const dir = mkdtempSync(path.join(tmpdir(), "awui-sweep-"));
+const ws = { id: "w-sweep", name: "sweep", path: realpathSync(dir) };
+const spawned = new Set<number>();
+const managers: TerminalManager[] = [];
+const children: ChildProcess[] = [];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until<T>(read: () => T | undefined | false, ms = 8000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = read();
+    if (value) return value;
+    if (Date.now() > end) throw new Error("timed out");
+    await sleep(40);
+  }
+}
+/** Alive and not a zombie (a killed orphan lingers as one where init does not reap). */
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); } catch { return false; }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    return process.platform !== "linux" ? spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().startsWith("Z") === false : false;
+  }
+}
+const pidFile = (name: string) => path.join(dir, `${name}.pid`);
+const readPid = (name: string) => { try { const n = Number(readFileSync(pidFile(name), "utf8").trim()); return n > 0 ? n : undefined; } catch { return undefined; } };
+
+afterEach(() => {
+  // The pid files go too: a later test must wait for its own jobs' files, not read a dead pid out of an earlier test's.
+  for (const name of readdirSync(dir)) if (name.endsWith(".pid")) rmSync(path.join(dir, name), { force: true });
+  for (const pid of spawned) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
+  spawned.clear();
+  for (const child of children.splice(0)) { try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }
+  for (const m of managers.splice(0)) m.shutdown();
+});
+
+/** Opens a terminal running `shell`, and returns what is needed to type into and close it. */
+async function open(shell: string) {
+  const manager = new TerminalManager({ killGraceMs: 400 });
+  managers.push(manager);
+  const before = process.env.SHELL;
+  process.env.SHELL = shell; // the manager starts $SHELL
+  try {
+    const { id } = await manager.create(ws, 100, 30);
+    let out = "";
+    const stop = manager.subscribe(ws, id, { onOutput: (t) => { out += t; }, onExit: () => undefined });
+    return { manager, id, type: (line: string) => manager.write(ws, id, `${line}\n`), output: () => out, stop };
+  } finally {
+    if (before === undefined) delete process.env.SHELL; else process.env.SHELL = before;
+  }
+}
+
+/** A background job whose pid goes to a file: the shell's `$!` is not the job's pid when setsid forks. */
+const job = (name: string, seconds: number, prefix = "") => `${prefix}sh -c 'echo $$ > ${pidFile(name)}; exec sleep ${seconds}' >/dev/null 2>&1 &`;
+
+describe.skipIf(!supported)("closing a terminal hangs up what it started", () => {
+  it("under sh -i: a plain job goes, a nohup job and a setsid job stay, and the shell goes", async () => {
+    const t = await open("/bin/sh");
+    t.type(job("plain", 100));
+    t.type(job("nohup", 101, "nohup "));
+    t.type(job("setsid", 102, "setsid "));
+    const pids = { plain: await until(() => readPid("plain")), nohup: await until(() => readPid("nohup")), setsid: await until(() => readPid("setsid")) };
+    for (const pid of Object.values(pids)) spawned.add(pid);
+    expect(Object.values(pids).every(alive)).toBe(true);
+    t.manager.close(ws, t.id);
+    await until(() => !alive(pids.plain), 4000);
+    await sleep(900); // past the grace: nothing else is killed
+    expect(alive(pids.plain)).toBe(false);
+    expect(alive(pids.nohup)).toBe(true);
+    expect(alive(pids.setsid)).toBe(true);
+  }, 30_000);
+
+  it.skipIf(!hasBash)("under bash -i: nohup + disown -h stays; a job that was only disowned still gets the hang-up", async () => {
+    const t = await open(existsSync("/bin/bash") ? "/bin/bash" : "/usr/bin/bash");
+    t.type(job("plain", 100));
+    t.type(`${job("kept", 101, "nohup ")} disown -h`);
+    t.type(`${job("disowned", 103)} disown`);
+    const pids = { plain: await until(() => readPid("plain")), kept: await until(() => readPid("kept")), disowned: await until(() => readPid("disowned")) };
+    for (const pid of Object.values(pids)) spawned.add(pid);
+    t.manager.close(ws, t.id);
+    await until(() => !alive(pids.plain) && !alive(pids.disowned), 4000);
+    await sleep(900);
+    expect(alive(pids.kept)).toBe(true); // nohup says to ignore the hang-up, whatever the shell's job table says
+    expect(alive(pids.plain)).toBe(false);
+    expect(alive(pids.disowned)).toBe(false); // disown alone only stops the shell forwarding it; awui hangs the session up itself
+  }, 30_000);
+
+  it("hangs up the jobs of a shell that has already exited when the terminal is closed", async () => {
+    const t = await open("/bin/sh");
+    t.type(job("orphan", 104));
+    const pid = await until(() => readPid("orphan"));
+    spawned.add(pid);
+    t.type("exit");
+    await until(() => /exit|\$ $/.test(t.output()) && true);
+    await sleep(500);
+    expect(alive(pid)).toBe(true); // dash does not hang its jobs up, and the session outlives the shell
+    t.manager.close(ws, t.id);
+    await until(() => !alive(pid), 4000);
+  }, 30_000);
+
+  it("hangs up on shutdown too", async () => {
+    const t = await open("/bin/sh");
+    t.type(job("plain", 105));
+    const pid = await until(() => readPid("plain"));
+    spawned.add(pid);
+    t.manager.shutdown();
+    await until(() => !alive(pid), 4000);
+  }, 30_000);
+});
+
+describe.skipIf(process.platform !== "linux")("listing a session", () => {
+  it("finds a group whose process name has spaces and parentheses in it", async () => {
+    const odd = path.join(dir, "we) ird (n");
+    copyFileSync("/bin/sleep", odd);
+    const child = spawn(odd, ["30"], { detached: true, stdio: "ignore" });
+    children.push(child);
+    const pid = child.pid as number;
+    await until(() => sessionGroups(pid).length > 0);
+    expect(sessionGroups(pid)).toEqual([pid]); // the session leader's own group
+  });
+
+  it("never lists the server's own group, or a session that is not the one asked for", () => {
+    expect(sessionGroups(process.pid)).toEqual([]);
+    expect(sessionGroups(999_999)).toEqual([]);
+    expect(sessionGroups(1)).toEqual([]);
+  });
+
+  it("skips a stranger that was given the shell's old pid as a new session after it exited", async () => {
+    const child = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+    children.push(child);
+    const pid = child.pid as number;
+    await until(() => sessionGroups(pid).length > 0);
+    // As if the shell had exited a minute before this process started.
+    expect(sessionGroups(pid, { exitedAt: Date.now() - 60_000 })).toEqual([]);
+    expect(sessionGroups(pid, { exitedAt: Date.now() + 1000 })).toEqual([pid]);
+  });
+});
+
+// The temporary folder goes with the process; it holds only pid files.
+process.on("exit", () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });

@@ -9,6 +9,7 @@ import { promises as fs } from "node:fs";
 import type { WorkspaceInfo } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import { IS_WINDOWS } from "./platform-win.js";
+import { hangUpSession, ttyOf } from "./session-sweep.js";
 import { spawnPty, type ProjectPty } from "./terminal-backend.js";
 import type { IDisposable } from "@lydell/node-pty";
 
@@ -43,6 +44,8 @@ export interface TerminalManagerOpts {
   peerTerms?: PeerTermsHook;
   /** Test seam: the pty spawner, so a fake pty can stand in where node-pty cannot run. */
   spawn?: typeof spawnPty;
+  /** Test seam: how long after a close the shell's own group is killed outright (default 3 s). */
+  killGraceMs?: number;
 }
 
 const MAX_PER_WORKSPACE = 5;
@@ -68,6 +71,10 @@ interface TerminalRecord {
   exitDispose: IDisposable | null;
   evictTimer: ReturnType<typeof setTimeout> | null;
   killTimer: ReturnType<typeof setTimeout> | null;
+  /** When the shell exited (epoch ms), so a later hang-up can tell its session from a stranger's that reused the pid. */
+  exitedAt: number | null;
+  /** The shell's controlling terminal where the session id cannot be read (macOS), looked up when it started. */
+  tty: string | undefined;
 }
 
 /** One terminal on a mesh peer, as this manager holds it: which workspace opened it, and the proxy that answers. */
@@ -137,6 +144,7 @@ export class TerminalManager {
     const record: TerminalRecord = {
       id: randomUUID(), workspaceId: ws.id, createdAt: now, cols, rows, pty, replay: "", exited: false,
       exit: null, subscribers: new Set(), dataDispose: null, exitDispose: null, evictTimer: null, killTimer: null,
+      exitedAt: null, tty: IS_WINDOWS ? undefined : ttyOf(pty.pid),
     };
     this.terminals.set(record.id, record);
     record.dataDispose = pty.onData((chunk) => {
@@ -220,6 +228,7 @@ export class TerminalManager {
   private finish(record: TerminalRecord, code: number, signal?: number): void {
     if (record.exited) return;
     record.exited = true;
+    record.exitedAt = Date.now();
     record.exit = { code, ...(signal !== undefined ? { signal } : {}) };
     record.dataDispose?.dispose();
     record.dataDispose = null;
@@ -233,6 +242,12 @@ export class TerminalManager {
     record.evictTimer.unref?.();
   }
 
+  /**
+   * Closes a terminal: everything its shell started is hung up (session-sweep.ts), the PTY is closed, and after a grace
+   * the shell's own group is killed outright. Other groups are never killed: what survives a SIGHUP ignores it on purpose.
+   * The same sweep runs for a terminal whose shell has already exited, since its session outlives it while members remain.
+   * Windows has no sessions or signals here: the process tree goes with taskkill.
+   */
   private kill(record: TerminalRecord): void {
     if (record.killTimer) { clearTimeout(record.killTimer); record.killTimer = null; }
     const pid = record.pty.pid;
@@ -240,11 +255,13 @@ export class TerminalManager {
       try { spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* closed */ }
       return;
     }
-    try { process.kill(-pid, "SIGTERM"); } catch { try { record.pty.kill(); } catch { /* closed */ } }
+    // Listed and signalled before the PTY closes: once the shell is gone the hang-up detaches the terminal from its jobs.
+    hangUpSession(pid, { tty: record.tty, exitedAt: record.exitedAt ?? undefined });
+    if (!record.exited) { try { record.pty.kill(); } catch { /* closed */ } }
     record.killTimer = setTimeout(() => {
       record.killTimer = null;
       try { process.kill(-pid, "SIGKILL"); } catch { try { record.pty.kill(); } catch { /* closed */ } }
-    }, KILL_ESCALATE_MS);
+    }, this.opts.killGraceMs ?? KILL_ESCALATE_MS);
     record.killTimer.unref?.();
   }
 
