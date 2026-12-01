@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realp
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sessionGroups } from "../../src/server/session-sweep.js";
+import { hangUpSession, sessionGroups, startTicksOf } from "../../src/server/session-sweep.js";
 import type { ProjectPty } from "../../src/server/terminal-backend.js";
 import { TerminalManager } from "../../src/server/terminal.js";
 
@@ -198,6 +198,29 @@ describe.skipIf(!supported)("what is killed, and when", () => {
       expect(calls).toEqual([]);
       expect(killed).toBe(1);
     }
+  }, 30_000);
+});
+
+describe.skipIf(process.platform !== "linux")("a reused session id", () => {
+  const detached = async () => {
+    const child = spawn(SLEEP, ["30"], { detached: true, stdio: "ignore" });
+    children.push(child);
+    const pid = child.pid as number;
+    await until(() => sessionGroups(pid).length > 0);
+    return pid;
+  };
+
+  it("is not hung up when the process with the shell's pid started at another time", async () => {
+    const pid = await detached();
+    const ticks = startTicksOf(pid) as string;
+    expect(ticks).toMatch(/^\d+$/);
+    expect(sessionGroups(pid, { startTicks: String(Number(ticks) + 1) })).toEqual([]);
+    expect(sessionGroups(pid, { startTicks: ticks })).toEqual([pid]);
+    hangUpSession(pid, { startTicks: String(Number(ticks) + 1) });
+    await sleep(300);
+    expect(alive(pid)).toBe(true); // the stranger was not signalled
+    hangUpSession(pid, { startTicks: ticks });
+    await until(() => !alive(pid), 4000);
   }, 30_000);
 });
 

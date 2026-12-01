@@ -1,14 +1,17 @@
 // Hanging up what a terminal's shell started. A real terminal that closes sends SIGHUP to the shell and the job in front;
 // bash, zsh and fish pass it on to their background jobs (nohup'd and disowned ones excepted), dash passes nothing. awui
 // closes a terminal itself, so it does the hang-up for the session: every process group the shell's session still holds
-// gets SIGHUP (and SIGCONT, for a stopped job), the shell's own group first so a shell that forwards hang-ups can do so and
-// respect `disown`. Nothing here ever kills: SIGKILL stays with TerminalManager and only for the shell's own group, because
-// whatever is still alive in another group after a SIGHUP ignores it on purpose (nohup, disown -h). A program that
-// leaves the session on its own (setsid, a daemon, tmux) is not in it and is untouched.
+// gets SIGHUP (and SIGCONT, for a stopped job), the shell's own group first. Every group gets it, so `disown` alone does
+// not save a job; one that ignores SIGHUP itself (nohup, disown -h) lives on. Nothing here ever kills: SIGKILL stays with
+// TerminalManager and only for the shell's own group, because whatever is still alive in another group after a SIGHUP
+// ignores it on purpose. A program that leaves the session on its own (setsid, a daemon, tmux) is not in it and is untouched.
 //
 // Why a session and not the process tree: the shell is the session leader (forkpty and Bun's inline terminal both call
 // setsid), so its pid is the session id for as long as any member lives, even after the shell itself has gone, and the
-// kernel never reuses a number that is still some process's session or group id. Everything is best effort and silent:
+// kernel never reuses a number that is still some process's session or group id. Once the session is empty the number is
+// free, so on Linux the caller also records the shell's start time and nothing is signalled if a process with that pid
+// started at another time. macOS has no such check, and an exited shell is not swept there (no tty to name its session).
+// Everything is best effort and silent:
 // a listing or a signal that fails is ignored, and nothing about a user's processes is logged.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -21,6 +24,11 @@ export interface SweepOptions {
    * was already running by then, so a stranger that has since been given the shell's old pid as a new session is left alone.
    */
   exitedAt?: number;
+  /**
+   * The shell's start time as /proc counts it (see startTicksOf), read when the terminal was created. Linux only. If a process
+   * with the shell's pid exists and started at another time, that pid is a stranger's and nothing is signalled.
+   */
+  startTicks?: string;
 }
 
 interface Proc {
@@ -44,11 +52,25 @@ function linuxStat(pid: number): { pgid: number; session: number } | null {
   } catch { return null; }
 }
 
+/**
+ * When a live process started, as the raw tick count in /proc/<pid>/stat (field 22): an exact identity for a pid, with no
+ * boot-time arithmetic. Undefined where there is no /proc, or the process is gone.
+ */
+export function startTicksOf(pid: number): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch { return undefined; }
+}
+
 function linuxProcs(): Proc[] {
   let boot = 0;
   try { boot = Number(/^btime (\d+)/m.exec(readFileSync("/proc/stat", "latin1"))?.[1] ?? 0) * 1000; } catch { /* no boot time: start times unknown */ }
   const out: Proc[] = [];
-  for (const name of readdirSync("/proc")) {
+  let names: string[];
+  try { names = readdirSync("/proc"); } catch { return []; } // a listing that fails is an empty session, not a crash
+  for (const name of names) {
     if (!/^\d+$/.test(name)) continue;
     try {
       const stat = readFileSync(`/proc/${name}/stat`, "latin1");
@@ -97,6 +119,12 @@ function scanSession(shellPid: number, options: SweepOptions): Group[] {
   // Never the server's own session (or terminal), and never init's: a shell that is not the leader of a session of its own
   // is not one this can speak for.
   if (shellPid <= 1 || (linux ? me?.session === shellPid : me?.tty === options.tty)) return [];
+  // A process that has the shell's pid now but started at another time is a stranger's: the old session is empty and its number
+  // was reused. (No process at that pid is the normal case of an exited shell whose jobs still hold the session.)
+  if (linux && options.startTicks !== undefined) {
+    const now = startTicksOf(shellPid);
+    if (now !== undefined && now !== options.startTicks) return [];
+  }
   const members = procs.filter((p) => (linux ? p.session === shellPid : p.tty === options.tty));
   const groups = new Map<number, Proc[]>();
   for (const p of members) {
@@ -107,8 +135,9 @@ function scanSession(shellPid: number, options: SweepOptions): Group[] {
   }
   const wanted = [...groups.entries()].filter(([, list]) => {
     if (options.exitedAt === undefined || !linux) return true;
-    // The shell is gone: only a group with a member that was already running when it went belongs to it.
-    return list.some((p) => p.startedAt !== undefined && p.startedAt <= (options.exitedAt as number) + 1000);
+    // The shell is gone: only a group with a member that was already running when it went belongs to it. A start time computed
+    // from the truncated boot time is never later than the real one, and exitedAt is never earlier than the real exit.
+    return list.some((p) => p.startedAt !== undefined && p.startedAt <= (options.exitedAt as number));
   }).map(([pgid, list]): Group => ({ pgid, pids: list.map((p) => p.pid) }));
   const shellGroup = procs.find((p) => p.pid === shellPid)?.pgid ?? shellPid;
   return wanted.sort((a, b) => (a.pgid === shellGroup ? -1 : b.pgid === shellGroup ? 1 : a.pgid - b.pgid));
