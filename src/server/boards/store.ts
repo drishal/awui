@@ -55,6 +55,7 @@ const botSchema = z.object({
   /** Added in GRO-44 P2: absent in older stores, where every bot injected memory. */
   memoryEnabled: z.boolean().default(true),
   autoAcceptWorklog: z.boolean().default(false),
+  tone: z.enum(["plain", "warm", "terse"]).default("plain"),
   revision: z.number().int().min(1),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),

@@ -641,6 +641,7 @@ export class RoomManager implements BoardManager {
       maxInvocations: input.maxInvocations ?? null,
       memoryEnabled: input.memoryEnabled ?? true,
       autoAcceptWorklog: input.autoAcceptWorklog ?? false,
+      tone: input.tone ?? "plain",
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -689,6 +690,7 @@ export class RoomManager implements BoardManager {
       ...(input.maxInvocations !== undefined ? { maxInvocations: input.maxInvocations } : {}),
       ...(input.memoryEnabled !== undefined ? { memoryEnabled: input.memoryEnabled } : {}),
       ...(input.autoAcceptWorklog !== undefined ? { autoAcceptWorklog: input.autoAcceptWorklog } : {}),
+      ...(input.tone !== undefined ? { tone: input.tone } : {}),
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };

@@ -2902,6 +2902,11 @@ export interface BotProfile {
    * Remember-this card. Rules and preferences always ask; read-only callers always ask.
    */
   autoAcceptWorklog?: boolean;
+  /**
+   * How the bot's own text reads: Plain (the default, and what absent means — nothing is
+   * added), Warm, or Terse. Bot text only; product chrome never changes.
+   */
+  tone?: "plain" | "warm" | "terse";
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -3102,6 +3107,7 @@ export const botCreateSchema = z
     maxInvocations: z.number().int().nonnegative().nullable().optional(),
     memoryEnabled: z.boolean().optional(),
     autoAcceptWorklog: z.boolean().optional(),
+    tone: z.enum(["plain", "warm", "terse"]).optional(),
   })
   .strict();
 export const botPatchSchema = z
@@ -3119,6 +3125,7 @@ export const botPatchSchema = z
     maxInvocations: z.number().int().nonnegative().nullable().optional(),
     memoryEnabled: z.boolean().optional(),
     autoAcceptWorklog: z.boolean().optional(),
+    tone: z.enum(["plain", "warm", "terse"]).optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
 

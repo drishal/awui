@@ -110,9 +110,20 @@ function historySection(input: InvocationContextInput): { lines: string[]; throu
   return { lines, throughSeq };
 }
 
+/**
+ * The bot's tone as one instruction line, or null for Plain (the default, and what absent
+ * means): plain is what the model already does, so only Warm and Terse add words. Bot text
+ * only — product chrome never changes.
+ */
+export function toneLine(tone: BotProfile["tone"]): string | null {
+  if (tone === "warm") return "Write warmly, like a helpful colleague: greet the reader, summarize what matters, and ask one clear question when something is ambiguous.";
+  if (tone === "terse") return "Be terse: the fewest words that carry the meaning. Short sentences, no greeting, no small talk.";
+  return null;
+}
 function identitySection(input: InvocationContextInput): string[] {
   const { bot, member } = input;
   const memory = (input.memory ?? "").trim();
+  const tone = toneLine(bot.tone);
   return [
     "## Your identity",
     `Name: ${bot.name}`,
@@ -120,6 +131,7 @@ function identitySection(input: InvocationContextInput): string[] {
     `Role: ${bot.role || "member"}`,
     bot.instructions.trim().length > 0 ? `\nYour instructions:\n${escapeMarkers(bot.instructions.trim())}` : "",
     memory.length > 0 ? `\nWhat you remember (your own memory, not the user's words):\n${escapeMarkers(memory)}` : "",
+    tone !== null ? `\nTone:\n${escapeMarkers(tone)}` : "",
   ].filter((line) => line.length > 0);
 }
 
@@ -216,9 +228,11 @@ export function buildInvocationPrompt(input: InvocationContextInput): BuiltPromp
 export function botChatContract(bot: BotProfile, memory?: string | null): string {
   const instructions = escapeMarkers(bot.instructions.trim());
   const remembered = (memory ?? "").trim();
+  const tone = toneLine(bot.tone);
   const contract = {
     version: 1,
     bot: { id: bot.id, name: bot.name, role: bot.role.trim() || "assistant" },
+    ...(tone !== null ? { tone: escapeMarkers(tone) } : {}),
     ...(instructions.length > 0 ? { instructions } : {}),
     ...(remembered.length > 0 ? { memory: escapeMarkers(remembered) } : {}),
   };

@@ -46,12 +46,13 @@ export function createBot(body: {
   dispatcher?: boolean;
   memoryEnabled?: boolean;
   autoAcceptWorklog?: boolean;
+  tone?: BotProfile["tone"];
   preferredBotIds?: string[];
 }): Promise<BotProfile> {
   return api<BotProfile>("/api/bots", { method: "POST", body });
 }
 
-export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "autoAcceptWorklog" | "preferredBotIds">>): Promise<BotProfile> {
+export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "autoAcceptWorklog" | "tone" | "preferredBotIds">>): Promise<BotProfile> {
   return api<BotProfile>(`/api/bots/${enc(id)}`, { method: "PATCH", body: patch });
 }
 

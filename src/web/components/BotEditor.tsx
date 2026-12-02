@@ -98,6 +98,7 @@ export function BotEditor({
   const [memoryEnabled, setMemoryEnabled] = useState(bot?.memoryEnabled ?? true);
   // Work-log lines may save without the card; rules and preferences always ask.
   const [autoAcceptWorklog, setAutoAcceptWorklog] = useState(bot?.autoAcceptWorklog ?? false);
+  const [tone, setTone] = useState<BotProfile["tone"]>(bot?.tone ?? "plain");
   const [preferred, setPreferred] = useState<string[]>(bot?.preferredBotIds ?? []);
   // Spend caps, as typed: empty is no cap (null on the wire).
   const [maxCost, setMaxCost] = useState(bot?.maxCost !== null && bot?.maxCost !== undefined ? String(bot.maxCost) : "");
@@ -181,6 +182,7 @@ export function BotEditor({
         dispatcher,
         memoryEnabled,
         autoAcceptWorklog,
+        tone,
         preferredBotIds: preferred.filter((id) => id !== bot?.id && bots.some((b) => b.id === id)),
         maxCost: cost === "" ? null : Number(cost),
         maxInvocations: runs === "" ? null : Number(runs),
@@ -401,6 +403,28 @@ export function BotEditor({
                   style={swatch.value ? ({ "--swatch": `var(--${swatch.value})` } as React.CSSProperties) : undefined}
                   onClick={() => setAccent(swatch.value)}
                 />
+              ))}
+            </div>
+          </FormRow>
+          <FormRow label="Tone" desc="How the bot's own text reads. Plain adds nothing; Warm and Terse add one line to what it is sent. Chrome stays as it is.">
+            <div className="board-role-presets" role="group" aria-label="Tone presets">
+              {(
+                [
+                  { value: "plain", label: "Plain", hint: "The default: nothing is added." },
+                  { value: "warm", label: "Warm", hint: "Greet, summarize, ask one clear question when ambiguous." },
+                  { value: "terse", label: "Terse", hint: "The fewest words that carry the meaning." },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  className="board-role-preset"
+                  aria-pressed={tone === preset.value}
+                  title={preset.hint}
+                  onClick={() => setTone(preset.value)}
+                >
+                  {preset.label}
+                </button>
               ))}
             </div>
           </FormRow>
