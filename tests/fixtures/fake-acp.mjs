@@ -20,6 +20,8 @@
 // and cancel is recorded in $FAKE_ACP_STATE so a test can see what went out.
 // $FAKE_ACP_NO_LIST drops sessionCapabilities.list (an agent with no session history surface);
 // session/list answers from the "sessions" array in $FAKE_ACP_SESSIONS when it is set.
+// $FAKE_ACP_RESUME_ONLY advertises sessionCapabilities.resume without loadSession: a resume
+// then replays nothing, so a resumed chat shows its one-line seed instead of a transcript.
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -255,13 +257,16 @@ async function handle(frame) {
       // FAKE_ACP_NO_LOAD: a build that advertises neither loadSession nor resume (an app with no session history surface).
       agentCapabilities: process.env.FAKE_ACP_NO_LOAD
         ? { promptCapabilities: {} }
-        : {
-            loadSession: true,
-            promptCapabilities: { image: true, embeddedContext: false },
-            mcpCapabilities: { http: true, sse: false },
-            // Object form, as the spec's SessionListCapabilities shows: an object means listing works.
-            sessionCapabilities: process.env.FAKE_ACP_NO_LIST ? {} : { list: {} },
-          },
+        : process.env.FAKE_ACP_RESUME_ONLY
+          // FAKE_ACP_RESUME_ONLY: resumption without a replay (sessionCapabilities.resume only).
+          ? { promptCapabilities: { image: true }, sessionCapabilities: { resume: {} } }
+          : {
+              loadSession: true,
+              promptCapabilities: { image: true, embeddedContext: false },
+              mcpCapabilities: { http: true, sse: false },
+              // Object form, as the spec's SessionListCapabilities shows: an object means listing works.
+              sessionCapabilities: process.env.FAKE_ACP_NO_LIST ? {} : { list: {} },
+            },
       agentInfo: { name: "fake-acp", title: "Fake ACP", version: "0.9.1" },
       authMethods: [
         { id: "agent-login", name: "Sign in with the agent", description: "Runs the agent's own login" },

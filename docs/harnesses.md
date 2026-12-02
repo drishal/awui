@@ -103,7 +103,8 @@ walk is an empty list: a stuck agent must not take the sidebar down with it.
 **Resume.** A session resumes through `session/load` when the agent advertises
 `loadSession` (its replayed updates become the chat's history) or through
 `session/resume` when it advertises only that (the chat continues with no visible
-transcript, because the agent replays nothing). An agent that advertises neither
+transcript, because the agent replays nothing — the chat shows one line saying so,
+so an empty transcript is never read as lost work). An agent that advertises neither
 refuses the resume with a reason, rather than starting a silent second session.
 
 **Limits.** At most 16 entries; each id is a lowercase slug and may not take a

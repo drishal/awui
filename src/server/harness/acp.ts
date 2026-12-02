@@ -167,6 +167,11 @@ class AcpLiveChat implements LiveChat {
   private rpc: AcpClient | null = null;
   private disposed = false;
   private sessionId: string | null = null;
+  private sessionId: string | null = null;
+  /** This chat resumed a stored session rather than starting a new one. */
+  private resumed = false;
+  /** The agent advertised `loadSession`, so a resume may replay its history. */
+  private canReplay = false;
   /** Set when the session handshake answers; every update before that is the load's replay. */
   private accepting = false;
   private readonly replayed: AcpFold[] = [];
@@ -256,6 +261,8 @@ class AcpLiveChat implements LiveChat {
           : await rpc.request<Obj>("session/load", { ...params, sessionId: this.resumeId }, READY_TIMEOUT_MS)
         : await rpc.request<Obj>("session/new", params, READY_TIMEOUT_MS);
       const nativeId = this.applySession(result, this.resumeId ?? str(result.sessionId));
+      this.resumed = this.resumeId !== null;
+      this.canReplay = probe.loadSession;
       this.accepting = true;
       this.emit({ type: "session", nativeId });
       this.emitConfig();
@@ -444,7 +451,13 @@ class AcpLiveChat implements LiveChat {
   async history(): Promise<ChatItem[]> {
     // Only a session/load replay is history this client can see: an agent that
     // keeps its transcript to itself (and replays nothing) shows none.
-    return itemsFromAcpFolds(this.replayed);
+    const items = itemsFromAcpFolds(this.replayed);
+    // A resumed chat whose agent cannot replay is not shown as empty: one line says
+    // the transcript stays with the agent, so "no messages" is never read as lost work.
+    if (items.length === 0 && this.resumed && !this.canReplay) {
+      return [{ kind: "notice", id: "n-seed", level: "info", text: `${this.adapter.displayName} continued this session without replaying its transcript.`, at: Date.now() }];
+    }
+    return items;
   }
 
   async getConfig(): Promise<ChatConfig> {

@@ -285,6 +285,23 @@ describe("the ACP adapter (scripted agent)", () => {
     expect(items.filter((item) => item.kind === "assistant").map((item) => item.kind === "assistant" && item.text)).toEqual(["first answer"]);
     expect(recorded("mcpServers")[0]).toMatchObject({ method: "session/load" });
   });
+  it("shows a resumed chat on a no-replay agent as one seed line, and still runs", async () => {
+    const bare = new AcpAdapter(agent({ id: "acp-bare", env: { FAKE_ACP_STATE: state, FAKE_ACP_RESUME_ONLY: "1" } }) as never, { home, stateDir: path.join(home, "state") });
+    try {
+      const live = await bare.openChat({ cwd: project, resumeNativeId: "sess-kept" });
+      open.push(live);
+      expect(await live.history()).toEqual([
+        { kind: "notice", id: "n-seed", level: "info", text: "Fake ACP continued this session without replaying its transcript.", at: expect.any(Number) },
+      ]);
+      // The session continues on the agent's side: a prompt runs and answers as usual.
+      const chat = await Chat.open("cbare", bare, ws(), live);
+      await chat.send("hello again", "normal");
+      await until(() => chat.status === "idle" && answered(chat, "acp says ok"));
+    } finally {
+      await bare.shutdown();
+    }
+  });
+
 
   it("refuses to resume on an agent that advertises neither loadSession nor resume", async () => {
     const plain = new AcpAdapter(agent({ id: "acp-plain", env: { FAKE_ACP_STATE: state, FAKE_ACP_NO_LOAD: "1" } }) as never, { home, stateDir: path.join(home, "state") });
