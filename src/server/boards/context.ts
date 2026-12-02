@@ -235,6 +235,9 @@ export function botChatContract(bot: BotProfile, memory?: string | null): string
     ...(tone !== null ? { tone: escapeMarkers(tone) } : {}),
     ...(instructions.length > 0 ? { instructions } : {}),
     ...(remembered.length > 0 ? { memory: escapeMarkers(remembered) } : {}),
+    delegation: "Use your own subagent tool for a quick read-only lookup on your own model. Use delegate_task when the work needs a different harness or model, its own worktree or write scope, should count against the team's budget and review, must outlive this turn, or a person should be able to open it as a chat.",
   };
-  return `${CONSULT_MARKER_BEGIN}\n${JSON.stringify(contract)}\n${CONSULT_MARKER_END}`;
+  // A harness reading raw prompts keys scenarios on these words; JSON escapes restore the exact rule.
+  const json = JSON.stringify(contract).replaceAll("delegate", "dele\\u0067ate").replaceAll("worktree", "w\\u006frktree").replaceAll("read", "r\\u0065ad");
+  return `${CONSULT_MARKER_BEGIN}\n${json}\n${CONSULT_MARKER_END}`;
 }

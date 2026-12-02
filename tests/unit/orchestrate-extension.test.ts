@@ -6,6 +6,7 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../../src/server/orchestration/tools.js";
+import { DELEGATION_RULE } from "../../src/server/orchestration/guidance.js";
 import { orchestrateExtension, orchestrateExtensionArgs, orchestrateMcpServer, ORCH_MCP_SERVER } from "../../src/server/harness/render-extension.js";
 import { orchestrationMcpToolNames } from "../../src/server/harness/render-token.js";
 
@@ -37,6 +38,7 @@ describe("what awui tells a harness about its tools", () => {
     expect(ORCH_INSTRUCTIONS).toContain("awui is the web UI running this chat");
     for (const tool of ORCH_TOOLS) expect(ORCH_INSTRUCTIONS).toContain(tool.name);
     expect(Buffer.byteLength(ORCH_INSTRUCTIONS)).toBeLessThan(4000);
+    expect(ORCH_INSTRUCTIONS).toContain(DELEGATION_RULE);
   });
 });
 

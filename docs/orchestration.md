@@ -59,6 +59,13 @@ person* (`set_status`, `request_decision`, `schedule_heartbeat`; plain Markdown,
 an MCP server's instructions with its tools); the Pi/omp extension passes them to Pi as its guideline. They
 stay under Codex's 4,000-byte limit.
 
+The delegating group also draws the line between a harness's native subagent tool and awui's
+`delegate_task`: the native tool suits a quick read-only lookup on the same model; a different
+harness or model, a write scope or worktree, a budgeted and reviewed task, work that outlives the
+turn, or a chat a person can open calls for awui. A bot chat repeats this rule in its hidden
+contract on every send, so compaction cannot lose it. Plain chats get the rule only with the
+orchestration tools, which are off unless asked.
+
 Where a harness does not show an MCP server's `instructions`, awui gives them another way: omp gets them as
 `--append-system-prompt` and Codex as the thread's `developerInstructions` (on start and on resume), only for
 a chat that has the orchestration tools. Checked with real runs that asked each model to quote the sentence

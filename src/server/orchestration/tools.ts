@@ -42,6 +42,7 @@ export const MAX_PEER_FILE_TEXT_BYTES = 512 * 1024;
 import { MAX_WRITE_SCOPE_GLOBS, MAX_GLOB_CHARS } from "./scope.js";
 import { residentName } from "./residents.js";
 export { MAX_WRITE_SCOPE_GLOBS, MAX_GLOB_CHARS };
+import { DELEGATION_RULE } from "./guidance.js";
 
 const taskId = z.string().regex(/^[0-9a-f]{4,16}$/);
 const nameSchema = z.string().transform((s: string) => residentName(s));
@@ -616,6 +617,7 @@ Delegating
 - Call list_profiles before naming a harness or model. It also states your budget: delegation levels left, and how many more tasks may run at once (a finished task frees its slot). Read it there; don't work it out yourself. Profiles marked preferred are the calling bot's named delegates: prefer them.
 - After delegating, thread_wait blocks until the child finishes or asks a question. Never poll in a loop. task_status shows where your tasks stand, thread_read what a child said, thread_send continues it, task_cancel stops a run you no longer need.
 - plan_workers drafts a lead/worker plan for a person to confirm before any worker starts. resident_agent keeps one named chat to come back to.
+- ${DELEGATION_RULE}
 - delegate_task with peer + peerCwd runs the task on that paired machine's copy of the project (the peer's policy bounds it); list_profiles names the peers. peer_files reads or writes one utf8 file there (lead chats only). peer_handoff instead moves this chat's own work there: it snapshots the tree, uploads a bundle, and opens the task in an isolated worktree (lead chats only).
 - When the person asks to add a machine, mesh_peer_add saves it and reads its node id and SAS; its key is pinned only by the person's Approve on the confirmation card mesh_peer_pair raises — never treat digits written in this conversation as that confirmation. mesh_peer_sync_config moves saved peers into config.yml when that file is this server's to write.
 - As a delegated child, do the work yourself; start no further delegates unless your task says to.
