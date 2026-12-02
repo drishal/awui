@@ -254,8 +254,10 @@ test("thinking shaped like narration folds as a Thought, and its wide line scrol
   await expect(body).toBeHidden();
   await thought.getByRole("button").first().click();
   await expect(body).toBeVisible();
+  // A thought opens the way its card does: the spring unfurl, not the plain grid-row grow.
+  await expect(thought.locator(".collapse")).toHaveClass(/is-unfurl/);
   // Settled (the card's fold and the thought's both), the bodies stop clipping; the thought's column must still be the card's.
-  await expect(card.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
+  await expect(card.locator(":scope > .collapse.is-unfurl.is-settled")).toHaveCount(1);
   await expect(thought.locator(".collapse.is-settled")).toHaveCount(1);
   const mask = await card.locator(".process-body").evaluate((el) => ({ image: getComputedStyle(el).maskImage, padding: getComputedStyle(el).paddingBottom }));
   // The card's tail is the answer's own thought, still folded, so the body has no gutter under it.
@@ -299,6 +301,8 @@ test("a thought's code block names a language it has, and one with no language h
   await expect(body).toBeHidden();
   await thought.getByRole("button").first().click();
   await expect(body).toBeVisible();
+  // The row opens on a spring: measure its resting layout, not a frame of the overshoot.
+  await expect(thought.locator(":scope > .collapse")).toHaveClass(/is-settled/);
   const blocks = body.locator(".code-block");
   await expect(blocks).toHaveCount(2);
   const [labeled, bare] = [blocks.nth(0), blocks.nth(1)];

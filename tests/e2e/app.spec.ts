@@ -928,8 +928,9 @@ test("a code block in an answer has a header with its language (none without one
   await expect(typed.locator(".code-lang")).toHaveText("TypeScript");
   await expect(plain.locator(".code-lang")).toHaveCount(0);
   // With no language there is no blank header band: the code starts at the block's top, and Copy floats over its corner.
-  const [plainBox, plainPre] = [await plain.boundingBox(), await plain.locator("pre").boundingBox()];
-  expect(Math.abs(plainBox!.y - plainPre!.y)).toBeLessThan(1);
+  // Both tops in one read: the answer is still settling into place, and two reads a frame apart would differ by its drift.
+  const gap = await plain.evaluate((el) => Math.abs(el.getBoundingClientRect().top - (el.querySelector("pre") as HTMLElement).getBoundingClientRect().top));
+  expect(gap).toBeLessThan(1);
   await plain.hover();
   await expect(plain.getByRole("button", { name: "Copy code" })).toBeVisible();
   // Eight lines get a gutter drawn by CSS (so it is never copied); two do not, and a keyword is coloured.
@@ -2479,7 +2480,7 @@ test("a quick click on a wide row keeps its ink until the sweep has crossed the 
   const head = card.getByTestId("thought-row").first().locator(".drow-head").first();
   await expect(head).toBeVisible();
   // Let the card's unfurl settle, or the row is still moving when it is measured and pressed.
-  await expect(card.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
+  await expect(card.locator(":scope > .collapse.is-unfurl.is-settled")).toHaveCount(1);
   const box = (await head.boundingBox())!;
   expect(box.width, "the row is wide enough that the ink has far to go").toBeGreaterThan(600);
   // Press at the near end and let go at once, then watch the ink in the page until it starts to fade. A small button's ink
