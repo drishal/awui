@@ -235,7 +235,8 @@ export class RoutineProposalStore {
     return this.serial(async () => {
       const all = await this.readNow();
       const proposal = all.find((item) => item.id === id);
-      if (!proposal) return undefined;
+      // Only a claimed proposal becomes created: a finished record is never rewritten by a late caller.
+      if (!proposal || proposal.state !== "creating") return undefined;
       const next: RoutineProposal = { ...proposal, state: "created", routineId, routineEnabled: enabled, answeredAt: Date.now() };
       await this.write(all.filter((item) => item.id !== id).concat(next));
       return next;
@@ -247,7 +248,8 @@ export class RoutineProposalStore {
     return this.serial(async () => {
       const all = await this.readNow();
       const proposal = all.find((item) => item.id === id);
-      if (!proposal) return undefined;
+      // A routine that was created stays created: declining is only for a card still waiting or being answered.
+      if (!proposal || (proposal.state !== "pending" && proposal.state !== "creating")) return undefined;
       const next: RoutineProposal = { ...proposal, state: "declined", answeredAt: Date.now() };
       await this.write(all.filter((item) => item.id !== id).concat(next));
       return next;
