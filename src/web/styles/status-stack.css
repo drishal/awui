@@ -534,6 +534,18 @@
   );
 }
 
+/* Later than the reduced-transparency block above, so it would win over it: a reader who asked for no transparency
+   keeps the lane's ok tint on the nearly opaque face. */
+@media (prefers-reduced-transparency: reduce) {
+  .stack-top > .direnv-row {
+    background: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--ok) 10%, var(--dock-face)) var(--glass-tint-solid),
+      transparent
+    );
+  }
+}
+
 
 .direnv-row-icon {
   flex: none;
