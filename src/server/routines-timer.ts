@@ -11,7 +11,8 @@ import type { Routine, RoutineOutcome } from "../shared/protocol.js";
 
 /** What a started routine came to: a chat (launched), or a precheck's reason for skipping it. */
 export interface StartOutcome {
-  outcome: "launched" | "skipped";
+  /** "launched" opened a chat; "posted" posted into a room; "skipped" started nothing. */
+  outcome: "launched" | "posted" | "skipped";
   detail?: string | null;
 }
 
@@ -53,7 +54,7 @@ export async function startDue(
     try {
       const result = await start(routine);
       const outcome = result?.outcome ?? "launched";
-      await store.markOutcome(routine.id, outcome, outcome === "skipped" ? (result?.detail ?? null) : null);
+      await store.markOutcome(routine.id, outcome, outcome === "launched" ? null : (result?.detail ?? null));
       if (outcome !== "skipped") started.push(routine.id);
     } catch (error) {
       report(routine, error);

@@ -89,6 +89,8 @@ import {
   serverMarkKeyIn,
   routineSchema,
   routineRunsQuerySchema,
+  type Routine,
+  type RoutineOutcome,
   sessionBulkMarkSchema,
   sessionOrderSchema,
   pushSubscriptionSchema,
@@ -182,7 +184,7 @@ import { Heartbeats, viewOf as heartbeatViewOf } from "./heartbeats.js";
 import { RoutineRuns } from "./routine-runs.js";
 import { MAX_SIDE_CHATS, MAX_SIDE_CHATS_PER_PARENT, SideChats, type SideChatRecord } from "./side-chats.js";
 import { RESUME_TEXT, ResumeIntents } from "./resume-intent.js";
-import { routineNote, runRoutine } from "./routine-runner.js";
+import { failRoutineRun, resolveRoutineTarget, routineNote, runRoutine } from "./routine-runner.js";
 import { cadenceProblem } from "../shared/routine-schedule.js";
 import { deliveryKey, GITHUB_SIGNATURE_HEADER, HookGate, hookMatches, hookPrompt, MAX_HOOK_BODY, MAX_HOOKS_PER_HOUR, SIGNATURE_HEADER, signatureMatches } from "./routine-webhook.js";
 import { ReviewProblem, ReviewThreads } from "./review-threads.js";
@@ -1117,14 +1119,13 @@ export async function createApp(deps: AppDeps) {
       res.json({ ok: true, duplicate: true });
       return;
     }
-    const adapter = await availableAdapter(routine.harnessId);
-    const workspace = await workspaces.get(routine.workspaceId);
     const prompted = { ...routine, prompt: hookPrompt(routine.prompt, req.body) };
-    const ran = await runRoutine(prompted, workspace, adapter, manager, {
-      runs: routineRuns,
-      markOutcome: (id, outcome, detail) => routines.markOutcome(id, outcome, detail),
-      post: (r, chat, text) => routineNote(notifier, r, chat, text),
-    });
+    const ran = await runRoutineSlot(prompted);
+    if (prompted.roomId) {
+      if (ran.detail) throw new ChatError(409, "routine_failed", ran.detail);
+      res.status(202).json({ ok: true, roomId: prompted.roomId, runId: ran.run?.id ?? null });
+      return;
+    }
     if (!ran.chat) throw new ChatError(409, "routine_skipped", ran.detail ?? "The precheck skipped this run");
     res.status(202).json({ ok: true, chatId: ran.chat.chatId, runId: ran.run?.id ?? null });
   });
@@ -2537,6 +2538,38 @@ export async function createApp(deps: AppDeps) {
     }));
     res.json({ runs });
   });
+  /**
+   * One routine slot, however it was triggered: resolve the bot's own harness when the
+   * routine names one (else the routine's own), then run with the room post, the bot
+   * contract, and the budget gate wired. A resolution failure records a failed run and
+   * throws the original error, so a stale bot or harness reads as it always did.
+   */
+  const runRoutineSlot = async (routine: Routine) => {
+    const markOutcome = (id: string, outcome: RoutineOutcome, detail: string | null) => routines.markOutcome(id, outcome, detail);
+    const hooks = {
+      runs: routineRuns,
+      markOutcome,
+      post: (r: Routine, chat: Chat, text: string) => routineNote(notifier, r, chat, text),
+      roomPost: async (roomId: string, text: string) => {
+        await board().postMessage(roomId, { text, mentions: [] });
+        return { roomName: (await board().roomSnapshot(roomId)).room.name };
+      },
+      memoryText: (botId: string) => board().memoryText(botId),
+      budgetGate: async () => {
+        const reason = await board().checkRoutineBudgets({ botId: routine.botId ?? null, roomId: routine.roomId ?? null });
+        return reason === null ? { ok: true } as const : { ok: false, reason } as const;
+      },
+    };
+    let target;
+    try {
+      target = await resolveRoutineTarget(routine, { getBot: (id) => board().getBot(id), adapterFor: availableAdapter, workspaceFor: (id) => workspaces.get(id) });
+    } catch (error) {
+      await failRoutineRun(routine, routineRuns, { markOutcome }, error instanceof Error ? error.message : String(error));
+      if (error instanceof ChatError) throw error;
+      throw new ChatError(409, "routine_failed", error instanceof Error ? error.message : String(error));
+    }
+    return runRoutine(routine, target.workspace, target.adapter, manager, { ...hooks, bot: target.bot });
+  };
   app.put("/api/routines", requireGrant("routines.manage"), async (req, res) => {
     const input = body(routineSchema, req);
     // A schedule that cannot run is a bad request, said in the dialog's words (the shape
@@ -2546,6 +2579,14 @@ export async function createApp(deps: AppDeps) {
     if (input.until != null && input.until <= Date.now()) throw new ChatError(400, "bad_expiry", "The expiry has already passed");
     await workspaces.get(input.workspaceId);
     await availableAdapter(input.harnessId);
+    // A bot routine runs on the bot's own harness and project: the save names both, and a
+    // room routine needs a room that still exists. Stale ids are refused here, not at 3 a.m.
+    if (input.botId) {
+      const bot = await board().getBot(input.botId).catch(() => null);
+      if (!bot) throw new ChatError(404, "no_bot", "No such bot profile");
+      if (bot.harnessId !== input.harnessId) throw new ChatError(400, "bot_harness_mismatch", `"${bot.name}" runs on ${bot.harnessId}; the routine names ${input.harnessId}`);
+    }
+    if (input.roomId) await board().roomSnapshot(input.roomId);
     try {
       res.json(await routines.save(input));
     } catch (error) {
@@ -2562,13 +2603,13 @@ export async function createApp(deps: AppDeps) {
   app.post("/api/routines/:id/run", requireGrant("routines.manage"), async (req, res) => {
     const routine = routines.get(req.params.id);
     if (!routine) throw new ChatError(404, "no_routine", "No such routine");
-    const adapter = await availableAdapter(routine.harnessId);
-    const workspace = await workspaces.get(routine.workspaceId);
-    const ran = await runRoutine(routine, workspace, adapter, manager, {
-      runs: routineRuns,
-      markOutcome: (id, outcome, detail) => routines.markOutcome(id, outcome, detail),
-      post: (r, chat, text) => routineNote(notifier, r, chat, text),
-    });
+    const ran = await runRoutineSlot(routine);
+    if (routine.roomId) {
+      // A room routine posts instead of opening a chat: the roomId answers instead of a chatId.
+      if (ran.detail) throw new ChatError(409, "routine_failed", ran.detail);
+      res.status(202).json({ roomId: routine.roomId, routineId: routine.id, runId: ran.run?.id ?? null });
+      return;
+    }
     if (!ran.chat) throw new ChatError(409, "routine_skipped", ran.detail ?? "The precheck skipped this run");
     res.status(202).json({ chatId: ran.chat.chatId, routineId: routine.id });
   });
@@ -2613,6 +2654,9 @@ export async function createApp(deps: AppDeps) {
   // The sessions a bot started keep their `bot` tag after it is deleted: the tag is a fact
   // about the work, and the client words one whose profile is gone.
   app.delete("/api/bots/:id", requireGrant("boards.manage"), async (req, res) => {
+    // A routine running as this bot would fail at 3 a.m.: remove the bot there first, like a room.
+    const usedBy = routines.all().filter((routine) => routine.botId === req.params.id);
+    if (usedBy.length > 0) throw new ChatError(409, "bot_in_use", `"${usedBy[0]?.name ?? "A routine"}" still runs as this bot; remove the bot from the routine first`);
     await board().deleteBot(req.params.id);
     res.json({ ok: true });
   });

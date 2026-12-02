@@ -44,7 +44,8 @@ import { SideChats } from "./side-chats.js";
 import { startDue } from "./routines-timer.js";
 import { startDueHeartbeats } from "./heartbeat-runner.js";
 import { Heartbeats } from "./heartbeats.js";
-import { routineNote, runRoutine } from "./routine-runner.js";
+import { failRoutineRun, resolveRoutineTarget, routineNote, runRoutine } from "./routine-runner.js";
+import type { RoutineOutcome } from "../shared/protocol.js";
 import { SessionOrder } from "./session-order.js";
 import { AgentPresets } from "./agent-presets.js";
 import { SavedPrompts } from "./saved-prompts.js";
@@ -366,20 +367,53 @@ async function main(): Promise<void> {
     void startDue(
       routines,
       async (routine) => {
-        const adapter = registry.get(routine.harnessId);
-        if (!adapter) throw new Error(`no ${routine.harnessId} adapter`);
+        const markOutcome = (id: string, outcome: RoutineOutcome, detail: string | null) => routines.markOutcome(id, outcome, detail);
+        // A bot routine runs on the bot's own harness; a room routine posts into its room.
+        // Either may refuse to resolve (an unknown bot, room, or harness): the slot is
+        // recorded failed and the throw keeps the timer's own failure line.
+        let target;
+        try {
+          target = await resolveRoutineTarget(routine, {
+            getBot: (id) => boards.getBot(id),
+            adapterFor: async (harnessId) => {
+              const adapter = registry.get(harnessId);
+              if (!adapter) throw new Error(`no ${harnessId} adapter`);
+              if (!(await registry.available(adapter.id))) throw new Error(`${adapter.displayName} is unavailable right now`);
+              return adapter;
+            },
+            workspaceFor: (id) => workspaces.get(id),
+          });
+        } catch (error) {
+          await failRoutineRun(routine, routineRuns, { markOutcome }, error instanceof Error ? error.message : String(error));
+          throw error;
+        }
         // A run is quiet: its chat is the routine's, and only a run that ends with something
         // to say posts a note (its verdict and its session are kept in routine-runs.json).
-        const ran = await runRoutine(routine, await workspaces.get(routine.workspaceId), adapter, manager, {
+        const ran = await runRoutine(routine, target.workspace, target.adapter, manager, {
           runs: routineRuns,
-          markOutcome: (id, outcome, detail) => routines.markOutcome(id, outcome, detail),
+          markOutcome,
           post: (r, chat, text) => routineNote(notifier, r, chat, text),
+          bot: target.bot,
+          memoryText: (botId) => boards.memoryText(botId),
+          roomPost: async (roomId, text) => {
+            await boards.postMessage(roomId, { text, mentions: [] });
+            return { roomName: (await boards.roomSnapshot(roomId)).room.name };
+          },
+          budgetGate: async () => {
+            const reason = await boards.checkRoutineBudgets({ botId: routine.botId ?? null, roomId: routine.roomId ?? null });
+            return reason === null ? { ok: true } as const : { ok: false, reason } as const;
+          },
         });
         if (ran.chat) {
           // Where the session came from, once the harness has assigned one: the sidebar's
           // hide toggle needs it after this process is gone, and no client can set it.
           if (ran.chat.sessionId) void marks.setOrigin(ran.chat.sessionId, "routine").catch((error: unknown) => console.error(`awui: could not record a routine's session: ${error instanceof Error ? error.message : String(error)}`));
           return { outcome: "launched" };
+        }
+        if (ran.run?.outcome === "posted") {
+          // A room routine posted its prompt: the room's turn runs on its own from here.
+          console.log(`awui: routine "${routine.name}" ${ran.run.detail ?? "posted into its room"}`);
+          return { outcome: "posted", detail: ran.run.detail };
         }
         // Skipped before any chat: the precheck said there is nothing to do. The slot
         // is used up either way (the claim above said so), and the list says why.

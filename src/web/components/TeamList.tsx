@@ -5,7 +5,7 @@
 // thread is the sidebar's own open path, with the scope switched to the thread's harness first. The card's one
 // action starts a task as that bot: it hands the profile's id back to the app, which owns scopes and projects.
 import { useEffect, useRef } from "react";
-import type { BotProfile, HarnessStatus, ProjectSession, RoomSummary } from "../../shared/protocol.js";
+import type { BotProfile, HarnessStatus, ProjectSession, RoomSummary, Routine } from "../../shared/protocol.js";
 import { IconAgents, IconChevronDown, IconPlus } from "../icons.js";
 import { harnessColor } from "../harness-colors.js";
 import { isModKey } from "../shortcuts.js";
@@ -24,6 +24,8 @@ export function TeamList({
   sessions,
   harnesses,
   rooms,
+  /** The routines, null until the list arrives; a bot's routines list under it. */
+  routines,
   roomsLoading,
   roomsError,
   activeRoomId,
@@ -45,6 +47,7 @@ export function TeamList({
   sessions: readonly ProjectSession[];
   harnesses: HarnessStatus[];
   rooms: RoomSummary[] | null;
+  routines: Routine[] | null;
   roomsLoading: boolean;
   roomsError: string | null;
   activeRoomId: string | null;
@@ -64,7 +67,7 @@ export function TeamList({
   /** Open Settings at the Awui section, for the empty state's no-model note. Absent hides the button. */
   onOpenAwuiSettings?: () => void;
 }) {
-  const team = buildTeam({ bots, sessions, rooms: rooms ?? [], harnesses });
+  const team = buildTeam({ bots, sessions, rooms: rooms ?? [], harnesses, routines: routines ?? [] });
   const awui = harnesses.find((h) => h.id === "awui") ?? null;
   // The starter team's chief runs on the Awui harness: when it is missing or unusable, a bot team
   // cannot start here, and the empty state says so with the way to fix it.
@@ -193,6 +196,15 @@ function BotCard({ bot, isActive, isWorking, onOpenThread, onStartTask, focusAt 
       ) : (
         <p className="team-bot-quiet">No threads yet</p>
       )}
+      {bot.routines.length > 0 ? (
+        <ul className="session-sublist team-routines" aria-label={`${bot.name}'s routines`}>
+          {bot.routines.map((routine) => (
+            <li key={routine.id} className="team-bot-quiet" title={routine.lastRunDetail ?? `Next run ${routine.nextRunAt === null ? "none" : new Date(routine.nextRunAt).toLocaleString()}`}>
+              {routine.name} · {routine.nextRunAt === null ? "no further run" : `next ${shortAgo(routine.nextRunAt)}`} · {routine.lastRunOutcome ?? "never ran"}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </li>
   );
 }

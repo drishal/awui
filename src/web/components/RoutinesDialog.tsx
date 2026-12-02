@@ -2,7 +2,7 @@
 // them (the 30 s tick in index.ts) with no browser open; this dialog is how they
 // are made, turned off, run once, read back (their last few runs), and removed.
 import { useEffect, useState } from "react";
-import type { HarnessStatus, HeartbeatView, Routine, RoutineOutcome, RoutineRun, WorkspaceInfo } from "../../shared/protocol.js";
+import type { BotProfile, HarnessStatus, HeartbeatView, RoomSummary, Routine, RoutineOutcome, RoutineRun, WorkspaceInfo } from "../../shared/protocol.js";
 import type { RoutineCadence } from "../../shared/routine-schedule.js";
 import { cadenceLabel } from "../../shared/routine-schedule.js";
 import { api, errorText } from "../api.js";
@@ -56,7 +56,7 @@ function outcomeText(routine: Routine): string {
   return routine.lastRunDetail ? `${when} — ${routine.lastRunDetail}` : when;
 }
 
-export function RoutinesDialog({ harnesses, workspaces, onClose, onOpenChat }: { harnesses: HarnessStatus[]; workspaces: WorkspaceInfo[]; onClose: () => void; onOpenChat: (chatId: string) => void }) {
+export function RoutinesDialog({ harnesses, workspaces, bots, rooms, onClose, onOpenChat }: { harnesses: HarnessStatus[]; workspaces: WorkspaceInfo[]; bots: BotProfile[]; rooms: RoomSummary[]; onClose: () => void; onOpenChat: (chatId: string) => void }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   /** The last few runs of each routine, newest first (the server keeps the full history). */
   const [runs, setRuns] = useState<RoutineRun[]>([]);
@@ -68,6 +68,10 @@ export function RoutinesDialog({ harnesses, workspaces, onClose, onOpenChat }: {
   const [prompt, setPrompt] = useState("");
   const [precheck, setPrecheck] = useState("");
   const [harnessId, setHarnessId] = useState(harnesses[0]?.id ?? "");
+  /** Run as this bot (its harness, memory, and budget); empty runs as today on the Agent above. */
+  const [botId, setBotId] = useState("");
+  /** Post the prompt into this room instead of opening a chat; empty opens a chat as today. */
+  const [roomId, setRoomId] = useState("");
   const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? "");
   const [kind, setKind] = useState<Kind>("daily");
   const [time, setTime] = useState("09:00");
@@ -131,9 +135,17 @@ export function RoutinesDialog({ harnesses, workspaces, onClose, onOpenChat }: {
       const hook = hookOn
         ? { secret: "", header: hookHeader.trim(), headerValue: hookHeaderValue.trim(), path: hookPath.trim(), pathValue: hookPathValue.trim(), dedupePath: hookDedupe.trim() }
         : null;
-      await api<Routine>("/api/routines", { method: "PUT", body: { name: name.trim(), prompt: prompt.trim(), harnessId, workspaceId, cadence: cadence(), precheck: precheck.trim(), ...limits(), hook } });
+      const bot = botId ? bots.find((b) => b.id === botId) ?? null : null;
+      if (bot && bot.harnessId !== harnessId) {
+        setError(`"${bot.name}" runs on ${bot.harnessId}; pick that Agent or another bot.`);
+        setBusy(false);
+        return;
+      }
+      await api<Routine>("/api/routines", { method: "PUT", body: { name: name.trim(), prompt: prompt.trim(), harnessId, workspaceId, cadence: cadence(), precheck: precheck.trim(), ...limits(), hook, botId: botId || null, roomId: roomId || null } });
       setName("");
       setPrompt("");
+      setBotId("");
+      setRoomId("");
       setPrecheck("");
       setUntil("");
       setMaxRuns("");
@@ -168,6 +180,8 @@ export function RoutinesDialog({ harnesses, workspaces, onClose, onOpenChat }: {
           until: routine.until,
           maxRuns: routine.maxRuns,
           graceMinutes: routine.graceMinutes,
+          botId: routine.botId,
+          roomId: routine.roomId,
           enabled,
         },
       });
@@ -234,6 +248,8 @@ export function RoutinesDialog({ harnesses, workspaces, onClose, onOpenChat }: {
                       {cadenceLabel(routine.cadence)}
                       {routine.timezone ? ` (${routine.timezone})` : ""} · {routine.nextRunAt === null ? "no further run" : `next ${new Date(routine.nextRunAt).toLocaleString()}`}
                     </span>
+                    {routine.botId ? <span className="routine-precheck">as {bots.find((b) => b.id === routine.botId)?.name ?? routine.botId}</span> : null}
+                    {routine.roomId ? <span className="routine-precheck">into {rooms.find((r) => r.id === routine.roomId)?.name ?? routine.roomId}</span> : null}
                     {routine.halted ? <span className="routine-halted">{routine.halted}</span> : null}
                     {routine.precheck ? (
                       <span className="routine-precheck" title={routine.precheck}>
@@ -327,9 +343,25 @@ export function RoutinesDialog({ harnesses, workspaces, onClose, onOpenChat }: {
           }}
         >
           <h3>New routine</h3>
+          <p className="muted routines-hint">
+            A team sync posts one prompt into a room each morning.{" "}
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                setName((previous) => (previous.trim() ? previous : "Team sync"));
+                setPrompt("Summarize what the team finished, what is blocked on you, and what runs next. Spend so far, in one line.");
+                setKind("daily");
+                setTime("09:00");
+              }}
+            >
+              Fill a team sync
+            </button>
+          </p>
           <input className="input" aria-label="Routine name" placeholder="Nightly review" value={name} onChange={(e) => setName(e.target.value)} />
           <textarea className="input" aria-label="Prompt" rows={3} placeholder="Review today's commits and list what needs me." value={prompt} onChange={(e) => setPrompt(e.target.value)} />
           <input className="input" aria-label="Precheck command" placeholder="Optional precheck command: run in the project first, a non-zero exit skips this run" value={precheck} onChange={(e) => setPrecheck(e.target.value)} />
+          <p className="muted routines-hint">Runs only when this command exits 0 — the cheapest cost control, so keep one where a quiet slot is fine.</p>
           <div className="routines-picks">
             <label>
               Project
@@ -351,7 +383,41 @@ export function RoutinesDialog({ harnesses, workspaces, onClose, onOpenChat }: {
                 ))}
               </select>
             </label>
+            <label>
+              Bot
+              <select
+                aria-label="Bot"
+                value={botId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setBotId(next);
+                  const bot = bots.find((b) => b.id === next);
+                  if (bot) setHarnessId(bot.harnessId);
+                }}
+              >
+                <option value="">No bot (run as today)</option>
+                {bots.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} · {b.harnessId}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Room
+              <select aria-label="Room" value={roomId} onChange={(e) => setRoomId(e.target.value)}>
+                <option value="">No room (open a chat)</option>
+                {rooms
+                  .filter((r) => !r.archived)
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
           </div>
+          <p className="muted routines-hint">A bot routine runs as that bot — profile, memory, and budget — on the bot's own harness, and its chat is tagged as the bot's. A room routine posts the prompt into the room instead of opening a chat. Leave both empty to run as today.</p>
           <div className="routines-picks">
             <label>
               When

@@ -320,6 +320,12 @@ export interface BoardManager {
   /** Every bot's spend, with the same counting and the same window. See RoomManager.allBotsSpend. */
   allBotsSpend(since?: number): Promise<BotSpend>;
   /**
+   * Whether a routine may start: the room's caps, the bot's own caps, and the daily all-bots
+   * caps. Null starts it; a reason records a skipped run (and, where the routine names a room,
+   * the same once-a-day Raise budget / Stop line in that room).
+   */
+  checkRoutineBudgets(input: { botId: string | null; roomId: string | null }): Promise<string | null>;
+  /**
    * The delegation records' half of those totals, wired once the orchestrator exists (app.ts): both
    * paths must count one day the same way, or the same cap trips at different points.
    */

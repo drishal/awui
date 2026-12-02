@@ -2018,6 +2018,10 @@ export const routineSchema = z.object({
   graceMinutes: z.number().int().min(0).max(1440).default(0),
   /** A webhook that may start a run of its own; null when the routine only runs on its cadence. */
   hook: routineHookSchema.nullable().default(null),
+  /** Run as this bot: its profile, memory, and budget, on the bot's own harness. Null runs as today. */
+  botId: z.string().min(1).max(64).nullable().default(null),
+  /** Post the prompt into this room instead of opening a chat. Null opens a chat as today. */
+  roomId: z.string().min(1).max(64).nullable().default(null),
   enabled: z.boolean().default(true),
 });
 // What the dialog sends: `enabled` and `id` are optional here and filled in by the

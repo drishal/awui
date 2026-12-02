@@ -16,6 +16,7 @@ import {
   stopRoom as postStopRoom,
   useBots,
   useRooms,
+  useRoutines,
 } from "./rooms.js";
 import { forgetStarterTeam, recordStarterTeam, removeStarterTeam, type StarterCreated } from "./starter-team.js";
 import { isLiveTurn, liveInvocations, oldestSeq } from "./room-state.js";
@@ -196,6 +197,7 @@ export function App() {
   const room = useRoomStream({ onSignedOut: () => setSignedOut(true) });
   const { rooms: roomsList, error: roomsError, loading: roomsLoading, refresh: refreshRooms } = useRooms(() => setSignedOut(true));
   const { bots: botsList, refresh: refreshBots } = useBots(() => setSignedOut(true));
+  const { routines: routinesList, refresh: refreshRoutines } = useRoutines(() => setSignedOut(true));
   /** The room dialog: creating one, or editing the shown room. */
   const [roomEditor, setRoomEditor] = useState<{ mode: "create" } | { mode: "edit" } | null>(null);
   // The members sheet opens from the pane header, so the header owns whether it is open.
@@ -2669,6 +2671,7 @@ export function App() {
         onNewRoom={() => setRoomEditor({ mode: "create" })}
         onRefreshRooms={() => void refreshRooms()}
         bots={botsList}
+        routines={routinesList}
         onNewBot={() => setBotEditor({ botId: null })}
         onStarterTeam={() => setStarterTeamOpen(true)}
         onStartTask={startBotTaskById}
@@ -2711,7 +2714,7 @@ export function App() {
         onClose={() => setDrawerOpen(false)}
         onCollapse={() => collapseSidebar(true)}
       />
-      {routinesOpen && boot ? <Suspense fallback={<Loader label="Opening routines…" overlay />}><RoutinesDialog harnesses={available} workspaces={overview.workspaces} onClose={() => setRoutinesOpen(false)} onOpenChat={(id) => void openChatById(id)} /></Suspense> : null}
+      {routinesOpen && boot ? <Suspense fallback={<Loader label="Opening routines…" overlay />}><RoutinesDialog harnesses={available} workspaces={overview.workspaces} bots={botsList ?? []} rooms={roomsList ?? []} onClose={() => { setRoutinesOpen(false); void refreshRoutines(); }} onOpenChat={(id) => void openChatById(id)} /></Suspense> : null}
       {settingsOpen ? (
         <Suspense fallback={<Loader label="Opening settings…" overlay />}>
         <SettingsDialog

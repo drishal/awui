@@ -4,7 +4,7 @@
 // caller shows as a banner rather than a thrown React error.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api.js";
-import type { AboutYou, BotMemory, BotProfile, InteractionAnswer, MemoryChange, MemoryRowOp, RoomInfo, RoomRecord, RoomSnapshot, RoomSummary, RoomTurnView, RowOpResult } from "../shared/protocol.js";
+import type { AboutYou, BotMemory, BotProfile, InteractionAnswer, MemoryChange, MemoryRowOp, RoomInfo, RoomRecord, RoomSnapshot, RoomSummary, RoomTurnView, Routine, RowOpResult } from "../shared/protocol.js";
 import { BOARD_HISTORY_PAGE } from "../shared/protocol.js";
 import { mergeRoomOverview } from "../shared/overview-events.js";
 import { useOverviewStream } from "./overview-stream.js";
@@ -266,4 +266,34 @@ export function useBots(onSignedOut: () => void) {
   }, [refresh]);
 
   return { bots, error, refresh };
+}
+
+export function fetchRoutines(): Promise<Routine[]> {
+  return api<{ routines: Routine[] }>("/api/routines").then((body) => body.routines);
+}
+
+/** Routines change only when someone edits one, so they are read once and after each edit. */
+export function useRoutines(onSignedOut: () => void) {
+  const [routines, setRoutines] = useState<Routine[] | null>(null);
+  const request = useRef(0);
+  const signedOut = useRef(onSignedOut);
+  signedOut.current = onSignedOut;
+
+  const refresh = useCallback(async () => {
+    const seq = ++request.current;
+    try {
+      const list = await fetchRoutines();
+      if (seq !== request.current) return;
+      setRoutines(list);
+    } catch (e) {
+      if (seq !== request.current) return;
+      if (e instanceof ApiError && e.status === 401) signedOut.current();
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return { routines, refresh };
 }

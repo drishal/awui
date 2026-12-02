@@ -2,7 +2,7 @@
 // threads it started on any harness, then the rooms. The words a card needs — what the bot may do, what it
 // spent — are read from the harness's own capabilities and usage, never from the bot's role. Pure: the
 // component draws this, and the fixture tests call it directly.
-import type { BotProfile, HarnessCapabilities, HarnessStatus, ProjectSession, RoomSummary, SessionUsage } from "../shared/protocol.js";
+import type { BotProfile, HarnessCapabilities, HarnessStatus, ProjectSession, RoomSummary, Routine, RoutineOutcome, SessionUsage } from "../shared/protocol.js";
 import { dollars, shortTokens, tokensOf } from "./usage.js";
 
 /** The name the group of threads whose bot profile was deleted wears (the session keeps its bot tag). */
@@ -36,6 +36,15 @@ export function botOf(session: Pick<ProjectSession, "bot">, bots: readonly BotPr
  */
 export type TeamSession = ProjectSession & { usage?: SessionUsage | null };
 
+export interface TeamRoutine {
+  id: string;
+  name: string;
+  /** Null when it has no further run: a one-off that ran, or one that expired or hit its cap. */
+  nextRunAt: number | null;
+  /** Null before the first run. */
+  lastRunOutcome: RoutineOutcome | null;
+  lastRunDetail: string | null;
+}
 export interface TeamThread {
   session: TeamSession;
   /** The harness's display name, else its id. */
@@ -62,7 +71,10 @@ export interface TeamBot {
   /** "12.4k tokens · $0.04", and "cost unavailable" where nothing was priced. */
   spend: string;
   /** Newest first, from every harness. */
+  /** Newest first, from every harness. */
   threads: TeamThread[];
+  /** The bot's routines (next run, last verdict), oldest-scheduled first. */
+  routines: TeamRoutine[];
 }
 
 export interface TeamModel {
@@ -159,17 +171,26 @@ export function shortModel(model: string): string {
   return model.split("/").pop() ?? model;
 }
 
-export function buildTeam({ bots, sessions, rooms, harnesses }: {
+export function buildTeam({ bots, sessions, rooms, harnesses, routines }: {
   /** null until the list arrives: no bot group is drawn from an empty answer that has not come. */
   bots: readonly BotProfile[] | null;
   sessions: readonly TeamSession[];
   rooms: RoomSummary[];
   harnesses: readonly HarnessStatus[];
+  /** null until the list arrives: a bot's routines stay hidden, never guessed. */
+  routines?: readonly Routine[] | null;
 }): TeamModel {
   if (bots === null) return { bots: [], rooms };
   const known = new Map<string, HarnessStatus>(harnesses.map((h) => [h.id as string, h]));
   const profiles = new Map<string, BotProfile>(bots.map((b) => [b.id, b]));
   const byBot = new Map<string, TeamThread[]>();
+  const byBotRoutines = new Map<string, TeamRoutine[]>();
+  for (const routine of routines ?? []) {
+    if (!routine.botId) continue;
+    const listed: TeamRoutine = { id: routine.id, name: routine.name, nextRunAt: routine.nextRunAt, lastRunOutcome: routine.lastRunOutcome, lastRunDetail: routine.lastRunDetail };
+    byBotRoutines.set(routine.botId, [...(byBotRoutines.get(routine.botId) ?? []), listed]);
+  }
+  for (const list of byBotRoutines.values()) list.sort((a, b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity) || a.name.localeCompare(b.name));
   const orphaned: TeamThread[] = [];
   for (const session of sessions) {
     const botId = session.bot;
@@ -196,6 +217,7 @@ export function buildTeam({ bots, sessions, rooms, harnesses }: {
       capability: capabilityWords(harness, bot.permissionMode),
       spend: spendWords(threads.map((thread) => thread.session.usage)),
       threads,
+      routines: byBotRoutines.get(bot.id) ?? [],
     };
   });
   // A deleted profile's thread keeps its tag: it is still a bot's chat, so it is listed rather than dropped.
@@ -214,6 +236,7 @@ export function buildTeam({ bots, sessions, rooms, harnesses }: {
       capability: null,
       spend: spendWords(threads.map((thread) => thread.session.usage)),
       threads,
+      routines: [],
     });
   }
   return { bots: cards, rooms };

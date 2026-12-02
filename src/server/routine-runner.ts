@@ -8,7 +8,8 @@
 // A run is quiet: its chat is a session of the routine's, not one of the user's (the
 // session list leaves it out), and it posts one note only when the agent ended with
 // something to say (routine-runs.ts keeps the verdict, and the list shows it).
-import type { Routine, RoutineOutcome, RoutineRun, ChatItem, WorkspaceInfo } from "../shared/protocol.js";
+import type { BotProfile, Routine, RoutineOutcome, RoutineRun, ChatItem, WorkspaceInfo } from "../shared/protocol.js";
+import { botChatContract } from "./boards/context.js";
 import type { Chat } from "./chats/chat.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessAdapter } from "./harness/types.js";
@@ -16,7 +17,6 @@ import { runPrecheck } from "./routine-precheck.js";
 import { runDetail } from "./routines.js";
 import { RoutineRuns } from "./routine-runs.js";
 import type { Notifier } from "./notify.js";
-
 /** A routine's slot: the chat it opened, or why it skipped (null only when it launched). */
 export interface RoutineRunResult {
   chat: Chat | null;
@@ -33,11 +33,16 @@ export interface RoutineRunHooks {
   /** One note for a run that ended with something to say: the chat's title is the routine's. */
   post?: (routine: Routine, chat: Chat, detail: string) => void;
   /**
-   * Phase 1 hook for routine budgets (the full per-bot/daily gate lands in Phase 2): when set
-   * and refusing, the slot is recorded skipped with the reason and no chat opens. Absent runs
-   * the routine as it always did.
+   * The routine budgets: when set and refusing, the slot is recorded skipped with the
+   * reason and no chat opens. Absent runs the routine as it always did.
    */
   budgetGate?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** The bot a `botId` routine runs as (profile, harness, memory); null runs as today. */
+  bot?: BotProfile | null;
+  /** That bot's memory as injected ("" injects nothing). */
+  memoryText?: (botId: string) => Promise<string>;
+  /** Post the prompt into a `roomId` routine's room instead of opening a chat. */
+  roomPost?: (roomId: string, text: string) => Promise<{ roomName: string }>;
 }
 
 /** What the agent ended with: the words the list shows as "posted", and what a run's silence is. */
@@ -114,6 +119,7 @@ export async function followRoutineRun(chat: Chat, routine: Routine, run: Routin
 
 export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, adapter: HarnessAdapter, manager: ChatManager, hooks: RoutineRunHooks = {}): Promise<RoutineRunResult> {
   const runs = hooks.runs ?? RoutineRuns.inMemory();
+  const fail = async (reason: string): Promise<RoutineRunResult> => failRoutineRun(routine, runs, hooks, reason);
   // An empty precheck (the usual case, and every routine saved before the field
   // existed) runs the routine as it always did.
   if (routine.precheck) {
@@ -132,12 +138,64 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
     await hooks.markOutcome?.(routine.id, "skipped", gate.reason);
     return { chat: null, detail: gate.reason, run: { ...run, outcome: "skipped", detail: runDetail(gate.reason), endedAt: Date.now() } };
   }
+  // A room routine posts its prompt into the room instead of opening a chat: the room's
+  // turn runs on its own, so the slot is posted with the room's name and opens nothing.
+  if (routine.roomId) {
+    if (!hooks.roomPost) return fail(`Room routines are not wired on this server (no roomPost for room ${routine.roomId})`);
+    const run = await runs.start(routine);
+    try {
+      const { roomName } = await hooks.roomPost(routine.roomId, routine.prompt);
+      const detail = `posted into room "${roomName}"`;
+      await runs.finish(run.id, { outcome: "posted", detail, chatId: null, sessionId: null });
+      await hooks.markOutcome?.(routine.id, "posted", detail);
+      return { chat: null, detail: null, run: { ...run, outcome: "posted", detail: runDetail(detail), endedAt: Date.now() } };
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+  // A bot routine runs as that bot — its profile, memory, and budget, on the bot's own
+  // harness — and its chat is tagged as the bot's. A routine without a bot runs as today.
+  let bot: BotProfile | null = null;
+  if (routine.botId) {
+    bot = hooks.bot ?? null;
+    if (!bot) return fail(`No such bot profile (${routine.botId}): re-save the routine on a bot that still exists`);
+    if (bot.harnessId !== adapter.id) return fail(`"${bot.name}" runs on ${bot.harnessId}; the routine names ${adapter.id} (re-save it on the bot's harness)`);
+  }
   const run = await runs.start(routine);
-  const chat = await manager.create(adapter, workspace);
+  // Stamped before registration, like a chat the person starts as a bot: a harness that names
+  // its session at open tags it as it appears, and a late native id tags it on arrival.
+  const memory = bot ? (await hooks.memoryText?.(bot.id).catch(() => "") ?? "") : "";
+  const chat = await manager.create(adapter, workspace, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory), dispatcher: bot.dispatcher } } : undefined);
   await runs.attach(run.id, chat.chatId);
   await chat.send(routine.prompt, "normal", [], { origin: "agent" });
   // The run outlives this call: the timer must not wait for the agent, and its
   // verdict is recorded whenever the chat settles.
   void followRoutineRun(chat, routine, run, hooks).catch(() => undefined);
   return { chat, detail: null, run };
+}
+
+/** Record a failed slot (an unknown bot or room, a refused post) without opening anything. */
+export async function failRoutineRun(routine: Routine, runs: RoutineRuns, hooks: Pick<RoutineRunHooks, "markOutcome">, reason: string): Promise<RoutineRunResult> {
+  const run = await runs.start(routine);
+  await runs.finish(run.id, { outcome: "failed", detail: reason });
+  await hooks.markOutcome?.(routine.id, "failed", reason);
+  return { chat: null, detail: reason, run: { ...run, outcome: "failed", detail: runDetail(reason), endedAt: Date.now() } };
+}
+
+/** Where a `botId` routine's harness and project come from: the bot's own harness, the routine's project. */
+export async function resolveRoutineTarget(
+  routine: Routine,
+  deps: {
+    getBot: (id: string) => Promise<BotProfile>;
+    adapterFor: (harnessId: string) => Promise<HarnessAdapter>;
+    workspaceFor: (workspaceId: string) => Promise<WorkspaceInfo>;
+  },
+): Promise<{ adapter: HarnessAdapter; workspace: WorkspaceInfo; bot: BotProfile | null }> {
+  const bot = routine.botId ? await deps.getBot(routine.botId).catch(() => null) : null;
+  if (routine.botId && !bot) throw new Error(`No such bot profile (${routine.botId}): re-save the routine on a bot that still exists`);
+  const harnessId = bot?.harnessId ?? routine.harnessId;
+  if (bot && bot.harnessId !== routine.harnessId) throw new Error(`"${bot.name}" runs on ${bot.harnessId}; the routine names ${routine.harnessId} (re-save it on the bot's harness)`);
+  const adapter = await deps.adapterFor(harnessId);
+  return { adapter, workspace: await deps.workspaceFor(routine.workspaceId), bot };
+  return { adapter, workspace: await deps.workspaceFor(routine.workspaceId), bot };
 }

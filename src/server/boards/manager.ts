@@ -998,6 +998,57 @@ export class RoomManager implements BoardManager {
    * running turns are untouched — the current turn always settles on its own.
    */
   private async checkTurnBudgets(room: StoredRoom, direct: StoredMembership[]): Promise<void> {
+    const refusal = await this.refuseTurn(room, direct);
+    if (refusal) throw new ChatError(429, "budget_exceeded", refusal);
+  }
+  /**
+   * Whether a routine may start: the room's caps (a plain post runs the lead), the bot's own
+   * caps, and the daily all-bots caps. A refusal is the skipped run's reason and, where the
+   * routine names a room, the same once-a-day Raise budget / Stop line in that room. A bot-only
+   * routine has no thread to post into, so its line lives in the run history alone.
+   */
+  async checkRoutineBudgets(input: { botId: string | null; roomId: string | null }): Promise<string | null> {
+    const room = input.roomId ? this.rooms.get(input.roomId) : undefined;
+    if (input.roomId && !room) return `No such room (${input.roomId}): re-save the routine on a room that still exists`;
+    if (room) {
+      const lead = this.validLead(room);
+      const refusal = await this.refuseTurn(room, lead ? [lead] : []);
+      if (refusal) return refusal;
+    }
+    if (input.botId) {
+      const bot = this.bots.get(input.botId);
+      if (!bot) return `No such bot profile (${input.botId}): re-save the routine on a bot that still exists`;
+      if (bot.maxCost !== null || bot.maxInvocations !== null) {
+        // The same daily window as every other bot check: the bot's room runs and delegated
+        // tasks count together, and yesterday's spend stops nothing today.
+        const spend = await this.botSpend(bot.id, startOfDayUtc(Date.now()));
+        const verdict = checkSpend(spend, bot);
+        if (!verdict.ok) {
+          const reason = raiseOrStop(`bot "${bot.name}"`, spend, verdict);
+          if (room) this.postBudgetLine(room, `bot:${bot.id}`, reason, { kind: "raise-budget", botId: bot.id });
+          return reason;
+        }
+      }
+    }
+    if (!room) {
+      // The room path already counted the day above; a bot-only routine counts it here, with
+      // nowhere to post a line, so the skipped run's reason carries the same words instead.
+      const daily = this.deps.dailyBudgets?.();
+      if (daily && (daily.maxCost !== null || daily.maxInvocations !== null)) {
+        const spend = await this.allBotsSpend(startOfDayUtc(Date.now()));
+        const verdict = checkSpend(spend, daily);
+        if (!verdict.ok) return raiseOrStop("all bots today", spend, verdict);
+      }
+    }
+    return null;
+  }
+  /**
+   * Spend caps for new work, shared by room turns and routine slots: the room's own dollar
+   * cap, each direct member bot's caps, and the daily all-bots caps. A refusal posts the
+   * once-a-day line and is returned; the caller decides whether it throws (a room turn, before
+   * anything is recorded) or records a skipped run (a routine slot).
+   */
+  private async refuseTurn(room: StoredRoom, direct: StoredMembership[]): Promise<string | null> {
     if (room.budgets.maxCost !== null) {
       const spend = emptySpend();
       for (const record of await this.readAll(room.id)) {
@@ -1007,8 +1058,9 @@ export class RoomManager implements BoardManager {
       }
       const verdict = checkSpend(spend, { maxCost: room.budgets.maxCost, maxInvocations: null });
       if (!verdict.ok) {
-        this.postBudgetLine(room, `room:${room.id}`, raiseOrStop(`room "${room.name}"`, spend, verdict), { kind: "raise-budget", roomId: room.id });
-        throw new ChatError(429, "budget_exceeded", raiseOrStop(`room "${room.name}"`, spend, verdict));
+        const reason = raiseOrStop(`room "${room.name}"`, spend, verdict);
+        this.postBudgetLine(room, `room:${room.id}`, reason, { kind: "raise-budget", roomId: room.id });
+        return reason;
       }
     }
     for (const member of direct) {
@@ -1024,8 +1076,9 @@ export class RoomManager implements BoardManager {
       const spend = await this.botSpend(bot.id, startOfDayUtc(Date.now()));
       const verdict = checkSpend(spend, bot);
       if (!verdict.ok) {
-        this.postBudgetLine(room, `bot:${bot.id}`, raiseOrStop(`bot "${bot.name}"`, spend, verdict), { kind: "raise-budget", botId: bot.id });
-        throw new ChatError(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
+        const reason = raiseOrStop(`bot "${bot.name}"`, spend, verdict);
+        this.postBudgetLine(room, `bot:${bot.id}`, reason, { kind: "raise-budget", botId: bot.id });
+        return reason;
       }
     }
     const daily = this.deps.dailyBudgets?.();
@@ -1035,10 +1088,12 @@ export class RoomManager implements BoardManager {
       const spend = await this.allBotsSpend(startOfDayUtc(Date.now()));
       const verdict = checkSpend(spend, daily);
       if (!verdict.ok) {
-        this.postBudgetLine(room, "bots:all", raiseOrStop("all bots today", spend, verdict), { kind: "raise-budget" });
-        throw new ChatError(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
+        const reason = raiseOrStop("all bots today", spend, verdict);
+        this.postBudgetLine(room, "bots:all", reason, { kind: "raise-budget" });
+        return reason;
       }
     }
+    return null;
   }
 
   /**

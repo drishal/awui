@@ -5,7 +5,7 @@
 // card, carry a menu (new tab, resume command, pin, snooze, archive, move), and, in the Projects view,
 // drag to a new place inside their date section. On phones it is the drawer.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { BotProfile, ChatStatus, Checkout, HarnessStatus, ProjectSession, RoomSummary, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
+import type { BotProfile, ChatStatus, Checkout, HarnessStatus, ProjectSession, RoomSummary, Routine, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
 import { RoomList } from "./RoomList.js";
 import { TeamList } from "./TeamList.js";
 import { useDismiss, useLeave, useNow, useViewSlide } from "../hooks.js";
@@ -1353,6 +1353,8 @@ export function Sidebar(props: {
   onRefreshRooms: () => void;
   /** The bot profiles Team lists; null until the list arrives. */
   bots: BotProfile[] | null;
+  /** The routines Team lists under each bot; null until the list arrives. */
+  routines: Routine[] | null;
   /** Open the bot profile dialog for a new bot (Team's own entry, and its empty state's). */
   onNewBot: () => void;
   /** The empty state's one-step template (a chief, its specialists, and their room). */
@@ -1820,6 +1822,7 @@ export function Sidebar(props: {
               sessions={props.overview.sessions}
               harnesses={props.harnesses}
               rooms={props.rooms}
+              routines={props.routines}
               roomsLoading={props.roomsLoading}
               roomsError={props.roomsError}
               activeRoomId={props.activeRoomId}
