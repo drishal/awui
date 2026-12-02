@@ -80,6 +80,12 @@ What the server does to keep a local app local, and how to expose it to other de
 The mesh ([docs/mesh.md](mesh.md)) is a separate channel again: peer-to-peer task driving with pinned Ed25519 keys, never `/api/*` and never loopback trust.
 
 
+## Computers and desktop control
+
+awui does not control the host's desktop, and nothing in it is a "computer" in the hosted-agent sense: no screen capture, pointer or keyboard injection, and no default that grants a harness full access. A bot (an Awui-harness identity) is read-only on the host by construction, so what acts on files is always a worker chat you can see, in its own worktree, with a write scope and review. A harness that ships its own computer or sandbox tool keeps it behind that harness's own permission mode, which awui draws and never raises for it; the full-access modes (`bypassPermissions`, `full-access`) stay a per-chat choice you make on the permission pill and are never mapped across a mesh peer ([docs/mesh.md](mesh.md)).
+
+Two things are deliberately not built. A hosted computer (a sandbox awui runs for you in someone else's cloud) is out of scope. A sandbox on a paired mesh peer, a Docker peer included, is the only shape a computer could take later: an opt-in spike, attached to a bot, driven through an MCP server inside that sandbox so the host ceiling above still holds. Until the owner decides it, there is none.
+
 ## Tailscale
 
 Do this after localhost works:
