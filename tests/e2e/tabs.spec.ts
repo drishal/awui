@@ -315,6 +315,21 @@ test("Ctrl+[ and Ctrl+] step through the chats shown, Alt+Shift+T reopens a clos
   await expect(prompts(page)).toHaveText(["beta chat", "send then new"]);
 });
 
+test("Ctrl+W closes the shown tab and Alt+Shift+T brings it back", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "stay open");
+  await newTab(page);
+  await sendAndWait(page, "close with the keys");
+  await expect(tabs(page)).toHaveCount(2);
+  await page.keyboard.press("Control+KeyW");
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(prompts(page)).toHaveText(["stay open"]);
+  await page.keyboard.press("Alt+Shift+KeyT");
+  await expect(tabs(page)).toHaveCount(2);
+  await expect(prompts(page)).toHaveText(["close with the keys"]);
+});
+
 test("the sidebar lifts what needs you and what is working, and settling can be undone", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

@@ -374,9 +374,10 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** What the window-wide shortcuts call, kept current (the listener is added once). */
-  const keysRef = useRef<{ step: (step: -1 | 1) => void; reopen: () => void; undo: (() => void) | null; search: () => void; searchAll: () => void }>({
+  const keysRef = useRef<{ step: (step: -1 | 1) => void; reopen: () => void; closeShown: () => void; undo: (() => void) | null; search: () => void; searchAll: () => void }>({
     step: () => {},
     reopen: () => {},
+    closeShown: () => {},
     undo: null,
     search: () => {},
     searchAll: () => {},
@@ -454,6 +455,10 @@ export function App() {
       } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyT") {
         e.preventDefault();
         keysRef.current.reopen();
+      } else if (isModKey(e) && !e.shiftKey && !e.altKey && e.code === "KeyW") {
+        // Only where the page gets the key at all (the desktop app, an installed app); a browser tab keeps its own Ctrl+W.
+        e.preventDefault();
+        keysRef.current.closeShown();
       } else if (isModKey(e) && e.shiftKey && !e.altKey && e.code === "KeyF") {
         e.preventDefault();
         keysRef.current.search();
@@ -2119,6 +2124,11 @@ export function App() {
   keysRef.current = {
     step: (step) => stepVisits(step),
     reopen: () => reopenClosedTab(),
+    closeShown: () => {
+      // A pinned tab has no ✕ and stays until it is unpinned.
+      const at = tabsRef.current.active;
+      if (at >= 0 && !tabsRef.current.tabs[at]?.pinned) closeTabAt(at);
+    },
     undo: undoToast?.action
       ? () => {
           undoToast.action?.run();

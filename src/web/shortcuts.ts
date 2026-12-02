@@ -28,6 +28,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { id: "find", keys: ["Mod+F"], label: "Find in this chat" },
       { id: "back", keys: ["Mod+["], label: "Back to the previous chat" },
       { id: "forward", keys: ["Mod+]"], label: "Forward to the next chat" },
+      { id: "close-tab", keys: ["Mod+W"], label: "Close the shown tab (in the desktop or installed app; a browser keeps its own)" },
       { id: "reopen", keys: ["Alt+Shift+T"], label: "Reopen the last closed tab" },
       { id: "undo-mark", keys: ["Mod+Z"], label: "Undo a pin, archive, or snooze (while its toast shows)" },
       { id: "close", keys: ["Esc"], label: "Close a dialog, menu, or panel" },
