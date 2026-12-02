@@ -13,6 +13,8 @@ import {
   workerPlanSaveSchema,
   workerPlanConfirmSchema,
   botCreateSchema,
+  botMemorySchema,
+  aboutYouSchema,
   botPatchSchema,
   memberAddSchema,
   memberPatchSchema,
@@ -463,11 +465,12 @@ export async function createApp(deps: AppDeps) {
     if (target !== undefined) {
       if (target === null || target.startsWith("shared:")) return { id: botId };
       const profile = await board().getBot(target).catch(() => null);
-      return profile ? { id: botId, contract: botChatContract(profile) } : { id: botId };
+      if (!profile) return { id: botId };
+      return { id: botId, contract: botChatContract(profile, await board().memoryText(profile.id).catch(() => "")) };
     }
     try {
       const profile = await board().getBot(botId);
-      return { id: profile.id, contract: botChatContract(profile), dispatcher: profile.dispatcher };
+      return { id: profile.id, contract: botChatContract(profile, await board().memoryText(profile.id).catch(() => "")), dispatcher: profile.dispatcher };
     } catch {
       return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], maxCost: null, maxInvocations: null, revision: 0, createdAt: 0, updatedAt: 0 }) };
     }
@@ -2613,6 +2616,27 @@ export async function createApp(deps: AppDeps) {
     res.json({ ok: true });
   });
 
+  // Per-bot memory (GRO-44 Phase 2): one file per bot, injected with every invocation.
+  // Reading takes chat.read; writing takes boards.manage. Credential-shaped rows are refused.
+  app.get("/api/bots/:id/memory", requireGrant("chat.read"), async (req, res) => {
+    res.json(await board().readMemory(req.params.id));
+  });
+  app.put("/api/bots/:id/memory", requireGrant("boards.manage"), async (req, res) => {
+    res.json(await board().saveMemory(req.params.id, body(botMemorySchema, req)));
+  });
+  // One-way import of a resident's notes into a bot's memory. The stores stay separate.
+  app.post("/api/bots/:id/memory/import", requireGrant("boards.manage"), express.json({ limit: "32kb" }), async (req, res) => {
+    const notes = Array.isArray((req.body as { notes?: unknown })?.notes) ? (req.body as { notes: Array<{ key: string; text: string }> }).notes : [];
+    res.json(await board().importResidentNotes(req.params.id, notes.filter((n) => typeof n?.key === "string" && typeof n?.text === "string")));
+  });
+  // The global About you: user-edited only, shared by every bot's injection.
+  app.get("/api/bot-memory/about", requireGrant("chat.read"), async (_req, res) => {
+    res.json(await board().readAbout());
+  });
+  app.put("/api/bot-memory/about", requireGrant("boards.manage"), async (req, res) => {
+    res.json(await board().saveAbout(body(aboutYouSchema, req)));
+  });
+
   app.get("/api/rooms", requireGrant("chat.read"), async (_req, res) => {
     res.json(await board().listRooms());
   });
@@ -2820,7 +2844,7 @@ export async function createApp(deps: AppDeps) {
     }
     const adapter = await availableAdapter(input.harnessId);
     const ws = await workspaces.get(input.workspaceId);
-    const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot), dispatcher: bot.dispatcher } } : undefined);
+    const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, await board().memoryText(bot.id).catch(() => "")), dispatcher: bot.dispatcher } } : undefined);
     // The start screen's own picks win; what the request did not pick comes from the profile. A
     // permission mode only where the adapter has them, as the profile itself was checked.
     const model = input.model ?? bot?.model ?? null;

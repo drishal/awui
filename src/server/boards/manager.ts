@@ -15,7 +15,9 @@ import {
   BOARD_MAX_CONSULT_REQUESTS,
   BOARD_QUEUE_MAX,
   BOARD_TURN_WALL_CLOCK_MS,
+  type AboutYou,
   type BoardUsage,
+  type BotMemory,
   type BotProfile,
   type InteractionAnswer,
   type InteractionRequest,
@@ -39,6 +41,7 @@ import { TurnRunner, type RecordDraft, type TurnRunnerHost } from "./turn-runner
 import { addUsage, createTurnBudget, emptyUsage, markExpired, type TurnBudget } from "./budget.js";
 import { checkSpend, emptySpend, foldUsage, foldInto, raiseOrStop, startOfDayUtc, type BotSpend } from "./budgets.js";
 import { BotSessionPoolImpl } from "./sessions.js";
+import { BotMemoryStore } from "./bot-memory.js";
 import { noteRoom } from "../overview-events.js";
 import type {
   BoardDeps,
@@ -119,6 +122,7 @@ export class RoomManager implements BoardManager {
   private readonly deps: BoardDeps;
   private readonly store: BoardStoreImpl;
   private readonly pool: BotSessionPoolImpl;
+  private readonly memory: BotMemoryStore;
   // Streamed items and deltas never change a summary (status, pending, activity come from records and the scheduler).
   private readonly events = new RoomEventLogImpl((roomId, event) => {
     if (event.type !== "item" && event.type !== "delta") this.summarySoon(roomId);
@@ -148,6 +152,8 @@ export class RoomManager implements BoardManager {
     const log = deps.log ?? (() => undefined);
     this.store = new BoardStoreImpl({ dir: path.join(deps.stateDir, "boards"), log });
     this.pool = new BotSessionPoolImpl({ registry: deps.registry, chats: deps.chats, workspaces: deps.workspaces, log });
+    // Per-bot memory lives beside the boards store, one file per bot; lazy, so routes work before start.
+    this.memory = BotMemoryStore.lazy(deps.stateDir);
   }
 
   // ---- lifecycle ------------------------------------------------------------
@@ -510,11 +516,52 @@ export class RoomManager implements BoardManager {
 
   /** One profile by id, for a caller outside the room rules (a chat started as this bot); a gone profile is the same 404 a room member gets. */
   async getBot(id: string): Promise<BotProfile> {
-    return { ...this.requireBot(id) };
+    const bot = this.requireBot(id);
+    return { ...bot, memoryBytes: await this.memory.bytesFor(id, bot.memoryEnabled !== false) };
   }
-
+  /** Every profile, oldest first, each carrying its injected memory's bytes for the size chip. */
   async listBots(): Promise<BotProfile[]> {
-    return [...this.bots.values()].sort((a, b) => a.createdAt - b.createdAt).map((bot) => ({ ...bot }));
+    const bots = [...this.bots.values()].sort((a, b) => a.createdAt - b.createdAt);
+    return Promise.all(bots.map(async (bot) => ({ ...bot, memoryBytes: await this.memory.bytesFor(bot.id, bot.memoryEnabled !== false) })));
+  }
+  // ---- memory ---------------------------------------------------------------
+  /** One bot's memory as injected ("" when disabled or empty); unknown bots read empty. */
+  async memoryText(botId: string): Promise<string> {
+    const bot = this.bots.get(botId);
+    if (!bot) return "";
+    return this.memory.textFor(botId, bot.memoryEnabled !== false);
+  }
+  /** Read one bot's memory for the editor; unknown bots read empty, never an error. */
+  async readMemory(botId: string): Promise<BotMemory> {
+    return this.memory.get(botId);
+  }
+  /** Replace one bot's memory whole; credential-shaped rows are refused with a reason. */
+  async saveMemory(botId: string, input: unknown): Promise<BotMemory> {
+    this.requireBot(botId);
+    try {
+      return await this.memory.save(botId, input);
+    } catch (error) {
+      if (error instanceof ChatError) throw error;
+      throw new ChatError(422, "secret_refused", errorMessage(error));
+    }
+  }
+  /** One-way import of a resident's notes into a bot's memory (the stores stay separate). */
+  async importResidentNotes(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
+    this.requireBot(botId);
+    return this.memory.importResidentNotes(botId, notes);
+  }
+  /** The global About you, user-edited only. */
+  async readAbout(): Promise<AboutYou> {
+    return this.memory.getAbout();
+  }
+  /** Replace the global About you; credential-shaped values are refused with a reason. */
+  async saveAbout(input: unknown): Promise<AboutYou> {
+    try {
+      return await this.memory.saveAbout(input);
+    } catch (error) {
+      if (error instanceof ChatError) throw error;
+      throw new ChatError(422, "secret_refused", errorMessage(error));
+    }
   }
 
   async createBot(input: BotCreateInput): Promise<BotProfile> {
@@ -542,13 +589,14 @@ export class RoomManager implements BoardManager {
       preferredBotIds: this.checkPreferred(input.preferredBotIds ?? [], null),
       maxCost: input.maxCost ?? null,
       maxInvocations: input.maxInvocations ?? null,
+      memoryEnabled: input.memoryEnabled ?? true,
       revision: 1,
       createdAt: now,
       updatedAt: now,
     };
     await this.store.saveBots([...this.bots.values(), bot]);
     this.bots.set(bot.id, bot);
-    return { ...bot };
+    return { ...bot, memoryBytes: await this.memory.bytesFor(bot.id, bot.memoryEnabled !== false) };
   }
 
   /** Rooms whose memberships use this profile and have a run in flight. */
@@ -588,6 +636,7 @@ export class RoomManager implements BoardManager {
       ...(input.preferredBotIds !== undefined ? { preferredBotIds: this.checkPreferred(input.preferredBotIds, id) } : {}),
       ...(input.maxCost !== undefined ? { maxCost: input.maxCost } : {}),
       ...(input.maxInvocations !== undefined ? { maxInvocations: input.maxInvocations } : {}),
+      ...(input.memoryEnabled !== undefined ? { memoryEnabled: input.memoryEnabled } : {}),
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };
@@ -595,7 +644,7 @@ export class RoomManager implements BoardManager {
     await this.store.saveBots(bots);
     this.bots.set(id, next);
     for (const room of this.rooms.values()) if (room.members.some((member) => member.botId === id)) this.emitRoom(room);
-    return { ...next };
+    return { ...next, memoryBytes: await this.memory.bytesFor(id, next.memoryEnabled !== false) };
   }
 
   async deleteBot(id: string): Promise<void> {
@@ -1066,6 +1115,7 @@ export class RoomManager implements BoardManager {
       isCurrent: () => manager.scheduler(room.id).generation === generation && manager.rooms.has(room.id),
       member: (id) => room.members.find((member) => member.id === id),
       bot: (member) => manager.bots.get(member.botId),
+      memoryFor: (botId) => manager.memoryText(botId),
       workspace: () => workspace,
       historyAfter: async (seq) => (await manager.store.readRecords(room.id, { limit: MAX_PAGE })).filter((record) => record.seq > seq),
       append: (drafts) => manager.append(room.id, drafts),

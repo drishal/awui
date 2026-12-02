@@ -25,6 +25,8 @@ export interface TurnRunnerHost {
   isCurrent(): boolean;
   member(id: string): StoredMembership | undefined;
   bot(member: StoredMembership): StoredBot | undefined;
+  /** The bot's memory as injected ("" when disabled or empty); absent injects nothing. */
+  memoryFor?: (botId: string) => Promise<string>;
   workspace(): WorkspaceInfo;
   /** Room records after `seq`, oldest first (the context builder bounds them). */
   historyAfter(seq: number): Promise<RoomRecord[]>;
@@ -106,6 +108,7 @@ export class TurnRunner {
       history: history.filter((record) => record !== current),
       task: { kind: "message", text: host.active.stored.text },
       depth: 0,
+      memory: await this.memoryOf(bot.id),
     });
     if (current && current.seq > built.throughSeq) built.throughSeq = current.seq;
     if (!host.isCurrent()) return;
@@ -129,6 +132,10 @@ export class TurnRunner {
     }
   }
 
+  /** A bot's memory as injected ("" when the host has none wired, as in unit hosts). */
+  private memoryOf(botId: string): Promise<string> {
+    return this.host.memoryFor?.(botId).catch(() => "") ?? Promise.resolve("");
+  }
   private async invokeOnce(args: {
     member: StoredMembership;
     bot: StoredBot;
@@ -308,6 +315,7 @@ export class TurnRunner {
         history,
         task: { kind: "consult", fromHandle: from.handle, question: request.question },
         depth: 1,
+        memory: await this.memoryOf(targetBot.id),
       });
       if (!host.isCurrent()) return;
       const ran = await this.invokeOnce({ member: target, bot: targetBot, built, bufferText: false, depth: 1, consultOf: consultationId });
@@ -341,6 +349,7 @@ export class TurnRunner {
       history: await host.historyAfter(from.deliveredSeq),
       task: { kind: "synthesis", question: host.active.stored.text, results },
       depth: 1,
+      memory: await this.memoryOf(fromBot.id),
     });
     // The requester answers plainly now: its text is the room's answer and streams.
     if (!host.isCurrent()) return;

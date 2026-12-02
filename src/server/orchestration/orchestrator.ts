@@ -444,7 +444,7 @@ export class Orchestrator {
     if (record.botId === null) chat.bot = undefined;
     else if (record.botId !== chat.bot?.id) {
       const bound = await this.deps.boards?.getBot(record.botId).catch(() => null);
-      if (bound) chat.bot = { id: bound.id, contract: botChatContract(bound) };
+      if (bound) chat.bot = { id: bound.id, contract: botChatContract(bound, await this.deps.boards?.memoryText(bound.id).catch(() => "")) };
     }
     if (args.note) await this.residents.write(record, args.note.key, args.note.text).catch((error: unknown) => { throw denial(500, "store_failed", errorMessage(error)); });
     if (args.forget) await this.residents.forget(record, args.forget);
@@ -2489,7 +2489,8 @@ export class Orchestrator {
   private async contractFor(bot: { id: string } | undefined): Promise<string | undefined> {
     if (!bot || bot.id.startsWith("shared:") || !this.deps.boards) return undefined;
     const profile = await this.deps.boards.getBot(bot.id).catch(() => null);
-    return profile ? botChatContract(profile) : undefined;
+    if (!profile) return undefined;
+    return botChatContract(profile, await this.deps.boards.memoryText(profile.id).catch(() => ""));
   }
 
   private async findProfile(idOrName: string) {

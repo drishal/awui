@@ -44,12 +44,13 @@ export function createBot(body: {
   accent?: string | null;
   permissionMode?: string | null;
   dispatcher?: boolean;
+  memoryEnabled?: boolean;
   preferredBotIds?: string[];
 }): Promise<BotProfile> {
   return api<BotProfile>("/api/bots", { method: "POST", body });
 }
 
-export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "preferredBotIds">>): Promise<BotProfile> {
+export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "preferredBotIds">>): Promise<BotProfile> {
   return api<BotProfile>(`/api/bots/${enc(id)}`, { method: "PATCH", body: patch });
 }
 

@@ -1,0 +1,180 @@
+// Per-bot memory (GRO-44 Phase 2, commit 1): one file per bot, capped injection,
+// a per-bot toggle, and no writes to any harness memory file.
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { BOARD_MAX_MEMORY_BYTES, type BotMemory } from "../../src/shared/protocol.js";
+import { buildInvocationPrompt } from "../../src/server/boards/context.js";
+import { botChatContract } from "../../src/server/boards/context.js";
+import { capMemoryText, formatMemory, memoryTextFor, looksSecret } from "../../src/server/boards/bot-memory.js";
+import { ENVELOPE_BEGIN } from "../../src/server/envelope.js";
+import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
+import { agent, makeBot, openProject, waitUntil, type Agent } from "../helpers/board.js";
+import type { ChatSnapshot } from "../../src/shared/protocol.js";
+import { FakeAdapter } from "../../src/server/harness/fake.js";
+
+let t: TestApp | null = null;
+afterEach(async () => {
+  await t?.close();
+  t = null;
+});
+
+/** What the harness itself received for a session: the prompts as sent, contract and all. */
+function promptsOf(app: TestApp, sessionId: string): string[] {
+  const nativeId = sessionId.slice(sessionId.indexOf(":") + 1);
+  const adapter = app.registry.get(sessionId.slice(0, sessionId.indexOf(":"))) as FakeAdapter;
+  const session = adapter.sessions.get(nativeId);
+  if (!session) throw new Error(`no fake session ${nativeId}`);
+  return session.messages.filter((m) => (m as { role?: unknown }).role === "user").map((m) => String((m as { content?: unknown }).content ?? ""));
+}
+
+async function sendAndSettle(a: Agent, app: TestApp, chatId: string, text: string): Promise<ChatSnapshot> {
+  await a.post(`/api/chats/${chatId}/messages`).send({ text }).expect(202);
+  await waitUntil(() => app.manager.get(chatId).status === "idle");
+  return app.manager.get(chatId).snapshot();
+}
+
+async function walkFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await walkFiles(full)));
+    else out.push(full);
+  }
+  return out;
+}
+
+describe("bot memory store", () => {
+  it("reads empty for an unknown bot and round-trips one file per bot", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    expect((await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body).toEqual({ rules: [], preferences: [], worklog: [] });
+    const memory = { rules: ["Cite the failing test before changing code."], preferences: ["Short answers."], worklog: ["2026-12-01: shipped the chip"] };
+    expect((await a.put(`/api/bots/${bot.id}/memory`).send(memory).expect(200)).body).toEqual(memory);
+    expect((await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body).toEqual(memory);
+    void ws;
+  });
+
+  it("refuses credential-shaped rows with a reason, naming the keychain", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    expect(looksSecret("api-key: sk-abcdef123456")).toBe(true);
+    expect(looksSecret("Prefer short answers.")).toBe(false);
+    const res = await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["api-key: sk-abcdef123456"], preferences: [], worklog: [] });
+    expect(res.status).toBe(422);
+    expect(String(res.body.code ?? res.body.error ?? "")).toMatch(/secret/i);
+    expect(JSON.stringify(res.body)).toMatch(/keychain/i);
+  });
+
+  it("caps injection at 6 KB, keeping rules and dropping the newest work-log lines first", () => {
+    const about = { name: "", timezone: "", languages: "" };
+    const rules = ["Always cite the failing test before changing code."];
+    const worklog = Array.from({ length: 200 }, (_, i) => `2026-12-01: work line ${String(i).padStart(3, "0")} with enough words to fill the cap quickly and deterministically`);
+    const memory: BotMemory = { rules, preferences: [], worklog };
+    const small: BotMemory = { rules: ["r"], preferences: [], worklog: [] };
+    const text = memoryTextFor(memory, about);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(BOARD_MAX_MEMORY_BYTES);
+    // The rule is never dropped, even under pressure.
+    expect(text).toContain(rules[0] as string);
+    // The newest lines went first: the oldest line survives, the newest does not.
+    expect(text).toContain("work line 000");
+    expect(text).not.toContain(`work line ${worklog.length - 1}`);
+    // And the pure cap agrees with the formatter on small input.
+    expect(capMemoryText(formatMemory(small, about), small, about)).toBe(formatMemory(small, about));
+  });
+
+  it("stores nothing outside its own files: no harness memory file is written", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["Keep answers short."], preferences: [], worklog: [] }).expect(200);
+    await a.put("/api/bot-memory/about").send({ name: "Sam", timezone: "UTC", languages: "en" }).expect(200);
+    const files = await walkFiles(t.stateDir);
+    expect(files.some((f) => f.endsWith(`bot-memory/${bot.id}.json`))).toBe(true);
+    const harnessNames = ["CLAUDE.md", "claude.md", ".claude.json", "GROK.md", "grok.md", "AGENTS.md"];
+    for (const file of files) {
+      expect(harnessNames.includes(path.basename(file))).toBe(false);
+      if (file.endsWith(".json") && !file.includes("bot-memory")) {
+        const raw = await fs.readFile(file, "utf8").catch(() => "");
+        expect(raw).not.toContain("Keep answers short.");
+      }
+    }
+  });
+
+  it("injects memory with every send, and the toggle removes it; an edit changes the next injection", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["Always answer in haiku."], preferences: [], worklog: [] }).expect(200);
+    const chat = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: bot.id }).expect(201)).body as ChatSnapshot;
+    await sendAndSettle(a, t, chat.chatId, "hello");
+    expect(promptsOf(t, t.manager.get(chat.chatId).sessionId as string).join("\n")).toContain("Always answer in haiku.");
+    // The transcript keeps only the user's own words: no contract marker leaks into items.
+    expect(JSON.stringify(chat.items)).not.toContain(ENVELOPE_BEGIN);
+    // An edit changes what the next thread injects.
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["Always answer in limericks."], preferences: [], worklog: [] }).expect(200);
+    const second = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: bot.id }).expect(201)).body as ChatSnapshot;
+    await sendAndSettle(a, t, second.chatId, "hello again");
+    const injected = promptsOf(t, t.manager.get(second.chatId).sessionId as string).join("\n");
+    expect(injected).toContain("Always answer in limericks.");
+    expect(injected).not.toContain("haiku");
+    // The toggle is the rollback: off injects nothing.
+    await a.patch(`/api/bots/${bot.id}`).send({ memoryEnabled: false }).expect(200);
+    const third = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: bot.id }).expect(201)).body as ChatSnapshot;
+    await sendAndSettle(a, t, third.chatId, "hello a third time");
+    expect(promptsOf(t, t.manager.get(third.chatId).sessionId as string).join("\n")).not.toContain("limericks");
+  });
+
+  it("sizes the chip from injected bytes and omits it while empty", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    expect((await a.get("/api/bots").expect(200)).body.find((b: { id: string }) => b.id === bot.id)).toMatchObject({ memoryBytes: 0 });
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["Keep answers short."], preferences: [], worklog: [] }).expect(200);
+    const listed = (await a.get("/api/bots").expect(200)).body.find((b: { id: string }) => b.id === bot.id);
+    expect(listed.memoryBytes).toBeGreaterThan(0);
+    expect(botChatContract({ ...bot, instructions: "Do it." }, "Keep answers short.")).toContain("memory");
+    expect(botChatContract({ ...bot, instructions: "Do it." }, "")).not.toContain("memory");
+  });
+
+  it("imports resident notes one way without merging the stores", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const out = (await a.post(`/api/bots/${bot.id}/memory/import`).send({ notes: [{ key: "rule-code", text: "Cite the test first." }, { key: "other", text: "Likes demos on Fridays." }, { key: "token", text: "api-key: sk-abcdef123456" }] }).expect(200)).body as { added: number; skipped: string[] };
+    expect(out.added).toBe(2);
+    expect(out.skipped).toEqual(["token"]);
+    expect((await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body).toEqual({ rules: ["Cite the test first."], preferences: [], worklog: ["Likes demos on Fridays."] });
+    void ws;
+  });
+
+  it("keeps a global About you, user-edited only, inside bot injection", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    expect((await a.get("/api/bot-memory/about").expect(200)).body).toEqual({ name: "", timezone: "", languages: "" });
+    await a.put("/api/bot-memory/about").send({ name: "Sam", timezone: "UTC", languages: "en" }).expect(200);
+    const bad = await a.put("/api/bot-memory/about").send({ name: "password: hunter2-hunter2", timezone: "", languages: "" });
+    expect(bad.status).toBe(422);
+  });
+
+  it("builds room prompts with memory in the identity section, and without it when absent", async () => {
+    t = await makeTestApp();
+    const room = { name: "Team", topic: null } as never;
+    const bot = { id: "b", name: "Atlas", instructions: "Do it.", role: "lead", memoryEnabled: true } as never;
+    const member = { handle: "atlas" } as never;
+    const withMemory = buildInvocationPrompt({ room, bot, member, consultants: [], history: [], task: { kind: "message", text: "go" }, depth: 0, memory: "Rules:\n- Cite the test." });
+    expect(withMemory.prompt).toContain("Cite the test.");
+    const without = buildInvocationPrompt({ room, bot, member, consultants: [], history: [], task: { kind: "message", text: "go" }, depth: 0 });
+    expect(without.prompt).not.toContain("Cite the test.");
+  });
+});

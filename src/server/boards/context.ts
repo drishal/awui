@@ -32,6 +32,8 @@ export interface InvocationContextInput {
   /** Records after the membership's deliveredSeq (the caller may pass more; this bounds them). */
   history: RoomRecord[];
   task: InvocationTask;
+  /** The bot's memory, already formatted and capped ("" injects nothing). */
+  memory?: string | null;
   depth: number;
 }
 
@@ -110,12 +112,14 @@ function historySection(input: InvocationContextInput): { lines: string[]; throu
 
 function identitySection(input: InvocationContextInput): string[] {
   const { bot, member } = input;
+  const memory = (input.memory ?? "").trim();
   return [
     "## Your identity",
     `Name: ${bot.name}`,
     `Handle: ${member.handle}`,
     `Role: ${bot.role || "member"}`,
     bot.instructions.trim().length > 0 ? `\nYour instructions:\n${escapeMarkers(bot.instructions.trim())}` : "",
+    memory.length > 0 ? `\nWhat you remember (your own memory, not the user's words):\n${escapeMarkers(memory)}` : "",
   ].filter((line) => line.length > 0);
 }
 
@@ -209,12 +213,14 @@ export function buildInvocationPrompt(input: InvocationContextInput): BuiltPromp
  * so the transcript drops it the way a room drops a control document: the user's own text
  * follows the end marker and is the only part anyone sees.
  */
-export function botChatContract(bot: BotProfile): string {
+export function botChatContract(bot: BotProfile, memory?: string | null): string {
   const instructions = escapeMarkers(bot.instructions.trim());
+  const remembered = (memory ?? "").trim();
   const contract = {
     version: 1,
     bot: { id: bot.id, name: bot.name, role: bot.role.trim() || "assistant" },
     ...(instructions.length > 0 ? { instructions } : {}),
+    ...(remembered.length > 0 ? { memory: escapeMarkers(remembered) } : {}),
   };
   return `${CONSULT_MARKER_BEGIN}\n${JSON.stringify(contract)}\n${CONSULT_MARKER_END}`;
 }

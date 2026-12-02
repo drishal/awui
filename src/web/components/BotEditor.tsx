@@ -93,6 +93,8 @@ export function BotEditor({
   const [accent, setAccent] = useState(bot?.accent ?? "");
   const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? "");
   const [dispatcher, setDispatcher] = useState(bot?.dispatcher ?? false);
+  // Memory injection is on unless the person turns it off (the rollback); the size chip names its bytes.
+  const [memoryEnabled, setMemoryEnabled] = useState(bot?.memoryEnabled ?? true);
   const [preferred, setPreferred] = useState<string[]>(bot?.preferredBotIds ?? []);
   // Spend caps, as typed: empty is no cap (null on the wire).
   const [maxCost, setMaxCost] = useState(bot?.maxCost !== null && bot?.maxCost !== undefined ? String(bot.maxCost) : "");
@@ -174,6 +176,7 @@ export function BotEditor({
         accent: accent === "" ? null : accent,
         permissionMode: permission === "" ? null : permission,
         dispatcher,
+        memoryEnabled,
         preferredBotIds: preferred.filter((id) => id !== bot?.id && bots.some((b) => b.id === id)),
         maxCost: cost === "" ? null : Number(cost),
         maxInvocations: runs === "" ? null : Number(runs),
@@ -338,6 +341,14 @@ export function BotEditor({
           </FormRow>
         </div>
 
+        <div className="form-card">
+          <FormRow label="Memory" desc="Rules, preferences, and a work log, injected with every message on every harness. Off returns to today's behavior.">
+            <span className="board-static" aria-label={bot?.memoryBytes ? `Memory ${(bot.memoryBytes / 1024).toFixed(1)} kilobytes` : "Memory empty"}>
+              Memory · {bot?.memoryBytes ? `${(bot.memoryBytes / 1024).toFixed(1)} KB` : "empty"}
+            </span>
+            <Switch label="Inject memory with every message" checked={memoryEnabled} onChange={setMemoryEnabled} />
+          </FormRow>
+        </div>
         <div className="form-card">
           <FormRow label="Role" desc={preset?.hint ?? "A label for you; routing follows @mentions, never the role. A preset also fills in its instructions."} stack>
             <div className="board-role-row">

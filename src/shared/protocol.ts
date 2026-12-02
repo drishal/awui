@@ -2848,6 +2848,13 @@ export const BOARD_HISTORY_PAGE = 100;
 export const BOARD_MAX_RUN_ITEMS = 400;
 export const BOARD_MAX_INSTRUCTIONS_CHARS = 8_000;
 export const BOARD_MAX_BOT_NAME_CHARS = 64;
+/** A bot's memory as injected: hard cap, so a long work log cannot eat the window. */
+export const BOARD_MAX_MEMORY_BYTES = 6 * 1024;
+/** One memory row's bounds: short lines, never a transcript paste. */
+export const BOARD_MAX_MEMORY_RULES = 50;
+export const BOARD_MAX_MEMORY_PREFS = 50;
+export const BOARD_MAX_MEMORY_WORKLOG = 200;
+export const BOARD_MAX_MEMORY_ROW_CHARS = 500;
 export const BOARD_MAX_ROLE_CHARS = 64;
 /** A mention handle: safe characters, unique per room (case-insensitive). */
 export const BOARD_HANDLE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
@@ -2879,9 +2886,32 @@ export interface BotProfile {
    */
   maxCost: number | null;
   maxInvocations: number | null;
+  /**
+   * False stops memory injection for this bot (the rollback); absent or true injects.
+   * Old rows read as enabled.
+   */
+  memoryEnabled?: boolean;
+  /** Injected memory's bytes (rules, preferences, work log after the cap); absent while unknown. */
+  memoryBytes?: number;
   revision: number;
   createdAt: number;
   updatedAt: number;
+}
+
+/** A bot's own memory: user-visible, capped, and injected with every invocation. */
+export interface BotMemory {
+  /** User-authored rules, short; never dropped by the cap. */
+  rules: string[];
+  /** Preferences the bot should follow. */
+  preferences: string[];
+  /** Dated one-liners ("2026-12-01: shipped X, decided Y because Z"), oldest first. */
+  worklog: string[];
+}
+/** One small global: who the user is, edited only by the user, shared by every bot. */
+export interface AboutYou {
+  name: string;
+  timezone: string;
+  languages: string;
 }
 
 /** A bot's identity inside one room: what mentions, rank, and consultation policy attach to. */
@@ -3061,6 +3091,7 @@ export const botCreateSchema = z
     preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
     maxCost: z.number().nonnegative().nullable().optional(),
     maxInvocations: z.number().int().nonnegative().nullable().optional(),
+    memoryEnabled: z.boolean().optional(),
   })
   .strict();
 export const botPatchSchema = z
@@ -3076,8 +3107,26 @@ export const botPatchSchema = z
     preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
     maxCost: z.number().nonnegative().nullable().optional(),
     maxInvocations: z.number().int().nonnegative().nullable().optional(),
+    memoryEnabled: z.boolean().optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
+
+/** One bot's memory as the editor saves it: short rows, never a transcript paste. */
+export const botMemorySchema = z
+  .object({
+    rules: z.array(z.string().trim().min(1).max(BOARD_MAX_MEMORY_ROW_CHARS)).max(BOARD_MAX_MEMORY_RULES).default([]),
+    preferences: z.array(z.string().trim().min(1).max(BOARD_MAX_MEMORY_ROW_CHARS)).max(BOARD_MAX_MEMORY_PREFS).default([]),
+    worklog: z.array(z.string().trim().min(1).max(BOARD_MAX_MEMORY_ROW_CHARS)).max(BOARD_MAX_MEMORY_WORKLOG).default([]),
+  })
+  .strict();
+/** The global About you: who the user is, for every bot's injection. All user-edited. */
+export const aboutYouSchema = z
+  .object({
+    name: z.string().trim().max(80).default(""),
+    timezone: z.string().trim().max(64).default(""),
+    languages: z.string().trim().max(200).default(""),
+  })
+  .strict();
 
 /** A member as room creation and member-add spell it. */
 const memberShape = {

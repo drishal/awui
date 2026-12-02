@@ -18,6 +18,8 @@ import type {
   roomMessageSchema,
   roomPatchSchema,
   BoardUsage,
+  AboutYou,
+  BotMemory,
   BotProfile,
   ChatItem,
   InteractionAnswer,
@@ -300,7 +302,7 @@ export interface BoardManager {
   /** Stop every scheduler and dispose room chats; runs before ChatManager.shutdown. */
   shutdown(): Promise<void>;
 
-  /** One profile by id (a chat started as it); a missing one is a 404 `no_bot`. */
+  /** One profile by id (a chat started as it); a missing one is a 404 `no_bot`. Memory bytes ride along for the size chip. */
   getBot(id: string): Promise<BotProfile>;
   listBots(): Promise<BotProfile[]>;
   createBot(input: BotCreateInput): Promise<BotProfile>;
@@ -324,6 +326,21 @@ export interface BoardManager {
    * per UTC day). The delegate path asks the same claim, so one budget posts one line.
    */
   useBudgetNotes(claim: (key: string) => boolean): void;
+  /**
+   * One bot's memory as injected ("" when disabled or empty): formatted, capped,
+   * bounded. The About you rides along; harness memory files are never touched.
+   */
+  memoryText(botId: string): Promise<string>;
+  /** Replace one bot's memory whole; credential-shaped rows are refused with a reason. */
+  saveMemory(botId: string, input: unknown): Promise<BotMemory>;
+  /** Read one bot's memory for the editor. Unknown bots read empty, never an error. */
+  readMemory(botId: string): Promise<BotMemory>;
+  /** One-way import of a resident's notes into a bot's memory (the stores stay separate). */
+  importResidentNotes(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }>;
+  /** The global About you, user-edited only. */
+  readAbout(): Promise<AboutYou>;
+  /** Replace the global About you; credential-shaped values are refused with a reason. */
+  saveAbout(input: unknown): Promise<AboutYou>;
 
   listRooms(): Promise<RoomSummary[]>;
   createRoom(input: RoomCreateInput): Promise<RoomInfo>;
