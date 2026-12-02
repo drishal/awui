@@ -2547,6 +2547,42 @@ test("an opened thought's prose fills the row, not a narrow measure", async ({ p
   expect(await size(body.locator("ol > li").first())).toBe(await size(thought.locator(".drow-head").first()));
 });
 
+test("opening a thought fills its text down under the row: the words hold still while the edge uncovers them", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "widethought");
+  const card = page.locator(".process-card").last();
+  const toggle = card.getByTestId("process-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(card.locator(":scope > .collapse.is-unfurl.is-settled")).toHaveCount(1);
+  const thought = card.getByTestId("thought-row").first();
+  await expect(thought.locator(".drow-head").first()).toBeVisible();
+  // Press the row in the page and sample every frame: the edge's height, and where the first line of words sits.
+  const frames = await thought.evaluate(
+    (row) =>
+      new Promise<Array<{ edge: number; top: number; mask: string }>>((resolve) => {
+        const out: Array<{ edge: number; top: number; mask: string }> = [];
+        row.querySelector<HTMLElement>(".drow-head")!.click();
+        const tick = () => {
+          const fold = row.querySelector<HTMLElement>(".collapse");
+          const first = row.querySelector<HTMLElement>(".thought-body li, .thought-body p");
+          if (fold && first) out.push({ edge: fold.getBoundingClientRect().height, top: first.getBoundingClientRect().top, mask: getComputedStyle(fold).maskImage });
+          if (out.length > 5 && fold?.classList.contains("is-settled")) return resolve(out);
+          if (out.length > 200) return resolve(out);
+          requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+  );
+  const growing = frames.filter((f) => f.edge > 1);
+  expect(growing.length, "the edge is seen on the way down").toBeGreaterThan(3);
+  expect(growing[growing.length - 1]!.edge, "it grows").toBeGreaterThan(growing[0]!.edge + 20);
+  // The head does not move (the card is settled), so the first line's top must hold still the whole way.
+  const tops = growing.map((f) => f.top);
+  expect(Math.max(...tops) - Math.min(...tops), "the words do not ride down with the edge").toBeLessThan(1.5);
+  expect(frames[frames.length - 1]!.mask, "the soft edge is gone once it has landed").toBe("none");
+});
+
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {
   await signInAndOpen(page);
   const sidebar = page.locator(".sidebar");

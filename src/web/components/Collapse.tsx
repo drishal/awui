@@ -2,6 +2,9 @@
 // thought. It animates grid rows from 0fr to 1fr (no height is measured, and
 // Firefox does it as Chromium does, unlike interpolate-size), and keeps the
 // content mounted until it has shrunk, so closing moves as opening does.
+// A thought, a notice or a memory recall (`fill`) is text filling down: the body stays where it is and the
+// moving edge uncovers it, line by line, with a soft fade along the edge that is gone when it lands. No
+// spring and nothing travelling with the edge, so the words never slide.
 // Reduced motion turns the transition off (tokens.css); the timers still end
 // the close, since a transition that never runs sends no transitionend.
 //
@@ -32,8 +35,20 @@ function timeOf(el: Element, name: string, fallback: number): number {
   return text.endsWith("ms") ? value : value * 1000;
 }
 
-/** `unfurl`: a tool card's body, which unfurls on the spring instead of growing on grid rows (motion.css). */
-export function Collapse({ open, unfurl = false, children }: { open: boolean; unfurl?: boolean; children: ReactNode }) {
+/** How far the soft edge reaches into the text as it fills down (px): wide while the edge starts, gone as it lands. */
+const FILL_FADE = 26;
+
+/** How long text takes to fill down or draw back up: a short body at the open token's clock, a long one a little longer. */
+function fillMs(el: Element, height: number): number {
+  const base = timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS);
+  return Math.round(Math.min(base * 1.25, Math.max(base * 0.7, 160 + height * 0.9)));
+}
+
+/**
+ * `unfurl`: a tool card's body, which unfurls on the spring instead of growing on grid rows (motion.css).
+ * `fill` (with `unfurl`): a small disclosure's text filling down under its row instead (a thought, a notice).
+ */
+export function Collapse({ open, unfurl = false, fill = false, children }: { open: boolean; unfurl?: boolean; fill?: boolean; children: ReactNode }) {
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState(open);
   // Open and done growing: the content may spill (a focus ring, a code block's shadow) instead of being clipped.
@@ -56,13 +71,24 @@ export function Collapse({ open, unfurl = false, children }: { open: boolean; un
     // The rows are already 1fr (motion.css), so this is the body's whole height, read before the frame paints.
     const height = el.getBoundingClientRect().height;
     if (height < 1) return;
+    if (fill) {
+      // Text filling down: the edge decelerates onto the body's height with its fade closing up behind it.
+      const grow = el.animate(
+        [
+          { height: "0px", "--fill-fade": `${FILL_FADE}px` },
+          { height: `${height}px`, "--fill-fade": "0px" },
+        ],
+        { duration: fillMs(el, height), easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+      return () => grow.cancel();
+    }
     // The open spring a popover lands on: --dur-open's clock on --spring (motion.css).
     const tokens = getComputedStyle(document.documentElement);
     const easing = tokens.getPropertyValue("--spring").trim() || getComputedStyle(el).getPropertyValue("--ease-spring").trim() || "ease-out";
     const grow = el.animate([{ height: "0px" }, { height: `${height}px` }], { duration: timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS), easing });
     // Shut again mid-grow: the shrink takes over from the rows' transition.
     return () => grow.cancel();
-  }, [unfurl, expanded]);
+  }, [unfurl, fill, expanded]);
 
   useLayoutEffect(() => {
     if (open) {
@@ -75,7 +101,7 @@ export function Collapse({ open, unfurl = false, children }: { open: boolean; un
       // The mount paints at 0fr (this effect runs before that paint); the next frame grows it, as a transition, not a jump.
       const frame = requestAnimationFrame(() => setExpanded(true));
       // Done growing: an unfurl rides the open token, a small disclosure the rows' own transition; still, at once.
-      const grown = unfurl ? timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS) : COLLAPSE_MS;
+      const grown = fill ? timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS) * 1.25 : unfurl ? timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS) : COLLAPSE_MS;
       const done = window.setTimeout(() => setSettled(true), motionOff() ? 0 : grown + 40);
       return () => {
         cancelAnimationFrame(frame);
@@ -93,15 +119,24 @@ export function Collapse({ open, unfurl = false, children }: { open: boolean; un
         // Past the floor a hair, then still: the give is small beside a tall body, and never a visible gap.
         const give = Math.min(8, Math.round(height * 0.05));
         shutAnim.current?.cancel();
-        shutAnim.current = el.animate(
-          [
-            { height: `${height}px`, offset: 0 },
-            { height: "0px", offset: 0.72 },
-            { height: `${give}px`, offset: 0.88 },
-            { height: "0px", offset: 1 },
-          ],
-          { duration: SHUT_MS, easing: "ease-out", fill: "forwards" },
-        );
+        shutAnim.current = fill
+          ? // The text draws back up under its row: the same edge and soft fade as it filled down, run backwards.
+            el.animate(
+              [
+                { height: `${height}px`, "--fill-fade": "0px" },
+                { height: "0px", "--fill-fade": `${FILL_FADE}px` },
+              ],
+              { duration: Math.min(SHUT_MS, fillMs(el, height) * 0.7), easing: "cubic-bezier(0.4, 0, 0.6, 1)", fill: "forwards" },
+            )
+          : el.animate(
+              [
+                { height: `${height}px`, offset: 0 },
+                { height: "0px", offset: 0.72 },
+                { height: `${give}px`, offset: 0.88 },
+                { height: "0px", offset: 1 },
+              ],
+              { duration: SHUT_MS, easing: "ease-out", fill: "forwards" },
+            );
       }
     }
     const gone = window.setTimeout(() => setMounted(false), COLLAPSE_MS + 40);
@@ -110,7 +145,7 @@ export function Collapse({ open, unfurl = false, children }: { open: boolean; un
 
   if (!mounted) return null;
   return (
-    <div ref={root} className={`collapse${unfurl ? " is-unfurl" : ""}${expanded ? " is-open" : ""}${shutting ? " is-shutting" : ""}${settled ? " is-settled" : ""}`} inert={!open || undefined}>
+    <div ref={root} className={`collapse${unfurl ? " is-unfurl" : ""}${fill ? " is-fill" : ""}${expanded ? " is-open" : ""}${shutting ? " is-shutting" : ""}${settled ? " is-settled" : ""}`} inert={!open || undefined}>
       <div className="collapse-inner">{children}</div>
     </div>
   );

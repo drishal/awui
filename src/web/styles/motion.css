@@ -405,6 +405,27 @@
   transition: transform var(--dur-open) var(--spring);
 }
 
+/* A thought, a notice or a memory recall is text filling down under its row (Collapse.tsx's `fill`): the words stay
+   where they will be and the moving edge uncovers them, so nothing rides down with it as a card's body does. The edge
+   is soft: a mask whose fade (--fill-fade, animated with the height) is widest as the edge starts and gone as it
+   lands, so each line fades in as the edge reaches it instead of being cut in half. It is off once settled, so a focus
+   ring or a code block's shadow is never masked. */
+@property --fill-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.collapse.is-unfurl.is-fill > .collapse-inner > *,
+.collapse.is-unfurl.is-fill.is-open > .collapse-inner > * {
+  transform: none;
+  transition: none;
+}
+
+.collapse.is-fill:not(.is-settled) {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fill-fade)), transparent);
+}
+
 /* Done growing: a focus ring or a shadow at the edge is no longer clipped. */
 .collapse.is-settled > .collapse-inner {
   overflow: visible;

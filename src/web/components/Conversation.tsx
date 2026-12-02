@@ -139,7 +139,7 @@ function DisclosureRow({
         {expandable ? <IconChevronDown size={14} className="drow-chevron" aria-hidden="true" /> : null}
       </button>
       {expandable ? (
-        <Collapse open={open} unfurl>
+        <Collapse open={open} unfurl fill>
           <div className="drow-body">{children}</div>
         </Collapse>
       ) : null}
