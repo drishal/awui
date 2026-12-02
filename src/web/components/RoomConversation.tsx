@@ -6,7 +6,7 @@
 // block is the run. A bot that consults is one speaker: its request, the
 // folds, and its answer after them share one speaker line.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ChatItem, RoomInfo, RoomMemberView, RoomRecord } from "../../shared/protocol.js";
+import type { ChatItem, NoticeAction, RoomInfo, RoomMemberView, RoomRecord } from "../../shared/protocol.js";
 import { findMember } from "../room-state.js";
 import { formatWhen } from "../turn-time.js";
 import { IconChevronDown, IconInfo, IconWarning, Spinner } from "../icons.js";
@@ -29,6 +29,7 @@ export function RoomConversation({
   workspace,
   harnessName,
   queuedTurnIds,
+  onRaiseBudget,
 }: {
   room: RoomInfo;
   records: RoomRecord[];
@@ -39,6 +40,8 @@ export function RoomConversation({
   onLoadOlder: () => void;
   workspace: string;
   harnessName: (harnessId: string) => string;
+  /** Do what an awui-posted notice offers (a hit budget's Raise budget); absent leaves the line plain. */
+  onRaiseBudget?: (action: NoticeAction) => void;
   /** Turns still waiting to run: their prompt shows once, in the queue above the composer, not here. */
   queuedTurnIds: ReadonlySet<string>;
 }) {
@@ -83,7 +86,7 @@ export function RoomConversation({
         </div>
       ) : null}
       {groups.map((group) => (
-        <TurnGroup key={group.key} group={group} room={room} workspace={workspace} harnessName={harnessName} />
+        <TurnGroup key={group.key} group={group} room={room} workspace={workspace} harnessName={harnessName} onRaiseBudget={onRaiseBudget} />
       ))}
       {live
         .filter((run) => run.items.length > 0)
@@ -125,7 +128,7 @@ function groupByTurn(records: RoomRecord[]): Group[] {
   return groups;
 }
 
-function TurnGroup({ group, room, workspace, harnessName }: { group: Group; room: RoomInfo; workspace: string; harnessName: (id: string) => string }) {
+function TurnGroup({ group, room, workspace, harnessName, onRaiseBudget }: { group: Group; room: RoomInfo; workspace: string; harnessName: (id: string) => string; onRaiseBudget?: (action: NoticeAction) => void }) {
   const member = (id: string) => findMember(room, id);
   const records = group.records;
   const consultIds = new Set(records.filter((r) => r.kind === "consultation").map((r) => r.id));
@@ -152,7 +155,7 @@ function TurnGroup({ group, room, workspace, harnessName }: { group: Group; room
         rows.push(<UserMessage key={record.id} record={record} member={member} />);
         break;
       case "notice":
-        rows.push(<RoomNotice key={record.id} record={record} />);
+        rows.push(<RoomNotice key={record.id} record={record} onRaiseBudget={onRaiseBudget} />);
         break;
       case "bot_run": {
         // A consultant's run draws inside its consultation's fold.
@@ -226,11 +229,16 @@ function UserMessage({ record, member }: { record: Extract<RoomRecord, { kind: "
 }
 
 /** A room notice in the chat's own notice style: a line with its icon, tinted by level, not a filled band. */
-function RoomNotice({ record }: { record: Extract<RoomRecord, { kind: "notice" }> }) {
+function RoomNotice({ record, onRaiseBudget }: { record: Extract<RoomRecord, { kind: "notice" }>; onRaiseBudget?: (action: NoticeAction) => void }) {
   return (
     <div className={`notice-row notice-${record.level}`} role={record.level === "error" ? "alert" : undefined}>
       <span className="notice-icon">{record.level === "info" ? <IconInfo size={14} /> : <IconWarning size={14} />}</span>
       <span className="notice-text">{record.text}</span>
+      {record.action !== undefined && onRaiseBudget ? (
+        <button type="button" className="notice-open" onClick={() => onRaiseBudget(record.action as NoticeAction)} aria-label="Raise budget: open the room editor at its spend caps">
+          Raise budget
+        </button>
+      ) : null}
     </div>
   );
 }

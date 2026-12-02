@@ -4,7 +4,7 @@
 // Members/Edit/Export live in the pane header (RoomHeader.tsx), where a chat
 // keeps its own, so the transcript starts right under it as a chat's does.
 import { useState } from "react";
-import type { BotProfile, Bootstrap, InteractionAnswer, InteractionRequest, RoomInfo } from "../../shared/protocol.js";
+import type { BotProfile, Bootstrap, InteractionAnswer, InteractionRequest, NoticeAction, RoomInfo } from "../../shared/protocol.js";
 import { isLiveTurn, liveInvocations, type RoomState } from "../room-state.js";
 import { ROOM_CONN_LABEL, TURN_STATUS_LABEL } from "../use-room-stream.js";
 import { ApprovalStack } from "./ApprovalStack.js";
@@ -31,6 +31,7 @@ export function RoomView({
   onNotice,
   onNewBot,
   onEditBot,
+  onRaiseBudget,
   onLeave,
 }: {
   roomId: string;
@@ -54,6 +55,8 @@ export function RoomView({
   onNotice: (text: string) => void;
   onNewBot: () => void;
   onEditBot: (botId: string) => void;
+  /** Do what an awui-posted notice offers (a hit budget's Raise budget); absent leaves the line plain. */
+  onRaiseBudget?: (action: NoticeAction) => void;
   onLeave: () => void;
 }) {
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -144,6 +147,7 @@ export function RoomView({
         workspace={workspacePath}
         harnessName={harnessName}
         queuedTurnIds={queuedTurnIds}
+        {...(onRaiseBudget ? { onRaiseBudget } : {})}
       />
 
       {state.queued.length > 0 ? (

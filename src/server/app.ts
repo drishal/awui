@@ -135,6 +135,7 @@ import { approvalAnswers } from "../shared/approval.js";
 import { ChatError, errorMessage, sideStatusOf, type Chat, type SideAttachment } from "./chats/chat.js";
 import type { BoardManager } from "./boards/types.js";
 import { foldInto } from "./boards/budgets.js";
+import { BudgetNotes } from "./budget-notes.js";
 import { botChatContract } from "./boards/context.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
@@ -252,6 +253,8 @@ export interface AppDeps {
   settings?: SettingsContext;
   /** The server state folder, where agent-rendered pages and invites live. */
   stateDir?: string | null;
+  /** A hit budget's once-a-day line (budget-notes.ts); a test may hand its own, else the state folder's. */
+  budgetNotes?: BudgetNotes;
   /** Limited-session invitations (grants.ts); in memory when absent. */
   invites?: InviteStore;
   /** Expiring single-chat guest invitations and owner-reviewed queue; separate from native transcripts. */
@@ -427,6 +430,10 @@ function latest(saved: Date | null, talkedAt: number | null): string | null {
 export async function createApp(deps: AppDeps) {
   const { registry, manager, workspaces, security, theme } = deps;
   const marks = deps.marks ?? SessionMarks.inMemory();
+  // One store for a hit budget's Needs-you line, shared by the room path and the delegate path, so a
+  // budget that keeps refusing new work posts once a day rather than on every refused call.
+  const budgetNotes = deps.budgetNotes ?? (deps.stateDir ? await BudgetNotes.open(deps.stateDir) : BudgetNotes.inMemory());
+  const claimBudgetLine = (key: string): boolean => budgetNotes.claim(key);
   const agentStatuses = deps.agentStatuses ?? AgentStatuses.inMemory();
   const projectTrust = deps.projectConfigTrust ?? ProjectConfigTrust.inMemory();
   const reviewThreads = deps.reviewThreads ?? ReviewThreads.inMemory();
@@ -769,6 +776,7 @@ export async function createApp(deps: AppDeps) {
     // change lists them (and applies to a delegation) without a restart.
     profiles: deps.configDir === undefined ? undefined : () => agentProfiles(userConfig()),
     limits: orchestrationLimits,
+    budgetNotes: claimBudgetLine,
     ...(deps.orchestrationPeers ? { peers: deps.orchestrationPeers } : {}),
     heartbeats,
     log,
@@ -2313,6 +2321,12 @@ export async function createApp(deps: AppDeps) {
       const agentStatus = agentStatuses.get(id);
       if (mark || pane || origin || agentStatus || handed) sessions.set(id, { ...s, ...mark, ...(origin ? { origin } : {}), ...(bot ? { bot } : {}), ...(agentStatus ? { agentStatus } : {}), ...(pane ? { herdr: { paneId: pane.paneId, status: pane.status } } : {}), ...(handed ? { handover: true as const, handoverCommand: handovers.get(id) ?? undefined } : {}) });
     }
+    // What each chat's delegated children spent, from the orchestration records: every task it started, so
+    // the figure survives children finishing, and kept out of the session's own window.
+    for (const [id, s] of sessions) {
+      const delegated = orchestration.delegatedSpendFor(s.liveChatId ?? null, id);
+      if (delegated) sessions.set(id, { ...s, delegated });
+    }
     // Lifetime usage for Team spend and session summaries: live chat first, then the harness's file, bounded.
     try {
       const byWs = new Map([...projects.values()].map((ws) => [ws.id, ws]));
@@ -2364,6 +2378,7 @@ export async function createApp(deps: AppDeps) {
   // spend happens and which no room record carries. A thread counts when it was active in the window: a
   // harness reports a session's lifetime usage, not a day's. A delegated child is its task, already counted,
   // so its tag does not count it twice. Best-effort: a read failure leaves the record half alone.
+  deps.boards?.useBudgetNotes(claimBudgetLine);
   deps.boards?.useBotTaskSpend(async (botId, since) => {
     const spend = await orchestration.botTaskSpend(botId, since);
     const tagged = new Set(marks.tagged(botId ?? undefined));

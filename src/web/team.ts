@@ -123,15 +123,26 @@ export function spendWords(usages: ReadonlyArray<SessionUsage | null | undefined
 }
 
 /**
- * One bot thread's running line: its own window's tokens and dollars (or "cost unavailable"
- * when nothing was priced), and how many delegated children it runs right now. The children's
- * own usage stays labeled "Delegated" where the context panel breaks it out — it is counted,
- * never merged into the parent window's tokens here. Null when there is nothing to say.
+ * One bot thread's running line: its own window's tokens and dollars (or "cost unavailable" when
+ * nothing was priced), then a separate `Delegated` figure for the children its tasks spent on —
+ * every task it started, not only those still running. The two are never added together: the
+ * parent's window is its own, so a cheap parent cannot hide expensive children, and an unknown
+ * own usage prints no "0 tokens". Null when there is nothing to say.
  */
-export function threadSpend(usage: SessionUsage | null | undefined, delegatedChildren: number): string | null {
-  if (!usage && delegatedChildren <= 0) return null;
-  const spend = spendWords([usage]);
-  return delegatedChildren > 0 ? `${spend} · ${delegatedChildren} delegated` : spend;
+export function threadSpend(usage: SessionUsage | null | undefined, delegated?: { count: number; usage: SessionUsage | null } | null): string | null {
+  const own = usage ? spendWords([usage]) : null;
+  const children = delegated && delegated.count > 0 ? delegatedWords(delegated) : null;
+  if (!own && !children) return null;
+  return [own, children].filter((part): part is string => part !== null).join(" · ");
+}
+
+/** What a thread's children spent: their tokens and dollars, or just how many there are when nothing is priced. */
+function delegatedWords(delegated: { count: number; usage: SessionUsage | null }): string {
+  const label = `Delegated ${delegated.count}${delegated.count === 1 ? " task" : " tasks"}`;
+  if (!delegated.usage) return label;
+  const tokens = tokensOf(delegated.usage);
+  const priced = delegated.usage.cost !== null && delegated.usage.cost !== undefined;
+  return [label, `${shortTokens(tokens)} tokens`, priced ? dollars(delegated.usage.cost as number, true) : null].filter((part): part is string => part !== null).join(" · ");
 }
 
 /** Bot profiles in the order they are listed: leads first, and the person's own order kept within each rank. */

@@ -186,6 +186,8 @@ const recordSchema: z.ZodType<RoomRecord> = z.discriminatedUnion("kind", [
     turnId: z.string().max(64).nullable(),
     level: z.enum(["info", "warning", "error"]),
     text: z.string(),
+    // awui's own line with one action (a hit budget); a harness's notices never carry one.
+    action: z.object({ kind: z.literal("raise-budget"), botId: z.string().max(64).optional(), roomId: z.string().max(64).optional() }).optional(),
   }),
 ]) as z.ZodType<RoomRecord>;
 

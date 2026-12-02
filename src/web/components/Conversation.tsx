@@ -4,7 +4,7 @@
 //  - OpenCode: tool counts on the fold line, changed files per turn;
 //  - Hermes Desktop: flat-not-boxed, pinned prompts, red only for failures.
 import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
+import type { AssistantItem, ChatItem, ChatStatus, ImageRef, NoticeAction, NoticeItem, RequestItem, SecondOpinion, ToolCategory, ToolItem, UserItem } from "../../shared/protocol.js";
 import { IconAlertCircle, IconArchive, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconClock, IconCopy, IconEdit, IconFile, IconFork, IconImage, IconInfo, IconLink, IconMore, IconRefresh, IconSearch, IconSidebar, IconSpark, IconTool, IconUndo, IconWarning, IconX, RaySpinner, Spinner, ToolIcon } from "../icons.js";
 import { promptLink } from "../prompt-link.js";
 import { findOffsets, foldsToOpen, stepMatch } from "../find.js";
@@ -378,6 +378,7 @@ function CompactionLive() {
 
 function NoticeRow({ item }: { item: NoticeItem }) {
   const openChat = useContext(OpenChatContext);
+  const raiseBudget = useContext(RaiseBudgetContext);
   const [dismissed, setDismissed] = useState(false);
   // Hide this row only for the current view; never mutate the harness transcript.
   if (isCompactionNotice(item)) return <CompactionDivider item={item} />;
@@ -409,6 +410,11 @@ function NoticeRow({ item }: { item: NoticeItem }) {
       {openChat !== null && chatId !== undefined ? (
         <button type="button" className="notice-open" onClick={() => openChat(chatId)} aria-label="Open the chat this one continued in">
           Open
+        </button>
+      ) : null}
+      {item.action !== undefined && raiseBudget !== null ? (
+        <button type="button" className="notice-open" onClick={() => raiseBudget(item.action as NoticeAction)} aria-label="Raise budget: open the editor at its spend caps">
+          Raise budget
         </button>
       ) : null}
       {!dismissed ? (
@@ -1044,6 +1050,11 @@ export const RowOpenContext = createContext<{ values: Record<string, boolean>; s
  * it. Absent where there is no second place to put it, and the row then reads as plain text.
  */
 const OpenChatContext = createContext<((chatId: string) => void) | null>(null);
+/**
+ * Doing the one thing an awui-posted notice offers (a hit budget's "Raise budget"): the app owns the
+ * editors, so a row only hands the action back. Absent where there is nothing to open.
+ */
+const RaiseBudgetContext = createContext<((action: NoticeAction) => void) | null>(null);
 
 /** No choices yet: one object, so a chat that has none keeps the context value it had (and its rows unmoved). */
 const NO_ROWS: Record<string, boolean> = {};
@@ -1610,6 +1621,7 @@ export function Conversation({
   nameOfHarness,
   onOpenOpinion,
   onOpenChat,
+  onRaiseBudget,
   onReview,
   onActiveChapter,
   chapterJump = null,
@@ -1651,6 +1663,8 @@ export function Conversation({
   onOpenOpinion?: (chatId: string) => void;
   /** Show another chat a row names (the new chat a handoff went to). Absent: the row says it without a way to open it. */
   onOpenChat?: (chatId: string) => void;
+  /** Do what an awui-posted notice offers (a hit budget's Raise budget). Absent leaves the line plain. */
+  onRaiseBudget?: (action: NoticeAction) => void;
   /** Open the review panel: the files a turn changed lead to it. Absent in a room's run. */
   onReview?: (() => void) | undefined;
   /** The chapter in view, as the Active work panel draws it (it owns the list, not the scroll). */
@@ -2114,6 +2128,7 @@ export function Conversation({
       <div className="conversation" ref={scroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
         <ChatIdContext.Provider value={chatId}>
           <OpenChatContext.Provider value={onOpenChat ?? null}>
+            <RaiseBudgetContext.Provider value={onRaiseBudget ?? null}>
             <ArrivalsContext.Provider value={arrivals}>
               <RowOpenContext.Provider value={rows}>
               <FoldContext.Provider value={overrides}>
@@ -2153,6 +2168,7 @@ export function Conversation({
               </FoldContext.Provider>
               </RowOpenContext.Provider>
             </ArrivalsContext.Provider>
+            </RaiseBudgetContext.Provider>
           </OpenChatContext.Provider>
         </ChatIdContext.Provider>
       </div>

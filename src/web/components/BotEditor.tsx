@@ -2,7 +2,7 @@
 // level that harness offers here, its instructions (sent on every invocation),
 // its role label, and its accent (a row of swatches, not a list of token names). Capability-gated: a control appears only when
 // the harness says it has one, and never with a fictional universal value.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AgentProfileSettings, BotProfile, HarnessStatus, ModelInfo, WorkspaceInfo } from "../../shared/protocol.js";
 import { BOARD_MAX_BOT_NAME_CHARS, BOARD_MAX_INSTRUCTIONS_CHARS, BOARD_MAX_ROLE_CHARS, HARNESS_ACCENTS } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
@@ -60,6 +60,7 @@ export function BotEditor({
   workspaces,
   sharedProfiles,
   defaultWorkspaceId,
+  focus,
   onSaved,
   onDeleted,
   onNotice,
@@ -75,6 +76,8 @@ export function BotEditor({
   sharedProfiles?: AgentProfileSettings[];
   /** Which project's model catalog to read when the caller knows one (the open room's). */
   defaultWorkspaceId: string | null;
+  /** A section to bring into view on open: "budgets" is a hit budget's Raise budget. */
+  focus?: "budgets" | null;
   onSaved: (bot: BotProfile) => void;
   onDeleted: (id: string) => void;
   onNotice: (text: string) => void;
@@ -91,6 +94,9 @@ export function BotEditor({
   const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? "");
   const [dispatcher, setDispatcher] = useState(bot?.dispatcher ?? false);
   const [preferred, setPreferred] = useState<string[]>(bot?.preferredBotIds ?? []);
+  // Spend caps, as typed: empty is no cap (null on the wire).
+  const [maxCost, setMaxCost] = useState(bot?.maxCost !== null && bot?.maxCost !== undefined ? String(bot.maxCost) : "");
+  const [maxInvocations, setMaxInvocations] = useState(bot?.maxInvocations !== null && bot?.maxInvocations !== undefined ? String(bot.maxInvocations) : "");
   const [models, setModels] = useState<ModelInfo[]>([]);
   // The harness's own default levels, for when no model is picked (the model's levels win when one is).
   const [harnessLevels, setHarnessLevels] = useState<string[]>([]);
@@ -99,6 +105,12 @@ export function BotEditor({
   const [staleModel, setStaleModel] = useState<string | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
   const [saving, setSaving] = useState(false);
+  const budgetsRef = useRef<HTMLDivElement>(null);
+  // A hit budget's Raise budget opens this form at the caps: the person came here for one field, so it
+  // is in view without scrolling, and it is the form's last card.
+  useEffect(() => {
+    if (focus === "budgets") budgetsRef.current?.scrollIntoView({ block: "nearest" });
+  }, [focus]);
   // A refused profile (a name, a model, an id already in use) is said inside this dialog.
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -142,7 +154,10 @@ export function BotEditor({
   }, [levels, thinkingLevel]);
 
   const trimmedName = name.trim();
-  const valid = trimmedName.length > 0 && trimmedName.length <= BOARD_MAX_BOT_NAME_CHARS && harnessId !== "";
+  const cost = maxCost.trim();
+  const runs = maxInvocations.trim();
+  const capsOk = (cost === "" || (Number.isFinite(Number(cost)) && Number(cost) >= 0)) && (runs === "" || (Number.isInteger(Number(runs)) && Number(runs) >= 0));
+  const valid = trimmedName.length > 0 && trimmedName.length <= BOARD_MAX_BOT_NAME_CHARS && harnessId !== "" && capsOk;
   const thinking = thinkingLevel.trim();
   const permission = permissionMode.trim();
 
@@ -160,6 +175,8 @@ export function BotEditor({
         permissionMode: permission === "" ? null : permission,
         dispatcher,
         preferredBotIds: preferred.filter((id) => id !== bot?.id && bots.some((b) => b.id === id)),
+        maxCost: cost === "" ? null : Number(cost),
+        maxInvocations: runs === "" ? null : Number(runs),
       };
       const saved = bot ? await patchBot(bot.id, body) : await createBot({ ...body, harnessId });
       onSaved(saved);
@@ -306,6 +323,15 @@ export function BotEditor({
               </div>
             </FormRow>
           ) : null}
+        </div>
+
+        <div className="form-card" ref={budgetsRef}>
+          <FormRow label="Daily dollar cap" desc="USD this bot's work may cost in a UTC day, across rooms and delegations. Empty is no cap; only priced harnesses count.">
+            <input className="input" type="number" min={0} step="0.01" value={maxCost} aria-label="Daily dollar cap" placeholder="No cap" aria-invalid={!capsOk} onChange={(e) => setMaxCost(e.target.value)} />
+          </FormRow>
+          <FormRow label="Daily runs cap" desc="Runs (room turns plus delegated tasks) in a UTC day. Empty is no cap; this is what stops an unpriced harness.">
+            <input className="input" type="number" min={0} step={1} value={maxInvocations} aria-label="Daily runs cap" placeholder="No cap" aria-invalid={!capsOk} onChange={(e) => setMaxInvocations(e.target.value)} />
+          </FormRow>
         </div>
 
         <div className="form-card">

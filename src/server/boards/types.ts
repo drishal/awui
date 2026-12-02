@@ -319,6 +319,11 @@ export interface BoardManager {
    * paths must count one day the same way, or the same cap trips at different points.
    */
   useBotTaskSpend(read: (botId: string | null, since?: number) => Promise<BotSpend>): void;
+  /**
+   * Whether a hit budget may post its Needs-you line in a room now (budget-notes.ts: once per budget
+   * per UTC day). The delegate path asks the same claim, so one budget posts one line.
+   */
+  useBudgetNotes(claim: (key: string) => boolean): void;
 
   listRooms(): Promise<RoomSummary[]>;
   createRoom(input: RoomCreateInput): Promise<RoomInfo>;

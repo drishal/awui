@@ -16,6 +16,7 @@ import type {
   InteractionRequest,
   LimitAccount,
   ModelInfo,
+  NoticeAction,
   QueueState,
   SlashCommand,
   SubagentRun,
@@ -158,7 +159,7 @@ export type HarnessEvent =
   | { type: "settled" }
   | { type: "compacting"; active: boolean }
   | { type: "queue"; queue: QueueState }
-  | { type: "notice"; level: "info" | "warning" | "error"; text: string; title?: string; detail?: string; /** The detail is Markdown (Hermes's MoA reference advice). */ detailFormat?: "markdown"; /** Say where it belongs instead of guessing from the status (a one-shot command's notice lands before its turn starts). */ ambient?: boolean }
+  | { type: "notice"; level: "info" | "warning" | "error"; text: string; title?: string; detail?: string; /** The detail is Markdown (Hermes's MoA reference advice). */ detailFormat?: "markdown"; /** Awui's own line with one action (a hit budget): a harness never sends this. */ action?: NoticeAction; /** Say where it belongs instead of guessing from the status (a one-shot command's notice lands before its turn starts). */ ambient?: boolean }
   | { type: "config"; config: Partial<ChatConfig> }
   | { type: "title"; title: string }
   | { type: "session"; nativeId: string }

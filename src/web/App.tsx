@@ -201,7 +201,7 @@ export function App() {
   // The members sheet opens from the pane header, so the header owns whether it is open.
   const [roomMembersOpen, setRoomMembersOpen] = useState(false);
   /** The bot profile dialog: an id, or null for a new one. */
-  const [botEditor, setBotEditor] = useState<{ botId: string | null } | null>(null);
+  const [botEditor, setBotEditor] = useState<{ botId: string | null; focus?: "budgets" } | null>(null);
   /** The empty Team view's starter template: nothing is created until its own form is confirmed. */
   const [starterTeamOpen, setStarterTeamOpen] = useState(false);
   /** The bot's card Team brings into view, with the moment it was asked for: the mark a bot thread wears,
@@ -3117,6 +3117,11 @@ export function App() {
                 onNotice={(text) => setBanner({ level: "info", text })}
                 onNewBot={() => setBotEditor({ botId: null })}
                 onEditBot={(botId) => setBotEditor({ botId })}
+                onRaiseBudget={(action) => {
+                  // A room's own cap is in the room editor, which edits the room on screen.
+                  if (action.roomId !== undefined && action.roomId === room.state?.room.id) setRoomEditor({ mode: "edit" });
+                  else if (action.botId !== undefined) setBotEditor({ botId: action.botId, focus: "budgets" });
+                }}
                 onLeave={() => {
                   // The room is gone: close its tab, or clear the hash when no tab names it.
                   const at = room.roomId ? findRoomTab(tabsRef.current, room.roomId) : -1;
@@ -3207,6 +3212,7 @@ export function App() {
                   nameOfHarness={(harnessId) => boot.harnesses.find((h) => h.id === harnessId)?.displayName ?? harnessId}
                   onOpenOpinion={(chatId) => void openChatById(chatId)}
                   onOpenChat={(chatId) => void openChatById(chatId)}
+                  onRaiseBudget={(action) => setBotEditor({ botId: action.botId ?? null, focus: "budgets" })}
                   onSideThread={(through) => setSideThreadTurn(through)}
                   onReview={() => setReviewOpen(true)}
                   onActiveChapter={setActiveChapter}
@@ -3426,6 +3432,7 @@ export function App() {
       {botEditor ? (
         <BotEditor
           bot={botEditor.botId ? botsList?.find((b) => b.id === botEditor.botId) ?? null : null}
+          focus={botEditor.focus ?? null}
           bots={botsList ?? []}
           harnesses={boot.harnesses}
           workspaces={boardWorkspaces}

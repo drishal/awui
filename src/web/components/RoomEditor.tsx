@@ -74,6 +74,8 @@ export function RoomEditor({
   // The room's caps as it reports them; an older server's missing object falls back to the plan defaults.
   const caps = room ? budgetsOf(room) : DEFAULT_BUDGETS;
   const [budgets, setBudgets] = useState<Record<BudgetKey, string>>(() => budgetText(caps));
+  // The dollar cap is nullable, so it is typed outside the integer grid: empty is no cap.
+  const [maxCost, setMaxCost] = useState(caps.maxCost === null ? "" : String(caps.maxCost));
 
   const trimmed = name.trim();
   // The lead is the one marked, else the first bot added: a new room always has one.
@@ -120,10 +122,17 @@ export function RoomEditor({
     }
     return patch;
   };
+  const costText = maxCost.trim();
+  const maxCostOk = costText === "" || (Number.isFinite(Number(costText)) && Number(costText) >= 0);
+  /** The dollar cap as the wire takes it: null clears it, undefined leaves it as it was. */
+  const costPatch = (): number | null | undefined => {
+    const value = costText === "" ? null : Number(costText);
+    return value === caps.maxCost ? undefined : value;
+  };
   const budgetsValid = BUDGET_KEYS.every((key) => {
     const n = Number(budgets[key].trim());
     return Number.isInteger(n) && n >= BUDGET_LIMITS[key].min && n <= BUDGET_LIMITS[key].max;
-  });
+  }) && maxCostOk;
 
   const save = async () => {
     if (!valid || saving || (room === null && !memberOk)) return;
@@ -134,7 +143,8 @@ export function RoomEditor({
         if (archived !== room.archived) patch.archived = archived;
         if (leadId !== "" && leadId !== room.leadMemberId) patch.leadMemberId = leadId;
         const typed = budgetPatch();
-        if (Object.keys(typed).length > 0) patch.budgets = typed;
+        const cost = costPatch();
+        if (Object.keys(typed).length > 0 || cost !== undefined) patch.budgets = { ...typed, ...(cost !== undefined ? { maxCost: cost } : {}) };
         onSaved(await patchRoom(room.id, patch));
       } else {
         onCreated(
@@ -158,7 +168,7 @@ export function RoomEditor({
   };
 
   const available = bots?.filter((b) => !drafts.some((d) => d.botId === b.id)) ?? [];
-  const budgetSummary = `${caps.maxDirectResponders} direct · ${caps.maxConsultRequests} consults · ${caps.maxInvocations} runs · ${Math.round(caps.turnWallClockMs / 1000)}s a turn`;
+  const budgetSummary = `${caps.maxDirectResponders} direct · ${caps.maxConsultRequests} consults · ${caps.maxInvocations} runs · ${Math.round(caps.turnWallClockMs / 1000)}s a turn${caps.maxCost === null ? "" : ` · ${caps.maxCost.toFixed(2)} USD`}`;
 
   return (
     <Dialog title={room ? `Edit ${room.name}` : "New room"} onClose={onClose} className="room-editor-dialog">
@@ -297,6 +307,11 @@ export function RoomEditor({
                     <BudgetField label="Invocations per bot" value={budgets.maxInvocationsPerMember} limits={BUDGET_LIMITS.maxInvocationsPerMember} onChange={(v) => setBudgets({ ...budgets, maxInvocationsPerMember: v })} />
                     <BudgetField label="Wall clock (ms)" value={budgets.turnWallClockMs} limits={BUDGET_LIMITS.turnWallClockMs} onChange={(v) => setBudgets({ ...budgets, turnWallClockMs: v })} />
                     <BudgetField label="Queued messages" value={budgets.queueMax} limits={BUDGET_LIMITS.queueMax} onChange={(v) => setBudgets({ ...budgets, queueMax: v })} />
+                    <label className="room-budget-field">
+                      <span className="room-budget-label">Dollar cap</span>
+                      <input className="input" type="number" min={0} step="0.01" value={maxCost} aria-label="Dollar cap" placeholder="No cap" aria-invalid={!maxCostOk} onChange={(e) => setMaxCost(e.target.value)} />
+                      <span className="room-budget-range">Empty is no cap</span>
+                    </label>
                   </div>
                 </div>
               </Collapse>

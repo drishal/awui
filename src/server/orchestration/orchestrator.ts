@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHandoffBundle, snapshotWorkingTree, transcriptDigest, uploadHandoff, type HandoffSnapshot } from "../mesh/handoff.js";
 import { isApproval } from "../../shared/approval.js";
-import { MAX_DELEGATED_TASKS, type ChatItem, type ChatLineage, type ChatStatus, type DelegatedTaskView, type InteractionRequest, type InteractionAnswer, type SendMode, type WorkspaceInfo } from "../../shared/protocol.js";
+import { MAX_DELEGATED_TASKS, type ChatItem, type ChatLineage, type ChatStatus, type DelegatedTaskView, type InteractionRequest, type InteractionAnswer, type NoticeAction, type SendMode, type SessionUsage, type WorkspaceInfo } from "../../shared/protocol.js";
 import type { BoardManager } from "../boards/types.js";
 import { ChatError, errorMessage, namespacedSessionId, type Chat } from "../chats/chat.js";
 import { git } from "../git.js";
@@ -147,6 +147,11 @@ export interface OrchestratorDeps {
    * shows under that bot in Team. Absent leaves resident sessions untagged.
    */
   tagSession?: (sessionId: string, botId: string) => void;
+  /**
+   * Whether a hit budget may post its Needs-you line now (budget-notes.ts: once per budget per
+   * UTC day). Absent posts every time, which tests use; a live server always wires it.
+   */
+  budgetNotes?: (key: string) => boolean;
   log: (message: string) => void;
   /**
    * The limits in force now: config.yml's `orchestration:` block, read at each use (index.ts), so a
@@ -518,6 +523,35 @@ export class Orchestrator {
     const sessionId = namespacedSessionId(harnessId, nativeId);
     const task = this.tasks.find((candidate) => candidate.childSessionId === sessionId);
     return task === undefined ? undefined : task.profile;
+  }
+
+  /**
+   * What this session's delegated children spent: every task it started, all of them, not only the live
+   * ones. A finished task's usage is its record's; a running child's is the usage its live chat reports, so
+   * a task still at work is counted rather than shown as free. Null usage when nothing was priced.
+   */
+  delegatedSpendFor(chatId: string | null, sessionId: string | null): { count: number; usage: SessionUsage | null } | null {
+    const mine = this.tasks.filter((task) => (chatId !== null && task.parentChatId === chatId) || (sessionId !== null && task.parentSessionId === sessionId));
+    if (mine.length === 0) return null;
+    const usage: SessionUsage = { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: null, llmMs: null, ttftMs: null, tokensPerSecond: null };
+    let priced = false;
+    for (const task of mine) {
+      const fromRecord = task.result?.usage ?? null;
+      const live = task.childChatId === null ? undefined : this.deps.chats.peek(task.childChatId);
+      const one = fromRecord ?? live?.sessionUsage ?? null;
+      if (!one) continue;
+      usage.turns += one.turns;
+      usage.steps += one.steps;
+      usage.input += one.input;
+      usage.cachedInput += one.cachedInput;
+      usage.cacheWrite += one.cacheWrite;
+      usage.output += one.output;
+      if (one.cost !== null) {
+        usage.cost = (usage.cost ?? 0) + one.cost;
+        priced = true;
+      }
+    }
+    return { count: mine.length, usage: priced || usage.output > 0 ? usage : null };
   }
 
   /** This chat's delegated tasks, for a chat the manager is registering (a reopened parent). */
@@ -1087,7 +1121,10 @@ export class Orchestrator {
       if (!bot || (bot.maxCost === null && bot.maxInvocations === null)) continue;
       const spend = await boards.botSpend(bot.id, since);
       const verdict = checkSpend(spend, bot);
-      if (!verdict.ok) throw denial(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
+      if (!verdict.ok) {
+        this.postBudgetLine(caller, `bot:${bot.id}`, raiseOrStop(`bot "${bot.name}"`, spend, verdict), { kind: "raise-budget", botId: bot.id });
+        throw denial(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
+      }
     }
     const limits = this.limits;
     if (limits.dailyBotCostMax === null && limits.dailyBotInvocationsMax === null) return;
@@ -1095,7 +1132,20 @@ export class Orchestrator {
     if (target === undefined && caller?.bot === undefined) return;
     const spend = await boards.allBotsSpend(since);
     const verdict = checkSpend(spend, { maxCost: limits.dailyBotCostMax, maxInvocations: limits.dailyBotInvocationsMax });
-    if (!verdict.ok) throw denial(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
+    if (!verdict.ok) {
+      this.postBudgetLine(caller, "bots:all", raiseOrStop("all bots today", spend, verdict), { kind: "raise-budget", ...(caller?.bot ? { botId: caller.bot.id } : {}) });
+      throw denial(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
+    }
+  }
+
+  /**
+   * The Needs-you line a hit budget posts on the delegating chat: once per budget per day, with the
+   * one action that helps (Raise budget). Nothing else about the refusal changes: new work stays
+   * refused until the cap is raised, whichever budget it was.
+   */
+  private postBudgetLine(caller: Chat | undefined, key: string, text: string, action: NoticeAction): void {
+    if (!caller || (this.deps.budgetNotes !== undefined && !this.deps.budgetNotes(key))) return;
+    caller.apply({ type: "notice", level: "error", text, action, ambient: true });
   }
   /** Depth and count limits for a new task from `caller`; throws the 429 that names the limit hit. */
   private checkRoom(caller: Chat, depth: number): void {

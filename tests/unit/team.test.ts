@@ -223,17 +223,22 @@ describe("threadSpend", () => {
   const usage = (cost: number | null, output = 1000) => ({ turns: 1, steps: 1, input: 0, cachedInput: 0, cacheWrite: 0, output, cost, llmMs: null, ttftMs: null, tokensPerSecond: null });
 
   it("says nothing for a thread with no usage and no children", () => {
-    expect(threadSpend(null, 0)).toBeNull();
-    expect(threadSpend(undefined, 0)).toBeNull();
+    expect(threadSpend(null)).toBeNull();
+    expect(threadSpend(undefined)).toBeNull();
+    expect(threadSpend(null, { count: 0, usage: null })).toBeNull();
   });
 
   it("words the thread's own window, priced or not", () => {
-    expect(threadSpend(usage(0.02), 0)).toBe("1.0k tokens · $0.02");
-    expect(threadSpend(usage(null), 0)).toBe("1.0k tokens · cost unavailable");
+    expect(threadSpend(usage(0.02))).toBe("1.0k tokens · $0.02");
+    expect(threadSpend(usage(null))).toBe("1.0k tokens · cost unavailable");
   });
 
-  it("counts delegated children without merging their usage", () => {
-    expect(threadSpend(usage(0.02), 2)).toBe("1.0k tokens · $0.02 · 2 delegated");
-    expect(threadSpend(null, 1)).toBe("cost unavailable · 1 delegated");
+  it("never prints a measured zero for an unknown window", () => {
+    expect(threadSpend(undefined, { count: 1, usage: null })).toBe("Delegated 1 task");
+  });
+
+  it("keeps the children's spend a separate Delegated figure, never merged into the parent's", () => {
+    expect(threadSpend(usage(0.02), { count: 2, usage: usage(1.8, 120_000) })).toBe("1.0k tokens · $0.02 · Delegated 2 tasks · 120k tokens · $1.80");
+    expect(threadSpend(usage(0.02), { count: 1, usage: usage(null, 500) })).toBe("1.0k tokens · $0.02 · Delegated 1 task · 500 tokens");
   });
 });

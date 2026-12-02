@@ -127,6 +127,12 @@ export interface SessionSummary {
   usage?: SessionUsage;
   /** Live delegated children right now, so a bot thread can say how many it runs; absent when none or not live. */
   delegatedCount?: number;
+  /**
+   * What this chat's delegated children spent, every task it started (finished or still running), kept
+   * apart from this session's own window so a cheap parent cannot hide expensive children; absent when
+   * it started none.
+   */
+  delegated?: { count: number; usage: SessionUsage | null };
   /** Chat id when this session is already open in this process. */
   liveChatId?: string;
   /** That live chat's status, so lists can show which sessions are working. */
@@ -960,6 +966,11 @@ export interface NoticeItem {
   detail?: string;
   /** The detail is the harness's Markdown (Hermes's MoA reference advice), drawn as such instead of verbatim. */
   detailFormat?: "markdown";
+  /**
+   * One thing the person can do about this line, when awui itself posted it (a hit spend budget):
+   * the row draws that as a button. A harness's notice never carries one.
+   */
+  action?: NoticeAction;
   at?: number;
   /** Arrived while the agent was idle (e.g. extension notices on open): not part of any turn's work. */
   ambient?: boolean;
@@ -987,6 +998,16 @@ export type InteractionKind = "select" | "confirm" | "input" | "editor" | "form"
 /** One form control's submitted value: text, a number for numeric inputs, or a checked group's values. */
 export type InteractionFormValue = string | number | string[];
 export type InteractionFormData = Record<string, InteractionFormValue>;
+
+/**
+ * What an awui-posted notice offers: "Raise budget" opens the bot's or the room's editor at its spend
+ * caps, which is the only way to change a cap. A room's own cap names the room; a bot's names the bot.
+ */
+export interface NoticeAction {
+  kind: "raise-budget";
+  botId?: string;
+  roomId?: string;
+}
 
 export interface InteractionRequest {
   id: string;
@@ -2972,7 +2993,7 @@ export type RoomRecord =
       error?: string;
     }
   | { kind: "consultation"; id: string; seq: number; at: number; turnId: string; fromMemberId: string; toMemberId: string; question: string; outcome: "requested" | "refused" | "answered" | "failed"; reason?: string }
-  | { kind: "notice"; id: string; seq: number; at: number; turnId: string | null; level: "info" | "warning" | "error"; text: string };
+  | { kind: "notice"; id: string; seq: number; at: number; turnId: string | null; level: "info" | "warning" | "error"; text: string; action?: NoticeAction };
 
 export type RoomTurnState = "queued" | "running" | "waiting_for_user" | "stopping" | "stopped" | "done" | "failed" | "interrupted";
 

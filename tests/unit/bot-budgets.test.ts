@@ -3,7 +3,7 @@
 // turn, and the in-flight child or turn settles on its own. Pure wording first, then
 // the real routes through the fake harnesses.
 import { afterEach, describe, expect, it } from "vitest";
-import type { ChatSnapshot, DelegatedTaskView, WorkspaceInfo } from "../../src/shared/protocol.js";
+import type { ChatItem, ChatSnapshot, DelegatedTaskView, RoomRecord, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { checkSpend, emptySpend, foldUsage, raiseOrStop, spendSummary, startOfDayUtc } from "../../src/server/boards/budgets.js";
 import { runRoutine } from "../../src/server/routine-runner.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
@@ -171,6 +171,56 @@ describe("room turn budgets", () => {
       const refused = await a.post(`/api/rooms/${room.room.id}/messages`).send({ text: "priced hello again", mentions: [] });
       expect(refused.status).toBe(429);
       expect(refused.body.code).toBe("budget_exceeded");
+    } finally {
+      await t.close();
+      t = null;
+    }
+  });
+});
+
+/** The Needs-you lines a chat's own server posted (a hit budget's, with its action). */
+function budgetLines(chat: ChatSnapshot): Array<Extract<ChatItem, { kind: "notice" }>> {
+  return chat.items.filter((item): item is Extract<ChatItem, { kind: "notice" }> => item.kind === "notice" && item.action?.kind === "raise-budget");
+}
+
+describe("the Needs-you line a hit budget posts", () => {
+  it("posts one line per budget per day on the bot's thread, offering Raise budget", async () => {
+    const { agent, token, app } = await setup();
+    const worker = await makeBot(agent, { name: "Fixer", harnessId: "fake", maxInvocations: 1 });
+    await delegate(agent, token, { brief: "first work", profile: worker.id }).then((r) => expect(r.status).toBe(200));
+    await delegate(agent, token, { brief: "second work", profile: worker.id }).then((r) => expect(r.status).toBe(429));
+
+    const thread = app.manager.list().find((chat) => chat.orchestration?.token === token);
+    const lines = budgetLines(thread?.snapshot() as ChatSnapshot);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.text).toContain('bot "Fixer"');
+    expect(lines[0]?.text).toContain("Raise budget or Stop");
+    expect(lines[0]?.action).toEqual({ kind: "raise-budget", botId: worker.id });
+
+    // The same budget refusing again is not news: one line a day.
+    await delegate(agent, token, { brief: "third work", profile: worker.id }).then((r) => expect(r.status).toBe(429));
+    expect(budgetLines(thread?.snapshot() as ChatSnapshot)).toHaveLength(1);
+  });
+
+  it("posts the room's line as one notice record, not one per refused message", async () => {
+    t = await makeTestApp();
+    try {
+      const a = await signedIn(t);
+      const ws = await openProject(t, a);
+      const lead = await makeBot(a, { name: "Atlas", harnessId: "fake", role: "lead" });
+      const room = await makeRoom(a, ws.id, [{ botId: lead.id, handle: "atlas" }]);
+      await send(a, room.room.id, "priced hello");
+      await waitRecords(a, room.room.id, (s) => s.activeTurn === null && botRuns(s).length === 1);
+      await a.patch(`/api/rooms/${room.room.id}`).send({ budgets: { maxCost: 0.001 } }).expect(200);
+      await a.post(`/api/rooms/${room.room.id}/messages`).send({ text: "over budget", mentions: [] }).then((r) => expect(r.status).toBe(429));
+      await a.post(`/api/rooms/${room.room.id}/messages`).send({ text: "over budget again", mentions: [] }).then((r) => expect(r.status).toBe(429));
+
+      // The record is appended off the refusal path, so wait for it rather than guessing.
+      const snap = await waitRecords(a, room.room.id, (s) => s.records.some((record) => record.kind === "notice" && record.action?.kind === "raise-budget"));
+      const lines = snap.records.filter((record): record is Extract<RoomRecord, { kind: "notice" }> => record.kind === "notice" && record.action?.kind === "raise-budget");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.action).toEqual({ kind: "raise-budget", roomId: room.room.id });
+      expect(lines[0]?.text).toContain("Raise budget or Stop");
     } finally {
       await t.close();
       t = null;

@@ -19,6 +19,7 @@ import {
   type BotProfile,
   type InteractionAnswer,
   type InteractionRequest,
+  type NoticeAction,
   type RoomEvent,
   type RoomInfo,
   type RoomMemberView,
@@ -126,6 +127,8 @@ export class RoomManager implements BoardManager {
   private readonly summariesDue = new Set<string>();
   /** The delegation records' spend, wired by the app (useBotTaskSpend); null until then. */
   private taskSpend: ((botId: string | null, since?: number) => Promise<BotSpend>) | null = null;
+  /** The once-a-day claim behind a hit budget's Needs-you line (useBudgetNotes); null posts every time. */
+  private budgetNotes: ((key: string) => boolean) | null = null;
   private readonly bots = new Map<string, StoredBot>();
   private readonly rooms = new Map<string, StoredRoom>();
   private readonly schedulers = new Map<string, RoomScheduler>();
@@ -313,6 +316,14 @@ export class RoomManager implements BoardManager {
     return composeRecords(await this.store.readRecords(roomId, { limit: MAX_PAGE }));
   }
 
+
+  /**
+   * Whether a hit budget may post its Needs-you line in a room now (budget-notes.ts: once per budget
+   * per UTC day). Absent posts every time, which tests use; a live server always wires it.
+   */
+  useBudgetNotes(claim: (key: string) => boolean): void {
+    this.budgetNotes = claim;
+  }
 
   /**
    * The delegation records' half of the bot counters, wired by the app once the orchestrator exists:
@@ -890,7 +901,10 @@ export class RoomManager implements BoardManager {
         foldUsage(spend, record.usage);
       }
       const verdict = checkSpend(spend, { maxCost: room.budgets.maxCost, maxInvocations: null });
-      if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop(`room "${room.name}"`, spend, verdict));
+      if (!verdict.ok) {
+        this.postBudgetLine(room, `room:${room.id}`, raiseOrStop(`room "${room.name}"`, spend, verdict), { kind: "raise-budget", roomId: room.id });
+        throw new ChatError(429, "budget_exceeded", raiseOrStop(`room "${room.name}"`, spend, verdict));
+      }
     }
     for (const member of direct) {
       let bot;
@@ -904,7 +918,10 @@ export class RoomManager implements BoardManager {
       // its delegated tasks count together, and yesterday's spend stops nothing today.
       const spend = await this.botSpend(bot.id, startOfDayUtc(Date.now()));
       const verdict = checkSpend(spend, bot);
-      if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
+      if (!verdict.ok) {
+        this.postBudgetLine(room, `bot:${bot.id}`, raiseOrStop(`bot "${bot.name}"`, spend, verdict), { kind: "raise-budget", botId: bot.id });
+        throw new ChatError(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
+      }
     }
     const daily = this.deps.dailyBudgets?.();
     if (daily && (daily.maxCost !== null || daily.maxInvocations !== null)) {
@@ -912,8 +929,23 @@ export class RoomManager implements BoardManager {
       // cap trips at the same figure whichever path the work starts from.
       const spend = await this.allBotsSpend(startOfDayUtc(Date.now()));
       const verdict = checkSpend(spend, daily);
-      if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
+      if (!verdict.ok) {
+        this.postBudgetLine(room, "bots:all", raiseOrStop("all bots today", spend, verdict), { kind: "raise-budget" });
+        throw new ChatError(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
+      }
     }
+  }
+
+  /**
+   * The Needs-you line a hit budget posts in the room: one notice record, once per budget per day, with
+   * the one action that helps (Raise budget). The refusal itself is unchanged: new turns stay refused
+   * until the cap is raised, whatever the person does with the line.
+   */
+  private postBudgetLine(room: StoredRoom, key: string, text: string, action: NoticeAction): void {
+    if (this.budgetNotes !== null && !this.budgetNotes(key)) return;
+    const record = { kind: "notice" as const, id: randomUUID(), at: Date.now(), turnId: null, level: "error" as const, text, action };
+    // Best-effort, like every other room write from a refusal path: the throw is the answer the caller gets.
+    void this.append(room.id, [record]).catch((error: unknown) => this.deps.log?.(`boards: could not record a budget line: ${errorMessage(error)}`));
   }
 
   private async pump(roomId: string): Promise<void> {

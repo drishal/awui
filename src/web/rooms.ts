@@ -96,7 +96,8 @@ export interface RoomPatch {
   topic?: string | null;
   archived?: boolean;
   leadMemberId?: string;
-  budgets?: Record<string, number>;
+  /** The room's caps by name; a dollar cap is nullable, and null clears it. */
+  budgets?: Record<string, number | null>;
 }
 
 export function patchRoom(id: string, patch: RoomPatch): Promise<RoomInfo> {

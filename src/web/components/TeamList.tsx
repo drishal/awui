@@ -208,13 +208,11 @@ function ThreadRow({ thread, active, working, onOpen }: {
   const s = thread.session;
   const state = rowState(s, { working, showHarness: false });
   // A thread's tag line is the harness and model above, so only the session's own fact rides beside it.
-  // A thread's tag line is the harness and model above, so the session's own fact rides beside it.
-  // The thread's own spend rides with them: its window's tokens and dollars, and how many
-  // delegated children it runs — the children's own usage stays "Delegated" in the context
-  // panel, never merged into these tokens.
+  // The thread's spend rides with them: its own window's tokens and dollars, then a separate Delegated
+  // figure for the children its tasks started — never merged into the parent's tokens.
   const line = rowSubline(s, {});
   const sub = line && line.kind !== "tag" ? line : null;
-  const spend = threadSpend(s.usage, s.delegatedCount ?? 0);
+  const spend = threadSpend(s.usage, s.delegated ?? null);
   const age = s.updatedAt ? shortAgo(Date.parse(s.updatedAt)) : "";
   const harnessName = thread.harnessName;
   // A bot's first prompt carries the hidden envelope and the harness named the session after it: the row shows
