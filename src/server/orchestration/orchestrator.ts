@@ -1550,13 +1550,16 @@ export class Orchestrator {
     await this.checkBotBudgets(bot);
     // Coding bots on harnesses without permission modes get write work only through a managed
     // checkout with a write scope (no-mode-harness rule): default both when the delegation names a
-    // saved bot profile on such a harness but neither. Shared profiles and harness targets keep
-    // today's behavior, and a caller-supplied isolation or scope is never weakened.
+    // saved bot profile on such a harness but neither. A read-only dispatcher's children get the same
+    // default whatever named the target (profile, harness, or a confirmed plan): the chief cannot see or
+    // fix the shared tree, so every writable child it starts must land for review. A caller-supplied
+    // isolation or scope still wins; shared profiles and ordinary callers keep today's behavior.
     const noModes = peer === null && bot !== undefined && !bot.id.startsWith("shared:") && !adapter.capabilities.supportsPermissionMode;
-    const isolation = args.isolation ?? (noModes ? "worktree" : undefined);
+    const isolatedByDefault = peer === null && (noModes || caller.adapter.capabilities.readOnlyHarness);
+    const isolation = args.isolation ?? (isolatedByDefault ? "worktree" : undefined);
     // The write scope a delegated child is held to (A5): normalized here, before any work starts,
     // so a bad pattern answers the 400 that names it instead of a child that trusts dead weight.
-    const scope = normalizeScope(args.writeScope ?? (noModes ? ["**"] : undefined));
+    const scope = normalizeScope(args.writeScope ?? (isolatedByDefault ? ["**"] : undefined));
     if (!scope.ok) throw denial(400, "bad_scope", scope.why);
     const title = (args.title ?? firstLine(args.brief, MAX_TITLE_CHARS) ?? `Task in ${workspace.name}`).slice(0, MAX_TITLE_CHARS);
     // Worktree isolation: the child works in its own managed checkout of the project, so its

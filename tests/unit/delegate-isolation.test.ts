@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatSnapshot, DelegatedTaskView, WorkspaceInfo } from "../../src/shared/protocol.js";
 
+import { FakeAwuiAdapter } from "../../src/server/harness/fake-awui.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 import { makeBot, type Agent } from "../helpers/board.js";
 
@@ -98,5 +99,44 @@ describe("delegating to a bot on a harness without permission modes", () => {
     expect(targeted.status).toBe(200);
     const bare = await status(agent, token, (targeted.body.data as { taskId: string }).taskId);
     expect(bare.reviewable).toBe(false);
+  });
+});
+
+describe("a dispatcher's children", () => {
+  /** A read-only chief's thread in a seeded project: the isolation default has a real commit to fork. */
+  async function chief() {
+    const app = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    t = app;
+    const agent = await signedIn(app);
+    seedGitRepo(app.project);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as WorkspaceInfo;
+    const bot = await makeBot(agent, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+    const chat = (await agent.post("/api/chats").send({ harnessId: "awui", workspaceId: ws.id, botId: bot.id })).body as ChatSnapshot;
+    const token = app.manager.list().find((c) => c.chatId === chat.chatId)?.orchestration?.token;
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+    return { agent, token };
+  }
+
+  it("isolates a child named by harness alone, so its edits land for review", async () => {
+    const { agent, token } = await chief();
+    const res = await agent
+      .post("/api/orchestration/call")
+      .set("x-awui-orch-token", token)
+      .send({ tool: "delegate_task", args: { brief: "fix the typo", harness: "fake", title: "Typo" } });
+    expect(res.status).toBe(200);
+    const view = await status(agent, token, (res.body.data as { taskId: string }).taskId);
+    expect(view.reviewable).toBe(true);
+    expect(view.scope?.globs).toEqual(["**"]);
+  });
+
+  it("keeps a caller-supplied isolation choice", async () => {
+    const { agent, token } = await chief();
+    const res = await agent
+      .post("/api/orchestration/call")
+      .set("x-awui-orch-token", token)
+      .send({ tool: "delegate_task", args: { brief: "fix the typo", harness: "fake", writeScope: ["readme.md"] } });
+    expect(res.status).toBe(200);
+    const view = await status(agent, token, (res.body.data as { taskId: string }).taskId);
+    expect(view.scope?.globs).toEqual(["readme.md"]);
   });
 });
