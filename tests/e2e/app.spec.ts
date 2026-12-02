@@ -2608,6 +2608,51 @@ test("opening a thought expands its folded line down into the paragraph, on the 
   expect(last.x, "under the row's title").toBeLessThan(first.x - 20);
   expect(growing.some((f) => f.mask !== "none"), "the edge is soft while it moves").toBe(true);
   expect(last.mask, "the soft edge is gone once it has landed").toBe("none");
+
+  // Furling back runs it in reverse: the first line travels up into the preview's place, the preview hidden meanwhile,
+  // and the preview shows where the line landed once the body has gone.
+  const back = await thought.evaluate(
+    (row) =>
+      new Promise<{ ys: number[]; hiddenWhileGliding: boolean; landed: { x: number; y: number } | null; preview: { x: number; y: number } | null }>((resolve) => {
+        const glyph = (root: Element | null) => {
+          if (!root) return null;
+          const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+            const at = (node.textContent ?? "").search(/\S/);
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + 1);
+            const box = range.getBoundingClientRect();
+            return { x: box.left, y: box.top };
+          }
+          return null;
+        };
+        const ys: number[] = [];
+        let hiddenWhileGliding = true;
+        let landed: { x: number; y: number } | null = null;
+        row.querySelector<HTMLElement>(".drow-head")!.click();
+        const tick = () => {
+          const fold = row.querySelector<HTMLElement>(".collapse");
+          if (!fold) return resolve({ ys, hiddenWhileGliding, landed, preview: glyph(row.querySelector(".drow-summary")) });
+          const at = glyph(row.querySelector(".thought-body"));
+          if (at && fold.classList.contains("is-from")) {
+            ys.push(at.y);
+            landed = at;
+            const summary = row.querySelector<HTMLElement>(".drow-summary");
+            if (summary && getComputedStyle(summary).opacity !== "0") hiddenWhileGliding = false;
+          }
+          if (ys.length > 200) return resolve({ ys, hiddenWhileGliding, landed, preview: null });
+          requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+  );
+  expect(back.ys.length, "the line is seen furling back").toBeGreaterThan(3);
+  expect(back.ys[back.ys.length - 1]!, "it travels up").toBeLessThan(back.ys[0]! - 10);
+  expect(back.hiddenWhileGliding, "the preview waits while the line travels").toBe(true);
+  expect(Math.abs(back.landed!.x - back.preview!.x), "the line lands on the preview's words").toBeLessThan(2);
+  expect(Math.abs(back.landed!.y - back.preview!.y)).toBeLessThan(2);
 });
 
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {

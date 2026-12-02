@@ -59,9 +59,25 @@ export function firstGlyph(root: Element | null): DOMRect | null {
  * `fill` (with `unfurl`): a small disclosure's text also fades in along the moving edge (a thought, a notice).
  * `from`: where the body's words were drawn folded (the first glyph of a thought's one-line preview, read before the
  * row opened). The body's first line starts there and glides down into place on the spring while the rest unrolls
- * under the edge, so the folded line itself reads as expanding down into the paragraph.
+ * under the edge, so the folded line itself reads as expanding down into the paragraph. `anchor` runs it backwards
+ * on the way shut.
  */
-export function Collapse({ open, unfurl = false, fill = false, from, children }: { open: boolean; unfurl?: boolean; fill?: boolean; from?: { current: DOMRect | null } | undefined; children: ReactNode }) {
+export function Collapse({
+  open,
+  unfurl = false,
+  fill = false,
+  from,
+  anchor,
+  children,
+}: {
+  open: boolean;
+  unfurl?: boolean;
+  fill?: boolean;
+  from?: { current: DOMRect | null } | undefined;
+  /** The folded preview, drawn again as the row shuts: the body's first line furls back up into its words. */
+  anchor?: { current: Element | null } | undefined;
+  children: ReactNode;
+}) {
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState(open);
   // Open and done growing: the content may spill (a focus ring, a code block's shadow) instead of being clipped.
@@ -78,8 +94,39 @@ export function Collapse({ open, unfurl = false, fill = false, from, children }:
 
   useLayoutEffect(() => {
     const opening = expanded && !wasExpanded.current;
+    const closing = !expanded && wasExpanded.current;
     wasExpanded.current = expanded;
     const el = root.current;
+    function lift() {
+      el?.classList.remove("is-from");
+      el?.style.removeProperty("--fill-rise");
+    }
+    // Furling back: the body's first line glides up into the preview's words as the edge comes up under it, the
+    // open run backwards. The [open] effect has already started the shut and drawn the preview again (hidden by
+    // motion.css while the line travels), so the line's end is read here; it lands there as the body leaves.
+    if (closing && fill && el && shutAnim.current) {
+      const body = el.firstElementChild?.firstElementChild as HTMLElement | null | undefined;
+      const target = firstGlyph(anchor?.current ?? null);
+      if (!body || !target) return;
+      el.classList.add("is-from");
+      const now = firstGlyph(body);
+      if (!now) return lift();
+      const dx = target.left - now.left;
+      const dy = target.top - now.top;
+      el.style.setProperty("--fill-rise", `${Math.ceil(Math.max(0, -dy) + target.height)}px`);
+      const back = body.animate(
+        [
+          { transform: "none", offset: 0 },
+          { transform: `translate(${dx}px, ${dy}px)`, offset: 0.72 },
+          { transform: `translate(${dx}px, ${dy}px)`, offset: 1 },
+        ],
+        { duration: SHUT_MS, easing: "ease-out", fill: "forwards" },
+      );
+      return () => {
+        back.cancel();
+        lift();
+      };
+    }
     if (!unfurl || !opening || !el || typeof el.animate !== "function") return;
     if (motionOff()) return;
     // The rows are already 1fr (motion.css), so this is the body's whole height, read before the frame paints.
@@ -110,10 +157,6 @@ export function Collapse({ open, unfurl = false, fill = false, from, children }:
         line.finished.then(lift, () => undefined);
       } else lift();
     }
-    function lift() {
-      el?.classList.remove("is-from");
-      el?.style.removeProperty("--fill-rise");
-    }
     // Shut again mid-grow: the shrink takes over from the rows' transition.
     return () => {
       grow.cancel();
@@ -121,7 +164,7 @@ export function Collapse({ open, unfurl = false, fill = false, from, children }:
       line?.cancel();
       lift();
     };
-  }, [unfurl, fill, expanded, from]);
+  }, [unfurl, fill, expanded, from, anchor]);
 
   useLayoutEffect(() => {
     if (open) {
@@ -164,7 +207,8 @@ export function Collapse({ open, unfurl = false, fill = false, from, children }:
           { duration: SHUT_MS, easing: "ease-out", fill: "forwards" },
         );
         // The text goes under the same soft edge as it came in under, held with the shut until the body leaves.
-        if (fill) {
+        // (A line furling back into its preview needs no fade: it is the one line still showing as the edge closes.)
+        if (fill && !anchor?.current) {
           fadeAnim.current?.cancel();
           fadeAnim.current = el.animate([{ "--fill-fade": "0px" }, { "--fill-fade": `${FILL_FADE}px` }], { duration: SHUT_MS * 0.8, easing: "ease-in", fill: "forwards" });
         }

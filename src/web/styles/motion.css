@@ -446,6 +446,12 @@
   overflow: visible;
 }
 
+/* Furling back, the preview is drawn again at once; it stays hidden while the body's first line travels up into its
+   place, and shows as the body leaves, in the same spot. */
+.drow-disclosure:has(> .collapse.is-from:not(.is-open)) > .drow-head .drow-summary {
+  opacity: 0;
+}
+
 .collapse.is-unfurl.is-fill.is-from > .collapse-inner > *,
 .collapse.is-unfurl.is-fill.is-from.is-open > .collapse-inner > * {
   transform: none;
