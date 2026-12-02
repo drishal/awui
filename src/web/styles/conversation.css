@@ -993,13 +993,9 @@
   line-height: 1.62;
 }
 
-/* Compact code inside a bounded reasoning disclosure: it stays code without pretending to be the reply's
-   executable code block. A long command scrolls horizontally, rather than wrapping into broken fragments. */
-.thought-body .md > p,
-.thought-body .md > :is(ul, ol) {
-  max-width: 78ch;
-}
-
+/* A thought's prose fills the row's whole width, as the summary line above it does; a 78ch measure left it wrapping
+   a third of the way across a wide column. Compact code inside it stays code without pretending to be the reply's
+   executable code block: a long command scrolls horizontally, rather than wrapping into broken fragments. */
 .thought-body .md > :is(p, ul, ol) + :is(p, ul, ol) {
   margin-top: 0.65em;
 }

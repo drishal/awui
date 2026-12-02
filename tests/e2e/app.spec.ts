@@ -2528,6 +2528,22 @@ test("a thought row's hover wash spans the card like a call's, with its glyph on
   expect(Math.abs(thoughtGlyph!.x + thoughtGlyph!.width / 2 - (callGlyph!.x + callGlyph!.width / 2)), "the glyph keeps the calls' column").toBeLessThan(2);
 });
 
+test("an opened thought's prose fills the row, not a narrow measure", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "widethought");
+  const card = page.locator(".process-card").last();
+  const toggle = card.getByTestId("process-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const thought = card.getByTestId("thought-row").first();
+  await thought.locator(".drow-head").first().click();
+  const body = thought.locator(".thought-body");
+  await expect(body).toBeVisible();
+  const [list, whole] = [await body.locator("ol > li").first().boundingBox(), await body.boundingBox()];
+  expect(whole!.width, "the column is wide enough that a narrow measure would show").toBeGreaterThan(700);
+  expect(list!.width, "the list item spans the thought's width").toBeGreaterThan(whole!.width - 40);
+});
+
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {
   await signInAndOpen(page);
   const sidebar = page.locator(".sidebar");
