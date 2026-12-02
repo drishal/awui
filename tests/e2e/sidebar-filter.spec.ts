@@ -291,7 +291,8 @@ test("a search under a focused folder says it looks in every project", async ({ 
   });
   expect(geometry.line, "the note itself keeps its one line").toBe(16);
   expect(geometry.titleLeft, "a row's title is drawn beside the note").not.toBeNull();
-  expect(Math.abs(geometry.noteLeft - (geometry.titleLeft ?? 0)), "the note starts on the titles' edge").toBeLessThanOrEqual(0.5);
+  // The rows sit inside their folder, 14px in under its guide line; the note is the panel's line, at the folders' edge.
+  expect(Math.abs(geometry.noteLeft + 14 - (geometry.titleLeft ?? 0)), "the note starts on the folders' text edge, the rows one tree indent in").toBeLessThanOrEqual(0.5);
   expect(geometry.gap, "the list under it stays put").toBeLessThanOrEqual(8.5);
   await page.evaluate(() => (document.querySelector(".app") as HTMLElement).style.setProperty("--sidebar-w", "236px"));
   await expect.poll(() => page.locator(".sidebar").evaluate((el) => Math.round(el.getBoundingClientRect().width)), "the floor rail").toBe(236);
@@ -320,7 +321,7 @@ test("a search under a focused folder says it looks in every project", async ({ 
       return { note: words.getBoundingClientRect().left, title: title?.getBoundingClientRect().left, density: document.documentElement.dataset.density, style: document.documentElement.dataset.sidebar };
     });
     expect(alignment.note, `the scope and title must share an edge under density: ${JSON.stringify(attrs)}`).not.toBeNull();
-    expect(Math.abs(alignment.note - (alignment.title ?? 0)), `real note/title edge under ${JSON.stringify(attrs)}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(alignment.note + 14 - (alignment.title ?? 0)), `real note/title edge under ${JSON.stringify(attrs)}, the rows one tree indent in`).toBeLessThanOrEqual(0.5);
   }
   await page.evaluate(() => {
     document.documentElement.removeAttribute("data-density");

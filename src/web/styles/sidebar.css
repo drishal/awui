@@ -889,6 +889,42 @@ body.is-resizing .session-active-bg {
   font-size: 11px;
 }
 
+/* The folder tree (Projects, all folders): a folder's rows sit inside it, indented under a hairline that drops
+   from the folder's badge, so a long list reads as folders holding chats rather than one flat column. The line is
+   centred under the badge (the head's 8px inset plus half its 10px mark court) and stops short of the last row;
+   the rows, their date labels, "Show more" and the active wash all move in by the same indent. */
+.folder-group > .session-sublist {
+  --tree-indent: 14px;
+  padding-left: var(--tree-indent);
+}
+
+.folder-group > .session-sublist::before {
+  content: "";
+  position: absolute;
+  /* Under the badge's centre: the head's inset (--folder-inset, which the comfortable pitch widens) plus half the
+     10px mark court, less half the line. */
+  left: calc(var(--folder-inset, 8px) + 4.5px);
+  top: 2px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--hairline);
+  pointer-events: none;
+}
+
+/* The badge is the folder's colour on the line too: the current folder's line takes a touch of the accent. */
+.folder-group.is-current > .session-sublist::before {
+  background: color-mix(in srgb, var(--accent) 35%, var(--hairline));
+}
+
+/* The badge hangs 3px out of its 10px court on either side, so the name needs a wider gap after it to clear it. */
+.project-group.folder-group:not(.section-group):not(.focus-group) > .project-head > .project-toggle {
+  gap: 9px;
+}
+
+.project-head .group-asking {
+  margin: 0 2px;
+}
+
 /* Project groups (Hermes Desktop): a folder row with its sessions below, on the same contract. The
    separation belongs between groups (14px, 10px at compact density); a head sits 4px over its first
    row, so it reads as that group's label rather than one more row of the list. */
@@ -1065,10 +1101,19 @@ body.is-resizing .session-active-bg {
   background: var(--hover);
 }
 
-/* The focused head draws that face itself, from the panel's edge (below), so its own background stays off and
-   nothing is painted twice. */
-[data-marks="none"] .focus-head:hover {
+/* The focused head is two controls, the back button and the switch, and each has its own hover face: the head
+   paints none, so a hovered head is one face, not a wash with a button's on top. */
+.focus-head:hover {
   background: none;
+}
+
+.focus-head .focus-switch {
+  border-radius: var(--r-sm);
+}
+
+.focus-head .focus-switch:hover,
+.focus-head .focus-switch[aria-expanded="true"] {
+  background: var(--hover);
 }
 
 .project-toggle {
@@ -1093,7 +1138,7 @@ body.is-resizing .session-active-bg {
 
 /* The badge carries the current project's accent; the back button's chevron is not part of that,
    and the focussed head's switch chevron stays muted too. */
-.project-group.is-current .project-toggle svg:not(.group-chevron, .focus-back-chevron) {
+.project-group.is-current .project-toggle svg:not(.group-chevron, .focus-back-chevron, .project-badge svg) {
   color: var(--accent);
 }
 
@@ -1811,107 +1856,29 @@ body.is-resizing .session-active-bg {
 }
 
 
-/* The focused project (Hermes Desktop's one-folder view): a head that switches projects,
-   an "All projects" back row, then its sessions grouped by date under a rail. */
+/* The focused project (Hermes Desktop's one-folder view): a head that switches projects, an "All projects"
+   back button before it, then its sessions grouped by date. The head is a header over the list, not one of its
+   rows: the back button sits in the head's own flow, its box starting on the rows' left edge (it used to hang in
+   the panel's gutter, so it stuck out past every other line of the sidebar), then the folder's badge and name. */
 .focus-group .project-head {
   position: relative;
-  gap: 0;
+  gap: 2px;
+  margin-bottom: 6px;
 }
 
 .focus-group .project-toggle {
   cursor: pointer;
 }
 
-/* Back is a separate small muted button before the switch, its glyph on the rows' mark column — and, in a
-   list that draws no column, in the panel's own gutter: the target hangs in that gutter instead of on the
-   words, so the switch's name lands on --sid-edge with the titles. */
 .focus-head .focus-back {
-  /* Positioned so the face below (::before) can be drawn against it. */
-  position: relative;
   flex: none;
   width: 24px;
   height: 24px;
   color: var(--muted-text);
 }
 
-[data-marks="none"] .focus-head .focus-back {
-  /* Hung by exactly the panel's gutter, so its box starts on the list's clip edge rather than 4px outside
-     it (it was clipped there, target and focus ring alike). The glyph then starts 2px in from the panel's
-     edge whatever --sid-pad is, and the pull plus --sid-edge is where the switch's name begins. */
-  margin-left: calc(-1 * var(--sid-pad));
-  justify-content: flex-start;
-  padding-left: 2px;
-  /* The gutter plus the rows' text edge: 22px on a mouse, 18px at the compact pitch. That is under the 24px
-     target floor, and the switch's menu is where the full-size equivalent lives — its first item, "All projects",
-     is this same action at the menu row's own size. The rail's padding stays even either way. */
-  width: calc(var(--sid-pad) + var(--sid-edge));
-  /* Its face and its ring are ::before's, which stop at the name's edge. */
-  background: none;
-  outline: none;
-  box-shadow: none;
-}
-
-/* The face the button is seen by — its hover wash and its focus ring — drawn over the part left of the folder's
-   name. A ring drawn on the box itself crossed the name's first letter, and the wash covered it. */
-[data-marks="none"] .focus-head .focus-back::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: calc(var(--sid-pad) + var(--sid-edge));
-  border-radius: var(--r-sm);
-}
-
-[data-marks="none"] .focus-head .focus-back:hover,
-[data-marks="none"] .focus-head .focus-back:hover:focus-visible {
-  /* The face moved to ::before with the ring; the icon's own hover rule would otherwise paint the whole box. */
-  background: none;
-  box-shadow: none;
-}
-
-[data-marks="none"] .focus-head .focus-back:hover::before {
-  background: var(--hover);
-}
-
-[data-marks="none"] .focus-head .focus-back:focus-visible::before {
-  /* The one focus ring, on the face: -3px keeps its outer edge a pixel inside the name's edge, so the ring never
-     touches the first letter. */
-  outline: 2px solid var(--accent);
-  outline-offset: -3px;
-  box-shadow: 0 0 0 1px var(--bg);
-}
-
-/* The focused head's hover face starts on the panel's edge, where its back button hangs, and it is the head's
-   only face: the head's own background is off (below) and the button paints none while the head is hovered, so a
-   hovered head is one rectangle rather than stacked washes. It paints under the head's content — the first of the
-   head's positioned children, so the back button, the switch and its own "+" (below, all positioned) come after
-   it — which is the words' own layer. The head itself stays out of the stacking business: an isolated head would
-   trap the switch's menu under the rows' hover layer, and its clicks would no longer land. */
-[data-marks="none"] .focus-head > :is(.focus-back, .focus-switch, .project-new) {
-  position: relative;
-}
-
-[data-marks="none"] .focus-head::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(-1 * var(--sid-pad));
-  right: 0;
-  border-radius: var(--r-sm);
-  background: none;
-  /* The head's own hover shows it; nothing is clicked through it. */
-  pointer-events: none;
-}
-
-[data-marks="none"] .focus-head:hover::before {
-  background: var(--hover);
-}
-
-/* One face: the head's, not the head's plus the button's. The ring below is still the button's own. */
-[data-marks="none"] .focus-head:hover .focus-back::before {
-  background: none;
+.focus-head .focus-back:hover {
+  color: var(--text);
 }
 
 .focus-switch .focus-back-chevron {
@@ -1925,10 +1892,14 @@ body.is-resizing .session-active-bg {
   padding-left: 0;
 }
 
-/* The switch's name starts on the rows' titles' edge: the back target sits in the mark column, or on the
-   words' own edge where the list draws no column (its glyph moves right inside a target of the same width). */
+/* The switch is the folder's badge and name, a little larger than a folder head's: it names the whole list. */
 .focus-head .focus-switch {
-  padding-left: 0;
+  gap: 7px;
+  padding-left: 4px;
+}
+
+.focus-head .focus-switch .project-badge {
+  border-radius: 5px;
 }
 
 .focus-switch .group-chevron {
@@ -2232,15 +2203,159 @@ body.is-resizing {
 .project-badge[data-slot="3"] { --badge: var(--badge-3); }
 .project-badge[data-slot="4"] { --badge: var(--badge-4); }
 
-/* A picked icon sits in the same badge, a touch larger than a letter. */
-.project-badge[data-icon] {
+.project-badge[data-slot="5"] { --badge: var(--badge-5); }
+.project-badge[data-slot="6"] { --badge: var(--badge-6); }
+
+/* Text a person picked (an emoji, two letters) sits in the same badge, a touch larger than a monogram; a glyph is
+   drawn in the badge's hue (ProjectGlyph.tsx). A repository's own logo fills the badge in its own colours, so it
+   wears no wash. */
+.project-badge[data-face="text"] {
   font-size: 12px;
 }
 
-.icon-input {
-  width: 6ch;
+.project-badge[data-face="glyph"] svg {
+  display: block;
+}
+
+.project-badge[data-face="logo"] {
+  overflow: hidden;
+  background: none;
+}
+
+.project-badge[data-face="logo"] img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The icon picker (ProjectIconDialog.tsx): the badge as it will look, a grid of glyphs, a field for a letter or
+   an emoji, and the badge hues as swatches. */
+.icon-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: min(360px, 80vw);
+}
+
+.icon-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.icon-preview .project-badge {
+  border-radius: 8px;
+  font-size: 16px;
+}
+
+.icon-preview-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.icon-preview-text strong {
+  font-size: 14px;
+}
+
+.icon-field {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.icon-field legend,
+.icon-text > span {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--muted-text);
+  font-size: 11.5px;
+}
+
+.icon-glyphs {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.icon-glyph {
+  --badge: var(--badge-1);
+  display: grid;
+  place-items: center;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+.icon-glyph[data-slot="2"] { --badge: var(--badge-2); }
+.icon-glyph[data-slot="3"] { --badge: var(--badge-3); }
+.icon-glyph[data-slot="4"] { --badge: var(--badge-4); }
+.icon-glyph[data-slot="5"] { --badge: var(--badge-5); }
+.icon-glyph[data-slot="6"] { --badge: var(--badge-6); }
+
+.icon-glyph:hover {
+  background: var(--active);
+  color: var(--text);
+}
+
+.icon-glyph[aria-checked="true"] {
+  border-color: color-mix(in srgb, var(--badge) 60%, transparent);
+  background: color-mix(in srgb, var(--badge) 22%, var(--card));
+  color: color-mix(in oklab, var(--badge) 84%, var(--text));
+}
+
+.icon-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.icon-text .icon-input {
+  align-self: flex-start;
+  width: 8ch;
   text-align: center;
-  font-size: 20px;
+  font-size: 18px;
+}
+
+.icon-hues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.icon-hue {
+  --badge: var(--badge-1);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--badge);
+}
+
+.icon-hue[data-slot="2"] { --badge: var(--badge-2); }
+.icon-hue[data-slot="3"] { --badge: var(--badge-3); }
+.icon-hue[data-slot="4"] { --badge: var(--badge-4); }
+.icon-hue[data-slot="5"] { --badge: var(--badge-5); }
+.icon-hue[data-slot="6"] { --badge: var(--badge-6); }
+
+.icon-hue.is-auto {
+  display: grid;
+  place-items: center;
+  background: var(--hover);
+  color: var(--muted-text);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.icon-hue[aria-checked="true"] {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 /* Bulk selection: rows tinted while the bar is up, and the bar itself. */
@@ -2390,13 +2505,11 @@ body.is-resizing {
     height: 28px;
     padding: 0 10px;
   }
+  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .folder-group {
+    --folder-inset: 10px;
+  }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .project-group:not(.section-group):not(.focus-group) > .project-head > .project-toggle {
     padding: 0 10px;
-  }
-  /* These controls own their insets, but share the rows' text edge too. The focused head's back button takes
-     the column's own width here (a list that draws no column sets its own, from --sid-pad and --sid-edge). */
-  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .focus-group[data-marks="harness"] .focus-head .focus-back {
-    width: 26px;
   }
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .search-all {
     padding-inline: 10px;

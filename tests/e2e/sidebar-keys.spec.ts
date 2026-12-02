@@ -337,21 +337,21 @@ test("the focus head has a separate All projects back button beside its switch, 
   await expect(head.getByRole("button")).toHaveCount(3);
   const back = head.getByRole("button", { name: "All projects", exact: true });
   await expect(back).toBeVisible();
-  // In a one-harness list (no mark column) the button hangs in the panel gutter: the gutter plus the rows' text edge, 22px.
-  await expect(back).toHaveCSS("width", "22px");
+  // A whole 24px target in the head's own flow, never hung in the panel's gutter.
+  await expect(back).toHaveCSS("width", "24px");
   await expect(back.locator("svg")).toHaveCSS("color", await back.evaluate((el) => getComputedStyle(el).color));
   const button = head.locator(".focus-switch");
-  // The name shares the rows' title edge; no badge or duplicate back disclosure competes with it.
-  await expect(button.locator(".project-badge")).toHaveCount(0);
+  // The switch names the folder with its badge; no duplicate back disclosure competes with it.
+  await expect(button.locator(".project-badge")).toHaveCount(1);
   await expect(button.locator(".focus-back-chevron")).toHaveCount(0);
   await expect(button.locator(".project-name")).toHaveText("alpha");
   const edges = await page.evaluate(() => {
-    const name = document.querySelector(".focus-switch .project-name")?.getBoundingClientRect();
-    const title = document.querySelector(".focus-group .session-title")?.getBoundingClientRect();
-    return name && title ? { name: name.left, title: title.left } : null;
+    const back = document.querySelector(".focus-head .focus-back")?.getBoundingClientRect();
+    const row = document.querySelector(".focus-group .session")?.getBoundingClientRect();
+    return back && row ? { back: back.left, row: row.left } : null;
   });
   expect(edges).not.toBeNull();
-  expect(Math.abs((edges?.name ?? 0) - (edges?.title ?? 99)), "the focus name starts on the titles' edge").toBeLessThanOrEqual(0.5);
+  expect(edges!.back, "the back button starts on the rows' edge, not out in the gutter").toBeGreaterThanOrEqual(edges!.row - 0.5);
   // The count is the menu's fact now, not the head's.
   await expect(button.locator(".group-count")).toHaveCount(0);
   await button.click();

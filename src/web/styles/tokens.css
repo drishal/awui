@@ -263,6 +263,10 @@
   --badge-2: var(--thinking);
   --badge-3: var(--orange);
   --badge-4: var(--danger);
+  /* Two more a person can pick for a project's icon (never chosen automatically: green is done and the accent is a
+     run, so a folder that picked one says so itself). */
+  --badge-5: var(--ok);
+  --badge-6: var(--link);
   /* A per-element --tone sets these; var() resolves where declared, so [data-tone]
      and the chips that set it declare them here. */
   --tone-wash: color-mix(in oklab, var(--tone, var(--muted)) var(--tint), var(--surface-2));

@@ -592,7 +592,7 @@ test("a project's folder shows its own monogram", async ({ page }) => {
   await expect(badge).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
 
-test("a project's icon can be set on this device", async ({ page }) => {
+test("a project's icon is picked from glyphs and colours, and every device sees it", async ({ page, browser }) => {
   await useProjectsView(page);
   // The folder head this test drives needs focus mode, which needs a second project with a session.
   await signInAndOpen(page, "beta");
@@ -601,20 +601,44 @@ test("a project's icon can be set on this device", async ({ page }) => {
   await sendAndWait(page, "an alpha chat for the folder icon");
   await showSidebar(page);
   const head = page.getByTestId("focused-project");
+  const alphaBadge = () => page.locator(".focus-menu [role='menuitemradio']").filter({ hasText: "alpha" }).locator(".project-badge");
   // The folder switcher, not the "New chat in alpha" button beside it.
   await head.locator(".focus-switch").click();
   await page.getByRole("menuitem", { name: "Set an icon…" }).click();
   const dialog = page.getByRole("dialog", { name: /^Icon for / });
-  await dialog.getByLabel(/A letter or an emoji/).fill("★");
+  await dialog.getByRole("radiogroup", { name: "Glyph" }).getByRole("radio", { name: "Lab" }).click();
+  await dialog.getByRole("radiogroup", { name: "Colour" }).getByRole("radio", { name: "Colour 5" }).click();
+  // The preview is the badge as it will be.
+  await expect(dialog.locator(".icon-preview .project-badge")).toHaveAttribute("data-face", "glyph");
+  await expect(dialog.locator(".icon-preview .project-badge")).toHaveAttribute("data-slot", "5");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(head.locator(".focus-switch .project-badge")).toHaveAttribute("data-slot", "5");
+  // A letter or an emoji instead of a glyph.
+  await head.locator(".focus-switch").click();
+  await page.getByRole("menuitem", { name: "Set an icon…" }).click();
+  await dialog.getByLabel("Or a letter or emoji").fill("★");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toBeHidden();
   await head.locator(".focus-switch").click();
-  await expect(page.locator(".focus-menu [role='menuitemradio']").filter({ hasText: "alpha" }).locator(".project-badge")).toHaveText("★");
-  // It lives in this browser: a reload keeps it.
-  await page.reload();
-  await showSidebar(page);
+  await expect(alphaBadge()).toHaveText("★");
+  await page.keyboard.press("Escape");
+  // It is the server's: another browser (another device) shows it too.
+  const other = await browser.newContext();
+  const second = await other.newPage();
+  await useProjectsView(second);
+  await signInAndOpen(second);
+  await showSidebar(second);
+  await second.getByTestId("focused-project").locator(".focus-switch").click();
+  await expect(second.locator(".focus-menu [role='menuitemradio']").filter({ hasText: "alpha" }).locator(".project-badge")).toHaveText("★");
+  await other.close();
+  // "Use automatic" drops the pick.
   await head.locator(".focus-switch").click();
-  await expect(page.locator(".focus-menu [role='menuitemradio']").filter({ hasText: "alpha" }).locator(".project-badge")).toHaveText("★");
+  await page.getByRole("menuitem", { name: "Set an icon…" }).click();
+  await dialog.getByRole("button", { name: "Use automatic" }).click();
+  await expect(dialog).toBeHidden();
+  await head.locator(".focus-switch").click();
+  await expect(alphaBadge()).not.toHaveText("★");
 });
 
 test("a selection of sessions can be settled at once, and undone", async ({ page }) => {

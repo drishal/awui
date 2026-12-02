@@ -36,7 +36,7 @@ import { SidebarFilters } from "./SidebarFilters.js";
 import { SidebarViewMenu } from "./SidebarViewMenu.js";
 import { ProjectBadge } from "./ProjectBadge.js";
 import { ProjectIconDialog } from "./ProjectIconDialog.js";
-import { setProjectIcon, useProjectIcons } from "../project-icons.js";
+import { feedProjectIcons, useProjectIcons } from "../project-icons.js";
 import { projectSlots, type ProjectMonogram } from "../project-badge.js";
 import { enterSelection, leaveSelection, setSelectionOrder, toggleSelection, useSelectionMode } from "../selection-mode.js";
 import { SnoozeUntil } from "./SnoozeUntil.js";
@@ -1030,7 +1030,7 @@ function ProjectGroupView({
   const hidden = sessions.length - count;
 
   return (
-    <li className={`project-group${open ? " is-open" : ""}${current ? " is-current" : ""}`} data-testid="project-group" data-marks={mixedHarness ? "harness" : "none"}>
+    <li className={`project-group folder-group${open ? " is-open" : ""}${current ? " is-current" : ""}`} data-testid="project-group" data-marks={mixedHarness ? "harness" : "none"}>
       <div className="project-head">
         <button type="button" className="project-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)} title={workspace.path}>
           {/* The head lies on the rows' columns: its badge hangs in their 10px mark slot, its name starts on
@@ -1039,7 +1039,8 @@ function ProjectGroupView({
           <span className="head-mark"><ProjectBadge id={workspace.id} name={workspace.name} slot={slots.get(workspace.name)} /></span>
           <span className="project-name">{workspace.name}</span>
           {headBranch ? <span className="project-branch">{headBranch}</span> : null}
-          {!open && sessions.some(isWorking) ? <WorkingRing colored={false} /> : null}
+          {/* Shut, the head still says what its rows would: a run (the ring), else a question waiting (amber). */}
+          {!open && sessions.some(isWorking) ? <WorkingRing colored={false} /> : !open && sessions.some((s) => s.asking) ? <span className="session-asking-dot group-asking" role="img" aria-label="Needs you" /> : null}
           <IconChevronDown size={12} className="group-chevron" />
           {/* The folder's size, always: a number that appeared only while the head hid rows read as an alert
               rather than as the folder's size, and the one column then meant six different things. */}
@@ -1134,8 +1135,9 @@ function FocusedHeader({
   return (
     <div className="project-head focus-head" ref={headWrap} data-testid="focused-project">
       {/* Back is its own button, not a chevron on the switch: a ‹ inside the switch read as a back
-          action but opened the menu, and the current project's accent rule leaked onto it. The menu's
-          first item ("All projects") stays as the second path out. */}
+          action but opened the menu, and the current project's accent rule leaked onto it. It sits in the
+          head's flow, on the rows' left edge, never in the panel's gutter. The menu's first item
+          ("All projects") stays as the second path out. */}
       <button type="button" className="icon-btn focus-back" aria-label="All projects" title="All projects" onClick={onShowAll}>
         <IconArrowLeft size={13} className="focus-back-chevron" />
       </button>
@@ -1148,9 +1150,11 @@ function FocusedHeader({
         title={workspace.path}
         onClick={() => setMenuOpen((v) => !v)}
       >
+        <ProjectBadge id={workspace.id} name={workspace.name} size={18} slot={slots.get(workspace.name)} />
         <span className="project-name">{workspace.name}</span>
         {/* A branch says where the folder is out of; on the trunk it is the default, so the head stays quiet. */}
-        {isTrunkBranch(checkout?.branch) ? null : <span className="project-branch">{checkout?.branch}</span>}
+        {/* A folder outside git has no branch at all: nothing to say, not an empty "·". */}
+        {!checkout?.branch || isTrunkBranch(checkout.branch) ? null : <span className="project-branch">{checkout.branch}</span>}
         <IconChevronDown size={12} className="group-chevron" />
       </button>
       <button type="button" className="icon-btn project-new" aria-label={`New chat in ${workspace.name}`} title={`New chat in ${workspace.name} in a new tab`} disabled={!canStartChat} onClick={() => onNewChat(workspace)}>
@@ -1187,7 +1191,7 @@ function FocusedHeader({
           </ul>
         </>
       ) : null}
-      {iconOpen ? <ProjectIconDialog name={workspace.name} icon={icons[workspace.id] ?? ""} onSave={(icon) => setProjectIcon(workspace.id, icon)} onClose={() => setIconOpen(false)} /> : null}
+      {iconOpen ? <ProjectIconDialog id={workspace.id} name={workspace.name} path={shortPath(workspace.path, home)} icon={icons[workspace.id]} slot={slots.get(workspace.name)} onClose={() => setIconOpen(false)} /> : null}
     </div>
   );
 }
@@ -1464,6 +1468,8 @@ export function Sidebar(props: {
     () => applyHidden(props.overview, hide, hideCtx),
     [props.overview, hide, now, props.activeSessionId, props.activeChatId],
   );
+  // Every badge reads the projects' icons from one store (project-icons.ts); the session list is where they arrive.
+  useLayoutEffect(() => feedProjectIcons(props.overview.icons), [props.overview.icons]);
   const overview = useMemo(
     () => applyQuick(unhidden, quick, now, isWorking),
     [unhidden, quick, now, props.activeStatus, props.activeSessionId, props.activeChatId],

@@ -215,10 +215,21 @@ test.describe("the separated rows", () => {
     });
     expect(edge, "the head and the row are both drawn").not.toBeNull();
     const e = edge as { headLeft: number; name: number; title: number; rowLeft: number; rowRight: number; headRight: number; badgeLeft: number; badgeRight: number; chevronLeft: number; nameRight: number; searchLeft: number; searchEdge: number };
-    // No indent: a folder's rows span the head's own box. The head's alignment mark is its badge, not its name:
-    // with no mark column under the head, the badge keeps the head's own mark slot, so it lines up with the
-    // search field's left inner edge and the name follows it, a mark slot and its gap right of the rows' titles.
-    expect(Math.abs(e.rowLeft - e.headLeft), "a folder's rows are not indented under it").toBeLessThanOrEqual(1);
+    // A folder holds its rows: they sit 14px in, under the guide line that drops from its badge, and still end on
+    // the list's right edge. The head's alignment mark is its badge: it lines up with the search field's left inner
+    // edge, and the name follows it.
+    expect(e.rowLeft - e.headLeft, "a folder's rows are indented under it, inside its guide line").toBeCloseTo(14, 0);
+    const line = await page.evaluate(() => {
+      const group = [...document.querySelectorAll('[data-testid="project-group"]')].find((el) => el.querySelector(".project-name")?.textContent === "alpha");
+      const list = group?.querySelector(".session-sublist");
+      const badge = group?.querySelector(".project-badge")?.getBoundingClientRect();
+      if (!list || !badge) return null;
+      const rule = getComputedStyle(list, "::before");
+      const box = list.getBoundingClientRect();
+      return { center: box.left + Number.parseFloat(rule.left) + Number.parseFloat(rule.width) / 2, badge: badge.left + badge.width / 2, width: rule.width };
+    });
+    expect(line?.width, "the guide line is a hairline").toBe("1px");
+    expect(Math.abs((line?.center ?? 0) - (line?.badge ?? 99)), "and it drops from the badge's centre").toBeLessThanOrEqual(1);
     expect(Math.abs(e.rowRight - e.headRight), "a folder's rows span the list").toBeLessThanOrEqual(1);
     expect(e.badgeRight, "the badge ends at or before the edge its name starts on").toBeLessThanOrEqual(e.name + 0.5);
     // The badge is the alignment mark, so it takes the head's own mark slot: its left edge is the search field's
@@ -228,7 +239,7 @@ test.describe("the separated rows", () => {
     expect(e.chevronLeft, "the fold chevron follows the name").toBeGreaterThan(e.nameRight);
   });
 
-  test("a one-harness folder draws no mark column: its arrow, titles and Show more share one edge", async ({ page, request }) => {
+  test("a one-harness folder draws no mark column, and its back arrow sits inside the rows' edge", async ({ page, request }) => {
     await useProjectsView(page);
     await page.emulateMedia({ reducedMotion: "reduce" });
     const root = process.env.AWUI_E2E_ROOT as string;
@@ -258,6 +269,8 @@ test.describe("the separated rows", () => {
     await expect(sidebar(page).locator(".focus-group")).toHaveAttribute("data-marks", "none");
     await expect(sidebar(page).locator(".focus-group .show-more")).toBeVisible();
 
+    // The head is a header over the rows: the back button sits in its flow, its box starting on the rows' own edge
+    // (it used to hang in the panel's gutter, past every other line of the sidebar), then the folder's badge and name.
     const edges = () =>
       page.evaluate(() => {
         const left = (el: Element | null | undefined) => (el ? Math.round(el.getBoundingClientRect().left * 10) / 10 : null);
@@ -265,205 +278,67 @@ test.describe("the separated rows", () => {
         const row = list?.querySelector(".session")?.getBoundingClientRect();
         const title = list?.querySelector(".session-title")?.getBoundingClientRect();
         const more = list?.querySelector(".show-more") as HTMLElement | null;
+        const back = document.querySelector(".focus-head .focus-back");
+        const badge = document.querySelector(".focus-head .focus-switch .project-badge");
         return {
           row: left(list?.querySelector(".session")),
           title: left(list?.querySelector(".session-title")),
-          name: left(document.querySelector(".focus-head .project-name")),
+          back: left(back),
+          backRight: back ? back.getBoundingClientRect().right : null,
+          backWidth: back ? back.getBoundingClientRect().width : 0,
           arrow: left(document.querySelector(".focus-head .focus-back-chevron")),
-          // The button's own box: the target and its focus ring hang in the gutter, and the list's clip starts there.
-          back: left(document.querySelector(".focus-head .focus-back")),
-          // The button's face (its glyph, wash and ring), the switch's edge it stops at, and who answers either side.
-          borrow: (() => {
-            const button = document.querySelector<HTMLElement>(".focus-head .focus-back");
-            const label = document.querySelector<HTMLElement>(".focus-head .project-name");
-            const sw = document.querySelector<HTMLElement>(".focus-head .focus-switch");
-            if (!button || !label || !sw) return null;
-            const box = button.getBoundingClientRect();
-            const nameLeft = label.getBoundingClientRect().left;
-            const y = box.top + box.height / 2;
-            const who = (x: number) => {
-              const at = document.elementFromPoint(x, y);
-              if (at === null) return "none";
-              if (at === button || button.contains(at)) return "back";
-              if (at === sw || sw.contains(at)) return "switch";
-              return at.tagName.toLowerCase();
-            };
-            const face = getComputedStyle(button, "::before");
-            return {
-              boxWidth: Math.round(box.width * 10) / 10,
-              faceWidth: Math.round(Number.parseFloat(face.width) * 10) / 10,
-              nameLeft,
-              atEdge: who(box.left + 0.5),
-              twoLeft: who(nameLeft - 2),
-              onName: who(nameLeft + 1),
-              faceRight: box.left + Number.parseFloat(face.width),
-              faceOutline: `${face.outlineStyle} ${face.outlineWidth}`,
-            };
-          })(),
+          badge: left(badge),
+          badgeRight: badge ? badge.getBoundingClientRect().right : null,
+          name: left(document.querySelector(".focus-head .project-name")),
           more: more ? Math.round((more.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(more).paddingLeft)) * 10) / 10 : null,
           inset: row && title ? Math.round((title.left - row.left) * 10) / 10 : null,
           marks: list ? list.querySelectorAll(".session > .harness-dot, .session > .working-ring, .session > .session-asking-dot").length : -1,
         };
       });
+    const inside = (e: Awaited<ReturnType<typeof edges>>, label: string) => {
+      expect(e.marks, `${label}: no row holds a leading mark of its own`).toBe(0);
+      expect(e.back ?? -1, `${label}: the back button never sticks out past the rows' edge`).toBeGreaterThanOrEqual((e.row ?? 0) - 0.5);
+      expect(e.arrow ?? -1, `${label}: and its arrow sits inside it`).toBeGreaterThan(e.row ?? 0);
+      expect(e.badge ?? -1, `${label}: the folder's badge follows the back button`).toBeGreaterThanOrEqual((e.backRight ?? 0) - 0.5);
+      expect(e.name ?? -1, `${label}: and the name follows the badge`).toBeGreaterThanOrEqual((e.badgeRight ?? 0) - 0.5);
+      expect(Math.abs((e.more ?? 0) - (e.title ?? 0)), `${label}: 'Show more' starts on the titles' edge`).toBeLessThanOrEqual(2);
+    };
 
-    // The list is one harness: no column, no blank cell. The folder's name starts on the titles' edge, and the
-    // back arrow hangs in the panel's own gutter left of it — whole, since the list's clip goes out to that gutter.
     const roomy = await edges();
-    expect(roomy.marks, "no row holds a leading mark of its own").toBe(0);
     expect(roomy.inset, "the titles start on the row's own 10px padding").toBeCloseTo(10, 0);
-    expect(Math.abs((roomy.name ?? 0) - (roomy.title ?? 0)), "the folder's name starts on the titles' edge").toBeLessThanOrEqual(2);
-    expect(roomy.arrow, "the back arrow hangs in the gutter, off the words").toBeLessThan((roomy.title ?? 0) - 2);
-    expect(roomy.arrow, "and the panel's clip never cuts it").toBeGreaterThanOrEqual(0);
-    // The whole target, not just its glyph: hung by the panel's gutter, so its left edge is the clip's own edge and
-    // the focus ring drawn inside it is whole too.
-    expect(roomy.back, "the back button's own box starts inside the clip").toBeGreaterThanOrEqual(0);
-    // The button is its face: --sid-pad + --sid-edge wide (22px on a mouse, 18px at the compact pitch), under the
-    // 24px target floor. The full-size equivalent is the switch's menu, whose first item is "All projects" — the
-    // same action at a menu row's size — so the small target here has a large twin a click away.
-    expect(roomy.borrow?.boxWidth ?? 0, "the button is exactly as wide as the face it paints").toBeCloseTo(roomy.borrow!.faceWidth, 0);
-    expect(roomy.borrow!.boxWidth, "and narrower than the 24px floor, with the menu's 'All projects' beside it").toBeLessThan(24);
-    expect(roomy.borrow?.atEdge, "its left end is the button's").toBe("back");
-    expect(roomy.borrow?.twoLeft, "2px left of the name's edge is still the back button").toBe("back");
-    expect(roomy.borrow?.onName, "the name's own first pixels open the switch").toBe("switch");
-    // Nothing the button paints may cross that edge: its face (the hover wash and the focus ring) is a ::before
-    // that stops on it.
-    expect(roomy.borrow!.faceRight, "the button's face stops at the name's edge").toBeLessThanOrEqual(roomy.borrow!.nameLeft + 0.5);
-    // The menu the switch opens starts with the same action at full size.
+    expect(roomy.backWidth, "the back button is a whole 24px target").toBeGreaterThanOrEqual(24);
+    inside(roomy, "comfortable");
+    // The menu the switch opens starts with the same action.
     await page.locator(".focus-head .focus-switch").click();
     await expect(page.getByRole("menu", { name: "Project" }).getByRole("menuitem").first()).toHaveText(/All projects/);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu", { name: "Project" })).toHaveCount(0);
-    expect(Math.abs((roomy.more ?? 0) - (roomy.title ?? 0)), "'Show more' starts on the titles' edge").toBeLessThanOrEqual(2);
 
-    // The rail's own gutter is even on both sides at every pitch: only the marks' side needs room, and it takes
-    // it from the rows' text edge, never from the panel's other padding.
+    // The rail's own gutter is even on both sides at every pitch.
     const padding = () =>
       page.locator(".sidebar").evaluate((el) => {
         const style = getComputedStyle(el);
         return { left: Math.round(Number.parseFloat(style.paddingLeft) * 10) / 10, right: Math.round(Number.parseFloat(style.paddingRight) * 10) / 10 };
       });
     expect(await padding(), "the panel's padding is 12px on both sides").toEqual({ left: 12, right: 12 });
+    // The back button takes the keyboard's ring.
+    await sidebar(page).locator(".focus-head .focus-back").focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => page.evaluate(() => document.querySelector(".focus-head .focus-back")?.matches(":focus-visible") ?? false), "the back button takes the keyboard ring").toBe(true);
 
-    // The ring is drawn on the face, not on the box, and its outer edge keeps a pixel clear of the name.
-    const focusRing = async (label: string) => {
-      await page.keyboard.press("Tab");
-      await sidebar(page).locator(".focus-head .focus-back").focus();
-      await expect
-        .poll(() => page.evaluate(() => document.querySelector(".focus-head .focus-back")?.matches(":focus-visible") ?? false), `${label}: the back button takes the keyboard ring`)
-        .toBe(true);
-      const paint = await page.evaluate(() => {
-        const back = document.querySelector<HTMLElement>(".focus-head .focus-back");
-        const name = document.querySelector<HTMLElement>(".focus-head .project-name");
-        if (!back || !name) return null;
-        const own = getComputedStyle(back);
-        const face = getComputedStyle(back, "::before");
-        const box = back.getBoundingClientRect();
-        return {
-          ownOutline: `${own.outlineStyle} ${own.outlineWidth}`,
-          ownShadow: own.boxShadow,
-          faceOutline: `${face.outlineStyle} ${face.outlineWidth}`,
-          faceRight: box.left + Number.parseFloat(face.width),
-          ringRight: box.left + Number.parseFloat(face.width) + Math.min(0, Number.parseFloat(face.outlineOffset || "0")),
-          nameLeft: name.getBoundingClientRect().left,
-        };
-      });
-      expect(paint, `${label}: the head is on screen`).not.toBeNull();
-      expect(paint!.ownOutline, `${label}: the button draws no ring of its own`).toMatch(/^none /);
-      expect(paint!.ownShadow, `${label}: and no page-gap shadow either`).toBe("none");
-      expect(paint!.faceOutline, `${label}: the ring is the face's`).toBe("solid 2px");
-      expect(paint!.faceRight, `${label}: its right edge sits at or before the name's`).toBeLessThanOrEqual(paint!.nameLeft + 0.5);
-      expect(paint!.nameLeft - paint!.ringRight, `${label}: and the ring keeps a clear pixel before the name`).toBeGreaterThanOrEqual(1);
-    };
-    await focusRing("comfortable");
-
-    // One face on hover, and drawn under the words: the head paints no background of its own, its ::before is the
-    // only ink (from the panel's edge, where the back button hangs, to the row's end) and it is the head's first
-    // positioned child, so the words paint over it. The frame is read back from the browser: 5px in and 40px in
-    // are the same pixel, where the button's bubble used to darken the first 18px, and the name's own box spans a
-    // wide range of luminance because its letters are drawn over that face. The switch's menu has its own check
-    // above: it still opens and takes clicks, which an isolated head would have broken.
-    const oneFace = async (label: string) => {
-      // Hover alone: the keyboard focus (and so the ring) is given back first, so the frame is the face and nothing
-      // else. The ring has its own check above.
-      await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
-      await page.locator(".focus-head .focus-back").hover();
-      const head = page.locator(".focus-head");
-      expect(await head.evaluate((el) => getComputedStyle(el).backgroundColor), `${label}: the head paints no background of its own`).toBe("rgba(0, 0, 0, 0)");
-      expect(await head.evaluate((el) => getComputedStyle(el).isolation), `${label}: and it stays out of the stacking business, so the switch's menu is not trapped under the rows`).toBe("auto");
-      const box = await head.boundingBox();
-      expect(box, `${label}: the head's own box`).not.toBeNull();
-      // From page x=0 — the panel's edge, where the back button hangs — so the strip its own bubble used to darken
-      // is in the frame, and two points on the head's line are the same face.
-      const clip = { x: 0, y: Math.round(box!.y), width: Math.ceil(box!.x + box!.width), height: Math.ceil(box!.height) };
-      const shot = (await page.screenshot({ clip })).toString("base64");
-      const pixels = await page.evaluate(
-        async ({ b64, width }) => {
-          const img = new Image();
-          img.src = `data:image/png;base64,${b64}`;
-          await img.decode();
-          const canvas = document.createElement("canvas");
-          canvas.width = img.naturalWidth;
-          canvas.height = img.naturalHeight;
-          const ctx = canvas.getContext("2d");
-          const name = document.querySelector<HTMLElement>(".focus-head .project-name");
-          if (!ctx || !name) return null;
-          ctx.drawImage(img, 0, 0);
-          const nameBox = name.getBoundingClientRect();
-          const dpr = img.naturalWidth / width;
-          const at = (x: number, y: number) => Array.from(ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data).slice(0, 3) as number[];
-          const luminance = ([r, g, b]: number[]) => 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
-          // The name's own column, top to bottom: its letters are drawn over the face, so its range is wide.
-          const strip = ctx.getImageData(Math.round(nameBox.left * dpr), 0, Math.max(1, Math.round(nameBox.width * dpr)), img.naturalHeight);
-          let min = Infinity;
-          let max = -Infinity;
-          for (let i = 0; i < strip.data.length; i += 4) {
-            const value = luminance([strip.data[i] ?? 0, strip.data[i + 1] ?? 0, strip.data[i + 2] ?? 0]);
-            min = Math.min(min, value);
-            max = Math.max(max, value);
-          }
-          // Two pixels on the face's top edge, above the name's line box: one at the panel's edge, one 40px in.
-          return { edge: at(5, 2), inside: at(40, 2), spread: max - min };
-        },
-        { b64: shot, width: clip.width },
-      );
-      expect(pixels, `${label}: the head's own frame`).not.toBeNull();
-      for (const channel of [0, 1, 2]) {
-        expect(Math.abs((pixels!.edge[channel] ?? 0) - (pixels!.inside[channel] ?? 0)), `${label}: one face across the head's left end (channel ${channel})`).toBeLessThanOrEqual(3);
-      }
-      expect(pixels!.spread, `${label}: and the folder's letters are drawn over that face`).toBeGreaterThanOrEqual(60);
-    };
-    await oneFace("comfortable");
-
-    // Compact density takes 2px off the row's padding: the whole list moves with it, still one edge.
+    // Compact density takes 2px off the row's padding: the head still sits inside the rows' edge.
     await page.evaluate(() => document.documentElement.setAttribute("data-density", "compact"));
     await expect.poll(async () => (await edges()).inset ?? 0, "the compact row's padding is 8px").toBeCloseTo(8, 0);
-    const tight = await edges();
-    expect(Math.abs((tight.name ?? 0) - (tight.title ?? 0)), "the name keeps that edge at compact density").toBeLessThanOrEqual(2);
-    expect(tight.arrow, "the arrow still hangs whole in the gutter there").toBeGreaterThanOrEqual(0);
-    expect(tight.back, "and so does the whole target at compact density").toBeGreaterThanOrEqual(0);
-    expect(tight.borrow?.boxWidth ?? 0, "and at the compact pitch the button is its 18px face").toBeCloseTo(tight.borrow!.faceWidth, 0);
-    expect(tight.borrow?.twoLeft, "the compact pitch keeps 2px of back before the name").toBe("back");
-    expect(tight.borrow?.onName, "and hands the name's own pixels to the switch").toBe("switch");
-    expect(tight.borrow!.faceRight, "the face stops at the name's edge there too").toBeLessThanOrEqual(tight.borrow!.nameLeft + 0.5);
+    inside(await edges(), "compact density");
     expect(await padding(), "the compact pitch keeps the same even 10px gutter").toEqual({ left: 10, right: 10 });
-    await focusRing("compact density");
-    await oneFace("compact density");
-    expect(Math.abs((tight.more ?? 0) - (tight.title ?? 0)), "'Show more' keeps that edge at compact density").toBeLessThanOrEqual(2);
     await page.evaluate(() => document.documentElement.removeAttribute("data-density"));
-    // And under a thumb: a coarse pointer drops the comfortable gutter, so its own gutter is the 10px one.
+    // And under a thumb.
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-    await expect
-      .poll(async () => {
-        const borrow = (await edges()).borrow;
-        return borrow ? `${borrow.boxWidth === borrow.faceWidth}|${borrow.twoLeft}|${borrow.onName}` : "none";
-      }, "a thumb's button is its face, and the name's first pixels are still the switch's")
-      .toBe("true|back|switch");
-    const thumb = (await edges()).borrow;
-    expect(thumb!.faceRight, "a thumb's face stops at the name's edge").toBeLessThanOrEqual(thumb!.nameLeft + 0.5);
-    await focusRing("coarse pointer");
     await expect.poll(padding, "a thumb's panel keeps the same even gutter").toEqual({ left: 10, right: 10 });
+    inside(await edges(), "coarse pointer");
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(false);
     // The compact style, too: it sets its own pitch, not its own gutter.
