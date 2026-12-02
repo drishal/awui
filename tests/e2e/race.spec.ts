@@ -46,6 +46,8 @@ async function compare(page: Page, prompt: string): Promise<Locator> {
   await expect(dialog).toBeVisible();
   await dialog.getByRole("checkbox", { name: "Fake", exact: true }).check();
   await dialog.getByRole("checkbox", { name: "Fake B", exact: true }).check();
+  // The e2e server also offers OpenCode (a stand-in), checked by default: a two-agent comparison leaves it out.
+  await dialog.getByRole("checkbox", { name: "OpenCode", exact: true }).uncheck();
   await dialog.getByLabel("Prompt").fill(prompt);
   await dialog.getByRole("button", { name: "Compare 2 agents" }).click();
   const panel = page.getByRole("dialog", { name: "Races" });

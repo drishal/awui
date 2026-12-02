@@ -155,7 +155,8 @@ test("an approval a bot raises is answered from the room", async ({ page }) => {
   await box.fill("ask");
   await page.getByRole("button", { name: "Send to the room" }).click();
   await expect(page.getByRole("region", { name: /Asking Bot is waiting for you/i })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Approve" }).click();
+  // Exact: the sidebar's row for this very request has "approve" in its name too.
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect
     .poll(() => page.getByTestId("room-status").textContent(), { timeout: 30_000 })
     .toBe("Idle");

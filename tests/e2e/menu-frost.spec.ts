@@ -95,12 +95,14 @@ test("a menu grows from its trigger on the shared spring and leaves on the hover
   });
   // Up from the composer's edge, on the app's one spring: the same numeric stops, not a plain ease.
   expect(motion.name).toBe("pop-up");
-  expect(motion.duration).toBe(motion.springDuration);
-  const stops = (value: string) => (value.match(/-?\d*\.?\d+%?/g) ?? []).join(",");
+  // As numbers: a token written ".38s" is read back from the animation as "0.38s".
+  expect(parseFloat(motion.duration)).toBe(parseFloat(motion.springDuration));
+  // The values only: Chromium writes the computed list back with its implied "0%" stop and leading zeros.
+  const stops = (value: string) => (value.match(/-?\d*\.?\d+%?/g) ?? []).filter((n) => !n.endsWith("%")).map(Number).join(",");
   expect(motion.timing).toContain("linear(");
   expect(stops(motion.timing)).toBe(stops(motion.spring));
   // Closing is the quick eased furl, never the spring, and it is gone well inside the spring's own 0.38s.
-  expect(motion.leaveDuration).not.toBe(motion.springDuration);
+  expect(parseFloat(motion.leaveDuration)).not.toBe(parseFloat(motion.springDuration));
   await page.keyboard.press("Escape");
   await expect(page.locator(".command-menu")).toHaveCount(0, { timeout: 300 });
 });

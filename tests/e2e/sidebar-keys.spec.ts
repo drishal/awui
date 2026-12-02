@@ -234,17 +234,17 @@ test("the filter dialog keeps native Tab and radio keys, and Escape returns to i
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("radio", { name: /^Needs you/ })).toBeChecked();
   // A native radio group is one Tab stop; Tab then reaches each enabled command in document order.
-  // The checked Show radio owns its group's native Tab stop; the following six are distinct controls.
+  // The checked Show radio owns its group's native Tab stop; the following seven are distinct controls.
   await page.getByRole("radio", { name: /^Needs you/ }).focus();
   const names = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     await page.keyboard.press("Tab");
     names.push(await page.evaluate(() => {
       const el = document.activeElement as HTMLInputElement | HTMLButtonElement;
       return el.tagName === "INPUT" ? el.name || el.getAttribute("aria-describedby") : (el.textContent ?? "").trim();
     }));
   }
-  expect(names).toEqual(["filter-hint-sleeping", "filter-hint-defaultBranch", "filter-hint-automation", "filter-hint-agent", "New room", "Refresh sessions"]);
+  expect(names).toEqual(["filter-hint-sleeping", "filter-hint-defaultBranch", "filter-hint-automation", "filter-hint-agent", "filter-hint-bot", "New room", "Refresh sessions"]);
   await trigger.focus();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);

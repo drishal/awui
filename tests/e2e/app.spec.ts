@@ -104,7 +104,7 @@ test("the chat header is one row: project / title, then state, then harness", as
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect(page.locator(".chat-header")).toHaveJSProperty("offsetHeight", 44);
   const classes = async (selector: string) => page.locator(selector).evaluateAll((elements) => elements.map((el) => Array.from(el.classList)));
-  expect(await classes(".chat-title > .chat-path, .chat-title > .chat-crumb-sep, .chat-title > h1, .chat-title > .chat-sub")).toEqual([["chat-path"], ["chat-crumb-sep"], [], ["chat-sub"]]);
+  expect(await classes(".chat-title > .chat-path, .chat-title > .chat-crumb-sep, .chat-title > h1, .chat-title > .chat-sub")).toEqual([["chat-path", "chat-path-link"], ["chat-crumb-sep"], [], ["chat-sub"]]);
   const subParts = await page.locator(".chat-sub").evaluate((el) => Array.from(el.children, (child) => child.className));
   expect(subParts[0]).toContain("status status-idle");
   expect(subParts[1]).toBe("badge badge-harness");
@@ -186,7 +186,7 @@ test("the header's controls share one height and centre", async ({ page }) => {
   await newChat(page);
   await sendAndWait(page, "edit");
   await expect(page.getByRole("button", { name: /^Review 1$/ })).toBeVisible();
-  await expect(page.locator(".chat-header .head-actions button:visible")).toHaveCount(7);
+  await expect(page.locator(".chat-header .head-actions button:visible")).toHaveCount(8);
   const header = (await page.locator(".chat-header").boundingBox())!;
   for (const button of await page.locator(".chat-header .head-actions button:visible").all()) {
     const box = (await button.boundingBox())!;
@@ -511,12 +511,14 @@ test("the harness menu lists every harness with its mark and accent and works fr
   // Each mark is coloured from the server's accent. Unknown/custom harnesses keep a
   // neutral connection glyph, still beside their name, not a missing image.
   const marks = menu.locator(".harness-mark");
-  await expect(marks).toHaveCount(2);
+  // The e2e server offers Fake, Fake B and OpenCode (a stand-in), each with a mark.
+  await expect(marks).toHaveCount(3);
   await expect(marks.first()).toHaveClass(/is-fallback/);
   // The fallback glyph is drawn in currentColor with no tile behind it, so the accent is its text colour.
   const colours = await marks.evaluateAll((els) => els.map((el) => getComputedStyle(el).color));
-  expect(new Set(colours).size).toBe(2);
-  const tiles = await marks.evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor));
+  expect(new Set(colours).size).toBe(3);
+  // (OpenCode has a real mark with its own tile; only the fallback glyphs are bare.)
+  const tiles = await marks.evaluateAll((els) => els.filter((el) => el.classList.contains("is-fallback")).map((el) => getComputedStyle(el).backgroundColor));
   expect(tiles.every((c) => c === "rgba(0, 0, 0, 0)")).toBe(true);
   const descriptors = await marks.evaluateAll((els) => els.map((el) => ({ label: el.getAttribute("aria-label"), hidden: el.getAttribute("aria-hidden") })));
   expect(descriptors.every((d) => d.hidden === "true" && !d.label)).toBe(true);
@@ -1881,7 +1883,7 @@ test("/ opens the command menu: it filters, completes, runs, and closes", async 
   const menu = page.getByRole("listbox", { name: "Commands" });
   await box.fill("/");
   // Skills wait under "$", not here.
-  await expect(menu.getByRole("option")).toHaveText([/^\/new/, /^\/compact/, /^\/rename/, /^\/fake-status/]);
+  await expect(menu.getByRole("option")).toHaveText([/^\/new/, /^\/btw/, /^\/side/, /^\/compact/, /^\/rename/, /^\/fake-status/]);
   // Typing filters; Enter completes the highlighted command, a second Enter runs it.
   await box.pressSequentially("fake");
   await expect(menu.getByRole("option")).toHaveCount(1);
@@ -2480,13 +2482,25 @@ test("a quick click on a wide row keeps its ink until the sweep has crossed the 
   await expect(card.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
   const box = (await head.boundingBox())!;
   expect(box.width, "the row is wide enough that the ink has far to go").toBeGreaterThan(600);
-  // Press at the near end and let go at once: at 280 ms (past the 220 ms a small button's ink starts to fade) the ink of a
-  // row this wide is still at full strength, so it can reach the far end before it goes.
+  // Press at the near end and let go at once, then watch the ink in the page until it starts to fade. A small button's ink
+  // goes after 220 ms; a row this wide must keep it until its sweep has crossed (a lower bound only, so a loaded machine
+  // that notices the fade late cannot fail it).
   await page.mouse.move(box.x + 40, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.up();
-  await page.waitForTimeout(280);
-  await expect(head.locator(".ripple:not(.is-out)")).toHaveCount(1);
+  const heldMs = await head.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        const tick = () => {
+          const ink = el.querySelector<HTMLElement>(".ripple");
+          if (!ink) return resolve(-1);
+          if (ink.classList.contains("is-out")) return resolve(performance.now() - Number(ink.dataset.born));
+          requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+  );
+  expect(heldMs, "the ink fades only after the sweep has crossed the row").toBeGreaterThanOrEqual(320);
   await expect(head.locator(".ripple-clip")).toHaveCount(0, { timeout: 3000 });
 });
 

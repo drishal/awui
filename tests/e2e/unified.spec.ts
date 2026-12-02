@@ -396,7 +396,7 @@ test("a Markdown file opens as source, then as the page it describes", async ({ 
   await viewer.getByRole("button", { name: "Preview" }).click();
   await expect(viewer.getByRole("heading", { name: "Notes", exact: true })).toBeVisible();
   await expect(viewer.locator("strong")).toHaveText("bold");
-  await viewer.getByRole("button", { name: "Code" }).click();
+  await viewer.getByRole("button", { name: "Code", exact: true }).click();
   await expect(viewer.getByRole("heading", { name: "Notes", exact: true })).toHaveCount(0);
   await expect(viewer).toContainText("**bold**");
 });

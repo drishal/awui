@@ -113,7 +113,8 @@ test("the rows under a prompt and an answer sit quiet until the turn is wanted, 
   await older.getByRole("button", { name: "Copy prompt link" }).click();
   await expect(older.getByRole("button", { name: "Link copied" })).toBeVisible();
   await older.getByRole("button", { name: "Copy message" }).click();
-  await expect(older.getByRole("button", { name: "Copied" })).toBeVisible();
+  // Exact: "Link copied" is still up beside it, and contains the word.
+  await expect(older.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
   await expect(older.getByRole("button", { name: "Copy message" })).toBeVisible();
 });
 

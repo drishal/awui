@@ -189,7 +189,8 @@ test("a queued follow-up can be edited or removed before it runs", async ({ page
 test("search in project finds a line and puts it into the message as @path:line", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
-  const root = await page.locator(".chat-path").getAttribute("title");
+  // The project's name is a button now, its title "New chat in <path>".
+  const root = (await page.locator(".chat-path").getAttribute("title"))?.replace(/^New chat in /, "");
   expect(root).toBeTruthy();
   writeFileSync(path.join(root as string, "search-me.txt"), "nothing\nthe zebra-quartz line\n");
   await page.keyboard.press("Control+Shift+KeyF");
@@ -577,12 +578,13 @@ test("several dropped files are each handled, and images in the same drop still 
     for (const t of ["dragover", "drop"]) target.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true }));
   }, PNG);
   await expect(page.getByRole("list", { name: "Attached images" }).getByRole("img")).toHaveCount(1);
-  await expectDraft(box(page)).toBe("@known.txt ");
+  // The dropped picture leaves its [Image #1] marker in the draft beside the file's @mention.
+  await expectDraft(box(page)).toBe("@known.txt [Image #1] ");
   const add = card.getByRole("group", { name: "Add to the project" });
   await expect(add).toContainText("2 files are not in the project — Add them to the project?");
   await add.getByRole("button", { name: "Add", exact: true }).click();
   await expect(add).toHaveCount(0);
-  await expectDraft(box(page)).toBe("@known.txt @one.txt @two.txt ");
+  await expectDraft(box(page)).toBe("@known.txt @one.txt @two.txt [Image #1] ");
   expect(readFileSync(path.join(project, "one.txt"), "utf8")).toBe("1\n");
   expect(readFileSync(path.join(project, "two.txt"), "utf8")).toBe("2\n");
 });

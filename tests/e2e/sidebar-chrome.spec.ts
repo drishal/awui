@@ -304,18 +304,18 @@ test("the filter is a glyph in the field, and its popover is a short rail-wide d
   await expect(sleeping).toBeFocused();
   expect(await sidebar.locator(".search-field").evaluate((el) => getComputedStyle(el).boxShadow)).toBe("none");
 
-  // Tab walks the shared Show stop, four Hide choices and two commands, then leaves this form.
+  // Tab walks the shared Show stop, five Hide choices (bot rooms' chats among them) and two commands, then leaves this form.
   const running = popover.getByRole("radio", { name: /^Running/ });
   await running.focus();
   const walked = [];
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 8; i++) {
     walked.push(await page.evaluate(() => {
       const el = document.activeElement as HTMLInputElement | HTMLButtonElement;
       return el.tagName === "INPUT" ? `${el.type}:${el.getAttribute("aria-describedby") ?? el.name}` : (el.textContent ?? "").trim();
     }));
     await page.keyboard.press("Tab");
   }
-  expect(walked).toEqual(["radio:sidebar-quick-filter", "checkbox:filter-hint-sleeping", "checkbox:filter-hint-defaultBranch", "checkbox:filter-hint-automation", "checkbox:filter-hint-agent", "New room", "Refresh sessions"]);
+  expect(walked).toEqual(["radio:sidebar-quick-filter", "checkbox:filter-hint-sleeping", "checkbox:filter-hint-defaultBranch", "checkbox:filter-hint-automation", "checkbox:filter-hint-agent", "checkbox:filter-hint-bot", "New room", "Refresh sessions"]);
   await running.focus();
   await page.keyboard.press("ArrowDown");
   await expect(popover.getByRole("radio", { name: /^Needs you/ })).toBeChecked();
