@@ -35,6 +35,15 @@ describe("streamTail", () => {
     expect(streamTail("2 * 3 = 6")).toBe("2 * 3 = 6");
   });
 
+  it("does not close a bold span that is really a ** inside code", () => {
+    // A glob in a fence that is still open, or in a closed fence or inline code, is code, not an unclosed bold span.
+    expect(streamTail("```js\nconst glob = \"**/*.ts\";\nconst t = 1;\n")).toBe("```js\nconst glob = \"**/*.ts\";\nconst t = 1;\n");
+    expect(streamTail("```\n**\n```\nafter")).toBe("```\n**\n```\nafter");
+    expect(streamTail("He wrote `**` there")).toBe("He wrote `**` there");
+    // Bold outside the code is still closed.
+    expect(streamTail("`a` and **b")).toBe("`a` and **b**");
+  });
+
   it("keeps a bold span whose closer is one frame away, and leaves a lone asterisk alone", () => {
     // The closer lands in two pieces: the run is a closer (an odd count before it), and the pair is even again.
     expect(streamTail("a **b*")).toBe("a **b**");

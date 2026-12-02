@@ -20,6 +20,11 @@ function markerOf(run: string): string {
   return run[0]!;
 }
 
+/** The text with its code removed (a fence, closed or still open, and inline code, closed or open): a "**" inside code is not bold. */
+function outsideCode(text: string): string {
+  return text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*(?:`|$)/g, "");
+}
+
 /**
  * The text to render while it streams: a trailing marker run that nothing opens is dropped, one that closes a
  * span is kept, and a bold span still open is closed for this frame. Complete Markdown passes through unchanged.
@@ -34,5 +39,5 @@ export function streamTail(text: string): string {
   }
   // Bold is the span that most often reaches the tail mid-word; closing it keeps the frame from flashing its
   // "**" at the reader, the same way a code span shows code only once its backtick closes.
-  return countOf(body, "**") % 2 === 1 ? `${body}**` : body;
+  return countOf(outsideCode(body), "**") % 2 === 1 ? `${body}**` : body;
 }
