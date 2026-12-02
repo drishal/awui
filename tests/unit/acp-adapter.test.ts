@@ -243,6 +243,40 @@ describe("the ACP adapter (scripted agent)", () => {
     expect(fatal[0]).toContain("the provider connection closed");
   });
 
+  it("lists the agent's stored sessions, one page at a time, filtered by project", async () => {
+    expect(await adapter.listRecentSessions(10)).toEqual([
+      { nativeId: "sess-one", cwd: "/tmp/proj", title: "First stored session", updatedAt: new Date("2026-11-30T10:00:00Z") },
+      { nativeId: "sess-two", cwd: "/tmp/proj", title: "", updatedAt: new Date("2026-11-29T09:00:00Z"), messageCount: 4 },
+      { nativeId: "sess-other", cwd: "/tmp/elsewhere", title: "Another project", updatedAt: new Date("2026-11-28T08:00:00Z") },
+    ]);
+    expect(await adapter.listSessions("/tmp/proj")).toMatchObject([{ nativeId: "sess-one" }, { nativeId: "sess-two" }]);
+    // One page per stored entry: the walk stops when a response names no nextCursor.
+    // Both entry points share one cwd-less walk; the project filter is client-side.
+    expect(recorded("sessionList")).toEqual([
+      { cwd: null, cursor: null, found: 3 },
+      { cwd: null, cursor: "1", found: 3 },
+      { cwd: null, cursor: "2", found: 3 },
+      { cwd: null, cursor: null, found: 3 },
+      { cwd: null, cursor: "1", found: 3 },
+      { cwd: null, cursor: "2", found: 3 },
+    ]);
+    // An agent that does not advertise sessionCapabilities.list lists nothing (fail closed).
+    const mute = new AcpAdapter(agent({ id: "acp-mute", env: { FAKE_ACP_STATE: state, FAKE_ACP_NO_LIST: "1" } }) as never, { home, stateDir: path.join(home, "state") });
+    try {
+      expect(await mute.listRecentSessions(10)).toEqual([]);
+      expect(await mute.listSessions("/tmp/proj")).toEqual([]);
+    } finally {
+      await mute.shutdown();
+    }
+    // A failed walk is an empty list, not an error the sidebar would choke on.
+    const dead = new AcpAdapter(agent({ id: "acp-dead", command: path.join(home, "no-such-agent") }) as never, { home, stateDir: path.join(home, "state") });
+    try {
+      expect(await dead.listRecentSessions(10)).toEqual([]);
+    } finally {
+      await dead.shutdown();
+    }
+  });
+
   it("replays a loaded session's conversation, and keeps the id it resumed", async () => {
     const { chat, live } = await openChat("sess-existing");
     expect(live.nativeId).toBe("sess-existing");

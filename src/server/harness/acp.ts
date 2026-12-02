@@ -34,6 +34,8 @@ const MAX_UNKNOWN_NOTES = 5;
 const CLIENT_VERSION = embeddedVersion ?? "dev";
 /** ACP's protocol version this client speaks. */
 const PROTOCOL_VERSION = 1;
+/** The most pages one session/list walk may fetch, so a chatty agent cannot stall the listing forever. */
+const MAX_LIST_PAGES = 20;
 /** A permission card shows at most this many of an agent's options, and no name or title longer than this. */
 const MAX_PERMISSION_OPTIONS = 16;
 const MAX_PERMISSION_TEXT = 200;
@@ -91,6 +93,16 @@ function modelOption(options: Map<string, ConfigOption>): ConfigOption | null {
   return options.get("model") ?? null;
 }
 
+
+/**
+ * A `sessionCapabilities` sub-entry the agent advertised: true for an object or a
+ * boolean `true` (both shapes appear on the wire), false when omitted or null.
+ */
+function capOf(sessions: Obj, name: string): boolean {
+  const value = sessions[name];
+  return value !== undefined && value !== null && value !== false;
+}
+
 /** The option an agent lists its reasoning levels in. */
 function effortOption(options: Map<string, ConfigOption>): ConfigOption | null {
   for (const option of options.values()) if (option.category === "thought_level" || option.category === "reasoning") return option;
@@ -107,6 +119,8 @@ export interface AcpProbe {
   loadSession: boolean;
   /** Resuming without a replay (ACP `sessionCapabilities.resume`). */
   resumeSession: boolean;
+  /** Listing the agent's own stored sessions (ACP `sessionCapabilities.list`). */
+  listSessions: boolean;
   image: boolean;
   /** The agent takes MCP servers over HTTP itself, so the orchestration tools need no Node bridge. */
   mcpHttp: boolean;
@@ -129,7 +143,8 @@ function probeFrom(init: Obj): AcpProbe {
     version: str(info.version) || null,
     protocolVersion: typeof init.protocolVersion === "number" ? init.protocolVersion : null,
     loadSession: capabilities.loadSession === true,
-    resumeSession: sessions.resume !== undefined,
+    resumeSession: capOf(sessions, "resume"),
+    listSessions: capOf(sessions, "list"),
     image: prompt.image === true,
     mcpHttp: mcp.http === true,
     authMethods: methods,
@@ -646,6 +661,8 @@ export class AcpAdapter implements HarnessAdapter {
     webOnly: false,
   };
   private catalog: ModelInfo[] = [];
+  /** The one `session/list` walk in flight; a failure clears it and the next ask retries. */
+  private listReady: Promise<RecentNativeSession[]> | null = null;
   /** The last handshake's verdict, reused for a minute (see discover). */
   private discovered: { at: number; result: HarnessDiscovery } | null = null;
 
@@ -816,12 +833,59 @@ export class AcpAdapter implements HarnessAdapter {
     return [];
   }
 
-  async listSessions(): Promise<NativeSessionSummary[]> {
-    return [];
+  /**
+   * The agent's stored sessions, walked once per call through a short-lived child
+   * speaking only the handshake and `session/list` (a listing needs no session).
+   * Walks dedupe only while in flight: every ask is a fresh read of the agent's
+   * own store. Empty, never an error, when the agent advertised no
+   * `sessionCapabilities.list`: fail closed, per the initialize capability contract.
+   */
+  private async listRecent(): Promise<RecentNativeSession[]> {
+    if (this.listReady) return this.listReady;
+    const job = (async () => {
+      const rpc = new AcpClient({ key: this.childKey, label: this.displayName, command: this.cliCommand, args: this.childArgs, env: this.childEnv(), cwd: this.options.home, onFrame: () => undefined, errorText });
+      try {
+        const init = await rpc.request<Obj>("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "awui", version: CLIENT_VERSION } }, READY_TIMEOUT_MS);
+        if (!probeFrom(init).listSessions) return [];
+        const out: RecentNativeSession[] = [];
+        let cursor: string | null = null;
+        for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+          const result: Obj = await rpc.request<Obj>("session/list", cursor ? { cursor } : {}, READY_TIMEOUT_MS);
+          for (const entry of Array.isArray(result.sessions) ? result.sessions : []) {
+            if (!isObj(entry) || typeof entry.sessionId !== "string" || !entry.sessionId) continue;
+            const meta = isObj(entry._meta) ? entry._meta : {};
+            out.push({
+              nativeId: entry.sessionId,
+              cwd: str(entry.cwd),
+              title: oneLine(str(entry.title), 200),
+              updatedAt: typeof entry.updatedAt === "string" && entry.updatedAt ? new Date(entry.updatedAt) : null,
+              ...(typeof meta.messageCount === "number" ? { messageCount: meta.messageCount } : {}),
+            });
+          }
+          const next: string | null = typeof result.nextCursor === "string" ? result.nextCursor : null;
+          if (!next || next === cursor) break;
+          cursor = next;
+        }
+        return out;
+      } finally {
+        await rpc.kill().catch(() => undefined);
+      }
+    })();
+    // Flight-only dedupe: once a walk settles (either way) the next ask reads fresh.
+    const ready = job.catch(() => []);
+    this.listReady = ready.finally(() => {
+      this.listReady = null;
+    });
+    return ready;
   }
 
+  /** The agent's stored sessions for one project, when it advertised `sessionCapabilities.list`. */
+  async listSessions(cwd: string): Promise<NativeSessionSummary[]> {
+    return (await this.listRecent()).filter((s) => s.cwd && path.resolve(s.cwd) === path.resolve(cwd));
+}
+
   async listRecentSessions(): Promise<RecentNativeSession[]> {
-    return [];
+    return this.listRecent();
   }
 
   /** ACP lists no stored sessions: usage is not readable without the agent running. */

@@ -89,10 +89,16 @@ option names and ids.
 **What is not there.** ACP has no steer, follow-up, rename, compact, or rewind, and
 awui does not invent them: those buttons stay off. The session modes an agent
 lists are its own (they can change what it may do, not how much it asks), so they
-are not the permission pill. The sidebar lists no sessions for an ACP agent
-(ACP v1 has no session list), Usage across chats has no rows, `supportsResumeCommand`
-is off (awui does not know the agent's own resume syntax), and a delegated
-subagent's transcript is not openable.
+are not the permission pill. Usage across chats has no rows,
+`supportsResumeCommand` is off (awui does not know the agent's own resume
+syntax), and a delegated subagent's transcript is not openable.
+
+**Listing.** When the agent advertises `sessionCapabilities.list`, the sidebar's
+picker and Recent read `session/list` (paginated, walked to the end; the
+project filter is applied client-side). The walk runs a short-lived child that
+only shakes hands and lists — no session is opened — and an agent that did not
+advertise the capability lists nothing, rather than being asked anyway. A failed
+walk is an empty list: a stuck agent must not take the sidebar down with it.
 
 **Resume.** A session resumes through `session/load` when the agent advertises
 `loadSession` (its replayed updates become the chat's history) or through

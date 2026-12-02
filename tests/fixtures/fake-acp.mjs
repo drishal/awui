@@ -18,6 +18,8 @@
 // $FAKE_ACP_DIE_ON_INIT prints that text on stderr and exits 7 at `initialize`: an agent that
 // says something on stderr and dies, which a failure message must not repeat.
 // and cancel is recorded in $FAKE_ACP_STATE so a test can see what went out.
+// $FAKE_ACP_NO_LIST drops sessionCapabilities.list (an agent with no session history surface);
+// session/list answers from the "sessions" array in $FAKE_ACP_SESSIONS when it is set.
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -78,6 +80,13 @@ let toolSeq = 0;
 /** The last session/new (or load) params, so a test can read what awui mounted. */
 let mounted = [];
 
+
+/** Stored sessions `session/list` may return (SessionInfo as the schema documents it). */
+const SESSIONS = [
+  { sessionId: "sess-one", cwd: "/tmp/proj", title: "First stored session", updatedAt: "2026-11-30T10:00:00Z" },
+  { sessionId: "sess-two", cwd: "/tmp/proj", updatedAt: "2026-11-29T09:00:00Z", _meta: { messageCount: 4 } },
+  { sessionId: "sess-other", cwd: "/tmp/elsewhere", title: "Another project", updatedAt: "2026-11-28T08:00:00Z" },
+];
 function send(update) {
   notify("session/update", { sessionId, update });
 }
@@ -244,7 +253,15 @@ async function handle(frame) {
     }
     respond(frame.id, {
       // FAKE_ACP_NO_LOAD: a build that advertises neither loadSession nor resume (an app with no session history surface).
-      agentCapabilities: process.env.FAKE_ACP_NO_LOAD ? { promptCapabilities: {} } : { loadSession: true, promptCapabilities: { image: true, embeddedContext: false }, mcpCapabilities: { http: true, sse: false } },
+      agentCapabilities: process.env.FAKE_ACP_NO_LOAD
+        ? { promptCapabilities: {} }
+        : {
+            loadSession: true,
+            promptCapabilities: { image: true, embeddedContext: false },
+            mcpCapabilities: { http: true, sse: false },
+            // Object form, as the spec's SessionListCapabilities shows: an object means listing works.
+            sessionCapabilities: process.env.FAKE_ACP_NO_LIST ? {} : { list: {} },
+          },
       agentInfo: { name: "fake-acp", title: "Fake ACP", version: "0.9.1" },
       authMethods: [
         { id: "agent-login", name: "Sign in with the agent", description: "Runs the agent's own login" },
@@ -287,6 +304,19 @@ async function handle(frame) {
     cancelled = false;
     const text = (frame.params?.prompt ?? []).map((block) => block?.text ?? "").join(" ");
     await turn(frame.id, text);
+    return;
+  }
+  if (method === "session/list") {
+    // The schema's ListSessionsRequest: both params optional, cwd an absolute-path filter.
+    const list = process.env.FAKE_ACP_SESSIONS ? JSON.parse(process.env.FAKE_ACP_SESSIONS).sessions : SESSIONS;
+    const cwd = typeof frame.params?.cwd === "string" ? frame.params.cwd : null;
+    const offset = typeof frame.params?.cursor === "string" ? Number(frame.params.cursor) || 0 : 0;
+    const matching = list.filter((s) => !cwd || s.cwd === cwd);
+    // One per page, so a test exercises the cursor without a taller list.
+    const page = matching.slice(offset, offset + 1);
+    const nextAt = offset + page.length;
+    record("sessionList", { cwd, cursor: frame.params?.cursor ?? null, found: matching.length });
+    respond(frame.id, { sessions: page, ...(nextAt < matching.length ? { nextCursor: String(nextAt) } : {}) });
     return;
   }
   if (frame.id !== undefined) fail(frame.id, -32601, `fake-acp does not implement ${method}`);
