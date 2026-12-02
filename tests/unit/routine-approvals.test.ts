@@ -71,6 +71,24 @@ describe("routine approvals", () => {
     expect(item?.kind === "request" && item.outcome).toBe("Denied");
   });
 
+  it("records a harness-timed approval as denied, not a silent expiry", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const routine = await saveRoutine(a, { name: "Nightly", prompt: "asktimeout delete the logs", harnessId: "fake", workspaceId: ws.id, cadence: { kind: "daily", hour: 9, minute: 0 } });
+    const ran = (await a.post(`/api/routines/${routine.id}/run`).expect(202)).body as { chatId: string };
+    const chat = t.manager.get(ran.chatId);
+    // The real DialogTracker emits its own timeout after 200 ms; the 30 s expiry
+    // sweep cannot be what saves this card.
+    await waitUntil(() => chat.snapshot().pending.length === 1);
+    const request = chat.snapshot().pending[0]!;
+    await waitUntil(() => chat.status === "idle");
+    const item = chat.snapshot().items.find((i) => i.kind === "request" && i.request.id === request.id);
+    expect(item).toMatchObject({ kind: "request", outcome: "Timed out", denialReason: "denied: no answer in 1 min" });
+    const runs = (await a.get(`/api/routines/runs?routineId=${routine.id}`).expect(200)).body.runs as RoutineRun[];
+    expect(runs[0]?.detail).toContain("denied: no answer in 1 min");
+  });
+
   it("only denies expired plain approvals, never anything else", () => {
     const at = (ms: number) => ({ id: "r1", kind: "confirm", title: "Delete?", createdAt: 0, expiresAt: ms }) as InteractionRequest;
     expect(expiredApprovalDenial(at(10 * 60_000), 10 * 60_000 + 1)).toMatchObject({ reason: "denied: no answer in 10 min" });

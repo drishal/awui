@@ -2,6 +2,7 @@
 // touches the network or a model. Prompt text selects scripted behaviour:
 //   "tool"  run a fake tool          "ask"   raise a confirm request first
 //   "askexpiry" raise a confirm that already expires (for the routine-approval sweep)
+//   "asktimeout" raise a confirm that expires through a real dialog timer in 200 ms
 //   "fail"  end with an error        "slow"  stream many chunks
 //   "silent" end with an empty answer (a run with nothing to report)
 //   "quietrun" answer "QUIET: …" (a run that says in words that it has nothing to report)
@@ -107,7 +108,7 @@ import type {
 } from "./types.js";
 import { ENVELOPE_BEGIN as CONSULT_MARKER_BEGIN, ENVELOPE_END as CONSULT_MARKER_END, visibleOfEnvelope } from "../envelope.js";
 import { CONSULT_RESULTS_MARKER } from "../boards/consult.js";
-
+import { DialogTracker, EventHub } from "./event-hub.js";
 interface FakeCall {
   name: string;
   args: Record<string, unknown>;
@@ -482,6 +483,10 @@ class FakeLiveChat implements LiveChat {
   private pending = new Map<string, (answer: InteractionAnswer | null) => void>();
   /** Whole-form requests' HTML, as omp's ask tool sends it. */
   private forms = new Map<string, string>();
+  /** A real harness's own request timer, not the separately parked fake asks. */
+  private readonly dialogHub = new EventHub();
+  private readonly dialogs = new DialogTracker(this.dialogHub);
+  private readonly forwardDialogEvent = (event: HarnessEvent) => this.emit(event);
   private model = "fake/echo";
   private thinkingLevel = "low";
   private permissionMode = "default";
@@ -520,8 +525,14 @@ class FakeLiveChat implements LiveChat {
   }
 
   subscribe(listener: HarnessEventListener): () => void {
+    // The harness adapters share this hub with DialogTracker: connect on the real
+    // subscription too, so its timeout follows the same event path as Pi and omp.
+    const detach = this.dialogHub.subscribe(this.forwardDialogEvent);
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return () => {
+      detach();
+      this.listeners.delete(listener);
+    };
   }
 
   private emit(event: HarnessEvent): void {
@@ -725,6 +736,7 @@ class FakeLiveChat implements LiveChat {
   }
 
   answer(requestId: string, answer: InteractionAnswer): boolean {
+    if (this.dialogs.answer(requestId, answer)) return true;
     const resolve = this.pending.get(requestId);
     if (!resolve) return false;
     this.pending.delete(requestId);
@@ -742,7 +754,9 @@ class FakeLiveChat implements LiveChat {
     this.unstick?.();
     this.unstick = null;
     await this.abort();
+    this.dialogs.cancelAll();
     this.listeners.clear();
+    this.dialogHub.clear();
   }
 
   // ---- scripted run ------------------------------------------------------
@@ -795,6 +809,13 @@ class FakeLiveChat implements LiveChat {
         const approved = await this.askExpires(signal);
         if (!approved) {
           this.emit({ type: "notice", level: "warning", text: "Fake tool denied" });
+          await this.reply(`Denied: ${text}`, signal);
+          return;
+        }
+      } else if (/\basktimeout\b/i.test(text)) {
+        const approved = await this.askTimeout(signal);
+        if (!approved) {
+          this.emit({ type: "notice", level: "warning", text: "Fake tool timed out" });
           await this.reply(`Denied: ${text}`, signal);
           return;
         }
@@ -1747,6 +1768,14 @@ class FakeLiveChat implements LiveChat {
         },
       });
     });
+  }
+
+  /** Pi/omp's timer behaviour: DialogTracker itself times out before a routine sweep sees pending. */
+  private async askTimeout(signal: AbortSignal): Promise<boolean> {
+    if (!this.requests) return true;
+    const createdAt = Date.now();
+    const answer = await this.dialogs.open({ id: randomUUID(), kind: "confirm", title: "Allow tool: read", message: "The fake agent wants to read README.md", createdAt, expiresAt: createdAt + 200 }, signal, 200);
+    return answer?.kind === "confirm" ? answer.confirmed : answer?.kind === "select" && answer.value === "Approve";
   }
 
   /** A select request as omp's ask tool sends one, or, `described`, as Claude Code's AskUserQuestion. */

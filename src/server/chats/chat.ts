@@ -55,7 +55,7 @@ import { REWIND_COMMAND } from "../harness/rewind-extension.js";
 import { SIDE_READ_ONLY_LINE } from "../harness/handoff.js";
 import { CONTINUE_TEXT } from "../../shared/limit-stop.js";
 import { ENVELOPE_BEGIN, visibleOfEnvelope } from "../envelope.js";
-import { isDenial } from "../../shared/approval.js";
+import { approvalTimeoutReason, isDenial } from "../../shared/approval.js";
 import { GATE_REQUEST_PREFIX } from "../orchestration/decisions.js";
 import { MEM_REQUEST_PREFIX } from "../boards/bot-memory.js";
 import { noteChat, noteSessionOfChat } from "../overview-events.js";
@@ -818,8 +818,11 @@ class EventReducer {
     const request = this.pending.get(requestId);
     if (!request) return;
     this.pending.delete(requestId);
-    this.put({ kind: "request", id: `r:${requestId}`, request, outcome, ...(denialReason ? { denialReason } : {}) });
-    this.emit({ type: "request_resolved", requestId, outcome, ...(denialReason ? { denialReason } : {}) });
+    // The harness cancelled its own approval timer before a routine's expiry sweep could
+    // answer. Retain the timeout's fail-closed reason for the card and run history.
+    const reason = outcome === "Timed out" ? denialReason ?? approvalTimeoutReason(request) ?? undefined : denialReason;
+    this.put({ kind: "request", id: `r:${requestId}`, request, outcome, ...(reason ? { denialReason: reason } : {}) });
+    this.emit({ type: "request_resolved", requestId, outcome, ...(reason ? { denialReason: reason } : {}) });
   }
 
   private firstUserText(): string | null {

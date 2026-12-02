@@ -27,6 +27,17 @@ export function approvalAnswers(r: InteractionRequest): ApprovalAnswers | null {
   return { approve: { kind: "select", value: approve }, deny: { kind: "select", value: deny } };
 }
 
+/** A timeout produces one line for the approval card and the routine run history. */
+export const DENIED_NO_ANSWER_PREFIX = "denied: no answer in";
+
+/** The configured wait in whole minutes; sub-minute timeouts still say one minute. */
+export function approvalTimeoutReason(request: InteractionRequest): string | null {
+  if (!isApproval(request)) return null;
+  if (typeof request.expiresAt !== "number" || typeof request.createdAt !== "number") return null;
+  const mins = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
+  return `${DENIED_NO_ANSWER_PREFIX} ${mins} min`;
+}
+
 /** Whether an answer is the request's explicit Deny, rather than a cancel or another option. */
 export function isDenial(request: InteractionRequest, answer: InteractionAnswer): boolean {
   const deny = approvalAnswers(request)?.deny;
