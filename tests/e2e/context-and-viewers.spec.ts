@@ -41,7 +41,8 @@ test("the context toggle looks pressed while the rail shows", async ({ page }) =
   await page.mouse.move(0, 700);
   const show = page.getByRole("button", { name: "Show chat context", exact: true });
   await expect(show).toBeVisible();
-  expect(await show.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+  // The hover wash fades out over its transition; wait for it rather than read it mid-fade.
+  await expect.poll(() => show.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
 });
 test("a narrow context opener is not pressed before its sheet opens", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });

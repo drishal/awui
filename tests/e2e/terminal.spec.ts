@@ -184,7 +184,10 @@ test.describe("the clipboard", () => {
 
     // The other way: text on the clipboard arrives at the shell (a tab in it is how cat -t shows it was pasted, not typed).
     await page.evaluate(() => navigator.clipboard.writeText("pasted\tvia\tclipboard"));
-    await run(page, "cat -vt");
+    // Wait for the shell to have started cat before pasting: a shell with line editing keeps bracketed paste on until it
+    // runs the line, and a paste that beats it arrives wrapped in its markers (the sentinel prints only once it ran).
+    await run(page, "echo CAT_READY; cat -vt");
+    await expectScreen(frame, /^CAT_READY$/m);
     await page.keyboard.press("Control+Shift+V");
     await page.keyboard.press("Enter");
     await expectScreen(frame, /^pasted\^Ivia\^Iclipboard$/m);

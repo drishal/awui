@@ -67,8 +67,11 @@ test("wide: /btw asks beside the chat, the rail lists it, and a follow-up stays 
   await expect(pane.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
 
   // A follow-up is the side chat's own: the parent's transcript keeps its one prompt.
+  // (A fork's own transcript opens with what it inherited, so count against what was there, not a fixed number.)
+  const before = await sidePrompts(page).count();
+  expect(before).toBeGreaterThanOrEqual(1);
   await command(page, "and what changed?", "Send", pane);
-  await expect(sidePrompts(page)).toHaveCount(2);
+  await expect(sidePrompts(page)).toHaveCount(before + 1);
   await expect(sidePrompts(page).last()).toContainText("and what changed?");
   await expect(parentPrompts(page)).toHaveCount(1);
 

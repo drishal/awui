@@ -61,11 +61,11 @@ test("the direnv pill and the git pill are one family", async ({ page }) => {
   git("add", "-A");
   git("commit", "-qm", "first");
   writeFileSync(path.join(project, ".envrc"), "export AWUI_E2E_ENVRC=on\n");
+  // Allowed up front: the allow prompt arrives a beat after the chat settles, so a check for it right then raced.
+  execFileSync("direnv", ["allow"], { cwd: project });
   await signInAndOpen(page, "direnvgit");
   await newChat(page);
   await sendAndWait(page, "hello");
-  const note = page.getByTestId("direnv-note");
-  if (await note.isVisible()) await page.getByTestId("direnv-allow").click();
   await expect(page.getByTestId("direnv-row")).toBeVisible();
   await expect(page.getByTestId("git-row")).toBeVisible();
   const box = async (sel: string) => {

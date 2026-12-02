@@ -171,7 +171,8 @@ test("a search marks the hit in the title and seats its row on the titles' edge"
   // break is gone and the first heading keeps 4px, so its words start 11px under the row that offered the search
   // (they sat 31px under it, a gap that read as the end of the list).
   const seat = await page.evaluate(() => {
-    const label = document.querySelector(".search-all .search-all-label")?.getBoundingClientRect();
+    // The search row's glyph sits on the titles' edge and its words follow it (a one-harness list draws no mark column).
+    const label = document.querySelector(".search-all > svg")?.getBoundingClientRect();
     const button = document.querySelector(".search-all")?.getBoundingClientRect();
     const title = document.querySelector(".flat-group .session-title")?.getBoundingClientRect();
     const group = document.querySelector(".flat-group")?.getBoundingClientRect();
@@ -182,7 +183,7 @@ test("a search marks the hit in the title and seats its row on the titles' edge"
     return label && button && title && group ? { label: label.left, title: title.left, gap: group.top - button.bottom, words: words ? words.top - button.bottom : null } : null;
   });
   expect(seat, "the search offers every chat and lists its matches").not.toBeNull();
-  expect(Math.abs((seat?.label ?? 0) - (seat?.title ?? 99)), "the search row's words start on the titles' edge").toBeLessThanOrEqual(0.5);
+  expect(Math.abs((seat?.label ?? 0) - (seat?.title ?? 99)), "the search row's glyph starts on the titles' edge").toBeLessThanOrEqual(0.5);
   expect(seat?.gap, "the list tucks up under the search row").toBeLessThanOrEqual(6.5);
   expect(seat?.words ?? 99, "the first heading's words sit right under it").toBeLessThanOrEqual(12);
 });

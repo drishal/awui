@@ -56,9 +56,23 @@ test("fine pointer: open chip hover/press clip stays on the 999px pill, not the 
   const stack = page.getByTestId("status-stack");
   const chip = stack.locator(".stack-chip");
   await expect(chip).toBeVisible();
-  await chip.focus();
+  // Open on a desk the chip waits out of sight until the pointer is on it; a press then leaves its ink in the DOM.
+  await chip.hover();
   await expect(chip).toHaveCSS("opacity", "1");
 
+  // The corner of the button's box is in the padding ring, outside the pill face.
+  const cornerHit = await chip.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const x = r.left + 1;
+    const y = r.top + 1;
+    const hit = document.elementFromPoint(x, y);
+    return hit?.closest(".chip-face") !== null;
+  });
+  expect(cornerHit).toBe(false);
+
+  const box = (await chip.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
   const clip = await chip.evaluate((el) => {
     const c = el.querySelector(".ripple-clip");
     if (!c) return null;
@@ -79,16 +93,7 @@ test("fine pointer: open chip hover/press clip stays on the 999px pill, not the 
   expect(clip!.insetBottom).toBe(2);
   expect(clip!.insetLeft).toBe(10);
   expect(clip!.insetRight).toBe(10);
-
-  // The corner of the button's box is in the padding ring, outside the pill face.
-  const cornerHit = await chip.evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    const x = r.left + 1;
-    const y = r.top + 1;
-    const hit = document.elementFromPoint(x, y);
-    return hit?.closest(".chip-face") !== null;
-  });
-  expect(cornerHit).toBe(false);
+  await page.mouse.up();
 });
 
 test.describe("coarse pointer", () => {
@@ -137,8 +142,7 @@ test("direnv row is frosted, not opaque", async ({ page }) => {
   await client.send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
   });
-  const solidAlpha = await bgAlpha(page, '[data-testid="direnv-row"]');
-  expect(solidAlpha).toBeGreaterThanOrEqual(0.98);
+  await expect.poll(() => bgAlpha(page, '[data-testid="direnv-row"]')).toBeGreaterThanOrEqual(0.98);
   const bf = await row.evaluate((el) => getComputedStyle(el).backdropFilter);
   expect(bf).toBe("none");
 });

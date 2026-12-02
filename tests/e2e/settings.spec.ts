@@ -348,7 +348,9 @@ test.describe("shared look in config.yml", () => {
     expect(Math.abs(label.x - thoughtLead.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(thoughtLead.x - toolLead.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(thoughtTitle.x - sentence.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(headChevron.x + headChevron.width - (toolChevron.x + toolChevron.width))).toBeLessThanOrEqual(1);
+    // Centres, not right edges: a chevron turning on its spring has a wider box mid-turn (a 14px square at 45deg is
+    // 20px across), but its centre stays put.
+    expect(Math.abs(headChevron.x + headChevron.width / 2 - (toolChevron.x + toolChevron.width / 2))).toBeLessThanOrEqual(1);
     const [thoughtHead, toolHead, thoughtChevron, thoughtIcon, toolIcon, thoughtText, toolText] = await Promise.all([
       box(thought.locator(".drow-head")), box(call.locator(".tool-head")), box(thought.locator(".drow-chevron")), box(thought.locator(".drow-icon svg")), box(call.locator(".tool-plain-lead svg")),
       box(thought.locator(".drow-title")), box(call.locator(".tool-sentence")),

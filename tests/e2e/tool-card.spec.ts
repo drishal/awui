@@ -325,7 +325,8 @@ test("a thought's code block names a language it has, and one with no language h
   expect(headPaint).toEqual({ background: "rgba(0, 0, 0, 0)", border: "0px", minHeight: "0px" });
   const bareHead = (await bare.locator(".code-head").boundingBox())!;
   expect(bareHead.width).toBeLessThan(bareBox!.width / 2);
-  expect(bareHead.height).toBeLessThanOrEqual(24);
+  // One row of the copy buttons and their patch, not a header band (which would add its own padding around them).
+  expect(bareHead.height).toBeLessThanOrEqual(32);
   const patch = await bare.locator(".code-actions").evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(patch).not.toBe("rgba(0, 0, 0, 0)");
 

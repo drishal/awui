@@ -30,17 +30,20 @@ test("a labelled copy button (a tool output sheet's Copy) says Copied for a mome
   await expect(sheet.getByRole("button", { name: "Copy", exact: true })).toHaveText("Copy");
 });
 
-test("a run that settles in view draws its check, and a chat opened later has the plain check", async ({ page }) => {
+test("a card's status mark is the live spinner only: it goes when the run settles, and a chat opened later has none", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "slow tool ticking");
-  // A call's row draws no mark of its own; the card's header marks the run, and it draws the check in view.
-  const drawn = page.locator('[data-testid="process-status"] svg.check-draw path');
-  await expect(drawn.first()).toBeAttached();
-  await expect(drawn.first()).toHaveAttribute("pathLength", "1");
-  await expect.poll(() => drawn.first().evaluate((el) => getComputedStyle(el).animationName)).toBe("check-draw");
-  await page.reload();
+  // The header marks a run while it is going (or waiting on you) and nothing once it has settled (the drawn check was
+  // retired with the chat-work alignment); history never shows one.
+  const mark = page.locator('[data-testid="process-status"]');
+  await expect(mark.first()).toBeVisible();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+  await expect(mark).toHaveCount(0);
   await expect(page.locator('[data-testid="process-status"] svg.check-draw')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  await expect(mark).toHaveCount(0);
 });
 
 test("the header's status word blurs in when it changes, not on first paint", async ({ page }) => {
@@ -56,13 +59,11 @@ test("the header's status word blurs in when it changes, not on first paint", as
   await expect(page.getByTestId("chat-status").locator(".word-in")).toHaveCount(0);
 });
 
-test("with reduced motion the drawn check and the blurred word are plain", async ({ page }) => {
+test("with reduced motion the blurred word is plain", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "slow tool ticking");
-  await expect(page.locator('[data-testid="process-status"] svg.check-draw path').first()).toBeAttached();
-  await expect.poll(() => page.locator('[data-testid="process-status"] svg.check-draw path').first().evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
   await expect(page.getByTestId("chat-status").locator(".word-in")).toHaveCount(1);
   await expect.poll(() => page.getByTestId("chat-status").locator(".word-in").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
   // Let the run settle here: left going, it finishes under the next test, whose page shows a "finished" notice over it.

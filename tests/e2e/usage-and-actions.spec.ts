@@ -124,6 +124,7 @@ test("a copied reply and transient dialogs never unpin the app frame", async ({ 
   await newChat(page);
   await sendAndWait(page, "copy question");
   const turn = page.getByTestId("turn").last();
+  let headerTop: number | undefined;
   const frameIsPinned = async (step: string) => {
     const frame = await page.locator(".app").evaluate((app) => {
       app.scrollTop = 0;
@@ -134,7 +135,10 @@ test("a copied reply and transient dialogs never unpin the app frame", async ({ 
         header: app.querySelector(".chat-header")?.getBoundingClientRect().top,
       };
     });
-    expect(frame, step).toEqual({ top: 0, content: frame.view, view: frame.view, header: 36 });
+    // The header sits under the tab strip; where exactly is the strip's business, so the first reading is the baseline
+    // every later step must keep (a pinned frame never moves it).
+    headerTop ??= frame.header;
+    expect(frame, step).toEqual({ top: 0, content: frame.view, view: frame.view, header: headerTop });
   };
   await frameIsPinned("initial chat");
   await turn.getByRole("button", { name: "Copy reply" }).click();

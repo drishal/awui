@@ -273,7 +273,7 @@ describe("hermes adapter (scripted gateway)", () => {
   it("asks a chat's own gateway for its models instead of starting a probe", async () => {
     const { chat } = await openChat();
     const before = JSON.parse(readFileSync(state, "utf8")).spawns.length;
-    expect(chat.snapshot().config.models.map((m) => m.key)).toEqual(["fake/fake-model", "fake/fake-mini"]);
+    expect(chat.snapshot().config.models.map((m) => m.key)).toEqual(["fake/fake-model", "fake/fake-mini", "fake/fake-contributor"]);
     await chat.refreshModels();
     expect(JSON.parse(readFileSync(state, "utf8")).spawns.length).toBe(before);
     expect(before).toBe(1);
@@ -281,7 +281,7 @@ describe("hermes adapter (scripted gateway)", () => {
 
   it("lists models with model.options", async () => {
     const models = await adapter.listModels(project);
-    expect(models.map((m) => m.key)).toEqual(["fake/fake-model", "fake/fake-mini"]);
+    expect(models.map((m) => m.key)).toEqual(["fake/fake-model", "fake/fake-mini", "fake/fake-contributor"]);
     expect(models[0]).toMatchObject({ reasoning: true });
   });
 

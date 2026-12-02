@@ -543,7 +543,8 @@ test("the role surface keeps its labels and selection intact throughout its morp
 
 async function settleComposer(page: Page) {
   await page.locator(".composer").evaluate(async el => {
-    await Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished.catch(() => undefined)));
+    // Finite animations only: a working mark or a caret pulses forever, and its `finished` never settles.
+    await Promise.all(el.getAnimations({ subtree: true }).filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined)));
   });
 }
 async function phoneRows(page: Page) {
@@ -597,7 +598,8 @@ test("the phone shows the full summary with non-overlapping 44px core controls",
     await expect(page.getByTestId("config-chip")).toContainText("Fast Free · Plan · Default");
     expect(await page.getByTestId("config-chip").locator(".config-summary").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect((await page.getByTestId("config-chip").boundingBox())?.width).toBeGreaterThan(300);
-    await page.locator(".composer").evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished.catch(() => undefined))); });
+    // Finite animations only: a working mark or a caret pulses forever, and its `finished` never settles.
+    await page.locator(".composer").evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))); });
     promptActionsAboveSettings(await phoneRows(page));
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.getByTestId("config-chip").click();
@@ -950,6 +952,11 @@ test("the desktop handoff names its action and opens the real native choices", a
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
   // Picking a target asks how first; Escape leaves the chat where it was.
+  // A chat with no session yet has nothing to hand off (Hand off stays disabled), so let it have one turn first.
+  await page.getByRole("textbox", { name: "Message" }).fill("a turn to carry across");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("answer").last()).toContainText("Echo: a turn to carry across", { timeout: 15_000 });
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
   await trigger.click();
   await menu.getByRole("option", { name: "Fake B", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Hand off to Fake B" });
