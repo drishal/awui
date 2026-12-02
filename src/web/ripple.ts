@@ -11,6 +11,11 @@
 const HOST_SELECTOR = "button, .pill-select, [data-ripple]";
 const SKIP_SELECTOR = "[data-no-ripple], .rail-mark";
 const MIN_VISIBLE_MS = 220;
+// A wide host (a card's row, a full-width bar) needs the ink's sweep to reach its far end before it fades, or a quick click
+// only paints the near part of the row and the row never reads as pressed. The grow runs 450 ms on an ease-out, whose
+// first 340 ms cover about nine tenths of it; hosts whose ink travels past WIDE_RADIUS get that long.
+const WIDE_RADIUS = 300;
+const WIDE_VISIBLE_MS = 340;
 
 function reducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -40,6 +45,7 @@ function spawn(host: HTMLElement, x: number, y: number): HTMLSpanElement {
   ink.style.left = `${x - rect.left - radius}px`;
   ink.style.top = `${y - rect.top - radius}px`;
   ink.dataset.born = String(performance.now());
+  ink.dataset.hold = String(radius > WIDE_RADIUS ? WIDE_VISIBLE_MS : MIN_VISIBLE_MS);
   const clip = document.createElement("span");
   clip.className = "ripple-clip";
   clip.setAttribute("aria-hidden", "true");
@@ -56,7 +62,7 @@ function release(ink: HTMLSpanElement): void {
     const remove = () => (ink.parentElement?.classList.contains("ripple-clip") ? ink.parentElement : ink).remove();
     ink.addEventListener("transitionend", remove, { once: true });
     window.setTimeout(remove, 600);
-  }, Math.max(0, MIN_VISIBLE_MS - age));
+  }, Math.max(0, Number(ink.dataset.hold ?? MIN_VISIBLE_MS) - age));
 }
 
 export function installRipple(root: Document = document): () => void {

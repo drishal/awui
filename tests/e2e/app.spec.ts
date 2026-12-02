@@ -2467,6 +2467,29 @@ test("a button that re-renders on its own click keeps its ripple inside it", asy
   await expect(clip).toHaveCount(0, { timeout: 3000 });
 });
 
+test("a quick click on a wide row keeps its ink until the sweep has crossed the row", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "widethought");
+  const card = page.locator(".process-card").last();
+  const toggle = card.getByTestId("process-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const head = card.getByTestId("thought-row").first().locator(".drow-head").first();
+  await expect(head).toBeVisible();
+  // Let the card's unfurl settle, or the row is still moving when it is measured and pressed.
+  await expect(card.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
+  const box = (await head.boundingBox())!;
+  expect(box.width, "the row is wide enough that the ink has far to go").toBeGreaterThan(600);
+  // Press at the near end and let go at once: at 280 ms (past the 220 ms a small button's ink starts to fade) the ink of a
+  // row this wide is still at full strength, so it can reach the far end before it goes.
+  await page.mouse.move(box.x + 40, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForTimeout(280);
+  await expect(head.locator(".ripple:not(.is-out)")).toHaveCount(1);
+  await expect(head.locator(".ripple-clip")).toHaveCount(0, { timeout: 3000 });
+});
+
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {
   await signInAndOpen(page);
   const sidebar = page.locator(".sidebar");
