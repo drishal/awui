@@ -58,6 +58,8 @@ import {
   ciLogsSchema,
   prCreateSchema,
   ciRerunSchema,
+  prWatchSchemaOrch,
+  prUnwatchSchemaOrch,
   MAX_DELEGATE_BRIEF_CHARS,
   READ_ONLY_CALLER_TOOLS,
   budgetLine,
@@ -82,8 +84,8 @@ import {
 } from "./routine-propose.js";
 import type { OrchestrationLimits } from "./limits.js";
 import { failingChecks, failingLog, prReadText, readPullRequest, rerunFailed, resolvePullRequest, watchSummary } from "./pr-tools.js";
+import { checkRunId, readPrSnapshot } from "../pr-watches.js";
 import { pushBranch, createPullRequest } from "../github.js";
-import { checkRunId } from "../pr-watches.js";
 import { MEM_REQUEST_PREFIX, looksSecret, type MemoryProposal } from "../boards/bot-memory.js";
 import { checkSpend, emptySpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "../boards/budgets.js";
 import { botChatContract } from "../boards/context.js";
@@ -104,6 +106,7 @@ import type { Heartbeats, StoredHeartbeat } from "../heartbeats.js";
 import { viewOf as heartbeatViewOf } from "../heartbeats.js";
 import { ResidentStore } from "./residents.js";
 import { scheduleHeartbeatSchema, residentAgentSchema } from "./tools.js";
+import type { PrWatches } from "../pr-watches.js";
 
 /** What a spend check needs of a bot: its id and its caps, from a profile or a chat's own tag. */
 interface BotCaps {
@@ -244,6 +247,11 @@ export interface OrchestratorDeps {
   /** The heartbeat store (heartbeats.ts); absent leaves the tool saying it is not wired. */
   heartbeats?: Heartbeats;
   /**
+   * The per-session PR activity watches (pr-watches.ts); absent leaves pr_watch and pr_unwatch
+   * saying they are not wired, and the read tools answering without them.
+   */
+  prWatches?: () => PrWatches | undefined;
+  /**
    * The mesh peers a delegation may name (manager.ts). Absent, or with enabled() false,
    * leaves every peer task refused with mesh_off; the rest of the shape is config.yml's
    * `mesh:` block, read at each use so a file change applies without a restart.
@@ -374,6 +382,10 @@ export class Orchestrator {
         return this.prCreate(caller, prCreateSchema.parse(args));
       case "ci_rerun":
         return this.ciRerun(caller, ciRerunSchema.parse(args));
+      case "pr_watch":
+        return this.prWatch(caller, prWatchSchemaOrch.parse(args));
+      case "pr_unwatch":
+        return this.prUnwatch(caller, prUnwatchSchemaOrch.parse(args));
       case "request_decision":
         return this.requestDecision(caller, requestDecisionSchema.parse(args));
       case "memory_propose":
@@ -533,6 +545,29 @@ export class Orchestrator {
       // The card can have been answered between the first check and this registration.
       pending.wake();
     });
+  }
+
+  /** pr_watch: arm this chat's own per-session watch on one PR. */
+  private async prWatch(caller: Chat, args: { pr?: number }): Promise<ToolOutput> {
+    const watches = this.deps.prWatches?.();
+    if (!watches) throw denial(501, "unsupported", "PR watches are not wired on this server");
+    const resolved = await resolvePullRequest(caller.workspace, args.pr);
+    if (!resolved) throw denial(404, "no_pr", args.pr === undefined ? "The current branch has no pull request" : `No pull request #${args.pr}`);
+    const snapshot = await readPrSnapshot(caller.workspace, resolved.url);
+    const watch = await watches.add(caller, snapshot);
+    const seen = watchSummary(watch);
+    return { text: `Watching ${watch.url} — this chat is told when its state or checks change. pr_unwatch stops it.`, data: seen };
+  }
+
+  /** pr_unwatch: disarm one watch this chat holds; the exact inverse of pr_watch. */
+  private async prUnwatch(caller: Chat, args: { url?: string }): Promise<ToolOutput> {
+    const watches = this.deps.prWatches?.();
+    if (!watches) throw denial(501, "unsupported", "PR watches are not wired on this server");
+    const mine = watches.list(caller.sessionId ?? undefined);
+    const target = args.url === undefined ? mine[mine.length - 1] : mine.find((watch) => watch.url === args.url);
+    if (!target) throw denial(404, "no_watch", args.url === undefined ? "This chat watches no pull request" : `This chat does not watch ${args.url}`);
+    await watches.remove(target.nativeId, target.url);
+    return { text: `Stopped watching ${target.url}.`, data: { removed: watchSummary(target) } };
   }
 
 

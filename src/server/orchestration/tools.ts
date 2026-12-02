@@ -122,6 +122,14 @@ export const ciRerunSchema = z
   })
   .strict();
 
+/** Arm (pr_watch) or disarm (pr_unwatch) this chat's own per-session PR activity watch. */
+export const prWatchSchemaOrch = z.object({ pr: z.number().int().min(1).max(999_999).optional() }).strict();
+export const prUnwatchSchemaOrch = z
+  .object({
+    /** The watch's PR URL, as pr_watch answered it; the newest one when omitted. */
+    url: z.string().max(2048).optional(),
+  })
+  .strict();
 export const listProfilesSchema = z.object({ workspaceId: z.string().min(1).max(128).optional() }).strict();
 
 export const delegateTaskSchema = z
@@ -560,6 +568,18 @@ const DEFINED_TOOLS: OrchTool[] = [
     ),
   },
   {
+    name: "pr_watch",
+    description:
+      "Follow one pull request: when its state or checks change, this chat is told, until pr_unwatch removes the watch. " +
+      "With no pr, the current branch's own PR. The watch belongs to this chat's own session.",
+    parameters: object({ pr: { type: "integer", minimum: 1, description: "The pull-request number; omit it for the current branch's PR." } }),
+  },
+  {
+    name: "pr_unwatch",
+    description: "Stop following one pull request this chat watches: the inverse of pr_watch. With no url, the chat's newest watch.",
+    parameters: object({ url: stringProperty("The watch's PR URL, as pr_watch answered it; omit it for the newest watch.", 2048) }),
+  },
+  {
     name: "pr_create",
     description:
       "Open a pull request of this chat's current branch: it is pushed first (setting its upstream when it has none), then created against the base you name — draft unless you say otherwise. " +
@@ -669,10 +689,12 @@ export const READ_ONLY_CALLER_TOOLS: ReadonlySet<string> = new Set([
   "request_decision",
   "memory_propose",
   "routine_propose",
-  // PR/CI reads: nothing here pushes, creates, or reruns, so a read-only dispatcher may
-  // hold them (pr_create and ci_rerun never join this list).
+  // PR/CI reads and the per-session watch pair: nothing here pushes, creates, or reruns,
+  // so a read-only dispatcher may hold them (pr_create and ci_rerun never join this list).
   "pr_read",
   "ci_logs",
+  "pr_watch",
+  "pr_unwatch",
 ]);
 
 /** The catalogue one caller is offered: a read-only dispatcher sees only what its token can call. */

@@ -186,6 +186,8 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `ci_logs` | `pr`, `check` (a failing check's name) | yes |
 | `pr_create` | `base`, `title` (≤200 chars), `body` (≤20 000 chars), `draft` (default true) | yes |
 | `ci_rerun` | `pr`, `check` | yes |
+| `pr_watch` | `pr` | yes |
+| `pr_unwatch` | `url` (the watch's PR URL; omitted: the newest watch) | yes |
 | `mesh_peer_add` | `name`, one of `tls` / `ssh` / `docker`, `awui_path` (optional), `inbound_policy` (optional) | yes |
 | `mesh_peer_pair` | `name` | yes |
 | `mesh_peer_sync_config` | `names` (saved peers; omitted moves all) | yes |
@@ -255,6 +257,14 @@ card, stream, and answer route as `request_decision`) before anything moves, and
 call parks until the person answers it. `orchestration.prTools: auto` skips the card —
 default `ask`. A read-only dispatcher's token carries neither write. There is no merge
 tool; merging stays the person's own action.
+
+`pr_watch` and `pr_unwatch` arm and disarm the chat's own PR activity watch: the
+per-native-session store (`pr-watches.json`, at most 12 watches a chat) the GitHub
+panel writes, with the same dedupe and quiet baseline. Reports land on the chat that
+armed the watch, matched by its harness session, so a resumed chat still receives them;
+`pr_unwatch` takes the watch's URL (or, without one, removes the chat's newest watch),
+and one chat can never disarm another's. The pair is read-shaped — nothing pushes — so
+a read-only dispatcher's token carries it.
 
 ### Tools that are not orchestration
 
@@ -716,6 +726,7 @@ parsing the words:
 | `task_not_running` | 409 | the task is not in a state this call applies to, or its chat is closed |
 | `cannot_send` | 409 | the child chat cannot take that message |
 | `no_pr` | 404 | no pull request by that number, or on the current branch |
+| `no_watch` | 404 | this chat holds no PR watch by that URL (or none at all) |
 | `no_failure` | 409 | no failing check to read or re-run by that name on that PR |
 | `cancel_timeout` | 504 | a cancelled task's chat did not settle within five seconds; the record still says cancelled |
 

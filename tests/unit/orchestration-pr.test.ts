@@ -251,6 +251,52 @@ describe("pr_create and ci_rerun ask the person first", () => {
   });
 });
 
+describe("pr_watch and pr_unwatch", () => {
+  it("arms, refuses a duplicate, disarms, and arms again: the inverse pair", async () => {
+    writeGh(tempDir("awui-pr-watch-"), { pr: prDoc({ title: "Watched" }), checks: checksDoc, log: "" });
+    const { agent, token } = await setup();
+    const armed = await orchCall(agent, token, "pr_watch", { pr: 42 });
+    expect(armed.status).toBe(200);
+    expect(armed.body.text).toContain("Watching ");
+
+    const again = await orchCall(agent, token, "pr_watch", { pr: 42 });
+    expect(again.status).toBe(409);
+    expect(again.body.code).toBe("watch_exists");
+
+    const disarmed = await orchCall(agent, token, "pr_unwatch", { url: URL_ONE });
+    expect(disarmed.status).toBe(200);
+    expect(disarmed.body.text).toContain("Stopped watching");
+
+    // The exact inverse: arming again after disarming succeeds.
+    const reArmed = await orchCall(agent, token, "pr_watch", { pr: 42 });
+    expect(reArmed.status).toBe(200);
+    await orchCall(agent, token, "pr_unwatch", { url: URL_ONE });
+  });
+
+  it("answers no_watch for a chat that holds none, and removes the newest without a url", async () => {
+    writeGh(tempDir("awui-pr-nowatch-"), { pr: prDoc({ title: "Solo" }), checks: checksDoc, log: "" });
+    const { agent, token } = await setup();
+    const none = await orchCall(agent, token, "pr_unwatch", {});
+    expect(none.status).toBe(404);
+    expect(none.body.code).toBe("no_watch");
+
+    expect((await orchCall(agent, token, "pr_watch", { pr: 42 })).status).toBe(200);
+    const gone = await orchCall(agent, token, "pr_unwatch", {});
+    expect(gone.status).toBe(200);
+    expect(gone.body.text).toContain("Stopped watching");
+  });
+
+  it("does not let another chat disarm a watch it does not hold", async () => {
+    writeGh(tempDir("awui-pr-other-"), { pr: prDoc({ title: "Mine" }), checks: checksDoc, log: "" });
+    const { app, agent, token, ws } = await setup();
+    expect((await orchCall(agent, token, "pr_watch", { pr: 42 })).status).toBe(200);
+    const second = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as { chatId: string };
+    const stranger = await orchCall(agent, tokenOf(app, second.chatId), "pr_unwatch", { url: URL_ONE });
+    expect(stranger.status).toBe(404);
+    expect(stranger.body.code).toBe("no_watch");
+  });
+});
+
 describe("the read-only caller's PR tools", () => {
   it("gives a dispatcher the reads and the watch pair, never the two writes", async () => {
     writeGh(tempDir("awui-pr-ro-"), { pr: prDoc(), checks: checksDoc, log: "" });
@@ -271,6 +317,8 @@ describe("the read-only caller's PR tools", () => {
     const names = (catalogue.body.tools as Array<{ name: string }>).map((tool) => tool.name);
     expect(names).toContain("pr_read");
     expect(names).toContain("ci_logs");
+    expect(names).toContain("pr_watch");
+    expect(names).toContain("pr_unwatch");
     expect(names).not.toContain("pr_create");
     expect(names).not.toContain("ci_rerun");
 
