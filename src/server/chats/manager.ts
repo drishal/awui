@@ -27,6 +27,14 @@ interface ChatTools {
   env: NodeJS.ProcessEnv;
 }
 
+/** The bot a chat starts or continues as: its tag, its per-send contract, and whether it dispatches. */
+export interface BotAttachment {
+  id: string;
+  contract: string;
+  /** A dispatcher bot's threads get the orchestration tools, even on a read-only harness. */
+  dispatcher?: boolean;
+}
+
 function key(harnessId: string, nativeId: string): string {
   return `${harnessId}\u0000${nativeId}`;
 }
@@ -119,7 +127,7 @@ export class ChatManager {
    * carries the contract even though the live chat was gone. The contract comes from the live profile when it still
    * exists; a deleted profile keeps its id so the tag stays.
    */
-  botForSession?: (sessionId: string) => Promise<{ id: string; contract: string } | undefined>;
+  botForSession?: (sessionId: string) => Promise<BotAttachment | undefined>;
   /**
    * A session handed to a native CLI (handover.ts): the exact line that took it over.
    * A resume refuses it — whichever side path asked (a PR watch, a guest poll, a guest
@@ -194,9 +202,10 @@ export class ChatManager {
    * one random token per chat per family, so a call can be matched back to the chat that
    * spawned the caller. A family is left out when its origin is not wired, when the
    * adapter cannot host the tool, or (orchestration) when the harness is a read-only
-   * surface that must never be armed with it.
+   * surface that must never be armed with it — unless the chat is a dispatcher bot's
+   * thread, which delegates to bots on any harness but still cannot write or execute.
    */
-  private toolsFor(adapter: HarnessAdapter): { render?: ChatTools; orchestration?: ChatTools } {
+  private toolsFor(adapter: HarnessAdapter, opts?: { dispatcher?: boolean }): { render?: ChatTools; orchestration?: ChatTools } {
     const tools: { render?: ChatTools; orchestration?: ChatTools } = {};
     if (this.render && adapter.capabilities.supportsHtmlRender) {
       const token = randomBytes(16).toString("hex");
@@ -204,7 +213,7 @@ export class ChatManager {
     }
     // Off in config.yml means no tools at all for the next child, not tools that can only say no.
     const surface = this.orchestration;
-    if (surface && (surface.enabled?.() ?? true) && !adapter.capabilities.readOnlyHarness) {
+    if (surface && (surface.enabled?.() ?? true) && (!adapter.capabilities.readOnlyHarness || opts?.dispatcher === true)) {
       const token = randomBytes(16).toString("hex");
       tools.orchestration = { token, env: { AWUI_ORCH_TOKEN: token, AWUI_ORCH_URL: `${surface.baseUrl}/api/orchestration` } };
       // Held for a minute: long enough for the child to start, short enough that a failed spawn leaves nothing.
@@ -297,13 +306,13 @@ export class ChatManager {
   }
 
 
-  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: { id: string; contract: string } }): Promise<Chat> {
+  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: BotAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     // A board-owned chat gets neither token: a room's scope for these tools is its own question. A bare chat (a
     // handoff's writer) neither: it must not be able to call delegate_task or publish a page. A side chat is the
     // same: a Read-only badge it could delegate_task around would be a lie.
-    const tools = owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter);
+    const tools = owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter, { dispatcher: spawn?.bot?.dispatcher === true });
     // Read-only is a harness's own mode, so only an adapter that declares it is ever opened with it.
     const readOnly = (spawn?.readOnly === true || spawn?.side?.readOnly === true) && adapter.capabilities.supportsReadOnlyOpen;
     let live;
@@ -329,7 +338,7 @@ export class ChatManager {
    * A side attachment or a bot tag is set before register, so no list or checkpoint rule sees it
    * free, and the session is tagged as it appears — a copy keeps the chat it came from's bot.
    */
-  async seedOpen(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, options?: { side?: SideAttachment; /** The chat continues as this bot profile, as create's spawn does. */ bot?: { id: string; contract: string } }): Promise<Chat> {
+  async seedOpen(adapter: HarnessAdapter, workspace: WorkspaceInfo, live: LiveChat, options?: { side?: SideAttachment; /** The chat continues as this bot profile, as create's spawn does. */ bot?: BotAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     const chat = await this.load(adapter, workspace, live, undefined, options?.side);
@@ -358,7 +367,7 @@ export class ChatManager {
    * locked by a handover is refused here rather than in each caller: `reclaim` is the
    * owner's own resume after taking the lock, and nothing else passes it.
    */
-  async resume(adapter: HarnessAdapter, workspace: WorkspaceInfo, nativeId: string, owner?: ChatOwner, options?: { reclaim?: boolean; /** No awui tools, as for a chat the server opened bare and is reopening. */ bare?: boolean; /** The session is a side chat's: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat continues as this bot profile, as create/seedOpen do. */ bot?: { id: string; contract: string } }): Promise<Chat> {
+  async resume(adapter: HarnessAdapter, workspace: WorkspaceInfo, nativeId: string, owner?: ChatOwner, options?: { reclaim?: boolean; /** No awui tools, as for a chat the server opened bare and is reopening. */ bare?: boolean; /** The session is a side chat's: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat continues as this bot profile, as create/seedOpen do. */ bot?: BotAttachment }): Promise<Chat> {
     const k = key(adapter.id, nativeId);
     const existing = this.liveChatFor(adapter.id, nativeId);
     if (existing) return existing;
@@ -378,7 +387,11 @@ export class ChatManager {
       // The store knows a session is a side chat's even when this call did not carry its attachment: such a
       // resume gets no tools either, so a reopen cannot quietly make a read-only side chat full-capability.
       const side = options?.side ?? this.sideForSession?.(adapter.id, nativeId);
-      const tools = owner || options?.bare || side ? undefined : this.toolsFor(adapter);
+      // The bot this session already belongs to, resolved before the tools: a resume/restart loses the
+      // live chat, but the tag, the per-send contract, and the dispatcher flag must survive so a dispatcher
+      // bot's thread is re-armed with the orchestration tools it was spawned with.
+      const bot = options?.bot ?? await this.botForSession?.(`${adapter.id}:${nativeId}`);
+      const tools = owner || options?.bare || side ? undefined : this.toolsFor(adapter, { dispatcher: bot?.dispatcher === true });
       // A resume is a chat restart, so its orchestration token is minted afresh with a new lifetime.
       // A delegated child's session is still one (the orchestrator's record names it), so the child
       // respawns the way it was spawned.
@@ -412,9 +425,7 @@ export class ChatManager {
       }
       const chat = await this.load(adapter, workspace, live, owner, side);
       this.stampTools(chat, tools);
-      // Re-attach the bot this session already belongs to: a resume/restart loses the live chat, but the tag
-      // and the per-send contract must survive so the bot's envelope still reaches the harness.
-      const bot = options?.bot ?? await this.botForSession?.(`${adapter.id}:${nativeId}`);
+      // Re-attach the bot resolved above: the tag and the per-send contract must survive the restart.
       if (bot && !chat.bot) chat.bot = bot;
       this.register(chat);
       return chat;

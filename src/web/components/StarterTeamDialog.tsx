@@ -71,7 +71,7 @@ export function StarterTeamDialog({
     const made: string[] = [];
     try {
       for (const bot of plan.bots) {
-        const saved = await createBot({ name: bot.name, harnessId: bot.harnessId, model: bot.model, permissionMode: bot.permissionMode, role: bot.role, instructions: bot.instructions });
+        const saved = await createBot({ name: bot.name, harnessId: bot.harnessId, model: bot.model, permissionMode: bot.permissionMode, role: bot.role, instructions: bot.instructions, ...(bot.dispatcher === true ? { dispatcher: true as const } : {}) });
         made.push(saved.id);
       }
       // The room ranks its members in the plan's order and the chief leads: it is the one a bare message reaches.

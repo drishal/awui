@@ -1343,7 +1343,7 @@ export class Orchestrator {
   }
 
   private async editPlan(caller: Chat, args: z.input<typeof planEditSchema>): Promise<ToolOutput> {
-    if (caller.adapter.capabilities.readOnlyHarness) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate workers`);
+    if (caller.adapter.capabilities.readOnlyHarness && caller.bot?.dispatcher !== true) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate workers`);
     let record: PlanRecord;
     if (args.action === "save") {
       record = args.planId ? await this.plans.edit(caller, args.planId, { title: args.title, tasks: args.tasks, maxParallel: args.maxParallel }) : await this.plans.create(caller, { title: args.title, tasks: args.tasks, maxParallel: args.maxParallel });
@@ -1399,7 +1399,9 @@ export class Orchestrator {
       peerCwd?: string;
     },
   ): Promise<ToolOutput> {
-    if (caller.adapter.capabilities.readOnlyHarness) {
+    // A read-only surface cannot delegate, except through a dispatcher bot's thread: the chief of
+    // staff on the Awui harness names bots on any harness, while its own write and exec tools stay denied.
+    if (caller.adapter.capabilities.readOnlyHarness && caller.bot?.dispatcher !== true) {
       throw denial(403, "caller_read_only", `${caller.adapter.displayName} is a read-only surface and cannot delegate work`);
     }
     // A repeated request is the same task, never a second child.

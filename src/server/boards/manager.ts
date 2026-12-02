@@ -445,6 +445,7 @@ export class RoomManager implements BoardManager {
       role: input.role ?? "",
       accent: input.accent ?? null,
       permissionMode: input.permissionMode ?? null,
+      dispatcher: input.dispatcher ?? false,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -486,6 +487,7 @@ export class RoomManager implements BoardManager {
       ...(input.role !== undefined ? { role: input.role } : {}),
       ...(input.accent !== undefined ? { accent: input.accent } : {}),
       ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
+      ...(input.dispatcher !== undefined ? { dispatcher: input.dispatcher } : {}),
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };

@@ -42,6 +42,7 @@ const bot = (id: string, name: string, harnessId = "fake"): BotProfile => ({
   role: "",
   accent: null,
   permissionMode: null,
+  dispatcher: false,
   revision: 1,
   createdAt: 0,
   updatedAt: 0,

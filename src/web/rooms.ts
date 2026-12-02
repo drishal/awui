@@ -43,11 +43,12 @@ export function createBot(body: {
   role?: string;
   accent?: string | null;
   permissionMode?: string | null;
+  dispatcher?: boolean;
 }): Promise<BotProfile> {
   return api<BotProfile>("/api/bots", { method: "POST", body });
 }
 
-export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode">>): Promise<BotProfile> {
+export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher">>): Promise<BotProfile> {
   return api<BotProfile>(`/api/bots/${enc(id)}`, { method: "PATCH", body: patch });
 }
 

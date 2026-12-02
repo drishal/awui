@@ -47,6 +47,8 @@ const botSchema = z.object({
   role: z.string().max(64),
   accent: z.string().max(32).nullable(),
   permissionMode: z.string().max(64).nullable(),
+  /** Added in GRO-44 P1: absent in older stores, where no bot dispatched. */
+  dispatcher: z.boolean().default(false),
   revision: z.number().int().min(1),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),

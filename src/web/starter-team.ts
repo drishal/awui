@@ -85,6 +85,7 @@ export function seatWords(seat: SpecialistSeat, harnesses: readonly HarnessStatu
 }
 
 /** A bot body as the create sends it, with the room handle it takes. */
+/** A bot body as the create sends it, with the room handle it takes. */
 export interface StarterBot {
   name: string;
   handle: string;
@@ -93,6 +94,8 @@ export interface StarterBot {
   permissionMode: string | null;
   role: string;
   instructions: string;
+  /** The chief of staff dispatches: its threads can delegate to bots on any harness. */
+  dispatcher?: boolean;
 }
 
 export interface StarterPlan {
@@ -112,6 +115,7 @@ export function starterPlan({ chiefModel, seats }: { chiefModel: string | null; 
       permissionMode: null,
       role: "lead",
       instructions: CHIEF_INSTRUCTIONS,
+      dispatcher: true,
     },
   ];
   for (const seat of seats) {

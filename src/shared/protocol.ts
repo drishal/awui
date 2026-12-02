@@ -2842,7 +2842,10 @@ export interface BotProfile {
   /** A theme accent token, never a hard-coded colour. */
   accent: string | null;
   /** The harness's own mode id, only when it declares permission modes. */
+  /** The harness's own mode id, only when it declares permission modes. */
   permissionMode: string | null;
+  /** An Awui-harness bot that may delegate to bots on any harness: its threads get the orchestration tools. */
+  dispatcher: boolean;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -3017,6 +3020,7 @@ export const botCreateSchema = z
     role: z.string().max(BOARD_MAX_ROLE_CHARS).optional(),
     accent: z.string().min(1).max(32).nullable().optional(),
     permissionMode: z.string().min(1).max(64).nullable().optional(),
+    dispatcher: z.boolean().optional(),
   })
   .strict();
 export const botPatchSchema = z
@@ -3028,6 +3032,7 @@ export const botPatchSchema = z
     role: z.string().max(BOARD_MAX_ROLE_CHARS).optional(),
     accent: z.string().min(1).max(32).nullable().optional(),
     permissionMode: z.string().min(1).max(64).nullable().optional(),
+    dispatcher: z.boolean().optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
 

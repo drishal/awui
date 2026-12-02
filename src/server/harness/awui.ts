@@ -24,7 +24,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { asHarnessId, type HarnessCapabilities } from "../../shared/protocol.js";
-import { renderHtmlExtension, renderHtmlExtensionArgs, evalPythonExtension, evalPythonExtensionArgs } from "./render-extension.js";
+import { orchestrateExtensionArgs, renderHtmlExtension, renderHtmlExtensionArgs, evalPythonExtension, evalPythonExtensionArgs } from "./render-extension.js";
 import { PiAdapter } from "./pi.js";
 
 /** pi builtins that write or execute; read tools, read-only MCP, and render_html stay on. */
@@ -136,9 +136,13 @@ export class AwuiAdapter extends PiAdapter {
     return env;
   }
 
-  /** render_html and eval_python load (rewind stays off); the denylist does the write/exec lockdown. */
-  protected override extensionArgs(): string[] {
-    return [...renderHtmlExtensionArgs(), ...evalPythonExtensionArgs()];
+  /**
+   * render_html and eval_python load (rewind stays off); the denylist does the write/exec lockdown.
+   * A dispatcher bot's thread also loads the orchestration tools, but only when the manager minted
+   * it a token: the env carries the token exactly then, so ordinary Awui chats never see them.
+   */
+  protected override extensionArgs(toolEnv?: NodeJS.ProcessEnv): string[] {
+    return [...renderHtmlExtensionArgs(), ...evalPythonExtensionArgs(), ...orchestrateExtensionArgs(toolEnv)];
   }
 
   protected override toolArgs(_readOnly = false): string[] {

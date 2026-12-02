@@ -450,9 +450,9 @@ export async function createApp(deps: AppDeps) {
     if (!botId) return undefined;
     try {
       const profile = await board().getBot(botId);
-      return { id: profile.id, contract: botChatContract(profile) };
+      return { id: profile.id, contract: botChatContract(profile), dispatcher: profile.dispatcher };
     } catch {
-      return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, revision: 0, createdAt: 0, updatedAt: 0 }) };
+      return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, revision: 0, createdAt: 0, updatedAt: 0 }) };
     }
   };
   /**
@@ -2757,7 +2757,7 @@ export async function createApp(deps: AppDeps) {
     }
     const adapter = await availableAdapter(input.harnessId);
     const ws = await workspaces.get(input.workspaceId);
-    const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot) } } : undefined);
+    const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot), dispatcher: bot.dispatcher } } : undefined);
     // The start screen's own picks win; what the request did not pick comes from the profile. A
     // permission mode only where the adapter has them, as the profile itself was checked.
     const model = input.model ?? bot?.model ?? null;

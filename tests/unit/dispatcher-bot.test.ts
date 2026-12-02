@@ -1,0 +1,134 @@
+// A dispatcher bot's threads on the Awui harness get the orchestration tools (an orch
+// token and the extension args) while ordinary Awui chats keep today's tool set (render_html
+// + eval_python, no orchestration). Write tools stay denied either way.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ChatSnapshot } from "../../src/shared/protocol.js";
+import { AwuiAdapter } from "../../src/server/harness/awui.js";
+import { FakeAwuiAdapter } from "../../src/server/harness/fake-awui.js";
+import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
+import { makeBot, waitUntil, type Agent } from "../helpers/board.js";
+
+let t: TestApp | null = null;
+afterEach(async () => {
+  await t?.close();
+  t = null;
+});
+
+async function homeWorkspace(app: TestApp, a: Agent) {
+  // The Awui stand-in is not project-scoped, so its chats live in a workspace the client opened.
+  return (await a.post("/api/workspaces/open").send({ path: app.root }).expect(200)).body as { id: string };
+}
+
+async function startAwuiChat(a: Agent, home: { id: string }, botId?: string): Promise<ChatSnapshot> {
+  const res = await a.post("/api/chats").send({ harnessId: "awui", workspaceId: home.id, ...(botId ? { botId } : {}) });
+  expect(res.status).toBe(201);
+  return res.body as ChatSnapshot;
+}
+
+const orchTokenOf = (app: TestApp, chatId: string): string | undefined =>
+  app.manager.list().find((c) => c.chatId === chatId)?.orchestration?.token;
+
+describe("dispatcher bot threads on the Awui harness", () => {
+  it("mints an orchestration token for a dispatcher bot's chat", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const bot = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+
+    const chat = await startAwuiChat(a, home, bot.id);
+    expect(orchTokenOf(t, chat.chatId)).toMatch(/^[0-9a-f]{32}$/);
+    // The thread is tagged like any bot thread.
+    const sessionId = t.manager.get(chat.chatId).sessionId as string;
+    await waitUntil(() => t?.marks.get(sessionId)?.bot === bot.id);
+  });
+
+  it("withholds the orchestration token from plain and non-dispatcher Awui chats", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const reader = await makeBot(a, { name: "Reader", harnessId: "awui" });
+
+    const plain = await startAwuiChat(a, home);
+    expect(orchTokenOf(t, plain.chatId)).toBeUndefined();
+    const tools = await a.get("/api/orchestration/tools").expect(401);
+    expect(tools.body.code).toBe("bad_orch_token");
+
+    const thread = await startAwuiChat(a, home, reader.id);
+    expect(orchTokenOf(t, thread.chatId)).toBeUndefined();
+  });
+
+  it("lets a dispatcher delegate to a bot on another harness", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    // The chief dispatches; the implementer does the coding work on a harness that can edit.
+    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+    const worker = await makeBot(a, { name: "Implementer", harnessId: "fake", role: "implementer" });
+
+    const chat = await startAwuiChat(a, home, chief.id);
+    const token = orchTokenOf(t, chat.chatId);
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+
+    const res = await a
+      .post("/api/orchestration/call")
+      .set("x-awui-orch-token", token)
+      .send({ tool: "delegate_task", args: { brief: "summarise the readme", profile: worker.id, title: "Summariser" } });
+    expect(res.status).toBe(200);
+    const task = res.body.data as { taskId: string; childChatId: string | null };
+    expect(task.taskId).toMatch(/^[0-9a-f]+$/);
+    const child = t.manager.list().find((c) => c.chatId === task.childChatId);
+    expect(child?.harnessId).toBe("fake");
+    // The child inherits the dispatcher's bot tag, as delegated children do.
+    await waitUntil(() => Boolean(child?.sessionId));
+    await waitUntil(() => t?.marks.get(child?.sessionId as string)?.bot === chief.id);
+  });
+
+  it("re-arms a dispatcher thread with the tools when its session resumes", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const bot = await makeBot(a, { name: "Chief", harnessId: "awui", dispatcher: true });
+
+    const chat = await startAwuiChat(a, home, bot.id);
+    expect(orchTokenOf(t, chat.chatId)).toBeDefined();
+    const sessionId = t.manager.get(chat.chatId).sessionId as string;
+    await t.manager.get(chat.chatId).dispose("test");
+
+    const resumed = (await a.post("/api/chats/resume").send({ harnessId: "awui", workspaceId: home.id, sessionId }).expect(200)).body as ChatSnapshot;
+    expect(orchTokenOf(t, resumed.chatId)).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("loses the token again when the dispatcher flag is removed", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const bot = await makeBot(a, { name: "Chief", harnessId: "awui", dispatcher: true });
+    await a.patch(`/api/bots/${bot.id}`).send({ dispatcher: false }).expect(200);
+
+    const chat = await startAwuiChat(a, home, bot.id);
+    expect(orchTokenOf(t, chat.chatId)).toBeUndefined();
+  });
+});
+
+describe("the Awui harness's containment", () => {
+  /** The protected surface, reached past its visibility for this assertion only. */
+  class Probe extends AwuiAdapter {
+    tooling(toolEnv?: NodeJS.ProcessEnv) {
+      return { extensionArgs: this.extensionArgs(toolEnv), toolArgs: this.toolArgs(false) };
+    }
+  }
+
+  it("keeps the write/exec denylist, and loads the orchestration extension only with a token", () => {
+    const probe = new Probe(mkdtempSync(path.join(tmpdir(), "awui-agent-")));
+    const bare = probe.tooling();
+    expect(bare.toolArgs).toEqual(["--exclude-tools", "bash,edit,write,powershell"]);
+    expect(bare.extensionArgs.some((arg) => arg.endsWith("orchestrate.ts"))).toBe(false);
+
+    const armed = probe.tooling({ AWUI_ORCH_TOKEN: "0".repeat(32), AWUI_ORCH_URL: "http://127.0.0.1:1/api/orchestration" });
+    expect(armed.toolArgs).toEqual(["--exclude-tools", "bash,edit,write,powershell"]);
+    expect(armed.extensionArgs.some((arg) => arg.endsWith("orchestrate.ts"))).toBe(true);
+  });
+});

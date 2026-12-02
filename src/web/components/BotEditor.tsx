@@ -12,6 +12,7 @@ import { ConfirmButton } from "./ConfirmButton.js";
 import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
 import { Select } from "./Select.js";
+import { Switch } from "./Switch.js";
 import { ModelPicker } from "./ModelPicker.js";
 
 const ACCENTS: string[] = [...HARNESS_ACCENTS];
@@ -85,6 +86,7 @@ export function BotEditor({
   const [role, setRole] = useState(bot?.role ?? "");
   const [accent, setAccent] = useState(bot?.accent ?? "");
   const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? "");
+  const [dispatcher, setDispatcher] = useState(bot?.dispatcher ?? false);
   const [models, setModels] = useState<ModelInfo[]>([]);
   // The harness's own default levels, for when no model is picked (the model's levels win when one is).
   const [harnessLevels, setHarnessLevels] = useState<string[]>([]);
@@ -152,6 +154,7 @@ export function BotEditor({
         role: role.trim(),
         accent: accent === "" ? null : accent,
         permissionMode: permission === "" ? null : permission,
+        dispatcher,
       };
       const saved = bot ? await patchBot(bot.id, body) : await createBot({ ...body, harnessId });
       onSaved(saved);
@@ -277,6 +280,11 @@ export function BotEditor({
               <input className="input" type="text" value={permissionMode} aria-label="Permission mode" placeholder="Harness default" onChange={(e) => setPermissionMode(e.target.value)} />
             </FormRow>
           ) : null}
+          {harnessId === "awui" ? (
+            <FormRow label="Dispatcher" desc="A dispatcher bot's threads can delegate work to bots on any harness. Ordinary Awui threads only read.">
+              <Switch label="Dispatcher" checked={dispatcher} onChange={setDispatcher} />
+            </FormRow>
+          ) : null}
         </div>
 
         <div className="form-card">
@@ -292,6 +300,8 @@ export function BotEditor({
                     title={p.instructions}
                     onClick={() => {
                       setRole(p.label);
+                      // A lead on the Awui harness usually dispatches: suggest the flag on a new bot, never force it.
+                      if (p.label === "lead" && bot === null && harnessId === "awui") setDispatcher(true);
                       // Fill the instructions from the preset, but never over text the user wrote:
                       // an empty field, or one still holding another preset's words, may be replaced.
                       setInstructions((previous) => {

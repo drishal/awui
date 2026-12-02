@@ -19,6 +19,7 @@ const bot: StoredBot = {
   role: "lead",
   accent: null,
   permissionMode: null,
+  dispatcher: false,
   revision: 1,
   createdAt: 1,
   updatedAt: 1,
