@@ -98,6 +98,8 @@
   min-width: 0;
   border: 0;
   outline: none;
+  /* The global focus ring's page-coloured halo would box the text in black; this row draws its own focus line. */
+  box-shadow: none;
   background: transparent;
   color: var(--text);
   font-size: 14px;
@@ -297,12 +299,14 @@
   overflow: hidden;
   white-space: nowrap;
   vertical-align: baseline;
+  /* The word ends on the popover's right edge, under "Smarter"; the room for a wider level is on its left. */
+  text-align: right;
 }
 
 .effort-roll {
   display: inline-block;
   min-width: var(--effort-wide, 6ch);
-  text-align: left;
+  text-align: right;
 }
 
 .effort-note {
@@ -324,8 +328,14 @@
   outline: none;
 }
 
-/* Outline, not box-shadow, so forced-colors keeps the ring. */
+/* The ring is drawn for keyboard use only (data-ring, set by EffortSlider): the slider takes focus when its popover
+   opens, and any key the page sees afterwards would otherwise light it. Outline, not box-shadow, so forced-colors
+   keeps the ring. */
 .effort-slider:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.effort-slider[data-ring]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

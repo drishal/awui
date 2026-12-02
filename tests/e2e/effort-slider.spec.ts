@@ -331,6 +331,43 @@ test("the keyboard ring uses the theme accent, leaving a system colour to forced
 });
 
 
+test("a chord the page sees after a pointer open never lights the slider's ring, and the arrows do", async ({ page }) => {
+  await openPicker(page);
+  // Opened with the mouse: the slider holds focus for the arrow keys but draws no ring. Meta+S (a window manager's
+  // screenshot chord) reaches the page, and the browser then counts the focus as keyboard focus; still no ring.
+  await expect(slider(page)).toBeFocused();
+  await page.keyboard.press("Meta+KeyS");
+  const outline = () => slider(page).evaluate((el) => ({ style: getComputedStyle(el).outlineStyle, shadow: getComputedStyle(el).boxShadow }));
+  expect(await outline()).toEqual({ style: "none", shadow: "none" });
+  // A chord does not move the bead either.
+  const before = await slider(page).getAttribute("aria-valuenow");
+  await page.keyboard.press("Control+ArrowRight");
+  await expect(slider(page)).toHaveAttribute("aria-valuenow", before!);
+  // The arrow keys are the keyboard: the ring comes up with the first one.
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => (await outline()).style).toBe("solid");
+});
+
+test("the effort word ends on the popover's right edge, under Smarter, and the pill has no dot stuck to it", async ({ page }) => {
+  await openPicker(page);
+  const word = await page.locator(".effort-roll").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().right;
+  });
+  const smarter = (await page.getByText("Smarter").boundingBox())!;
+  expect(Math.abs(word - (smarter.x + smarter.width))).toBeLessThanOrEqual(2);
+  expect(await page.getByTestId("thinking-picker").evaluate((el) => getComputedStyle(el, "::before").content)).toBe("none");
+});
+
+test("the model search's text is not boxed by the page-coloured focus halo", async ({ page }) => {
+  await openEffortChat(page);
+  await page.getByTestId("model-picker").click();
+  const search = page.getByLabel("Search models");
+  await expect(search).toBeFocused();
+  expect(await search.evaluate((el) => getComputedStyle(el).boxShadow)).toBe("none");
+});
+
 test("the effort popover header stays on one line and hides the long help", async ({ page }) => {
   await openPicker(page);
   const pop = page.locator(".effort-pop");

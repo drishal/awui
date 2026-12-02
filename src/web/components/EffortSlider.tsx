@@ -47,6 +47,10 @@ export function EffortSlider({
   const at = Math.max(0, levels.indexOf(current ?? ""));
   const [value, setValue] = useState(at);
   const [dragging, setDragging] = useState(false);
+  // The ring shows only for a keyboard user: one who opened this with the keyboard, or has pressed a key on the slider.
+  // Taking focus on open is for the arrow keys; a press elsewhere (a window manager's Super+S reaching the page) is
+  // not a reason to draw it, though the browser then counts the focus as keyboard focus.
+  const [showRing, setShowRing] = useState(false);
   // The liquid SVG needs the track's pixel frame, measured once when the slider mounts.
   const [size, setSize] = useState({ width: 0, height: 0 });
   const slider = useRef<HTMLDivElement>(null);
@@ -126,7 +130,10 @@ export function EffortSlider({
     );
     // The one measured SVG frame is also the frame the stop coordinates and wash gradient use.
     if (r && r.width > 0 && r.height > 0) setSize({ width: r.width, height: r.height });
-    if (autoFocus) slider.current?.focus();
+    if (autoFocus) {
+      setShowRing(document.activeElement instanceof HTMLElement && document.activeElement.matches(":focus-visible"));
+      slider.current?.focus();
+    }
     // Runs once, when the slider mounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -205,6 +212,7 @@ export function EffortSlider({
     const r = track.current?.getBoundingClientRect();
     if (r) measured.current = { left: r.left, width: r.width, inset: r.height / 2 };
     setDragging(true);
+    setShowRing(false);
     slider.current?.focus();
     return true;
   };
@@ -255,6 +263,8 @@ export function EffortSlider({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // A chord belongs to the app or the window manager, never to the slider.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const step = (i: number) => {
       const next = Math.min(last, Math.max(0, i));
       if (next === stop.current) return;
@@ -282,6 +292,7 @@ export function EffortSlider({
     if (e.key === "Tab") return onDone?.(false);
     if (!action) return;
     e.preventDefault();
+    setShowRing(true);
     action();
   };
 
@@ -324,6 +335,7 @@ export function EffortSlider({
       <div
         ref={slider}
         className={`effort-slider${dragging ? " is-dragging" : ""}`}
+        data-ring={showRing || undefined}
         role="slider"
         tabIndex={0}
         aria-label="Thinking"

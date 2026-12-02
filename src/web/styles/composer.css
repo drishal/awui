@@ -890,8 +890,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Handoff changes sessions rather than the model sentence. Keep a gap between that action and model choices. */
-.composer-pill .harness-menu-wrap > .harness-menu { margin-left: -110px; }
+/* Every composer menu (agent, model, permission, folder) opens above its own chip, its left edge 4px outside the
+   chip's, so the three line up; model-morph.ts places them by the same rule. */
 
 .composer-pill-settings {
   display: inline-flex;
@@ -940,19 +940,6 @@
 .composer-pill-settings .pill-trigger:hover:not(:disabled),
 .composer-pill-settings .pill-trigger[aria-expanded="true"] {
   background: var(--active);
-}
-
-/* The level joins the model's sentence instead of starting a new one. */
-/* The level joins the model's sentence instead of starting a new one: the dot sits in the gap
-   between the two words, on the level's own side of it. */
-.composer-pill-settings:has(.model-trigger) .pill-trigger[data-level] {
-  padding-left: 0;
-}
-
-.composer-pill-settings:has(.model-trigger) .pill-trigger[data-level]::before {
-  content: "·";
-  margin-right: -2px;
-  color: var(--muted-text);
 }
 
 /* The permission mode is always a full pill (shield, mode word, chevron); a mode that stops asking keeps its
