@@ -52,6 +52,7 @@ export const DEFAULT_BUDGETS: RoomBudgets = {
   maxInvocationsPerMember: BOARD_MAX_INVOCATIONS_PER_MEMBER,
   turnWallClockMs: BOARD_TURN_WALL_CLOCK_MS,
   queueMax: BOARD_QUEUE_MAX,
+  maxCost: null,
 };
 
 /**

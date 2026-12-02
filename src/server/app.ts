@@ -452,7 +452,7 @@ export async function createApp(deps: AppDeps) {
       const profile = await board().getBot(botId);
       return { id: profile.id, contract: botChatContract(profile), dispatcher: profile.dispatcher };
     } catch {
-      return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], revision: 0, createdAt: 0, updatedAt: 0 }) };
+      return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], maxCost: null, maxInvocations: null, revision: 0, createdAt: 0, updatedAt: 0 }) };
     }
   };
   /**

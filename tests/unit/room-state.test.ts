@@ -31,7 +31,7 @@ const room = (extra: Partial<RoomInfo> = {}): RoomInfo => ({
   archived: false,
   leadMemberId: "a",
   members: [member("a"), member("b", { rank: 1, canLead: false })],
-  budgets: { maxDirectResponders: 4, maxConsultRequests: 4, maxInvocations: 8, maxInvocationsPerMember: 3, turnWallClockMs: 180_000, queueMax: 20 },
+  budgets: { maxDirectResponders: 4, maxConsultRequests: 4, maxInvocations: 8, maxInvocationsPerMember: 3, turnWallClockMs: 180_000, queueMax: 20, maxCost: null },
   ...extra,
 });
 
@@ -72,7 +72,7 @@ const fold = (state: ReturnType<typeof seed>, events: RoomEvent[]) => applyEvent
 
 describe("budgets", () => {
   it("reads the room's caps as the server reports them", () => {
-    const caps = budgetsOf(room({ budgets: { maxDirectResponders: 2, maxConsultRequests: 1, maxInvocations: 5, maxInvocationsPerMember: 2, turnWallClockMs: 60_000, queueMax: 5 } }));
+    const caps = budgetsOf(room({ budgets: { maxDirectResponders: 2, maxConsultRequests: 1, maxInvocations: 5, maxInvocationsPerMember: 2, turnWallClockMs: 60_000, queueMax: 5, maxCost: null } }));
     expect(caps.maxDirectResponders).toBe(2);
     expect(caps.queueMax).toBe(5);
   });

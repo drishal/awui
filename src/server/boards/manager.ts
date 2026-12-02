@@ -36,6 +36,7 @@ import { BoardStoreImpl, usageOfRecords } from "./store.js";
 import { RoomScheduler, type ActiveTurn } from "./scheduler.js";
 import { TurnRunner, type RecordDraft, type TurnRunnerHost } from "./turn-runner.js";
 import { addUsage, createTurnBudget, emptyUsage, markExpired, type TurnBudget } from "./budget.js";
+import { checkSpend, emptySpend, foldUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "./budgets.js";
 import { BotSessionPoolImpl } from "./sessions.js";
 import { noteRoom } from "../overview-events.js";
 import type {
@@ -70,6 +71,7 @@ function defaultBudgets(): RoomBudgets {
     maxInvocationsPerMember: BOARD_MAX_INVOCATIONS_PER_MEMBER,
     turnWallClockMs: BOARD_TURN_WALL_CLOCK_MS,
     queueMax: BOARD_QUEUE_MAX,
+    maxCost: null,
   };
 }
 
@@ -309,6 +311,40 @@ export class RoomManager implements BoardManager {
     return composeRecords(await this.store.readRecords(roomId, { limit: MAX_PAGE }));
   }
 
+
+  /**
+   * What one bot's memberships spent in rooms: every bot_run is one invocation, priced usage
+   * folds into dollars, unpriced runs count but never trip a dollar cap. `since` bounds daily
+   * budgets to records at or after it. Delegated tasks are the orchestrator's to add.
+   */
+  async botRoomSpend(botId: string, since?: number): Promise<BotSpend> {
+    const spend = emptySpend();
+    for (const room of this.rooms.values()) {
+      const memberIds = new Set(room.members.filter((member) => member.botId === botId).map((member) => member.id));
+      if (memberIds.size === 0) continue;
+      for (const record of await this.readAll(room.id)) {
+        if (record.kind !== "bot_run" || !memberIds.has(record.memberId)) continue;
+        if (since !== undefined && record.at < since) continue;
+        spend.runs += 1;
+        foldUsage(spend, record.usage);
+      }
+    }
+    return spend;
+  }
+
+  /** Every bot's room spend, for the daily all-bots budget; same counting as botRoomSpend. */
+  async allBotsRoomSpend(since?: number): Promise<BotSpend> {
+    const spend = emptySpend();
+    for (const room of this.rooms.values()) {
+      for (const record of await this.readAll(room.id)) {
+        if (record.kind !== "bot_run") continue;
+        if (since !== undefined && record.at < since) continue;
+        spend.runs += 1;
+        foldUsage(spend, record.usage);
+      }
+    }
+    return spend;
+  }
   private async persistRuntime(roomId: string): Promise<void> {
     await this.store.saveRuntime(roomId, this.scheduler(roomId).runtime());
   }
@@ -462,6 +498,8 @@ export class RoomManager implements BoardManager {
       permissionMode: input.permissionMode ?? null,
       dispatcher: input.dispatcher ?? false,
       preferredBotIds: this.checkPreferred(input.preferredBotIds ?? [], null),
+      maxCost: input.maxCost ?? null,
+      maxInvocations: input.maxInvocations ?? null,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -505,6 +543,8 @@ export class RoomManager implements BoardManager {
       ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
       ...(input.dispatcher !== undefined ? { dispatcher: input.dispatcher } : {}),
       ...(input.preferredBotIds !== undefined ? { preferredBotIds: this.checkPreferred(input.preferredBotIds, id) } : {}),
+      ...(input.maxCost !== undefined ? { maxCost: input.maxCost } : {}),
+      ...(input.maxInvocations !== undefined ? { maxInvocations: input.maxInvocations } : {}),
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };
@@ -668,6 +708,7 @@ export class RoomManager implements BoardManager {
         maxInvocationsPerMember: input.budgets.maxInvocationsPerMember ?? room.budgets.maxInvocationsPerMember,
         turnWallClockMs: input.budgets.turnWallClockMs ?? room.budgets.turnWallClockMs,
         queueMax: input.budgets.queueMax ?? room.budgets.queueMax,
+        maxCost: input.budgets.maxCost ?? room.budgets.maxCost,
       };
     }
     room.updatedAt = Date.now();
@@ -788,6 +829,9 @@ export class RoomManager implements BoardManager {
     if (scheduler.queued.length >= room.budgets.queueMax) {
       throw new ChatError(429, "queue_full", `This room already has ${room.budgets.queueMax} queued turns`);
     }
+    // Spend caps stop new turns, never the running one: the check runs before the turn is
+    // recorded, so a refusal leaves no trace and the active turn settles on its own.
+    await this.checkTurnBudgets(room, direct);
     const now = Date.now();
     const turnId = randomUUID();
     const mentions = direct.map((member) => member.id);
@@ -801,6 +845,43 @@ export class RoomManager implements BoardManager {
     this.events.emit(roomId, { type: "queue", queued: this.queuedViews(room, scheduler) });
     void this.pump(roomId);
     return { turn: view, queued: this.queuedViews(room, scheduler) };
+  }
+
+  /**
+   * Spend caps for a new turn: the room's own dollar cap, each direct member bot's caps, and
+   * the daily all-bots caps. A refusal throws before the turn is recorded, so the queued and
+   * running turns are untouched — the current turn always settles on its own.
+   */
+  private async checkTurnBudgets(room: StoredRoom, direct: StoredMembership[]): Promise<void> {
+    if (room.budgets.maxCost !== null) {
+      const spend = emptySpend();
+      for (const record of await this.readAll(room.id)) {
+        if (record.kind !== "bot_run") continue;
+        spend.runs += 1;
+        foldUsage(spend, record.usage);
+      }
+      const verdict = checkSpend(spend, { maxCost: room.budgets.maxCost, maxInvocations: null });
+      if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop(`room "${room.name}"`, spend, verdict));
+    }
+    for (const member of direct) {
+      let bot;
+      try {
+        bot = this.requireBot(member.botId);
+      } catch {
+        continue;
+      }
+      if (bot.maxCost === null && bot.maxInvocations === null) continue;
+      const spend = await this.botRoomSpend(bot.id);
+      const verdict = checkSpend(spend, bot);
+      if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
+    }
+    const daily = this.deps.dailyBudgets?.();
+    if (daily && (daily.maxCost !== null || daily.maxInvocations !== null)) {
+      // Room-side only: delegated tasks are the orchestrator's count, added where it refuses.
+      const spend = await this.allBotsRoomSpend(startOfDayUtc(Date.now()));
+      const verdict = checkSpend(spend, daily);
+      if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
+    }
   }
 
   private async pump(roomId: string): Promise<void> {

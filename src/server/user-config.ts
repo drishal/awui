@@ -350,6 +350,8 @@ const schema = z
         wakeParents: z.boolean().optional(),
         maxWakesPerHour: z.number().int().min(0).max(1000).optional(),
         callsPerMinute: z.number().int().min(1).max(6000).optional(),
+        dailyBotCostMax: z.number().nonnegative().nullable().optional(),
+        dailyBotInvocationsMax: z.number().int().nonnegative().nullable().optional(),
       })
       .strict()
       .optional(),

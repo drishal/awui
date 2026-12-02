@@ -52,6 +52,8 @@ const bot = (over: Partial<BotProfile> & Pick<BotProfile, "id" | "name" | "harne
   permissionMode: null,
   dispatcher: false,
   preferredBotIds: [],
+  maxCost: null,
+  maxInvocations: null,
   revision: 1,
   createdAt: 1,
   updatedAt: 1,

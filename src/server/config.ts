@@ -137,6 +137,8 @@ export function orchestrationLimits(c: UserConfig | undefined): OrchestrationLim
     wakeParents: o?.wakeParents ?? DEFAULT_ORCHESTRATION_LIMITS.wakeParents,
     maxWakesPerHour: o?.maxWakesPerHour ?? DEFAULT_ORCHESTRATION_LIMITS.maxWakesPerHour,
     callsPerMinute: o?.callsPerMinute ?? DEFAULT_ORCHESTRATION_LIMITS.callsPerMinute,
+    dailyBotCostMax: o?.dailyBotCostMax ?? DEFAULT_ORCHESTRATION_LIMITS.dailyBotCostMax,
+    dailyBotInvocationsMax: o?.dailyBotInvocationsMax ?? DEFAULT_ORCHESTRATION_LIMITS.dailyBotInvocationsMax,
   };
 }
 

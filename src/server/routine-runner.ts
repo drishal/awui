@@ -32,6 +32,12 @@ export interface RoutineRunHooks {
   markOutcome?: (id: string, outcome: RoutineOutcome, detail: string | null) => Promise<unknown>;
   /** One note for a run that ended with something to say: the chat's title is the routine's. */
   post?: (routine: Routine, chat: Chat, detail: string) => void;
+  /**
+   * Phase 1 hook for routine budgets (the full per-bot/daily gate lands in Phase 2): when set
+   * and refusing, the slot is recorded skipped with the reason and no chat opens. Absent runs
+   * the routine as it always did.
+   */
+  budgetGate?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 
 /** What the agent ended with: the words the list shows as "posted", and what a run's silence is. */
@@ -118,6 +124,13 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
       await hooks.markOutcome?.(routine.id, "skipped", check.detail);
       return { chat: null, detail: check.detail, run: { ...run, outcome: "skipped", detail: runDetail(check.detail), endedAt: Date.now() } };
     }
+  }
+  const gate = await hooks.budgetGate?.();
+  if (gate && !gate.ok) {
+    const run = await runs.start(routine);
+    await runs.finish(run.id, { outcome: "skipped", detail: gate.reason });
+    await hooks.markOutcome?.(routine.id, "skipped", gate.reason);
+    return { chat: null, detail: gate.reason, run: { ...run, outcome: "skipped", detail: runDetail(gate.reason), endedAt: Date.now() } };
   }
   const run = await runs.start(routine);
   const chat = await manager.create(adapter, workspace);

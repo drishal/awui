@@ -198,6 +198,8 @@ export async function makeTestApp(options: {
     chats: manager,
     stateDir,
     log: () => undefined,
+    // Tests with custom orchestration limits get the same daily caps a config.yml change would give.
+    dailyBudgets: () => ({ maxCost: orchLimits.dailyBotCostMax, maxInvocations: orchLimits.dailyBotInvocationsMax }),
     notify: (note) => {
       boardNotes.push(note);
       options.onBoardNote?.(note);

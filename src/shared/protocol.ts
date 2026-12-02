@@ -2852,6 +2852,13 @@ export interface BotProfile {
   dispatcher: boolean;
   /** Bots this one prefers to delegate to, by profile id: list_profiles surfaces them first. */
   preferredBotIds: string[];
+  /**
+   * Spend caps for this bot's work, in any room and any delegation: dollars (USD) and invocations
+   * (room runs plus delegated tasks). Null is no cap; the invocation cap is what stops an
+   * unpriced harness. New work is refused when hit; work already running settles.
+   */
+  maxCost: number | null;
+  maxInvocations: number | null;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -2886,6 +2893,11 @@ export interface RoomBudgets {
   maxInvocations: number;
   maxInvocationsPerMember: number;
   turnWallClockMs: number;
+  /**
+   * Dollars (USD) this room's runs may cost in total, priced harnesses only; null is no cap.
+   * Invocation counts stay on the per-turn and per-member caps; unpriced runs never trip this.
+   */
+  maxCost: number | null;
   queueMax: number;
 }
 
@@ -3028,6 +3040,8 @@ export const botCreateSchema = z
     permissionMode: z.string().min(1).max(64).nullable().optional(),
     dispatcher: z.boolean().optional(),
     preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
+    maxCost: z.number().nonnegative().nullable().optional(),
+    maxInvocations: z.number().int().nonnegative().nullable().optional(),
   })
   .strict();
 export const botPatchSchema = z
@@ -3041,6 +3055,8 @@ export const botPatchSchema = z
     permissionMode: z.string().min(1).max(64).nullable().optional(),
     dispatcher: z.boolean().optional(),
     preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
+    maxCost: z.number().nonnegative().nullable().optional(),
+    maxInvocations: z.number().int().nonnegative().nullable().optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
 
@@ -3091,6 +3107,7 @@ export const roomPatchSchema = z
         maxInvocationsPerMember: z.number().int().min(1).max(BOARD_MAX_INVOCATIONS_PER_MEMBER).optional(),
         turnWallClockMs: z.number().int().min(10_000).max(600_000).optional(),
         queueMax: z.number().int().min(0).max(BOARD_QUEUE_MAX).optional(),
+        maxCost: z.number().nonnegative().nullable().optional(),
       })
       .strict()
       .optional(),

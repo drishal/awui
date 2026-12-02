@@ -36,7 +36,7 @@ import type { ChatOwner, Chat } from "../chats/chat.js";
 import type { ChatManager } from "../chats/manager.js";
 import type { HarnessRegistry } from "../harness/registry.js";
 import type { Workspaces } from "../workspaces.js";
-
+import type { BotSpend, SpendCaps } from "./budgets.js";
 export type { ChatOwner, RoomBudgets };
 
 // ---- inputs (the routes parse; the manager takes them typed) --------------
@@ -280,6 +280,11 @@ export interface BoardDeps {
   log?: (line: string) => void;
   /** Room-level news (a turn done, failed, or waiting on a request), in place of per-chat ordinary news. */
   notify?: (note: { kind: PushNote["kind"]; roomId: string; title: string; body: string; request?: InteractionRequest }) => void;
+  /**
+   * The daily all-bots caps, read at each use so a config change applies without a restart.
+   * Absent leaves new room turns uncounted against the day (delegations still check).
+   */
+  dailyBudgets?: () => SpendCaps;
 }
 
 /**
@@ -302,6 +307,10 @@ export interface BoardManager {
   patchBot(id: string, input: BotPatchInput): Promise<BotProfile>;
   /** Only a profile no room uses; otherwise a 409 explains what to do instead. */
   deleteBot(id: string): Promise<void>;
+  /** What one bot's memberships spent in rooms (see RoomManager.botRoomSpend). */
+  botRoomSpend(botId: string, since?: number): Promise<BotSpend>;
+  /** Every bot's room spend (see RoomManager.allBotsRoomSpend). */
+  allBotsRoomSpend(since?: number): Promise<BotSpend>;
 
   listRooms(): Promise<RoomSummary[]>;
   createRoom(input: RoomCreateInput): Promise<RoomInfo>;

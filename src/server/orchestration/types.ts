@@ -235,6 +235,7 @@ export const ORCH_DENIAL_CODES = [
   "too_many_calls",
   "max_depth",
   "too_many_tasks",
+  "budget_exceeded",
   "caller_read_only",
   "delegated_caller",
   "unknown_harness",

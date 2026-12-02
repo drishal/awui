@@ -50,6 +50,8 @@ const botSchema = z.object({
   /** Added in GRO-44 P1: absent in older stores, where no bot dispatched. */
   dispatcher: z.boolean().default(false),
   preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).default([]),
+  maxCost: z.number().nonnegative().nullable().default(null),
+  maxInvocations: z.number().int().nonnegative().nullable().default(null),
   revision: z.number().int().min(1),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
@@ -62,6 +64,7 @@ const budgetsSchema = z.object({
   maxInvocationsPerMember: z.number().int().min(1),
   turnWallClockMs: z.number().int().min(1000),
   queueMax: z.number().int().min(0),
+  maxCost: z.number().nonnegative().nullable().default(null),
 });
 
 const membershipSchema = z.object({

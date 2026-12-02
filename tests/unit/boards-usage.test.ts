@@ -18,6 +18,7 @@ const limits: RoomBudgets = {
   maxInvocationsPerMember: BOARD_MAX_INVOCATIONS_PER_MEMBER,
   turnWallClockMs: BOARD_TURN_WALL_CLOCK_MS,
   queueMax: 20,
+  maxCost: null,
 };
 
 describe("turn budgets", () => {

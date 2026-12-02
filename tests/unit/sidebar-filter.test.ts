@@ -194,7 +194,7 @@ describe("what to hide", () => {
   });
 
   it("hides a bot's threads, tagged or whose profile is gone", () => {
-    const bots = [{ id: "b1", name: "Atlas", harnessId: asHarnessId("pi"), model: "fake/model-1", thinkingLevel: null, instructions: "", role: "lead", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], revision: 1, createdAt: 0, updatedAt: 0 }];
+    const bots = [{ id: "b1", name: "Atlas", harnessId: asHarnessId("pi"), model: "fake/model-1", thinkingLevel: null, instructions: "", role: "lead", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], maxCost: null, maxInvocations: null, revision: 1, createdAt: 0, updatedAt: 0 }];
     expect(hiddenBy(s("a", { bot: "b1", updatedAt: at(1) }), ["bot"], { ...ctx, bots })).toBe("bot");
     // The profile is deleted: the server's tag stays, so the thread is still a bot's.
     expect(hiddenBy(s("a", { bot: "gone", updatedAt: at(1) }), ["bot"], { ...ctx, bots })).toBe("bot");

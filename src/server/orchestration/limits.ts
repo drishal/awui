@@ -23,6 +23,12 @@ export interface OrchestrationLimits {
   maxWakesPerHour: number;
   /** Tool calls one chat may make in a minute. */
   callsPerMinute: number;
+  /**
+   * All bots' spend since UTC midnight that stops new bot work: dollars (priced usage) and
+   * invocations (room runs plus delegated tasks). Null is no cap; unset by default.
+   */
+  dailyBotCostMax: number | null;
+  dailyBotInvocationsMax: number | null;
 }
 
 export const DEFAULT_ORCHESTRATION_LIMITS: OrchestrationLimits = {
@@ -35,4 +41,6 @@ export const DEFAULT_ORCHESTRATION_LIMITS: OrchestrationLimits = {
   wakeParents: true,
   maxWakesPerHour: 20,
   callsPerMinute: 60,
+  dailyBotCostMax: null,
+  dailyBotInvocationsMax: null,
 };

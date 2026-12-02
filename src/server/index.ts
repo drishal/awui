@@ -446,6 +446,9 @@ async function main(): Promise<void> {
     chats: manager,
     stateDir: config.stateDir,
     log: (m) => console.error(`awui: boards: ${m}`),
+    // The daily all-bots caps come from config.yml's `orchestration:` block, read again as it
+    // changes, so a new number applies without a restart.
+    dailyBudgets: () => ({ maxCost: orchLimits().dailyBotCostMax, maxInvocations: orchLimits().dailyBotInvocationsMax }),
     // The room's own notes respect presence like a chat's do (app.ts).
     notify: (note) => {
       if (presence.viewed({ roomId: note.roomId })) return;

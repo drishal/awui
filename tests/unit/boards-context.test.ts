@@ -21,6 +21,8 @@ const bot: StoredBot = {
   permissionMode: null,
   dispatcher: false,
   preferredBotIds: [],
+  maxCost: null,
+  maxInvocations: null,
   revision: 1,
   createdAt: 1,
   updatedAt: 1,
@@ -50,7 +52,7 @@ function roomWith(members: StoredMembership[] = [member]): StoredRoom {
     archived: false,
     leadMemberId: "m-1",
     members,
-    budgets: { maxDirectResponders: 4, maxConsultRequests: 4, maxInvocations: 8, maxInvocationsPerMember: 3, turnWallClockMs: 180_000, queueMax: 20 },
+    budgets: { maxDirectResponders: 4, maxConsultRequests: 4, maxInvocations: 8, maxInvocationsPerMember: 3, turnWallClockMs: 180_000, queueMax: 20, maxCost: null },
     createdAt: 1,
     updatedAt: 1,
   };
