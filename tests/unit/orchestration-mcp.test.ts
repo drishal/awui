@@ -6,6 +6,8 @@
 // a call, and a plain 401 for anything else.
 import { describe, expect, it, afterEach } from "vitest";
 import type { ChatSnapshot, WorkspaceInfo } from "../../src/shared/protocol.js";
+import { FakeAdapter } from "../../src/server/harness/fake.js";
+import { toolsForCaller } from "../../src/server/orchestration/tools.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
@@ -37,6 +39,46 @@ function post(agent: Agent, token: string, message: Record<string, unknown>) {
 const init = { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } };
 
 describe("orchestration over HTTP MCP", () => {
+  it("re-reads the caller's plan/read-only mode on every catalogue request, and refuses a hidden outward write directly", async () => {
+    const plan = new FakeAdapter({ id: "plan", displayName: "Plan caller", permissionModes: [{ id: "default", label: "Default", description: "Ask" }, { id: "plan", label: "Plan", description: "Read only" }, { id: "bypass", label: "Write", description: "Can write" }] });
+    const ro = new FakeAdapter({ id: "ro", permissionModes: [{ id: "read-only", label: "Read", description: "Read only" }, { id: "bypass", label: "Write", description: "Can write" }] });
+    const { app, agent } = await setup({ extraHarnesses: [plan, ro] });
+    const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as WorkspaceInfo;
+    const chat = (await agent.post("/api/chats").send({ harnessId: "plan", workspaceId: ws.id }).expect(201)).body as ChatSnapshot;
+    await agent.patch(`/api/chats/${chat.chatId}/config`).send({ permissionMode: "plan" }).expect(200);
+    const token = app.manager.get(chat.chatId).orchestration?.token;
+    if (!token) throw new Error("the plan chat has no token");
+    const expected = toolsForCaller(false, "read-only-permission").map((tool) => tool.name);
+    const mcp = await post(agent, token, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(mcp.body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(expected);
+    const rest = await agent.get("/api/orchestration/tools").set("x-awui-orch-token", token);
+    expect(rest.body.tools.map((tool: { name: string }) => tool.name)).toEqual(expected);
+    for (const tool of ["pr_create", "ci_rerun", "peer_handoff", "mesh_peer_add"]) {
+      const refused = await post(agent, token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: tool, arguments: {} } });
+      // A hidden tool is unknown at MCP's own catalogue boundary. The direct route below answers the
+      // operational refusal too, even if a stale bridge remembered the tool from before a mode change.
+      expect(refused.body.error.message).toBe(`Unknown tool: ${tool}`);
+    }
+    for (const tool of ["pr_create", "ci_rerun", "peer_handoff", "mesh_peer_add"]) {
+      const refused = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool, args: {} });
+      expect(refused.status).toBe(403);
+      expect(refused.body.code).toBe("caller_read_only");
+    }
+    for (const [harnessId, mode] of [["plan", "plan"], ["ro", "read-only"]] as const) {
+      const child = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "inspect the code", harness: harnessId, ...(harnessId === "ro" ? { permissionMode: "read-only" } : {}) } });
+      expect(child.status, JSON.stringify(child.body)).toBe(200);
+      const childId = (child.body.data as { childChatId: string }).childChatId;
+      expect(app.manager.get(childId).snapshot().config.permissionMode).toBe(mode);
+    }
+    const blocked = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "write outside", harness: "fake-b" } });
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe("caller_read_only");
+    const escalation = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "write outside", harness: "plan", permissionMode: "bypass" } });
+    expect(escalation.status).toBe(403);
+    const remote = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "remote write", peer: "remote", peerCwd: "/tmp" } });
+    expect(remote.status).toBe(403);
+    expect(remote.body.code).toBe("caller_read_only");
+  });
   it("handshakes, lists the catalogue with the schema field clients require, and answers a notification 202", async () => {
     const { agent, token } = await setup();
     const hello = await post(agent, token, init);

@@ -26,6 +26,17 @@ A read-only harness (`awui`) is never given the token: a delegated child of it w
 handed the write and exec tools that chat exists to deny, so it is neither armed with the
 tools nor accepted as a delegation target. Board-owned chats get no token either.
 
+The one tool-group table in `orchestration/tools.ts` decides both what a harness lists and what the call gate
+accepts. A chat in Claude Code's `plan` or Codex's `read-only` mode (the exact mode ids `plan`, `read-only`, or
+`read_only`) loses the outward writes: `pr_create`, `ci_rerun`, `peer_handoff`, and `mesh_peer_*`. It keeps PR
+reads and follows, peer reads (`peer_files` without `op: write`), local status, and the approval-card proposals.
+Delegation and named residents remain only when the target actually holds a plan/read-only mode. A cross-harness
+request must name that mode or a saved profile carrying it, since the target's own mode list, not its harness name,
+proves the restriction. Peer delegation is refused because no local mode name can prove the remote worker's policy.
+A plan confirmation runs every task through the same worker check. Memory proposals always wait for a person here,
+never an auto-accepted work-log write. The catalogue is rechecked on each request and call, so a bridge that fetched
+at startup cannot keep stale writes after the person changes mode. An Awui dispatcher keeps its previous reviewed
+delegation tools; its children remain isolated and scoped for review as before.
 `orchestration: enabled: false` (or the Settings dialog's **Agents delegate to other agents**
 switch) turns the whole surface off: the next chat is spawned with no token, so its agent never
 sees the tools, and every call and catalogue request answers `orch_off`. Chats already open keep

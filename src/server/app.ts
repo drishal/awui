@@ -242,7 +242,7 @@ import { performRenderAction } from "./render-browser.js";
 import { GuestStore } from "./guests.js";
 import { Orchestrator, type OrchestratorDeps } from "./orchestration/orchestrator.js";
 import { IntegrationReview, type IntegrationRecord, type ReviewProject } from "./orchestration/review.js";
-import { ORCH_INSTRUCTIONS, ORCH_TOOLS, toolsForCaller } from "./orchestration/tools.js";
+import { ORCH_INSTRUCTIONS, callerKind, toolsForCaller } from "./orchestration/tools.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "./orchestration/limits.js";
 import { orchestrationSkills } from "./orchestration/skills.js";
 import { answerMcp, isToolCall } from "./orchestration/mcp.js";
@@ -1047,10 +1047,11 @@ export async function createApp(deps: AppDeps) {
       const token = req.get("x-awui-orch-token") ?? "";
       orchOn();
       if (token === "" || !manager.knowsOrchToken(token)) throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
-      // A read-only harness's token reaches the delegation tools alone (the call route refuses the rest),
-      // so it is never offered a tool the gate would only refuse.
+      // A caller's actual read-only harness or plan/read-only mode leaves its writes out. A reserved token
+      // from a starting child has no chat to classify yet and receives the ordinary bridge catalogue.
+      // The gateway and both bridges derive their catalogue from the caller's current actual mode.
       const caller = manager.chatForOrchToken(token);
-      const tools = toolsForCaller(caller !== undefined && caller.adapter.capabilities.readOnlyHarness);
+      const tools = caller ? toolsForCaller(false, callerKind(caller)) : toolsForCaller(false);
       res.json({ tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })), instructions: ORCH_INSTRUCTIONS });
     } catch (error) {
       if (!orchFailed(res, error)) throw error;
@@ -1140,7 +1141,7 @@ export async function createApp(deps: AppDeps) {
     try {
       const chat = orchMcpCaller(req, isToolCall(req.body));
       const answered = await answerMcp(req.body, {
-        tools: () => ORCH_TOOLS,
+        tools: () => (chat ? toolsForCaller(false, callerKind(chat)) : toolsForCaller(false)),
         instructions: ORCH_INSTRUCTIONS,
         prompts: orchestrationSkills,
         call: async (name, args) => {

@@ -666,40 +666,67 @@ const DEFINED_TOOLS: OrchTool[] = [
   },
 ];
 
-/**
- * What a read-only dispatcher's token reaches: delegation, the threads it started, the plan it drafts,
- * its own names and status, and the two proposals (memory and routine: each asks on a card a person
- * answers, and a routine runs only after that answer, so neither writes from here). Every other tool
- * writes somewhere this harness's promise says
- * it cannot (config.yml, peers.json, a project's .git, a peer's files), prompts a chat on a timer, or
- * runs work with no review gate, so the gate refuses it by name and the catalogue leaves it out.
- */
-export const READ_ONLY_CALLER_TOOLS: ReadonlySet<string> = new Set([
-  "delegate_task",
-  "plan_workers",
-  "task_status",
-  "task_review",
-  "task_cancel",
-  "thread_send",
-  "thread_read",
-  "thread_wait",
-  "list_profiles",
-  "set_status",
-  "request_decision",
-  "request_decision",
-  "memory_propose",
-  "routine_propose",
-  // PR/CI reads and the per-session watch pair: nothing here pushes, creates, or reruns,
-  // so a read-only dispatcher may hold them (pr_create and ci_rerun never join this list).
-  "pr_read",
-  "ci_logs",
-  "pr_watch",
-  "pr_unwatch",
-]);
+/** A caller's actual restrictions, not the label a separately chosen agent or profile happens to carry. */
+export type OrchCallerKind = "normal" | "read-only-permission" | "read-only-harness";
 
-/** The catalogue one caller is offered: a read-only dispatcher sees only what its token can call. */
-export function toolsForCaller(readOnly: boolean): OrchTool[] {
-  return readOnly ? ORCH_TOOLS.filter((tool) => READ_ONLY_CALLER_TOOLS.has(tool.name)) : ORCH_TOOLS;
+/** Permanently read-only harnesses keep their reviewed dispatcher tools; plan/read-only modes keep local reads and cards. */
+export type OrchToolGroup = "delegation" | "threads" | "status" | "pr-read" | "outward-write" | "proposals";
+
+export interface OrchToolGroupInfo {
+  id: OrchToolGroup;
+  tools: readonly string[];
+  /** This group may remain visible to plan/read-only callers; guarded arguments still refuse any writes. */
+  readOnlyPermission?: true;
+  /** The unconditional outward writes in this group. No discriminator or dispatcher flag may widen their access. */
+  outwardWrites?: readonly string[];
+  /** These members keep the Awui dispatcher's pre-group, reviewed access. All other members are refused. */
+  dispatcher?: readonly string[];
+}
+
+/** One table owns membership and access: a new tool joins one group once, never another hand-kept allowlist. */
+export const ORCH_TOOL_GROUPS: readonly OrchToolGroupInfo[] = [
+  { id: "delegation", tools: ["delegate_task", "plan_workers"], readOnlyPermission: true, dispatcher: ["delegate_task", "plan_workers"] },
+  { id: "threads", tools: ["resident_agent", "task_review", "task_status", "task_cancel", "thread_send", "thread_read", "thread_wait"], readOnlyPermission: true, dispatcher: ["task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait"] },
+  { id: "status", tools: ["list_profiles", "set_status", "schedule_heartbeat"], readOnlyPermission: true, dispatcher: ["list_profiles", "set_status"] },
+  { id: "pr-read", tools: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], readOnlyPermission: true, dispatcher: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"] },
+  { id: "outward-write", tools: ["peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "pr_create", "ci_rerun"], readOnlyPermission: true, outwardWrites: ["peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "pr_create", "ci_rerun"] },
+  { id: "proposals", tools: ["request_decision", "memory_propose", "routine_propose"], readOnlyPermission: true, dispatcher: ["request_decision", "memory_propose", "routine_propose"] },
+];
+
+const GROUP_OF_TOOL = new Map(ORCH_TOOL_GROUPS.flatMap((group) => group.tools.map((name) => [name, group] as const)));
+
+/** What one named tool means to the two restrictions; no bridge carries a second hand-kept list. */
+export function orchToolGroupOf(name: string): OrchToolGroupInfo | undefined {
+  return GROUP_OF_TOOL.get(name);
+}
+
+export function toolAllowedForCaller(name: string, kind: OrchCallerKind): boolean {
+  const group = GROUP_OF_TOOL.get(name);
+  if (!group) return false;
+  if (kind === "read-only-permission") return group.readOnlyPermission === true && group.outwardWrites?.includes(name) !== true;
+  if (kind === "read-only-harness") return group.dispatcher?.includes(name) === true;
+  return true;
+}
+
+export function isReadOnlyPermissionMode(mode: string | null | undefined): boolean {
+  return /^(?:plan|read[-_ ]?only)$/.test(mode?.trim().toLowerCase() ?? "");
+}
+
+export function callerKind(chat: Pick<Chat, "adapter" | "snapshot">): OrchCallerKind {
+  if (chat.adapter.capabilities.readOnlyHarness) return "read-only-harness";
+  return isReadOnlyPermissionMode(chat.snapshot().config.permissionMode) ? "read-only-permission" : "normal";
+}
+
+/** Outward writes hidden for plan mode refuse direct calls too; peer/delegation conditions are checked after parsing. */
+export function knownButRefusedForCaller(name: string, kind: OrchCallerKind): boolean {
+  if (!GROUP_OF_TOOL.has(name)) return false;
+  if (kind === "read-only-permission") return !toolAllowedForCaller(name, kind);
+  return kind === "read-only-harness" && !toolAllowedForCaller(name, kind);
+}
+
+/** The catalogue the caller may use now. Reserved starting tokens use the normal catalogue until their chat exists. */
+export function toolsForCaller(readOnly: boolean, kind: OrchCallerKind = readOnly ? "read-only-harness" : "normal"): OrchTool[] {
+  return ORCH_TOOLS.filter((tool) => toolAllowedForCaller(tool.name, kind));
 }
 
 /** What a harness is told these tools are: a model that sees `delegate_task` in a list has no way to know whose it is. */

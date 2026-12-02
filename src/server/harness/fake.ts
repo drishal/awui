@@ -223,7 +223,10 @@ export interface FakeAdapterOptions {
   /** How long renaming a session takes (a real harness writes a file or asks its server): a test stops a handoff while it waits. */
   renameDelayMs?: number;
   /** A read-only surface (the Awui stand-in): the writing scripts answer with a refusal and never touch the workspace. */
+  /** A read-only surface (the Awui stand-in): the writing scripts answer with a refusal and never touch the workspace. */
   refuseWrites?: boolean;
+  /** Modes the fake offers (default: ask/accept edits/bypass); a plan/read-only test sets its real wire names. */
+  permissionModes?: PermissionModeInfo[];
   capabilities?: Partial<HarnessCapabilities>;
 }
 
@@ -259,8 +262,9 @@ export class FakeAdapter implements HarnessAdapter {
   private readonly lateSessionId: boolean;
   private readonly renameDelayMs: number;
   private readonly refuseWrites: boolean;
-
+  private readonly modes: PermissionModeInfo[];
   constructor(options: FakeAdapterOptions = {}) {
+    this.modes = options.permissionModes ?? FAKE_PERMISSION_MODES;
     this.resumeDelayMs = options.resumeDelayMs ?? 0;
     this.stopDelayMs = options.stopDelayMs ?? 0;
     this.lateSessionId = options.lateSessionId === true;
@@ -321,7 +325,7 @@ export class FakeAdapter implements HarnessAdapter {
   }
 
   async listPermissionModes(): Promise<PermissionModeInfo[]> {
-    return this.capabilities.supportsPermissionMode ? FAKE_PERMISSION_MODES : [];
+    return this.capabilities.supportsPermissionMode ? this.modes : [];
   }
 
   /** A chat starts on the first model and the lowest thinking level, so the start screen names it. */
@@ -426,7 +430,7 @@ export class FakeAdapter implements HarnessAdapter {
       }
     }
     this.seeded.push({ nativeId: session.nativeId, readOnly: req.readOnly === true });
-    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
+    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
   }
 
   /** Like the file-backed harnesses: each call's usage, from the stored session. */
@@ -469,7 +473,7 @@ export class FakeAdapter implements HarnessAdapter {
       this.sessions.set(session.nativeId, session);
       this.opened.push({ nativeId: session.nativeId, toolEnv: req.toolEnv, readOnly: req.readOnly === true });
     }
-    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode, this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
+    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
     if (this.lateSessionId && !req.resumeNativeId) live.withholdSessionId();
     live.renameDelayMs = this.renameDelayMs;
     return live;
@@ -493,7 +497,7 @@ class FakeLiveChat implements LiveChat {
   private readonly forwardDialogEvent = (event: HarnessEvent) => this.emit(event);
   private model = "fake/echo";
   private thinkingLevel = "low";
-  private permissionMode = "default";
+  private permissionMode: string;
   private disposed = false;
   /** Ends a "stopstuck" run, which nothing but closing the chat finishes. */
   private unstick: (() => void) | null = null;
@@ -501,8 +505,8 @@ class FakeLiveChat implements LiveChat {
   constructor(
     private readonly session: FakeSession,
     private readonly delayMs: number,
-    /** The adapter declares permission modes (fake does, fake-b does not). */
-    private readonly modes: boolean,
+    /** The adapter's modes, whose first is this chat's default. */
+    private readonly modes: PermissionModeInfo[],
     /** A stop that waits this long before biting, for the teardown-bound test. */
     private readonly stopDelayMs = 0,
     private readonly toolEnv?: NodeJS.ProcessEnv,
@@ -510,7 +514,9 @@ class FakeLiveChat implements LiveChat {
     private readonly requests = true,
     /** A read-only surface: the writing scripts refuse instead of writing (the Awui stand-in). */
     private readonly refuseWrites = false,
-  ) {}
+  ) {
+    this.permissionMode = this.modes[0]?.id ?? "default";
+  }
 
   /** False until the first prompt, for an adapter with `lateSessionId`. */
   private idKnown = true;
@@ -560,7 +566,7 @@ class FakeLiveChat implements LiveChat {
       thinkingLevel: this.thinkingLevel,
       models: this.refreshed ? [...FAKE_MODELS, { key: "fake/fresh", provider: "fake", id: "fresh", name: "Fake Fresh" }] : FAKE_MODELS,
       thinkingLevels: FAKE_THINKING,
-      ...(this.modes ? { permissionMode: this.permissionMode, permissionModes: FAKE_PERMISSION_MODES } : {}),
+      ...(this.modes.length > 0 ? { permissionMode: this.permissionMode, permissionModes: this.modes } : {}),
     };
   }
 
@@ -705,7 +711,7 @@ class FakeLiveChat implements LiveChat {
   async setConfig(patch: ConfigPatch): Promise<void> {
     if (this.running && (patch.model !== undefined || patch.thinkingLevel !== undefined)) throw new Error("Agent is busy");
     if (patch.permissionMode !== undefined) {
-      if (!this.modes || !FAKE_PERMISSION_MODES.some((m) => m.id === patch.permissionMode)) throw new Error("Unknown permission mode");
+      if (this.modes.length === 0 || !this.modes.some((m) => m.id === patch.permissionMode)) throw new Error("Unknown permission mode");
       this.permissionMode = patch.permissionMode;
     }
     if (patch.model !== undefined) {

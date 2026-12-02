@@ -61,7 +61,9 @@ import {
   prWatchSchemaOrch,
   prUnwatchSchemaOrch,
   MAX_DELEGATE_BRIEF_CHARS,
-  READ_ONLY_CALLER_TOOLS,
+  callerKind,
+  isReadOnlyPermissionMode,
+  knownButRefusedForCaller,
   budgetLine,
   setStatus,
   setStatusSchema,
@@ -333,13 +335,11 @@ export class Orchestrator {
     if (!this.limits.enabled) throw denial(404, "orch_off", "Orchestration is turned off in config.yml (orchestration.enabled)");
     await this.ready();
     this.countCall(caller.chatId);
-    // A read-only harness gets an orchestration token only as a dispatcher bot's thread, and only for the
-    // delegation tools: its own promise is that it writes nothing. The profile is re-read on every call,
-    // so turning the flag off (or deleting the bot) stops a live thread at its next call, not at its next open.
-    if (caller.adapter.capabilities.readOnlyHarness) {
-      if (!(await this.isDispatcher(caller))) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate: this thread is not a dispatcher bot's`);
-      if (!READ_ONLY_CALLER_TOOLS.has(name)) throw denial(403, "caller_read_only", `${name} is not available to a read-only dispatcher`);
-    }
+    const kind = callerKind(caller);
+    if (knownButRefusedForCaller(name, kind)) throw denial(403, "caller_read_only", `${name} is not available to a read-only caller`);
+    // A dispatcher's bot flag is re-read on every call, so turning it off stops a live thread at its next
+    // call, not at its next open. Mode-restricted normal harnesses get a group-derived gate, not a bot exemption.
+    if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate: this thread is not a dispatcher bot's`);
     const args = rawArgs ?? {};
     switch (name) {
       case "list_profiles":
@@ -399,6 +399,12 @@ export class Orchestrator {
       default:
         throw denial(400, "unknown_tool", `${name} is not wired on this server yet`);
     }
+  }
+
+
+  /** Peer work runs elsewhere, so no local mode name can prove its restriction. A read-only categorization must not omit the per-peer policy. */
+  private refusePeerDelegationIfReadOnly(caller: Chat, peer: string | undefined): void {
+    if (callerKind(caller) === "read-only-permission" && peer !== undefined) throw denial(403, "caller_read_only", "A read-only caller cannot start a remote task with write access; delegate to a local read-only worker");
   }
 
   // ---- the tools ----------------------------------------------------------
@@ -624,6 +630,14 @@ export class Orchestrator {
     const registry = this.deps.registry;
     const existing = this.residents.byName(caller, args.name);
     if (existing && !this.residents.owns(existing, caller)) throw denial(403, "not_your_task", `Resident ${args.name} belongs to another chat`);
+    if (callerKind(caller) === "read-only-permission") {
+      if (args.bot !== undefined || args.note !== undefined || args.forget !== undefined) throw denial(403, "caller_read_only", "A read-only caller cannot change a resident's saved binding or notes");
+      const profile = args.profile ? await this.findProfile(args.profile) : existing?.profile ? await this.findProfile(existing.profile) : undefined;
+      const harness = registry.get(profile?.harnessId ?? existing?.harnessId ?? caller.adapter.id);
+      if (!harness || !harness.capabilities.supportsPermissionMode) throw denial(403, "caller_read_only", "A read-only caller needs a resident that offers an enforced plan or read-only mode");
+      const live = this.deps.chats.list().find((candidate) => (existing !== undefined && candidate.sessionId === `${existing.harnessId}:${existing.nativeId}`));
+      if (existing !== undefined && live !== undefined && !isReadOnlyPermissionMode(live.snapshot().config.permissionMode)) throw denial(403, "caller_read_only", "This resident is not in plan or read-only mode; a read-only caller cannot prompt it");
+    }
     let chat: Chat;
     if (existing) {
       const workspace = await this.deps.workspaces.get(existing.workspaceId);
@@ -650,7 +664,7 @@ export class Orchestrator {
       if (problem) throw denial(422, "workspace_unsupported", problem);
       if (profile?.model) this.checkModel({ id: harnessId }, profile.model, profile.name);
       else await this.checkDefaultTarget(harnessId, ws, profile?.name);
-      const permission = this.permissionModeFor(caller, harness, undefined, profile?.permissionMode ?? undefined);
+      const permission = await this.permissionModeFor(caller, harness, undefined, profile?.permissionMode ?? undefined);
       chat = await this.deps.chats.create(harness, ws);
       if (!chat.nativeId) {
         await chat.dispose("Resident needs a named native session");
@@ -701,6 +715,8 @@ export class Orchestrator {
     if (args.note) await this.residents.write(record, args.note.key, args.note.text).catch((error: unknown) => { throw denial(500, "store_failed", errorMessage(error)); });
     if (args.forget) await this.residents.forget(record, args.forget);
     let prompted = false;
+    // A freshly resumed resident reports the actual harness mode; an inherited profile cannot mask a wider live mode.
+    if (callerKind(caller) === "read-only-permission" && !isReadOnlyPermissionMode(chat.snapshot().config.permissionMode)) throw denial(403, "caller_read_only", `Resident ${args.name} is not in plan or read-only mode`);
     if (args.prompt !== undefined) {
       if (!args.prompt.trim()) throw denial(422, "invalid_request", "A resident prompt may not be blank");
       if (chat.pendingCount > 0 || chat.status !== "idle") throw denial(409, "cannot_send", `Resident ${args.name} is already busy; wait for it to settle before sending again`);
@@ -1312,7 +1328,7 @@ export class Orchestrator {
     if (this.secretRefusal(text, caller) !== null) throw denial(422, "secret_refused", MEMORY_SECRET_REFUSAL);
     const profile = await this.deps.boards.getBot(botId).catch(() => null);
     if (!profile) throw denial(404, "no_bot", "No such bot profile");
-    const readOnly = caller.adapter.capabilities.readOnlyHarness === true;
+    const readOnly = caller.adapter.capabilities.readOnlyHarness === true || callerKind(caller) === "read-only-permission";
     if (args.kind === "worklog" && profile.autoAcceptWorklog === true && !readOnly) {
       const { change } = await this.deps.boards.applyMemoryRow(botId, { op: "add", kind: "worklog", text });
       // The row is in the file now, and any open thread of this bot carries it on its next send.
@@ -2177,7 +2193,7 @@ export class Orchestrator {
    * a binary read is refused rather than handed to a model, and a write is at most 1 MiB.
    */
   private async peerFiles(caller: Chat, args: { peer: string; op: "stat" | "list" | "read" | "write"; path: string; offset?: number; length?: number; data?: string; mode?: "create" | "overwrite" }): Promise<ToolOutput> {
-    if (args.op === "write" && caller.adapter.capabilities.readOnlyHarness) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot write files, here or on a peer`);
+    if (args.op === "write" && (caller.adapter.capabilities.readOnlyHarness || callerKind(caller) === "read-only-permission")) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot write files, here or on a peer`);
     const peers = this.peerGate(caller, args.peer);
     const where = `${args.peer}:${args.path}`;
     try {
@@ -2289,6 +2305,15 @@ export class Orchestrator {
 
   private async editPlan(caller: Chat, args: z.input<typeof planEditSchema>): Promise<ToolOutput> {
     if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate workers`);
+    if (callerKind(caller) === "read-only-permission" && args.action === "confirm") {
+      const plan = this.plans.latestFor(caller);
+      if (!plan || plan.id !== args.planId) throw denial(404, "unknown_plan", `No plan ${args.planId} in this chat`);
+      for (const task of plan.tasks) {
+        const adapter = this.deps.registry.get(task.harness ?? caller.adapter.id);
+        if (!adapter) throw denial(422, "unknown_harness", `No harness called ${task.harness}`);
+        await this.permissionModeFor(caller, adapter, undefined);
+      }
+    }
     let record: PlanRecord;
     if (args.action === "save") {
       record = args.planId ? await this.plans.edit(caller, args.planId, { title: args.title, tasks: args.tasks, maxParallel: args.maxParallel }) : await this.plans.create(caller, { title: args.title, tasks: args.tasks, maxParallel: args.maxParallel });
@@ -2349,6 +2374,7 @@ export class Orchestrator {
     if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) {
       throw denial(403, "caller_read_only", `${caller.adapter.displayName} is a read-only surface and cannot delegate work`);
     }
+    this.refusePeerDelegationIfReadOnly(caller, args.peer);
     // A repeated request is the same task, never a second child.
     const repeat = this.repeatOf(caller, args.clientRequestId);
     if (repeat) return this.delegateOutput(repeat);
@@ -2388,7 +2414,7 @@ export class Orchestrator {
     if (peer === null) {
       const problem = adapter.workspaceProblem(workspace.path);
       if (problem) throw denial(422, "workspace_unsupported", problem);
-      permissionMode = this.permissionModeFor(caller, adapter, args.permissionMode, bot?.permissionMode ?? undefined);
+      permissionMode = await this.permissionModeFor(caller, adapter, args.permissionMode, bot?.permissionMode ?? undefined);
       contract = await this.contractFor(bot);
     }
     // Spend caps stop a new delegation before anything is created: the running children keep
@@ -3298,8 +3324,11 @@ export class Orchestrator {
    * target profile's own mode: for a caller with modes it stands in for a mode the call does
    * not name, so a profile's setting is checked exactly as a requested one.
    */
-  private permissionModeFor(caller: Chat, adapter: HarnessAdapter, requested: string | undefined, saved?: string | undefined): string | undefined {
+  private async permissionModeFor(caller: Chat, adapter: HarnessAdapter, requested: string | undefined, saved?: string | undefined): Promise<string | undefined> {
     const wanted = requested ?? saved;
+    if (callerKind(caller) === "read-only-permission" && !isReadOnlyPermissionMode(wanted ?? caller.snapshot().config.permissionMode)) {
+      throw denial(403, "caller_read_only", "A read-only caller may delegate only to a worker explicitly holding plan or read-only mode");
+    }
     // A dispatcher on a read-only harness has no permission modes of its own, so ranking against the
     // caller would refuse every target bot that has a saved mode. The mode the person gave the target
     // is the ceiling instead, and a mode the model asks for may not rank above it.
@@ -3330,11 +3359,21 @@ export class Orchestrator {
     // A harness without permission modes cannot be held to the caller's: only a caller already in
     // its broadest mode (or with none to speak of) may hand work to one, or the child would be freer.
     if (!adapter.capabilities.supportsPermissionMode) {
+      if (callerKind(caller) === "read-only-permission") throw denial(403, "caller_read_only", `${adapter.displayName} has no enforced plan or read-only mode`);
       if (parentMode !== null && modes.length > 1 && rank(parentMode) < modes.length - 1) {
         throw denial(403, "mode_escalation_denied", `${adapter.displayName} has no permission modes, so it cannot be held to this chat's ${parentMode} mode`);
       }
       if (wanted !== undefined) throw denial(400, "unsupported", `${adapter.displayName} has no permission modes`);
       return undefined;
+    }
+    // Cross-harness read-only names are not comparable (Claude's plan, Codex's read-only). Under this
+    // restriction, only a recognized mode the target itself offers is granted; the ordinary ranking stays unchanged.
+    if (callerKind(caller) === "read-only-permission") {
+      const offered = adapter.id === caller.adapter.id ? config.permissionModes ?? [] : (await adapter.listPermissionModes?.()) ?? [];
+      const fallback = adapter.id === caller.adapter.id ? parentMode : offered.find((mode) => isReadOnlyPermissionMode(mode.id))?.id;
+      const mode = wanted ?? fallback;
+      if (!isReadOnlyPermissionMode(mode) || !offered.some((entry) => entry.id === mode)) throw denial(403, "caller_read_only", "Choose a plan or read-only mode the target harness actually offers");
+      return mode as string;
     }
     if (wanted === undefined) return parentMode ?? undefined;
     const parentRank = parentMode === null ? -1 : rank(parentMode);
