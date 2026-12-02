@@ -36,7 +36,7 @@ import { BoardStoreImpl, usageOfRecords } from "./store.js";
 import { RoomScheduler, type ActiveTurn } from "./scheduler.js";
 import { TurnRunner, type RecordDraft, type TurnRunnerHost } from "./turn-runner.js";
 import { addUsage, createTurnBudget, emptyUsage, markExpired, type TurnBudget } from "./budget.js";
-import { checkSpend, emptySpend, foldUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "./budgets.js";
+import { checkSpend, emptySpend, foldUsage, foldInto, raiseOrStop, startOfDayUtc, type BotSpend } from "./budgets.js";
 import { BotSessionPoolImpl } from "./sessions.js";
 import { noteRoom } from "../overview-events.js";
 import type {
@@ -124,6 +124,8 @@ export class RoomManager implements BoardManager {
   });
   /** Rooms whose overview summary is due: one recompute per room per tick, however many events landed. */
   private readonly summariesDue = new Set<string>();
+  /** The delegation records' spend, wired by the app (useBotTaskSpend); null until then. */
+  private taskSpend: ((botId: string | null, since?: number) => Promise<BotSpend>) | null = null;
   private readonly bots = new Map<string, StoredBot>();
   private readonly rooms = new Map<string, StoredRoom>();
   private readonly schedulers = new Map<string, RoomScheduler>();
@@ -313,11 +315,37 @@ export class RoomManager implements BoardManager {
 
 
   /**
+   * The delegation records' half of the bot counters, wired by the app once the orchestrator exists:
+   * room runs live here, delegated tasks there, and both paths must count one day the same way.
+   */
+  useBotTaskSpend(read: (botId: string | null, since?: number) => Promise<BotSpend>): void {
+    this.taskSpend = read;
+  }
+
+  /**
+   * What one bot's work spent on this server: its room runs plus its delegated tasks, `since` bounding
+   * both to a window (the daily caps pass UTC midnight). A bot's own tagged threads are the app's half
+   * of the counter, folded into the same hook.
+   */
+  async botSpend(botId: string, since?: number): Promise<BotSpend> {
+    const spend = await this.botRoomSpend(botId, since);
+    if (this.taskSpend) foldInto(spend, await this.taskSpend(botId, since));
+    return spend;
+  }
+
+  /** Every bot's spend on this server, with the same counting as botSpend and the same one-day window. */
+  async allBotsSpend(since?: number): Promise<BotSpend> {
+    const spend = await this.allBotsRoomSpend(since);
+    if (this.taskSpend) foldInto(spend, await this.taskSpend(null, since));
+    return spend;
+  }
+
+  /**
    * What one bot's memberships spent in rooms: every bot_run is one invocation, priced usage
    * folds into dollars, unpriced runs count but never trip a dollar cap. `since` bounds daily
-   * budgets to records at or after it. Delegated tasks are the orchestrator's to add.
+   * budgets to records at or after it. Delegated tasks are folded in by botSpend.
    */
-  async botRoomSpend(botId: string, since?: number): Promise<BotSpend> {
+  private async botRoomSpend(botId: string, since?: number): Promise<BotSpend> {
     const spend = emptySpend();
     for (const room of this.rooms.values()) {
       const memberIds = new Set(room.members.filter((member) => member.botId === botId).map((member) => member.id));
@@ -333,7 +361,7 @@ export class RoomManager implements BoardManager {
   }
 
   /** Every bot's room spend, for the daily all-bots budget; same counting as botRoomSpend. */
-  async allBotsRoomSpend(since?: number): Promise<BotSpend> {
+  private async allBotsRoomSpend(since?: number): Promise<BotSpend> {
     const spend = emptySpend();
     for (const room of this.rooms.values()) {
       for (const record of await this.readAll(room.id)) {
@@ -708,7 +736,8 @@ export class RoomManager implements BoardManager {
         maxInvocationsPerMember: input.budgets.maxInvocationsPerMember ?? room.budgets.maxInvocationsPerMember,
         turnWallClockMs: input.budgets.turnWallClockMs ?? room.budgets.turnWallClockMs,
         queueMax: input.budgets.queueMax ?? room.budgets.queueMax,
-        maxCost: input.budgets.maxCost ?? room.budgets.maxCost,
+        // `null` clears the cap: `??` would treat it as "keep", leaving a cap that could only be raised.
+        maxCost: input.budgets.maxCost !== undefined ? input.budgets.maxCost : room.budgets.maxCost,
       };
     }
     room.updatedAt = Date.now();
@@ -871,14 +900,17 @@ export class RoomManager implements BoardManager {
         continue;
       }
       if (bot.maxCost === null && bot.maxInvocations === null) continue;
-      const spend = await this.botRoomSpend(bot.id);
+      // Per-bot caps are daily (UTC midnight), the same window as the all-bots caps: a bot's runs and
+      // its delegated tasks count together, and yesterday's spend stops nothing today.
+      const spend = await this.botSpend(bot.id, startOfDayUtc(Date.now()));
       const verdict = checkSpend(spend, bot);
       if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
     }
     const daily = this.deps.dailyBudgets?.();
     if (daily && (daily.maxCost !== null || daily.maxInvocations !== null)) {
-      // Room-side only: delegated tasks are the orchestrator's count, added where it refuses.
-      const spend = await this.allBotsRoomSpend(startOfDayUtc(Date.now()));
+      // One counter for the day: room runs here, delegated tasks through the orchestrator's hook, so the
+      // cap trips at the same figure whichever path the work starts from.
+      const spend = await this.allBotsSpend(startOfDayUtc(Date.now()));
       const verdict = checkSpend(spend, daily);
       if (!verdict.ok) throw new ChatError(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
     }

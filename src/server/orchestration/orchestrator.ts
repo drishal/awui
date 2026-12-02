@@ -58,7 +58,7 @@ import {
   type ToolOutput,
 } from "./tools.js";
 import type { OrchestrationLimits } from "./limits.js";
-import { checkSpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc } from "../boards/budgets.js";
+import { checkSpend, emptySpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "../boards/budgets.js";
 import { botChatContract } from "../boards/context.js";
 import type { AuditEntry } from "../mesh/audit.js";
 import type { PeerConnection, PeerManager } from "../mesh/manager.js";
@@ -77,6 +77,14 @@ import type { Heartbeats, StoredHeartbeat } from "../heartbeats.js";
 import { viewOf as heartbeatViewOf } from "../heartbeats.js";
 import { ResidentStore } from "./residents.js";
 import { scheduleHeartbeatSchema, residentAgentSchema } from "./tools.js";
+
+/** What a spend check needs of a bot: its id and its caps, from a profile or a chat's own tag. */
+interface BotCaps {
+  id: string;
+  name: string;
+  maxCost: number | null;
+  maxInvocations: number | null;
+}
 
 /** How long a cancel waits for the child to settle before it says so. */
 const CANCEL_SETTLE_MS = 5_000;
@@ -391,7 +399,7 @@ export class Orchestrator {
       // names no bot, so it binds nothing. The target's spend caps are checked before anything is created.
       const binding = args.bot !== undefined ? args.bot : profile !== undefined && !profile.id.startsWith("shared:") ? profile.id : null;
       const bound = binding === null ? null : await this.resolveResidentBot(binding);
-      if (bound !== null && this.deps.boards) await this.checkBotBudgets(await this.deps.boards.getBot(bound).catch(() => undefined));
+      if (bound !== null && this.deps.boards) await this.checkBotBudgets(await this.deps.boards.getBot(bound).catch(() => undefined), caller);
       const record = {
         name: args.name, profile: profile?.id ?? null, harnessId, workspaceId: ws.id, workspacePath: ws.path,
         ownerChatId: caller.chatId, ownerSessionId: caller.sessionId, nativeId: chat.nativeId, notes: [], botId: bound,
@@ -1048,37 +1056,46 @@ export class Orchestrator {
 
 
   /**
-   * Spend caps for a new delegation: the target bot's own caps (room runs plus this server's
-   * delegated tasks to it), then the daily all-bots caps. A refusal throws before anything is
-   * created or spawned, so in-flight children keep running and settle on their own.
+   * This server's delegated-task spend: one bot's (or, with null, every bot's) tasks created since a
+   * window started. Only bot work is counted — a task whose caller is a bot's thread, or whose target is
+   * a saved bot profile — so the daily all-bots cap never stops an ordinary chat's delegation. The boards
+   * counter calls this (useBotTaskSpend), so a room turn and a delegation one bot did count together.
    */
-  private async checkBotBudgets(bot: { id: string; maxCost: number | null; maxInvocations: number | null } | undefined): Promise<void> {
+  botTaskSpend(botId: string | null, since?: number): Promise<BotSpend> {
+    const spend = emptySpend();
+    for (const task of this.tasks) {
+      if (since !== undefined && task.createdAt < since) continue;
+      const botWork = (task.bot ?? null) !== null || (task.profile ?? null) !== null;
+      if (!botWork) continue;
+      if (botId !== null && task.bot !== botId && task.profile !== botId) continue;
+      spend.runs += 1;
+      foldSpendUsage(spend, task.result?.usage ?? null);
+    }
+    return Promise.resolve(spend);
+  }
+
+  /**
+   * Spend caps for a new delegation: the target bot's own daily caps, the delegating bot's own daily caps,
+   * then the daily all-bots caps. A refusal throws before anything is created or spawned, so in-flight
+   * children keep running and settle on their own.
+   */
+  private async checkBotBudgets(target: BotCaps | undefined, caller?: Chat): Promise<void> {
     const boards = this.deps.boards;
-    if (bot && (bot.maxCost !== null || bot.maxInvocations !== null) && boards) {
-      const spend = await boards.botRoomSpend(bot.id);
-      for (const task of this.tasks) {
-        if (task.profile !== bot.id) continue;
-        spend.runs += 1;
-        foldSpendUsage(spend, task.result?.usage ?? null);
-      }
+    if (!boards) return;
+    const since = startOfDayUtc(Date.now());
+    for (const bot of [target, caller?.bot ? await boards.getBot(caller.bot.id).catch(() => undefined) : undefined]) {
+      if (!bot || (bot.maxCost === null && bot.maxInvocations === null)) continue;
+      const spend = await boards.botSpend(bot.id, since);
       const verdict = checkSpend(spend, bot);
-      if (!verdict.ok) {
-        const name = (await boards.getBot(bot.id).catch(() => null))?.name ?? "this bot";
-        throw denial(429, "budget_exceeded", raiseOrStop(`bot "${name}"`, spend, verdict));
-      }
+      if (!verdict.ok) throw denial(429, "budget_exceeded", raiseOrStop(`bot "${bot.name}"`, spend, verdict));
     }
     const limits = this.limits;
-    if ((limits.dailyBotCostMax !== null || limits.dailyBotInvocationsMax !== null) && boards) {
-      const since = startOfDayUtc(Date.now());
-      const spend = await boards.allBotsRoomSpend(since);
-      for (const task of this.tasks) {
-        if (task.createdAt < since) continue;
-        spend.runs += 1;
-        foldSpendUsage(spend, task.result?.usage ?? null);
-      }
-      const verdict = checkSpend(spend, { maxCost: limits.dailyBotCostMax, maxInvocations: limits.dailyBotInvocationsMax });
-      if (!verdict.ok) throw denial(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
-    }
+    if (limits.dailyBotCostMax === null && limits.dailyBotInvocationsMax === null) return;
+    // Only bot work reaches the day's all-bots total: an ordinary chat's delegation has no bot to charge.
+    if (target === undefined && caller?.bot === undefined) return;
+    const spend = await boards.allBotsSpend(since);
+    const verdict = checkSpend(spend, { maxCost: limits.dailyBotCostMax, maxInvocations: limits.dailyBotInvocationsMax });
+    if (!verdict.ok) throw denial(429, "budget_exceeded", raiseOrStop("all bots today", spend, verdict));
   }
   /** Depth and count limits for a new task from `caller`; throws the 429 that names the limit hit. */
   private checkRoom(caller: Chat, depth: number): void {
@@ -1556,7 +1573,7 @@ export class Orchestrator {
     }
     // Spend caps stop a new delegation before anything is created: the running children keep
     // running and settle on their own; only starting more work is refused.
-    await this.checkBotBudgets(bot);
+    await this.checkBotBudgets(bot, caller);
     // Coding bots on harnesses without permission modes get write work only through a managed
     // checkout with a write scope (no-mode-harness rule): default both when the delegation names a
     // saved bot profile on such a harness but neither. A read-only dispatcher's children get the same
@@ -1628,6 +1645,7 @@ export class Orchestrator {
       reviewable: iso !== null,
       ...(scope.globs.length > 0 ? { scope: taskScope } : {}),
       ...(peer !== null ? { peer } : {}),
+      bot: caller.bot?.id ?? null,
     };
     // The checks above ran before several awaits, so two calls in flight could both pass them:
     // ask again here, where nothing can interleave before the record is added.
@@ -2416,14 +2434,14 @@ export class Orchestrator {
       const name = idOrName.slice("shared:".length).toLowerCase();
       const seat = shared.find((p) => p.name.toLowerCase() === name);
       if (!seat) throw denial(422, "unknown_profile", `No shared agent profile called ${idOrName.slice("shared:".length)}`);
-      return { id: `shared:${seat.name}`, harnessId: seat.harness, model: seat.model, thinkingLevel: seat.thinking, permissionMode: seat.permissionMode, role: "", note: seat.note, maxCost: null, maxInvocations: null };
+      return { id: `shared:${seat.name}`, name: seat.name, harnessId: seat.harness, model: seat.model, thinkingLevel: seat.thinking, permissionMode: seat.permissionMode, role: "", note: seat.note, maxCost: null, maxInvocations: null };
     }
     const bots = this.deps.boards ? await this.deps.boards.listBots() : [];
     const bot = bots.find((b) => b.id === idOrName) ?? bots.find((b) => b.name.toLowerCase() === idOrName.toLowerCase());
-    if (bot) return { id: bot.id, harnessId: bot.harnessId, model: bot.model, thinkingLevel: bot.thinkingLevel, permissionMode: bot.permissionMode, role: bot.role, note: firstLine(bot.instructions), maxCost: bot.maxCost, maxInvocations: bot.maxInvocations };
+    if (bot) return { id: bot.id, name: bot.name, harnessId: bot.harnessId, model: bot.model, thinkingLevel: bot.thinkingLevel, permissionMode: bot.permissionMode, role: bot.role, note: firstLine(bot.instructions), maxCost: bot.maxCost, maxInvocations: bot.maxInvocations };
     const seat = shared.find((p) => p.name.toLowerCase() === idOrName.toLowerCase());
     if (!seat) throw denial(422, "unknown_profile", `No saved bot profile called ${idOrName}`);
-    return { id: `shared:${seat.name}`, harnessId: seat.harness, model: seat.model, thinkingLevel: seat.thinking, permissionMode: seat.permissionMode, role: "", note: seat.note, maxCost: null, maxInvocations: null };
+    return { id: `shared:${seat.name}`, name: seat.name, harnessId: seat.harness, model: seat.model, thinkingLevel: seat.thinking, permissionMode: seat.permissionMode, role: "", note: seat.note, maxCost: null, maxInvocations: null };
   }
 
   /**

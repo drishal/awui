@@ -76,6 +76,12 @@ export interface StoredTask extends DelegatedTaskView {
    * null (or absent on a row that predates the mesh) for a task that runs on this machine.
    */
   peer?: { name: string; harness: string; cwd: string } | null;
+  /**
+   * The bot whose thread delegated this task (its tag), null for a plain chat's task. The daily
+   * all-bots cap counts bot work only, by this and by `profile`, so ordinary work is never stopped
+   * against a bot budget.
+   */
+  bot?: string | null;
 }
 
 const usageSchema = z.custom<SessionUsage | null>((value) => value === null || (typeof value === "object" && !Array.isArray(value)));
@@ -137,6 +143,7 @@ export const storedTaskSchema = z.object({
     .object({ name: z.string().min(1).max(64), harness: z.string().min(1).max(64), cwd: z.string().min(1).max(4096) })
     .nullable()
     .optional(),
+  bot: z.string().min(1).max(64).nullable().optional(),
 });
 
 /** One row from the file, or null when it is malformed: the child's session is the truth, so a bad row is dropped. */
@@ -146,7 +153,9 @@ export function parseStoredTask(value: unknown): StoredTask | null {
   // null, so an old shared-tree task is never read as an isolated one.
   // Records written before the mesh carry no `peer`: normalized to null, so an old local task
   // is never read as one that runs somewhere else, exactly as `isolation` is normalized.
-  return parsed.success ? { ...parsed.data, isolation: parsed.data.isolation ?? null, reviewable: (parsed.data.isolation ?? null) !== null, peer: parsed.data.peer ?? null } : null;
+  // Records written before the bot counters carry no `bot`: normalized to null, so an old row is never
+  // counted as bot work.
+  return parsed.success ? { ...parsed.data, isolation: parsed.data.isolation ?? null, reviewable: (parsed.data.isolation ?? null) !== null, peer: parsed.data.peer ?? null, bot: parsed.data.bot ?? null } : null;
 }
 
 /** What the browser and a tool call see: the stored record without its server-only fields. */

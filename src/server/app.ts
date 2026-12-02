@@ -134,6 +134,7 @@ import {
 import { approvalAnswers } from "../shared/approval.js";
 import { ChatError, errorMessage, sideStatusOf, type Chat, type SideAttachment } from "./chats/chat.js";
 import type { BoardManager } from "./boards/types.js";
+import { foldInto } from "./boards/budgets.js";
 import { botChatContract } from "./boards/context.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
@@ -2356,6 +2357,29 @@ export async function createApp(deps: AppDeps) {
   };
   app.get("/api/sessions", requireGrant("chat.read"), async (req, res) => {
     res.json(await listSessions(typeof req.query.path === "string" && req.query.path ? req.query.path : null));
+  });
+
+  // The board's bot counters, both halves in one place: delegated tasks from the orchestrator's records, plus
+  // the usage of the bot's own tagged threads (Start-a-task chats, residents), which is where most of a bot's
+  // spend happens and which no room record carries. A thread counts when it was active in the window: a
+  // harness reports a session's lifetime usage, not a day's. A delegated child is its task, already counted,
+  // so its tag does not count it twice. Best-effort: a read failure leaves the record half alone.
+  deps.boards?.useBotTaskSpend(async (botId, since) => {
+    const spend = await orchestration.botTaskSpend(botId, since);
+    const tagged = new Set(marks.tagged(botId ?? undefined));
+    if (tagged.size === 0) return spend;
+    try {
+      const overview = await listSessions(null, true);
+      for (const session of overview.sessions) {
+        if (!tagged.has(session.id) || session.lineage) continue;
+        const active = session.updatedAt ? Date.parse(session.updatedAt) : Number.NaN;
+        if (since !== undefined && (!Number.isFinite(active) || active < since)) continue;
+        foldInto(spend, { cost: session.usage?.cost ?? null, runs: 1 });
+      }
+    } catch (error) {
+      log(`budgets: could not read bot threads: ${errorMessage(error)}`);
+    }
+    return spend;
   });
 
   // Only live metadata: titles/status/pending count and the room summary.

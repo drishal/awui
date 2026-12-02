@@ -22,6 +22,15 @@ export function foldUsage(spend: BotSpend, usage: BoardUsage | SessionUsage | nu
   spend.cost = (spend.cost ?? 0) + cost;
 }
 
+/**
+ * Add another spend into this one: runs add up, and dollars add up only when both sides priced
+ * something (null is "nothing priced", never zero, so one unpriced half never invents a total).
+ */
+export function foldInto(spend: BotSpend, more: BotSpend): void {
+  spend.runs += more.runs;
+  if (more.cost !== null) spend.cost = (spend.cost ?? 0) + more.cost;
+}
+
 /** The caps one budget carries; null is no cap. */
 export interface SpendCaps {
   maxCost: number | null;

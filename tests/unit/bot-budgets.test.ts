@@ -38,8 +38,8 @@ describe("spend verdicts", () => {
     expect(spendSummary({ cost: 0.04, runs: 2 })).toBe("2 runs · $0.04");
     expect(spendSummary({ cost: null, runs: 1 })).toBe("1 run · cost unavailable");
     const spend = { cost: 0.04, runs: 2 };
-    expect(raiseOrStop('bot "Worker"', spend, { ok: false, reason: "its $0.04 spend reached the cap of $0.04" })).toBe(
-      'Budget hit: bot "Worker" spent 2 runs · $0.04 (its $0.04 spend reached the cap of $0.04). No new bot work starts. Raise budget or Stop.',
+    expect(raiseOrStop('bot "Fixer"', spend, { ok: false, reason: "its $0.04 spend reached the cap of $0.04" })).toBe(
+      'Budget hit: bot "Fixer" spent 2 runs · $0.04 (its $0.04 spend reached the cap of $0.04). No new bot work starts. Raise budget or Stop.',
     );
     expect(startOfDayUtc(Date.UTC(2026, 5, 4, 12, 30))).toBe(Date.UTC(2026, 5, 4, 0, 0));
   });
@@ -73,7 +73,7 @@ async function delegate(agent: Agent, token: string, args: Record<string, unknow
 describe("delegation budgets", () => {
   it("refuses a new delegation at a bot's invocation cap without stopping the in-flight child", async () => {
     const { agent, token, app } = await setup();
-    const worker = await makeBot(agent, { name: "Worker", harnessId: "fake", maxInvocations: 1 });
+    const worker = await makeBot(agent, { name: "Fixer", harnessId: "fake", maxInvocations: 1 });
 
     const first = await delegate(agent, token, { brief: "slow work on the parser", profile: worker.id });
     expect(first.status).toBe(200);
@@ -95,7 +95,7 @@ describe("delegation budgets", () => {
 
   it("refuses a new delegation when the daily all-bots invocation cap is hit", async () => {
     const { agent, token } = await setup({ dailyBotInvocationsMax: 1 });
-    const worker = await makeBot(agent, { name: "Worker", harnessId: "fake" });
+    const worker = await makeBot(agent, { name: "Implementer", harnessId: "fake" });
 
     const first = await delegate(agent, token, { brief: "first work", profile: worker.id });
     expect(first.status).toBe(200);
@@ -103,6 +103,32 @@ describe("delegation budgets", () => {
     expect(refused.status).toBe(429);
     expect(refused.body.code).toBe("budget_exceeded");
     expect(refused.body.message).toContain("all bots today");
+  });
+
+  it("leaves an ordinary chat's delegation alone when the daily all-bots cap is hit", async () => {
+    const { agent, token } = await setup({ dailyBotInvocationsMax: 1 });
+    // No bot anywhere in this work: a plain chat delegating to a plain harness is not bot spend, so the
+    // day's bot cap must not stop it (it used to count every task on the server).
+    const first = await delegate(agent, token, { brief: "first work", harness: "fake" });
+    expect(first.status).toBe(200);
+    const second = await delegate(agent, token, { brief: "second work", harness: "fake" });
+    expect(second.status).toBe(200);
+  });
+
+  it("counts a bot's own threads beside its tasks, so its caps stop its own delegating", async () => {
+    const { agent, ws } = await setup();
+    // Two runs allowed: this thread is one, so only one delegation may follow.
+    const chief = await makeBot(agent, { name: "Chief", harnessId: "fake", maxInvocations: 2 });
+    const thread = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: chief.id }).expect(201)).body as ChatSnapshot;
+    const chiefToken = t?.manager.list().find((c) => c.chatId === thread.chatId)?.orchestration?.token;
+    if (!chiefToken) throw new Error("the bot thread was spawned without an orchestration token");
+
+    const first = await delegate(agent, chiefToken, { brief: "one", harness: "fake" });
+    expect(first.status).toBe(200);
+    const refused = await delegate(agent, chiefToken, { brief: "two", harness: "fake" });
+    expect(refused.status).toBe(429);
+    expect(refused.body.code).toBe("budget_exceeded");
+    expect(refused.body.message).toContain('bot "Chief"');
   });
 });
 
@@ -145,6 +171,30 @@ describe("room turn budgets", () => {
       const refused = await a.post(`/api/rooms/${room.room.id}/messages`).send({ text: "priced hello again", mentions: [] });
       expect(refused.status).toBe(429);
       expect(refused.body.code).toBe("budget_exceeded");
+    } finally {
+      await t.close();
+      t = null;
+    }
+  });
+});
+
+describe("room budget edits", () => {
+  it("clears a room's dollar cap when the patch sends null", async () => {
+    t = await makeTestApp();
+    try {
+      const a = await signedIn(t);
+      const ws = await openProject(t, a);
+      const lead = await makeBot(a, { name: "Atlas", harnessId: "fake", role: "lead" });
+      const room = await makeRoom(a, ws.id, [{ botId: lead.id, handle: "atlas" }]);
+
+      const set = await a.patch(`/api/rooms/${room.room.id}`).send({ budgets: { maxCost: 0.5 } }).expect(200);
+      expect((set.body as { budgets: { maxCost: number | null } }).budgets.maxCost).toBe(0.5);
+      // A cap that could only be raised would be a one-way door: null removes it again.
+      const cleared = await a.patch(`/api/rooms/${room.room.id}`).send({ budgets: { maxCost: null } }).expect(200);
+      expect((cleared.body as { budgets: { maxCost: number | null } }).budgets.maxCost).toBeNull();
+      await send(a, room.room.id, "a turn after the cap was cleared");
+      const done = await waitRecords(a, room.room.id, (s) => s.activeTurn === null && botRuns(s).length === 1);
+      expect(botRuns(done)).toHaveLength(1);
     } finally {
       await t.close();
       t = null;

@@ -307,10 +307,18 @@ export interface BoardManager {
   patchBot(id: string, input: BotPatchInput): Promise<BotProfile>;
   /** Only a profile no room uses; otherwise a 409 explains what to do instead. */
   deleteBot(id: string): Promise<void>;
-  /** What one bot's memberships spent in rooms (see RoomManager.botRoomSpend). */
-  botRoomSpend(botId: string, since?: number): Promise<BotSpend>;
-  /** Every bot's room spend (see RoomManager.allBotsRoomSpend). */
-  allBotsRoomSpend(since?: number): Promise<BotSpend>;
+  /**
+   * What one bot's work spent on this server: its room runs plus its delegated tasks, `since` bounding
+   * both (the daily caps pass UTC midnight). See RoomManager.botSpend.
+   */
+  botSpend(botId: string, since?: number): Promise<BotSpend>;
+  /** Every bot's spend, with the same counting and the same window. See RoomManager.allBotsSpend. */
+  allBotsSpend(since?: number): Promise<BotSpend>;
+  /**
+   * The delegation records' half of those totals, wired once the orchestrator exists (app.ts): both
+   * paths must count one day the same way, or the same cap trips at different points.
+   */
+  useBotTaskSpend(read: (botId: string | null, since?: number) => Promise<BotSpend>): void;
 
   listRooms(): Promise<RoomSummary[]>;
   createRoom(input: RoomCreateInput): Promise<RoomInfo>;

@@ -164,6 +164,16 @@ export class SessionMarks {
   }
 
   /**
+   * The sessions tagged with this bot (or with any bot, given no id): the spend counter reads them, and
+   * nothing else needs the whole set. Ordered as the file keeps them, which is not a promise.
+   */
+  tagged(botId?: string): string[] {
+    const out: string[] = [];
+    for (const [id, mark] of this.marks) if (mark.bot !== undefined && (botId === undefined || mark.bot === botId)) out.push(id);
+    return out;
+  }
+
+  /**
    * One change applied to a whole selection, with one write: a loop of `set`
    * would rewrite the file per row and race its own snapshots.
    */
