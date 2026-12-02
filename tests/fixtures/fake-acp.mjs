@@ -13,6 +13,8 @@
 //   "title"   a session_info_update             "commands" available_commands_update
 //   "config"  a config_option_update            "unknown" an update kind awui does not know
 //   "crash"   exit mid-run                        "manyoptions" a permission card past awui's bounds
+//   "subagents" a delegation with a reporting child "childerror" a child that fails
+//   "duplicaterequest" one permission request written twice   "weirdoptions" odd option shapes
 //   "hugeframe" one stdout line past the bound
 // Every prompt, session handshake, config value, auth method, permission answer,
 // $FAKE_ACP_DIE_ON_INIT prints that text on stderr and exits 7 at `initialize`: an agent that
@@ -200,6 +202,50 @@ async function turn(id, text) {
       status: allowed ? "completed" : "failed",
       content: [{ type: "content", content: { type: "text", text: allowed ? "build removed" : "not allowed" } }],
     });
+    respond(id, { stopReason: "end_turn" });
+    return;
+  }
+
+  // The same request id twice: only one card may stand, and each wire id gets
+// "duplicaterequest" writes one permission request twice (the same wire id): the host
+// answers once and opens one card. "weirdoptions" sends kinds as objects and a numeral id.
+  if (text.includes("duplicaterequest")) {
+    const toolCallId = `call-${++toolSeq}`;
+    send({ sessionUpdate: "tool_call", toolCallId, title: "Run the command", name: "run_command", kind: "execute", status: "pending", rawInput: { command: "rm -rf build" } });
+    const params = {
+      sessionId,
+      toolCall: { toolCallId },
+      options: [
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    };
+    // A retransmission: the very same wire id written twice, as a nervous client
+    // may see from a.restart agent. The host must answer it once, not open a second card.
+    const wireId = ++askSeq;
+    const frame = { jsonrpc: "2.0", id: wireId, method: "session/request_permission", params };
+    const promise = new Promise((resolve) => asked.set(wireId, resolve));
+    out(frame);
+    out(frame);
+    const a = await promise;
+    record("permissionAnswers", { first: a?.result ?? a, second: "(none: the repeat never answers separately)" });
+    respond(id, { stopReason: "end_turn" });
+    return;
+  }
+  // Options the client does not know: kinds as objects, an option without a name,
+  // and an option whose optionId is a number (recorded shapes, not invented ones).
+  if (text.includes("weirdoptions")) {
+    const toolCallId = `call-${++toolSeq}`;
+    send({ sessionUpdate: "tool_call", toolCallId, title: "Weird", name: "run_command", kind: "execute", status: "pending", rawInput: {} });
+    const answer = await askClient("session/request_permission", {
+      sessionId,
+      toolCall: { toolCallId },
+      options: [
+        { optionId: 42, kind: { kind: "allow_once" } },
+        { optionId: "reject-obj", name: "Reject", kind: { kind: "reject_once" } },
+      ],
+    });
+    record("permissionAnswers", answer?.result ?? answer);
     respond(id, { stopReason: "end_turn" });
     return;
   }

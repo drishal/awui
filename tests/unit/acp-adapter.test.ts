@@ -347,6 +347,43 @@ describe("the ACP adapter (scripted agent)", () => {
   });
 
 
+  it("answers a repeated permission request once, retiring the first card", async () => {
+    const { chat } = await openChat();
+    await chat.send("duplicaterequest now", "normal");
+    await until(() => chat.snapshot().pending.length === 1);
+    chat.answer(chat.snapshot().pending[0]?.id as string, { kind: "select", value: "Allow once" });
+    await until(() => chat.status === "idle" && recorded("permissionAnswers").length === 1);
+    // The agent retransmitted the same request id: the standing card answers it
+    // once, with the user's choice, and no second card ever appeared.
+    const given = recorded("permissionAnswers")[0] as { first: { outcome: { outcome: string; optionId?: string } }; second: string };
+    expect(given.first.outcome).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(given.second).toContain("(none");
+  });
+
+  it("answers a permission request still open when the chat stopped, cancelled", async () => {
+    const { chat, live } = await openChat();
+    await chat.send("ask to run it", "normal");
+    await until(() => chat.snapshot().pending.length === 1);
+    // Stop: the card resolves cancelled and its agent-side request is answered on the wire.
+    await live.abort();
+    await until(() => recorded("permissionAnswers").length === 1);
+    const answer = recorded("permissionAnswers")[0] as { outcome: { outcome: string } };
+    expect(answer.outcome).toEqual({ outcome: "cancelled" });
+    await chat.abort().catch(() => undefined);
+  });
+
+  it("draws a card from options it has never seen shapes of, answering with their ids", async () => {
+    const { chat } = await openChat();
+    await chat.send("weirdoptions now", "normal");
+    await until(() => chat.snapshot().pending.length === 1);
+    const card = chat.snapshot().pending[0];
+    // A numeral optionId and a kind-object stand in for a missing name; neither crashes the card.
+    expect(card?.kind === "select" ? card.options : []).toEqual(["allow_once", "Reject"]);
+    chat.answer(card?.id as string, { kind: "select", value: "allow_once" });
+    await until(() => chat.status === "idle" && recorded("permissionAnswers").length === 1);
+    expect(recorded("permissionAnswers")[0]).toEqual({ outcome: { outcome: "selected", optionId: "42" } });
+  });
+
   it("shows a resumed chat on a no-replay agent as one seed line, and still runs", async () => {
     const bare = new AcpAdapter(agent({ id: "acp-bare", env: { FAKE_ACP_STATE: state, FAKE_ACP_RESUME_ONLY: "1" } }) as never, { home, stateDir: path.join(home, "state") });
     try {

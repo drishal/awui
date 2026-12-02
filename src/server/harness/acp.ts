@@ -221,6 +221,8 @@ class AcpLiveChat implements LiveChat {
   /** What each open call was, for its approval card. */
   private readonly toolInfo = new Map<string, { name: string; args: unknown }>();
   private readonly permissionOptions = new Map<string, string[]>();
+  /** Each open card's wire id and answered flag, so duplicates and stops answer exactly once. */
+  private readonly permissionWire = new Map<string, { wire: unknown; answered: boolean }>();
   /** The list an agent's `plan` update last stated, so a reopened chat shows it. */
   private planTodos: TodoItem[] = [];
   private readonly unknownKinds = new Set<string>();
@@ -469,14 +471,24 @@ class AcpLiveChat implements LiveChat {
   private onPermission(frame: Obj): void {
     const rpc = this.rpc;
     const id = frame.id;
-    if (!rpc || id === undefined || id === null) return;
+    if (!rpc || id === undefined || id === null || rpc.exited) return;
     const params = isObj(frame.params) ? frame.params : {};
     const toolCall = isObj(params.toolCall) ? params.toolCall : {};
     const callId = str(toolCall.toolCallId);
+    // `kind` names the option's sense in the wire vocabulary (allow_once, …); a
+    // build may send it as an object, and a name may be missing entirely.
+    const kindWord = (option: Obj): string => {
+      if (typeof option.kind === "string") return option.kind;
+      if (isObj(option.kind)) return str(option.kind.kind);
+      return "";
+    };
     const options = (Array.isArray(params.options) ? params.options : [])
       .filter(isObj)
       .slice(0, MAX_PERMISSION_OPTIONS)
-      .map((option) => ({ optionId: str(option.optionId), name: oneLine(str(option.name) || str(option.optionId), MAX_PERMISSION_TEXT) }))
+      .map((option) => ({
+        optionId: typeof option.optionId === "string" || typeof option.optionId === "number" ? String(option.optionId) : "",
+        name: oneLine(str(option.name) || kindWord(option) || (typeof option.optionId === "string" || typeof option.optionId === "number" ? String(option.optionId) : ""), MAX_PERMISSION_TEXT),
+      }))
       .filter((option) => option.optionId);
     const requestId = `perm:${String(id)}`;
     if (options.length === 0) {
@@ -484,6 +496,14 @@ class AcpLiveChat implements LiveChat {
       rpc.respond(id, { outcome: { outcome: "cancelled" } });
       return;
     }
+    // A repeated wire id is a retransmission: the card already standing answers
+    // it (idempotent), so the agent never waits on a second card it cannot see.
+    // A genuinely open duplicate is impossible on one connection: JSON-RPC ids
+    // are unique among the agent's own requests.
+    const prior = this.permissionWireById(id);
+    if (prior) return;
+    const entry = { wire: id, answered: false };
+    this.permissionWire.set(requestId, entry);
     this.permissionOptions.set(requestId, options.map((option) => option.name));
     const known = callId ? this.toolInfo.get(callId) : undefined;
     const request: InteractionRequest = {
@@ -501,10 +521,29 @@ class AcpLiveChat implements LiveChat {
       this.permissionOptions.delete(requestId);
       const name = answer && answer.kind === "select" ? answer.value : null;
       const chosen = name === null ? undefined : options.find((option) => option.name === name);
-      if (chosen) rpc.respond(id, { outcome: { outcome: "selected", optionId: chosen.optionId } });
-      else rpc.respond(id, { outcome: { outcome: "cancelled" } });
+      this.answerWire(entry, chosen ? { outcome: { outcome: "selected", optionId: chosen.optionId } } : { outcome: { outcome: "cancelled" } });
+      if (this.permissionWire.get(requestId) === entry) this.permissionWire.delete(requestId);
     });
   }
+
+  /** One response per wire request: a superseded or repeated entry never answers twice. */
+  private answerWire(entry: { wire: unknown; answered: boolean }, outcome: unknown): void {
+    if (entry.answered) return;
+    entry.answered = true;
+    this.rpc?.respond(entry.wire, outcome);
+  }
+  /** The open entry answering this wire id, if one already stands (a retransmission). */
+  private permissionWireById(wire: unknown): { wire: unknown; answered: boolean } | undefined {
+    for (const entry of this.permissionWire.values()) if (entry.wire === wire) return entry;
+    return undefined;
+  }
+
+  /** Every open agent-side request goes back cancelled, once, on its own wire id. */
+  private answerAllWire(): void {
+    for (const entry of this.permissionWire.values()) this.answerWire(entry, { outcome: { outcome: "cancelled" } });
+    this.permissionWire.clear();
+  }
+
 
   // ---- LiveChat -----------------------------------------------------------------
 
@@ -681,6 +720,9 @@ class AcpLiveChat implements LiveChat {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    // Every card's agent-side request is answered cancelled before the child goes,
+    // so the agent is never left waiting on a host that is gone.
+    this.answerAllWire();
     this.dialogs.cancelAll();
     this.hub.clear();
     const rpc = this.rpc;
