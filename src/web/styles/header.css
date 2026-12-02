@@ -378,6 +378,12 @@
     display: inline;
   }
 
+  /* The memory chip is the one fact this line cannot hold beside the crumb, state, harness and bot mark: it goes
+     here rather than be cut mid-pill at the row's end, where the actions start. */
+  .chat-sub .badge-memory {
+    display: none;
+  }
+
   /* The lineage chip shares the second line with the crumb, the state and the harness, so it is cut short. */
   .chat-sub .badge-lineage {
     max-width: 16ch;

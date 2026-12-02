@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { BotProfile, HarnessCapabilities, HarnessStatus, ProjectSession, RoomSummary } from "../../src/shared/protocol.js";
 import { asHarnessId } from "../../src/shared/protocol.js";
-import { buildTeam, capabilityWords, DELETED_BOT_NAME, newestFirst, orderBots, shortModel, spendWords, threadSpend, threadTitle, type TeamThread } from "../../src/web/team.js";
+import { buildTeam, capabilityWords, DELETED_BOT_NAME, memoryChipWords, newestFirst, orderBots, shortModel, spendWords, threadSpend, threadTitle, type TeamThread } from "../../src/web/team.js";
 
 const capabilities = (over: Partial<HarnessCapabilities>): HarnessCapabilities => ({
   supportsSteer: false,
@@ -209,6 +209,17 @@ describe("threadTitle", () => {
 
   it("leaves nothing for a title cut off inside the envelope", () => {
     expect(threadTitle('<<<AWUI_BOARD_CONTROL{"version":1,"bot":{"id":"34e37786')).toBe("");
+  });
+});
+
+describe("memoryChipWords", () => {
+  it("names a bot's memory by its size, and says nothing when memory is off or empty", () => {
+    expect(memoryChipWords({ memoryBytes: 3174 })).toBe("Memory · 3.1 KB");
+    expect(memoryChipWords({ memoryBytes: 640 })).toBe("Memory · 640 B");
+    expect(memoryChipWords({ memoryBytes: 3174, memoryEnabled: false })).toBeNull();
+    expect(memoryChipWords({ memoryBytes: 0 })).toBeNull();
+    expect(memoryChipWords({})).toBeNull();
+    expect(memoryChipWords(null)).toBeNull();
   });
 });
 

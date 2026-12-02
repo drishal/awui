@@ -91,7 +91,7 @@ import { SavedPromptsDialog } from "./components/SavedPromptsDialog.js";
 import { SidePane } from "./components/SidePane.js";
 import { LineageChip } from "./components/LineageChip.js";
 import { BotGlyph } from "./components/BotGlyph.js";
-import { botOf } from "./team.js";
+import { botOf, memoryChipWords } from "./team.js";
 import { useManagePrompts } from "./saved-prompts.js";
 import { setPreviewWorkspace, useFileRequests, type FileRequest } from "./file-bus.js";
 import { isModKey, isNewChatKey, isShortcutsKey, shortcutHint, tabStep } from "./shortcuts.js";
@@ -2563,6 +2563,9 @@ export function App() {
   // The bot the shown chat belongs to, read from the listing's own tag: the header's mark is the same way
   // back to Team a row's mark is.
   const headerBot = chat?.sessionId ? botOf({ bot: overview.sessions.find((s) => s.id === chat.sessionId)?.bot }, botsList) : null;
+  // Its memory's size, on the same line: the profile the mark came from carries the bytes, and the
+  // chip goes as soon as memory is off or empty, so the row never wears a placeholder.
+  const headerMemory = memoryChipWords(headerBot && !headerBot.deleted ? botsList?.find((b) => b.id === headerBot.id) : null);
   // One theme menu for both footers: the sidebar's tray, and the rail that stands in for it when folded.
   const themeMenu = boot ? <ThemeMenu options={themeChoices} current={themeKey} onOpen={() => void themeLib.refresh()} onChoose={(option) => void chooseTheme(option)} onManage={() => openThemeSettings()} /> : null;
 
@@ -2830,6 +2833,9 @@ export function App() {
                       {chatHarness?.displayName ?? chat.harnessId}
                     </span>
                     {headerBot ? <BotGlyph bot={headerBot} harnessId={chat.harnessId} onOpen={() => openTeam(headerBot.id)} /> : null}
+                    {/* What that bot's memory holds: a quiet chip, since the mark beside it already says whose
+                        thread this is, and no chip at all while memory is off or empty (memoryChipWords). */}
+                    {headerMemory ? <span className="badge badge-memory" title="Memory is injected with every message; Team edits it">{headerMemory}</span> : null}
                     {chat.lineage ? <LineageChip lineage={chat.lineage} onOpen={(id) => void openChatById(id)} /> : null}
                     {chatStatusLine ? (
                       <span className={`chat-agent-status is-${chatStatusLine.state}`} title={`The agent set this ${ago(chatStatusLine.at)}`}>

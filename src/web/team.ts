@@ -31,6 +31,18 @@ export function botOf(session: Pick<ProjectSession, "bot">, bots: readonly BotPr
 }
 
 /**
+ * A bot thread's size chip, "Memory · 3.1 KB": what that bot's memory holds now, so a thread says
+ * memory is in play without opening Team. Null when the profile is unknown, memory is off, or
+ * nothing is stored yet, since a chip reading "0 B" beside the harness word would be noise.
+ */
+export function memoryChipWords(profile: Pick<BotProfile, "memoryBytes" | "memoryEnabled"> | null | undefined): string | null {
+  if (!profile || profile.memoryEnabled === false) return null;
+  const bytes = profile.memoryBytes ?? 0;
+  if (bytes <= 0) return null;
+  return `Memory · ${bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`}`;
+}
+
+/**
  * A session as Team reads it: an ordinary summary, plus the usage a later summary may carry beside it. No
  * listing carries one today, so a bot's spend reads "cost unavailable" rather than inventing a second request.
  */
