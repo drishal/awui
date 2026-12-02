@@ -1441,15 +1441,21 @@ export class Orchestrator {
       if (problem) throw denial(422, "workspace_unsupported", problem);
       permissionMode = this.permissionModeFor(caller, adapter, args.permissionMode ?? bot?.permissionMode ?? undefined);
     }
+    // Coding bots on harnesses without permission modes get write work only through a managed
+    // checkout with a write scope (no-mode-harness rule): default both when the delegation names a
+    // saved bot profile on such a harness but neither. Shared profiles and harness targets keep
+    // today's behavior, and a caller-supplied isolation or scope is never weakened.
+    const noModes = peer === null && bot !== undefined && !bot.id.startsWith("shared:") && !adapter.capabilities.supportsPermissionMode;
+    const isolation = args.isolation ?? (noModes ? "worktree" : undefined);
     // The write scope a delegated child is held to (A5): normalized here, before any work starts,
     // so a bad pattern answers the 400 that names it instead of a child that trusts dead weight.
-    const scope = normalizeScope(args.writeScope);
+    const scope = normalizeScope(args.writeScope ?? (noModes ? ["**"] : undefined));
     if (!scope.ok) throw denial(400, "bad_scope", scope.why);
     const title = (args.title ?? firstLine(args.brief, MAX_TITLE_CHARS) ?? `Task in ${workspace.name}`).slice(0, MAX_TITLE_CHARS);
     // Worktree isolation: the child works in its own managed checkout of the project, so its
     // edits cannot collide with the caller's. The review gates on the fork point, so it is
     // resolved here, before anything is created, and a base git cannot resolve is refused.
-    const isolated = args.isolation === "worktree";
+    const isolated = isolation === "worktree";
     if (isolated && !this.deps.review) throw denial(501, "unsupported", "Worktree isolation is not wired on this server");
     let iso: { worktreeId: string; branch: string; fork: string; ws: WorkspaceInfo } | null = null;
     if (isolated) {
