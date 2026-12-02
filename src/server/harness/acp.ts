@@ -17,7 +17,7 @@ import { embeddedVersion } from "../embedded.js";
 import { applyPerChatToolEnv } from "../platform-win.js";
 import { boundText, isObj, type Obj } from "./agent-events.js";
 import { AcpClient, killAcpChildren, liveAcpChildren } from "./acp-client.js";
-import { foldAcpUpdate, itemsFromAcpFolds, type AcpFold } from "./acp-updates.js";
+import { AcpSubagentBook, foldAcpUpdate, itemsFromAcpFolds, type AcpFold } from "./acp-updates.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import { nodeForMcpServers, ORCH_MCP_SERVER, orchestrateMcpServer, renderHtmlMcpServer } from "./render-extension.js";
 import { HTML_RENDER_MCP_SERVER } from "./render-token.js";
@@ -224,6 +224,8 @@ class AcpLiveChat implements LiveChat {
   /** The list an agent's `plan` update last stated, so a reopened chat shows it. */
   private planTodos: TodoItem[] = [];
   private readonly unknownKinds = new Set<string>();
+  /** Joins `subagent_update` reports to the delegation call they belong to. */
+  private readonly subagents = new AcpSubagentBook();
 
   constructor(
     private readonly adapter: AcpAdapter,
@@ -361,6 +363,11 @@ class AcpLiveChat implements LiveChat {
     const method = typeof frame.method === "string" ? frame.method : null;
     if (method === null) return;
     if (method === "session/update") {
+      // A child session's traffic (params.sessionId is not our session) is the
+      // delegation's detail, not the parent's transcript; the reports ride in
+      // as `subagent_update` on the parent.
+      const outer = isObj(frame.params) && typeof frame.params.sessionId === "string" ? frame.params.sessionId : null;
+      if (outer && this.sessionId && outer !== this.sessionId) return;
       const update = isObj(frame.params) ? frame.params.update : undefined;
       if (!isObj(update)) return;
       if (this.accepting) this.onUpdate(update);
@@ -396,6 +403,7 @@ class AcpLiveChat implements LiveChat {
         this.assistantOpen = false;
         this.openTools.add(fold.toolCallId);
         this.toolInfo.set(fold.toolCallId, { name: fold.name, args: fold.args });
+        this.subagents.ingest(fold);
         this.emit({ type: "tool_start", toolCallId: fold.toolCallId, name: fold.name, args: fold.args, ...(fold.toolKind ? { toolKind: fold.toolKind } : {}) });
         return;
       }
@@ -405,7 +413,15 @@ class AcpLiveChat implements LiveChat {
       case "tool_end": {
         this.openTools.delete(fold.toolCallId);
         this.toolInfo.delete(fold.toolCallId);
+        this.subagents.ingest(fold);
         this.emit({ type: "tool_end", toolCallId: fold.toolCallId, output: boundText(fold.output).text, isError: fold.isError, ...(fold.details ? { details: fold.details } : {}), ...(fold.facts ? { facts: fold.facts } : {}) });
+        return;
+      }
+      case "subagent": {
+        // The call may already hold its own result (a background child reports
+        // later). The report updates the card and leaves that result in place.
+        const linked = this.subagents.ingest(fold);
+        if (linked) this.emit({ type: "tool_update", toolCallId: linked.toolCallId, output: "", keepOutput: true, details: linked.details });
         return;
       }
       case "context":

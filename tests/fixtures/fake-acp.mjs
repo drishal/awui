@@ -23,7 +23,9 @@
 // $FAKE_ACP_RESUME_ONLY advertises sessionCapabilities.resume without loadSession: a resume
 // then replays nothing, so a resumed chat shows its one-line seed instead of a transcript.
 // `session/set_mode` answers {}; the agent's own switch ("modeswitch" prompt) sends
-// current_mode_update. Both land as modeValues in $FAKE_ACP_STATE.
+// current_mode_update. Both land as modeValues in $FAKE_ACP_STATE. "subagents" runs one
+// delegation with a child that reports (announcement, running, idle); "childerror" runs one
+// whose child reports idle with stopReason "error".
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -225,6 +227,29 @@ async function turn(id, text) {
   if (text.includes("modeswitch")) {
     currentMode = "yolo";
     send({ sessionUpdate: "current_mode_update", currentModeId: "yolo" });
+  }
+  // A delegation: the parent's `task` call, then child reports keyed by the child's
+  // session id — the announcement, its running state, and its end (spec: subagents).
+  if (text.includes("subagents")) {
+    const toolCallId = `call-${++toolSeq}`;
+    send({ sessionUpdate: "tool_call", toolCallId, title: "Delegate", name: "task", kind: "other", status: "pending", rawInput: { description: "Scout the tests" } });
+    const child = `sess-child-${toolSeq}`;
+    send({ sessionUpdate: "subagent_update", sessionId: child, title: "Scout", description: "Investigates the failing tests." });
+    send({ sessionUpdate: "subagent_update", sessionId: child, state: { state: "running" } });
+    // The child's own traffic rides the child's sessionId in the frame's params.
+    notify("session/update", { sessionId: child, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child here" } } });
+    send({ sessionUpdate: "subagent_update", sessionId: child, state: { state: "idle", stopReason: "end_turn" } });
+    send({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", content: [{ type: "content", content: { type: "text", text: "child finished" } }] });
+  }
+
+  // A child that fails: its only report is idle with stopReason "error" and an error object.
+  if (text.includes("childerror")) {
+    const toolCallId = `call-${++toolSeq}`;
+    send({ sessionUpdate: "tool_call", toolCallId, title: "Delegate", name: "task", kind: "other", status: "pending", rawInput: { description: "Break the build" } });
+    const child = `sess-child-${toolSeq}`;
+    send({ sessionUpdate: "subagent_update", sessionId: child, title: "Breaker", description: "Will fail." });
+    send({ sessionUpdate: "subagent_update", sessionId: child, state: { state: "idle", stopReason: "error", error: { code: -32000, message: "the child refused" } } });
+    send({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", content: [{ type: "content", content: { type: "text", text: "delegation done" } }] });
   }
 
   if (text.includes("slow")) {

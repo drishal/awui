@@ -316,6 +316,37 @@ describe("the ACP adapter (scripted agent)", () => {
     }
   });
 
+  it("folds subagent_update reports onto the delegation call's card", async () => {
+    const { chat } = await openChat();
+    await chat.send("subagents please", "normal");
+    await until(() => chat.status === "idle" && toolItems(chat)[0]?.subagents !== undefined);
+    const tool = toolItems(chat)[0];
+    expect(tool?.kind === "tool" ? tool.subagents : null).toEqual({
+      mode: "single",
+      runs: [
+        {
+          id: expect.stringMatching(/^sess-child-/),
+          agent: "Scout",
+          task: "Investigates the failing tests.",
+          status: "done",
+          transcript: true,
+        },
+      ],
+    });
+    // The child's own transcript chatter ("child here") never reached the parent's items.
+    expect(chat.snapshot().items.some((i) => i.kind === "assistant" && i.text.includes("child here"))).toBe(false);
+  });
+
+  it("reports a failed child's error on the run card", async () => {
+    const { chat } = await openChat();
+    await chat.send("childerror please", "normal");
+    await until(() => chat.status === "idle" && toolItems(chat)[0]?.subagents !== undefined);
+    const tool = toolItems(chat)[0];
+    const info = tool?.kind === "tool" ? tool.subagents : null;
+    expect(info?.runs[0]).toMatchObject({ agent: "Breaker", status: "done", error: "the child refused" });
+  });
+
+
   it("shows a resumed chat on a no-replay agent as one seed line, and still runs", async () => {
     const bare = new AcpAdapter(agent({ id: "acp-bare", env: { FAKE_ACP_STATE: state, FAKE_ACP_RESUME_ONLY: "1" } }) as never, { home, stateDir: path.join(home, "state") });
     try {

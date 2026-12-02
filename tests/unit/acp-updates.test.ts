@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acpContentText, categoryOfKind, commandsFrom, foldAcpUpdate, itemsFromAcpFolds, type AcpFold } from "../../src/server/harness/acp-updates.js";
+import { AcpSubagentBook, acpContentText, categoryOfKind, commandsFrom, foldAcpUpdate, itemsFromAcpFolds, type AcpFold } from "../../src/server/harness/acp-updates.js";
 
 const fold = (update: Record<string, unknown>, at = 1_700_000_000_000): AcpFold => foldAcpUpdate(update, at);
 
@@ -92,6 +92,70 @@ describe("foldAcpUpdate", () => {
     expect(fold({ sessionUpdate: "config_option_update", configOptions: [{ id: "model" }] })).toEqual({ type: "config", options: [{ id: "model" }] });
     expect(foldAcpUpdate({ content: "no kind" }, 1)).toEqual({ type: "ignore" });
     expect(foldAcpUpdate(null, 1)).toEqual({ type: "ignore" });
+  });
+});
+describe("plan and subagent folds", () => {
+  it("folds an identified items plan as the whole checklist, and a markdown one as a notice", () => {
+    const items = fold({ sessionUpdate: "plan_update", plan: { type: "items", planId: "p1", entries: [{ content: "Step one", priority: "high", status: "completed" }] } });
+    expect(items).toEqual({ type: "todos", todos: [{ text: "Step one", status: "completed" }], at: 1_700_000_000_000 });
+    const markdown = fold({ sessionUpdate: "plan_update", plan: { type: "markdown", planId: "p2", content: "## Steps\n- [ ] a" } });
+    expect(markdown).toEqual({ type: "notice", text: "## Steps - [ ] a", at: 1_700_000_000_000 });
+  });
+
+  it("folds a removed plan as an empty checklist", () => {
+    expect(fold({ sessionUpdate: "plan_removed", planId: "p1" })).toEqual({ type: "todos", todos: [], at: 1_700_000_000_000 });
+  });
+
+  it("folds a subagent_update with its state and error", () => {
+    expect(fold({ sessionUpdate: "subagent_update", sessionId: "sess_c1", title: "Scout", state: { state: "running" } })).toEqual({
+      type: "subagent",
+      childId: "sess_c1",
+      title: "Scout",
+      state: "running",
+    });
+    expect(
+      fold({ sessionUpdate: "subagent_update", sessionId: "sess_c1", state: { state: "idle", stopReason: "error", error: { code: -32000, message: "boom" } } }),
+    ).toEqual({ type: "subagent", childId: "sess_c1", state: "idle", error: "boom" });
+    // No child id, no event.
+    expect(fold({ sessionUpdate: "subagent_update", title: "Ghost" })).toEqual({ type: "ignore" });
+  });
+});
+
+describe("AcpSubagentBook", () => {
+  const start = { type: "tool_start", toolCallId: "call-1", name: "task", args: { description: "Scout the tests" }, category: "other", paths: [], at: 1 } as const;
+  const end = { type: "tool_end", toolCallId: "call-1", output: "", isError: false, at: 2 } as const;
+
+  it("joins child reports to the delegation call and words them as run rows", () => {
+    const book = new AcpSubagentBook();
+    expect(book.ingest(start)).toBeNull();
+    const announce = book.ingest(fold({ sessionUpdate: "subagent_update", sessionId: "sess_c1", title: "Scout", description: "Looks around.", state: { state: "running" } }));
+    expect(announce).toEqual({
+      toolCallId: "call-1",
+      details: { progress: [{ id: "sess_c1", agent: "Scout", task: "Looks around.", status: "running" }] },
+    });
+    // The call's own result ends it; the child's idle report lands after and still attaches.
+    expect(book.ingest(end)).toBeNull();
+    const finished = book.ingest(fold({ sessionUpdate: "subagent_update", sessionId: "sess_c1", state: { state: "idle", stopReason: "end_turn" } }));
+    expect(finished).toEqual({
+      toolCallId: "call-1",
+      details: { results: [{ id: "sess_c1", agent: "Scout", task: "Looks around.", status: "done" }] },
+    });
+  });
+
+  it("reports a child's error from its idle snapshot", () => {
+    const book = new AcpSubagentBook();
+    book.ingest(start);
+    book.ingest(fold({ sessionUpdate: "subagent_update", sessionId: "sess_c2", title: "Breaker" }));
+    const report = book.ingest(fold({ sessionUpdate: "subagent_update", sessionId: "sess_c2", state: { state: "idle", stopReason: "error", error: { message: "the child refused" } } }));
+    expect(report?.details.results).toEqual([{ id: "sess_c2", agent: "Breaker", task: "Scout the tests", status: "done", error: "the child refused" }]);
+  });
+
+  it("keeps a background delegation's card updatable after the call returned", () => {
+    const book = new AcpSubagentBook();
+    book.ingest({ ...start, args: { description: "Background work", background: true } });
+    book.ingest(end);
+    const report = book.ingest(fold({ sessionUpdate: "subagent_update", sessionId: "sess_c3", title: "Later", state: { state: "running" } }));
+    expect(report?.details.background).toBe(true);
   });
 });
 

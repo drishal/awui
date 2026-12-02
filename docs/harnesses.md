@@ -80,7 +80,9 @@ and reasoning levels, so those pills appear only after a chat has seen the
 table (ACP's handshake does not carry them); the model list is per session, so a
 brand-new workspace shows no picker until its first chat opens. `session/update`
 gives text and thought chunks, tool calls with their own `kind`, `locations`,
-`content` (including a `diff`), a `plan` (shown as a notice), `session_info_update`
+`content` (including a `diff`), a `plan` and identified `plan_update`s (the status
+stack's checklist; a markdown plan is a notice; `plan_removed` empties it),
+`subagent_update`s (joined to the delegation call's card as its runs), `session_info_update`
 (a title), `usage_update` (the context ring's own figure), `available_commands_update`
 (the `/` menu) and `config_option_update` (a switched model or effort).
 `session/request_permission` becomes the usual approval card, with the agent's own
