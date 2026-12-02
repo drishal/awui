@@ -1,7 +1,7 @@
 // The harness's primary-role trigger and ordinary popover, or a phone viewport
 // sheet. A native parent sheet may own the role pane through onOpen instead.
 import { createPortal } from "react-dom";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentInfo } from "../../shared/protocol.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { usePopupMorph } from "../model-morph.js";
@@ -38,7 +38,10 @@ export function AgentPicker({ agents, current, disabled, viewportSheet = false, 
     dismissed.current = dismiss;
     setOpen(false);
   }, [dismiss]);
-  useDismiss(wrap, open, () => close(false), { escape: true });
+  // A phone's sheet is portaled out of `wrap`, so a press on one of its options is "outside" the wrap: the menu closed on
+  // the pointer-down and the tap never chose anything. The list counts as inside, wherever it is drawn.
+  const reach = useMemo<RefObject<HTMLElement | null>>(() => ({ get current() { return { contains: (node: Node | null) => !!(wrap.current?.contains(node) || list.current?.contains(node)) } as HTMLElement; } }), []);
+  useDismiss(reach, open, () => close(false), { escape: true });
   const show = () => {
     if (disabled || agents.length === 0) return;
     if (onOpen) { onOpen(); return; }
