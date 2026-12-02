@@ -451,6 +451,28 @@ export class BotMemoryStore {
     await writeJson(this.proposalsFile(), { proposals });
     return { ...proposal };
   }
+  /** Everything a deleted bot leaves behind: the memory and its change list go, its pending
+   * proposals are declined so no card waits on a bot that no longer exists, and the cache
+   * entry drops (a recreated bot with the same id starts empty, never with the old memory). */
+  async forgetBot(botId: string): Promise<void> {
+    await this.load();
+    await this.serial(this.memKey(botId), async () => {
+      this.memos.delete(botId);
+      // `force` ignores ENOENT: a bot that never saved memory leaves nothing to remove.
+      await Promise.all([fs.rm(this.file(botId) ?? "", { force: true }), fs.rm(this.changesFile(botId) ?? "", { force: true })]);
+    });
+    await this.serial("proposals", async () => {
+      const raw = await readJson(this.proposalsFile());
+      if (!isObj(raw) || !Array.isArray(raw.proposals)) return;
+      const proposals = raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null);
+      let changed = false;
+      for (const proposal of proposals) if (proposal.botId === botId && proposal.state === "pending") {
+        proposal.state = "declined";
+        changed = true;
+      }
+      if (changed) await writeJson(this.proposalsFile(), { proposals });
+    });
+  }
 
 }
 /** A bot's pending `memory_propose`: the card the person answers, then it applies or drops. */

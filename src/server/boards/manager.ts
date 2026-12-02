@@ -712,6 +712,8 @@ export class RoomManager implements BoardManager {
     const bots = [...this.bots.values()].filter((existing) => existing.id !== id);
     await this.store.saveBots(bots);
     this.bots.delete(id);
+    // Personal text must not survive a deletion the user believes clears it.
+    await this.memory.forgetBot(id);
   }
 
   // ---- rooms and memberships ------------------------------------------------

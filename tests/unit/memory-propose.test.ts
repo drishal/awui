@@ -281,4 +281,30 @@ describe("memory rows", () => {
     // A row that is not there is a 400, not a silent no-op.
     expect((await a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "delete", kind: "rule", index: 3 })).status).toBe(400);
   });
+
+  it("deleting the bot removes its memory and change files and declines its pending proposals", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["Keep answers short."], preferences: [], worklog: ["2026-12-02: shipped"] }).expect(200);
+    const chat = await botThread(a, t, bot, "fake", ws.id);
+    const parked = call(a, tokenOf(t, chat.chatId), "memory_propose", { kind: "preference", text: "Prefer tables." });
+    void parked.then(() => undefined);
+    const card = await pendingMemCard(t!, chat.chatId);
+    const { readFile, stat } = await import("node:fs/promises");
+    const memoryFile = `${t!.stateDir}/bot-memory/${bot.id}.json`;
+    const changesFile = `${t!.stateDir}/bot-memory/changes/${bot.id}.json`;
+    expect(await stat(memoryFile)).toBeTruthy();
+    await a.delete(`/api/bots/${bot.id}`).expect(200);
+    void card;
+    void parked;
+    expect(await stat(memoryFile).then(() => true).catch(() => false)).toBe(false);
+    expect(await stat(changesFile).then(() => true).catch(() => false)).toBe(false);
+    const stored = JSON.parse(await readFile(`${t!.stateDir}/bot-memory/proposals.json`, "utf8")) as { proposals: Array<{ botId: string; state: string }> };
+    expect(stored.proposals.filter((p) => p.botId === bot.id).every((p) => p.state === "declined")).toBe(true);
+    // A recreation with the same id starts empty, never with the old memory.
+    const again = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    expect((await a.get(`/api/bots/${again.id}/memory`).expect(200)).body).toEqual({ rules: [], preferences: [], worklog: [] });
+  });
 });
