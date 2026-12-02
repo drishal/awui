@@ -173,6 +173,7 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `set_status` | `status` (`working`/`blocked`/`review`/`done`), `comment` (≤200 chars, optional) | yes |
 | `request_decision` | `question` (1–200 chars), `decisionId` (≤128 chars), `message` (≤2 000 chars, optional), `kind` (`confirm`/`select`), `options` (≤6, for select), `waitMs` (≤110 000, optional) | yes |
 | `memory_propose` | `kind` (`rule`/`preference`/`worklog`), `text` (≤500 chars), `waitMs` (≤110 000, optional) | yes |
+| `routine_propose` | `name` (≤80 chars), `prompt` (1–4 000 chars), `schedule` (`{interval, minutes}` 5 to 10 080, or `{cron, expr}`), `botId` (only the caller's own bot), `roomId`, `waitMs` (≤110 000, optional) | yes |
 | `schedule_heartbeat` | `name` (≤80 chars), `prompt` (1–32 000 chars), `intervalMs` (5 minutes to a day), `maxRuns` (≤10 000, optional), `cancelId` (optional) | yes |
 | `mesh_peer_add` | `name`, one of `tls` / `ssh` / `docker`, `awui_path` (optional), `inbound_policy` (optional) | yes |
 | `mesh_peer_pair` | `name` | yes |
@@ -259,6 +260,26 @@ Undo in the Memory tab, never this tool. Only the thread that raised the card an
 sees the first, and nothing is ever auto-answered. Credential-shaped text is refused with a
 reason that names the keychain, and never stored. Proposals persist in
 `bot-memory/proposals.json`; a reopened thread gets its pending cards back.
+
+## Routine proposals
+
+`routine_propose` is how a chat's agent asks for a standing routine. A person answers one **Add a
+routine?** card on the chat that raised it: the schedule, whose routine it becomes, and the whole
+prompt are on the card. **Accept** creates the routine switched off, **Accept and turn on** creates
+it enabled, **Edit** raises an input card prefilled with the prompt and creates the routine switched
+off with the edited text, and **Decline** creates nothing. It is created through the same save as
+`PUT /api/routines` — the dialog's own cadence check, stale bot and room ids, and the caps — so the
+routine is an ordinary one the Routines dialog lists, switches off, edits, and deletes. The model
+creates nothing itself, and a routine cannot run before a person has accepted it. Nothing is ever
+auto-answered: an unanswered card stays pending on its chat (re-raised when the thread reopens) and
+at most three wait on one chat. Only the chat that raised the card answers it (matched by harness
+session too); a second answer sees the first. A thread may name only its own bot — a routine runs
+unattended as a bot, so another bot's profile is refused (`not_your_bot`) — or a room, never both;
+a chat with no bot of its own names none. A credential-shaped prompt or edit is refused with a
+reason that names the keychain, and no card is raised for it. Proposals persist in
+`orchestration/routine-proposals.json`; a routine that failed to create says why on the card and to
+the parked call, and no routine exists either way. An Edit's free text is a write: that answer needs
+`boards.manage` as well as `chat.approve`, like a memory edit's.
 
 | `resident_agent` | optional `name` (1–80 lowercase chars; required to create/query a purpose), `profile`, `workspaceId`, `prompt` (≤32 000 chars, required on first use), `note` (`key`,`text` ≤4 000), `forget` | yes |
 
@@ -626,10 +647,12 @@ parsing the words:
 | `unsupported` | 400 | that harness has no permission modes |
 | `bad_scope` | 400 | a `writeScope` pattern holds `..`; name paths inside the project |
 | `caller_read_only` | 403 | a read-only harness may not delegate |
+| `not_your_bot` | 403 | `routine_propose` named a bot other than the caller's own |
 | `delegated_caller` | 403 | a delegated worker may not schedule a heartbeat; the chat that delegated it can |
 | `mode_escalation_denied` | 403 | a permission mode broader than the caller's own |
 | `max_depth` | 429 | the caller is already as deep as delegation goes |
 | `too_many_tasks` | 429 | a per-chat, per-server, or depth cap |
+| `too_many_proposals` | 429 | three routine proposals already wait on this chat's answer |
 | `too_many_calls` | 429 | this chat went past `callsPerMinute`; the message says when to retry |
 | `unknown_harness` | 422 | no such harness |
 | `harness_unavailable` | 422 | that harness cannot start right now |

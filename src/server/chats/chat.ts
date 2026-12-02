@@ -58,6 +58,7 @@ import { ENVELOPE_BEGIN, visibleOfEnvelope } from "../envelope.js";
 import { approvalTimeoutReason, isDenial } from "../../shared/approval.js";
 import { GATE_REQUEST_PREFIX } from "../orchestration/decisions.js";
 import { MEM_REQUEST_PREFIX } from "../boards/bot-memory.js";
+import { RTN_REQUEST_PREFIX } from "../orchestration/routine-propose.js";
 import { noteChat, noteSessionOfChat } from "../overview-events.js";
 import type { DecisionContext, NormalizerService, ToolDecisionPatch } from "../normalizer/service.js";
 
@@ -1065,6 +1066,14 @@ export class Chat implements CheckpointHost {
    * was not this chat's or was already answered. Absent otherwise.
    */
   memoryGate?: (requestId: string, outcome: string, answer: InteractionAnswer, denialReason?: string) => string | false;
+  /**
+   * The routine gate behind this chat's `rtn-` cards: the orchestrator installs it with the
+   * `routine_propose` tool, and `answer` hands the card's Accept, Accept and turn on, Edit, or
+   * Decline to it instead of the harness, which did not ask for one. It settles the card itself
+   * (settleRoutine) once the routine exists or is refused, so the words it returns are the
+   * answer's to the route; false when the card was not this chat's or was already answered.
+   */
+  routineGate?: (requestId: string, outcome: string, answer: InteractionAnswer, denialReason?: string) => string | false;
   private readonly log = new EventLog();
   /**
    * The last secret values this chat's person typed for the harness, never written anywhere: a
@@ -1975,20 +1984,26 @@ export class Chat implements CheckpointHost {
       this.reducer.resolveRequest(requestId, outcome, denialReason);
       return outcome;
     }
-    // A `mem-` card is this server's own memory gate, not the harness's: the person answers it
-    // through the same route, but the recorded answer goes to the gate, never to the harness,
-    // which did not ask a question of its own. An `mem-<id>-edit` input carries the edited row.
-    if (requestId.startsWith(MEM_REQUEST_PREFIX)) {
-      if (!this.memoryGate) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
+    // A `mem-` or `rtn-` card is this server's own proposal gate, not the harness's: the person
+    // answers it through the same route, but the recorded answer goes to the gate, never to the
+    // harness, which did not ask a question of its own. A `mem-<id>-edit` input carries the edited
+    // row, and an `rtn-<id>-edit` input the routine's edited prompt.
+    const proposal = requestId.startsWith(MEM_REQUEST_PREFIX)
+      ? { gate: this.memoryGate, word: "memory" }
+      : requestId.startsWith(RTN_REQUEST_PREFIX)
+        ? { gate: this.routineGate, word: "routine" }
+        : null;
+    if (proposal !== null) {
+      if (!proposal.gate) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
       const request = this.reducer.pendingRequest(requestId);
       if (!request) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
       if (denialReason && !isDenial(request, answer)) throw new ChatError(400, "bad_denial_reason", "A reason belongs only with this approval's Deny answer");
       const outcome = describeAnswer(request, answer);
-      // The gate settles the card itself, once the row the answer asks for is actually saved: a
-      // card resolved here would read as accepted before the save, and a save that fails (a full
-      // list, a refused secret) would read as accepted anyway. false is an already-answered card.
-      const settled = this.memoryGate(requestId, outcome, answer, denialReason);
-      if (settled === false) throw new ChatError(409, "request_resolved", "This memory card was already answered");
+      // The gate settles the card itself, once what the answer asks for actually happened: a card
+      // resolved here would read as accepted before the write, and a write that fails (a full list,
+      // a refused secret, a stale bot) would read as accepted anyway. false is an answered card.
+      const settled = proposal.gate(requestId, outcome, answer, denialReason);
+      if (settled === false) throw new ChatError(409, "request_resolved", `This ${proposal.word} card was already answered`);
       return settled;
     }
     const request = this.reducer.pendingRequest(requestId);
@@ -2063,6 +2078,34 @@ export class Chat implements CheckpointHost {
    */
   settleMemory(requestId: string, outcome: string): void {
     if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return;
+    if (!this.reducer.pendingRequest(requestId)) return;
+    this.reducer.resolveRequest(requestId, outcome);
+  }
+
+  /**
+   * Put one of this server's own routine cards on the chat as a regular request item: the same
+   * card, stream, snapshot, and answer route as any harness question, so the person answers a
+   * chat's `routine_propose` without knowing it came from the orchestrator.
+   */
+  addPendingRoutine(request: InteractionRequest): void {
+    this.assertOpen();
+    if (!request.id.startsWith(RTN_REQUEST_PREFIX)) throw new ChatError(400, "bad_request_id", `A routine gate request's id starts with ${RTN_REQUEST_PREFIX}`);
+    this.apply({ type: "request", request });
+  }
+
+  /** The `rtn-` card still waiting on the chat, or undefined: the gate's question as the person sees it. */
+  pendingRoutine(requestId: string): InteractionRequest | undefined {
+    if (!requestId.startsWith(RTN_REQUEST_PREFIX)) return undefined;
+    return this.reducer.pendingRequest(requestId);
+  }
+
+  /**
+   * Settle one of this server's own routine cards with what its answer came to. The gate calls this
+   * after the routine exists (or the create was refused), never the answer route: a card resolved
+   * before the save would read as created. No-op when the card is already gone.
+   */
+  settleRoutine(requestId: string, outcome: string): void {
+    if (!requestId.startsWith(RTN_REQUEST_PREFIX)) return;
     if (!this.reducer.pendingRequest(requestId)) return;
     this.reducer.resolveRequest(requestId, outcome);
   }

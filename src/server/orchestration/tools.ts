@@ -8,6 +8,8 @@
 // itself, which is also why these schemas live here and not in protocol.ts (no browser
 // ever sees them).
 import { z } from "zod";
+import { MAX_CRON_CHARS } from "../../shared/routine-schedule.js";
+import { MAX_PROPOSED_INTERVAL_MINUTES, MAX_PROPOSED_NAME_CHARS, MAX_PROPOSED_PROMPT_CHARS, MIN_PROPOSED_INTERVAL_MINUTES } from "./routine-propose.js";
 import type { AgentStatusState, BotProfile } from "../../shared/protocol.js";
 import type { AgentProfileConfig } from "../config.js";
 import type { BoardManager } from "../boards/types.js";
@@ -60,6 +62,24 @@ export const memoryProposeSchema = z
   .object({
     kind: z.enum(["rule", "preference", "worklog"]),
     text: z.string().trim().min(1).max(500),
+    waitMs: z.number().int().min(0).max(MAX_WAIT_MS).optional(),
+  })
+  .strict();
+
+/** A proposed routine's schedule, in the words a model can say: an interval, or the cron expression. */
+export const routineScheduleSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("interval"), minutes: z.number().int().min(MIN_PROPOSED_INTERVAL_MINUTES).max(MAX_PROPOSED_INTERVAL_MINUTES) }).strict(),
+  z.object({ kind: z.literal("cron"), expr: z.string().trim().min(1).max(MAX_CRON_CHARS) }).strict(),
+]);
+
+/** Propose one standing routine for a person to accept on a card; nothing is created or run before they do. */
+export const routineProposeSchema = z
+  .object({
+    name: z.string().trim().min(1).max(MAX_PROPOSED_NAME_CHARS),
+    prompt: z.string().trim().min(1).max(MAX_PROPOSED_PROMPT_CHARS),
+    schedule: routineScheduleSchema,
+    botId: z.string().min(1).max(64).optional(),
+    roomId: z.string().min(1).max(64).optional(),
     waitMs: z.number().int().min(0).max(MAX_WAIT_MS).optional(),
   })
   .strict();
@@ -515,12 +535,38 @@ const DEFINED_TOOLS: OrchTool[] = [
       ["kind", "text"],
     ),
   },
+  {
+    name: "routine_propose",
+    description:
+      "Ask the person for a standing routine: a prompt awui sends this project on a cadence, listed in the Routines dialog like one they made by hand. " +
+      "They answer one card — Accept, Accept and turn on, Edit, or Decline — and nothing is created or run before they do; Accept creates it switched off, so they always see it there before it can run. " +
+      "Name your own bot to run it as that bot, or a room to post into that room, never both; a proposed prompt that looks like a credential is refused.",
+    parameters: object(
+      {
+        name: stringProperty("The routine's name in the list (at most 80 characters).", MAX_PROPOSED_NAME_CHARS),
+        prompt: stringProperty("What each run sends: the whole prompt, shown in full on the card (at most 4000 characters).", MAX_PROPOSED_PROMPT_CHARS),
+        schedule: {
+          type: "object",
+          description: "When it runs: an interval in minutes, or a five-field cron expression.",
+          oneOf: [
+            object({ kind: { type: "string", enum: ["interval"] }, minutes: { type: "integer", minimum: MIN_PROPOSED_INTERVAL_MINUTES, maximum: MAX_PROPOSED_INTERVAL_MINUTES, description: "Minutes between runs, 5 to 10080." } }, ["kind", "minutes"]),
+            object({ kind: { type: "string", enum: ["cron"] }, expr: stringProperty("Five cron fields: minute hour day-of-month month day-of-week.", MAX_CRON_CHARS) }, ["kind", "expr"]),
+          ],
+        },
+        botId: stringProperty("Run it as this bot; omit for your own bot (the only bot a thread may name)."),
+        roomId: stringProperty("Post the prompt into this room instead of opening a chat."),
+        waitMs: { type: "integer", minimum: 0, maximum: MAX_WAIT_MS, description: `How long to wait for the person's answer, in ms (default ${DEFAULT_WAIT_MS}, at most ${MAX_WAIT_MS}).` },
+      },
+      ["name", "prompt", "schedule"],
+    ),
+  },
 ];
 
 /**
  * What a read-only dispatcher's token reaches: delegation, the threads it started, the plan it drafts,
- * its own names and status, and memory proposals (every one asks on a card with Undo; auto-accept
- * never applies to a read-only caller). Every other tool writes somewhere this harness's promise says
+ * its own names and status, and the two proposals (memory and routine: each asks on a card a person
+ * answers, and a routine runs only after that answer, so neither writes from here). Every other tool
+ * writes somewhere this harness's promise says
  * it cannot (config.yml, peers.json, a project's .git, a peer's files), prompts a chat on a timer, or
  * runs work with no review gate, so the gate refuses it by name and the catalogue leaves it out.
  */
@@ -537,6 +583,7 @@ export const READ_ONLY_CALLER_TOOLS: ReadonlySet<string> = new Set([
   "set_status",
   "request_decision",
   "memory_propose",
+  "routine_propose",
 ]);
 
 /** The catalogue one caller is offered: a read-only dispatcher sees only what its token can call. */

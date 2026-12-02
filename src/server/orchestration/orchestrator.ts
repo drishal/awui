@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHandoffBundle, snapshotWorkingTree, transcriptDigest, uploadHandoff, type HandoffSnapshot } from "../mesh/handoff.js";
 import { isApproval } from "../../shared/approval.js";
-import { MAX_DELEGATED_TASKS, type ChatItem, type ChatLineage, type ChatStatus, type DelegatedTaskView, type InteractionRequest, type InteractionAnswer, type NoticeAction, type SendMode, type SessionUsage, type WorkspaceInfo } from "../../shared/protocol.js";
+import { cadenceLabel, cadenceProblem } from "../../shared/routine-schedule.js";
+import { MAX_DELEGATED_TASKS, type ChatItem, type ChatLineage, type ChatStatus, type DelegatedTaskView, type InteractionRequest, type InteractionAnswer, type NoticeAction, type Routine, type RoutineInput, type SendMode, type SessionUsage, type WorkspaceInfo } from "../../shared/protocol.js";
 import type { BoardManager } from "../boards/types.js";
 import { ChatError, errorMessage, namespacedSessionId, type Chat } from "../chats/chat.js";
 import { git } from "../git.js";
@@ -50,6 +51,7 @@ import {
   meshPeerSyncConfigSchema,
   requestDecisionSchema,
   memoryProposeSchema,
+  routineProposeSchema,
   MAX_DELEGATE_BRIEF_CHARS,
   READ_ONLY_CALLER_TOOLS,
   budgetLine,
@@ -58,6 +60,20 @@ import {
   type ToolContext,
   type ToolOutput,
 } from "./tools.js";
+import {
+  ROUTINE_ACCEPT,
+  ROUTINE_ACCEPT_ON,
+  ROUTINE_DECLINE,
+  ROUTINE_EDIT,
+  ROUTINE_SECRET_REFUSAL,
+  RoutineProposalFull,
+  RoutineProposalStore,
+  RTN_REQUEST_PREFIX,
+  intervalCadence,
+  newProposalId,
+  routineCardOf,
+  type RoutineProposal,
+} from "./routine-propose.js";
 import type { OrchestrationLimits } from "./limits.js";
 import { MEM_REQUEST_PREFIX, looksSecret, type MemoryProposal } from "../boards/bot-memory.js";
 import { checkSpend, emptySpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "../boards/budgets.js";
@@ -150,6 +166,17 @@ export interface OrchestratorDeps {
   file: string | null;
   /** `<stateDir>/orchestration/decisions.json`; null keeps the records in memory only (tests). */
   decisionsFile?: string | null;
+  /**
+   * `<stateDir>/orchestration/routine-proposals.json`: the routine cards a person has not answered
+   * yet. Absent keeps them in memory only, so nothing survives a restart.
+   */
+  routineProposalsFile?: string | null;
+  /**
+   * Save a routine the way the Routines dialog does (`PUT /api/routines`, app.ts's own checks and
+   * caps): the one path a person's Accept creates through. Absent leaves `routine_propose` saying
+   * routines are not wired on this server.
+   */
+  saveRoutine?: (input: RoutineInput) => Promise<Routine>;
   /** Where `set_status` writes (agent-status.ts); absent leaves the tool saying it is not wired. */
   statuses?: AgentStatuses;
   /**
@@ -242,6 +269,8 @@ export class Orchestrator {
   private readonly wakeTimes = new Map<string, number[]>();
   private readonly residents: ResidentStore;
   private readonly residentOpen = new Map<string, Promise<unknown>>();
+  /** The routine proposals' one store: read on demand, so no ledger needs loading at start. */
+  private readonly proposals: RoutineProposalStore;
   constructor(private readonly deps: OrchestratorDeps) {
     this.store = new TaskStore(deps.file);
     this.residents = new ResidentStore(deps.file ? deps.file.replace(/tasks\.json$/, "residents.json") : null);
@@ -251,6 +280,7 @@ export class Orchestrator {
       if (parent && !parent.plan) parent.plan = () => this.planFor(parent) ?? null;
     });
     this.decisionStore = new DecisionStore(deps.decisionsFile ?? null);
+    this.proposals = new RoutineProposalStore(deps.routineProposalsFile ?? null);
   }
 
   /** The limits in force for this call: read every time, so a file change applies without a restart. */
@@ -308,6 +338,8 @@ export class Orchestrator {
         return this.requestDecision(caller, requestDecisionSchema.parse(args));
       case "memory_propose":
         return this.memoryPropose(caller, memoryProposeSchema.parse(args));
+      case "routine_propose":
+        return this.routinePropose(caller, routineProposeSchema.parse(args));
       case "set_status":
         return setStatus(caller, setStatusSchema.parse(args), this.deps.statuses);
       case "schedule_heartbeat":
@@ -641,6 +673,17 @@ export class Orchestrator {
         } catch {
           // A chat mid-shutdown refuses the item; the record keeps the question either way.
         }
+      }
+    }
+    // A routine card nobody answered is re-raised the same way: a reopened thread gets the
+    // question back, and nothing is ever created or answered without the person.
+    for (const proposal of await this.proposals.pendingForChat(chat.chatId, chat.sessionId).catch(() => [])) {
+      if (chat.pendingRoutine(`${RTN_REQUEST_PREFIX}${proposal.id}`)) continue;
+      const bot = proposal.botId === null ? null : await this.deps.boards?.getBot(proposal.botId).catch(() => null) ?? null;
+      try {
+        chat.addPendingRoutine(routineCardOf(proposal, bot?.name ?? null));
+      } catch {
+        // A chat mid-shutdown refuses the item; the record keeps the question either way.
       }
     }
     const waiting = this.tasks.filter((task) => task.state === "result_available" && task.wake.pendingSince !== null && task.wake.skipped === null && this.ownTaskOf(task, chat));
@@ -1035,6 +1078,16 @@ export class Orchestrator {
   private readonly memoryWaiters = new Map<string, Set<() => void>>();
 
   /**
+   * Why a routine card created nothing, by proposal id, for the parked `routine_propose` call to
+   * read back: the card says "Not added: …" with the reason, and the agent's answer says the same.
+   * In memory only — the record needs the state, not the reason — and bounded like the memory's.
+   */
+  private readonly routineRefusals = new Map<string, string>();
+
+  /** Callers parked in routine_propose, by proposal id. */
+  private readonly routineWaiters = new Map<string, Set<() => void>>();
+
+  /**
    * Why a row may not be stored as written, if it may not. A secret is not only a shape: a value
    * this chat's person typed into a `secret` request, or one of the server's own environment
    * credentials, is a secret however it reads — and the model that proposes the row has seen both.
@@ -1236,6 +1289,237 @@ export class Orchestrator {
     this.wakeMemoryWaiters(proposal.id);
   }
 
+  // ---- routine proposals ---------------------------------------------------
+
+  /**
+   * `routine_propose`: a chat's agent asks for a standing routine. A person answers one card —
+   * Accept (created switched off), Accept and turn on, Edit, or Decline — on the chat that raised
+   * it; only that answer creates anything, and it lands through the Routines dialog's own save.
+   * The model creates nothing itself, and a routine cannot run before the person has accepted it.
+   */
+  private async routinePropose(
+    caller: Chat,
+    args: { name: string; prompt: string; schedule: { kind: "interval"; minutes: number } | { kind: "cron"; expr: string }; botId?: string; roomId?: string; waitMs?: number },
+  ): Promise<ToolOutput> {
+    if (!this.deps.saveRoutine) throw denial(501, "unsupported", "Routines are not wired on this server");
+    // One target only, the dialog's own rule: a routine runs as a bot or posts into a room.
+    if (args.botId !== undefined && args.roomId !== undefined) throw denial(400, "invalid_request", "Name either a bot or a room, not both");
+    const name = args.name.trim();
+    const prompt = args.prompt.trim();
+    // The card shows the prompt, so a credential in it would be kept and drawn: it is refused
+    // before any card exists, in the words the card and the agent's answer share.
+    if (this.secretRefusal(`${name}\n${prompt}`, caller) !== null) throw denial(422, "secret_refused", ROUTINE_SECRET_REFUSAL);
+    const ownBotId = caller.bot?.id ?? null;
+    // A routine runs unattended as a bot, so a thread may only name its own: another bot's would
+    // run work under a profile this chat does not speak for.
+    if (args.botId !== undefined && args.botId !== ownBotId) {
+      throw denial(403, "not_your_bot", ownBotId === null ? "This chat has no bot, so a routine cannot run as one; name no bot" : "A routine runs as this chat's own bot, never another bot");
+    }
+    const botId = args.botId === undefined ? ownBotId : args.botId;
+    const bot = botId === null ? null : ((await this.deps.boards?.getBot(botId).catch(() => null)) ?? null);
+    if (botId !== null && !bot) throw denial(404, "no_bot", "No such bot profile");
+    if (args.roomId !== undefined) {
+      if (!this.deps.boards) throw denial(404, "orch_off", "Board rooms are not wired on this server");
+      // A stale room id is refused now, not at 3 a.m.: the routine posts there on its cadence.
+      await this.deps.boards.roomSnapshot(args.roomId);
+    }
+    const mapped = args.schedule.kind === "cron" ? { cadence: { kind: "cron" as const, expr: args.schedule.expr } } : intervalCadence(args.schedule.minutes);
+    if ("problem" in mapped) throw denial(400, "invalid_request", mapped.problem);
+    // The dialog's own check: an expression it cannot run is a bad request, in its words.
+    const problem = cadenceProblem(mapped.cadence, Date.now(), "");
+    if (problem) throw denial(400, "invalid_request", problem);
+    let proposal: RoutineProposal;
+    try {
+      proposal = await this.proposals.add({
+        id: newProposalId(),
+        name,
+        prompt,
+        cadence: mapped.cadence,
+        botId: botId ?? null,
+        roomId: args.roomId ?? null,
+        harnessId: bot?.harnessId ?? caller.adapter.id,
+        workspaceId: caller.workspace.id,
+        chatId: caller.chatId,
+        sessionId: caller.sessionId,
+        createdAt: Date.now(),
+      });
+    } catch (error) {
+      if (error instanceof RoutineProposalFull) throw denial(429, "too_many_proposals", error.message);
+      throw denial(500, "store_failed", `The routine proposal could not be saved: ${errorMessage(error)}`);
+    }
+    try {
+      caller.addPendingRoutine(routineCardOf(proposal, bot?.name ?? null));
+    } catch {
+      // The chat closed under the proposal: nothing waits on a card nobody can answer.
+      await this.proposals.markDeclined(proposal.id);
+      throw denial(409, "task_not_running", "This chat is closed; there is no one left to answer for it");
+    }
+    // Bounded park: the answer, a cancel, or the cap ends it. The card stays answerable after the
+    // cap (a later answer still creates the routine), and nothing is ever auto-answered.
+    await this.waitForRoutine(proposal.id, args.waitMs ?? DEFAULT_WAIT_MS);
+    const settled = await this.proposals.get(proposal.id);
+    if (!settled || settled.state === "pending" || settled.state === "creating") {
+      return { text: `Still waiting for the person to answer the routine card (“${name}”). Ask again later, or the person answers the card on this chat.`, data: { proposalId: proposal.id, state: "pending" } };
+    }
+    if (settled.state === "created") {
+      const turnedOn = settled.routineEnabled === true;
+      return {
+        text: `The person accepted the routine (“${settled.name}”, ${cadenceLabel(settled.cadence)}): it is in the Routines dialog, ${turnedOn ? "switched on" : "switched off until they turn it on"}.`,
+        data: { proposalId: settled.id, routineId: settled.routineId, enabled: turnedOn, state: settled.state },
+      };
+    }
+    // A create that failed says why, in the same words the card carries; a person's own Decline is
+    // just that, and no routine was made either way.
+    const refused = this.routineRefusals.get(proposal.id);
+    this.routineRefusals.delete(proposal.id);
+    if (refused !== undefined) return { text: `Not added: ${refused}`, data: { proposalId: proposal.id, state: settled.state } };
+    return { text: `The person declined the routine (“${name}”); nothing was created.`, data: { proposalId: proposal.id, state: settled.state } };
+  }
+
+  /** Park until the routine card is answered, or the cap passes. No timer survives the answer. */
+  private waitForRoutine(proposalId: string, waitMs: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.routineWaiters.get(proposalId)?.delete(wake);
+        resolve();
+      };
+      const wake = () => {
+        void this.proposals.get(proposalId).then((proposal) => {
+          if (!proposal || proposal.state !== "pending") done();
+        });
+      };
+      const timer = setTimeout(done, Math.max(0, waitMs));
+      timer.unref?.();
+      const set = this.routineWaiters.get(proposalId) ?? new Set<() => void>();
+      set.add(wake);
+      this.routineWaiters.set(proposalId, set);
+      // The card can have been answered between the write and this registration.
+      wake();
+    });
+  }
+
+  private wakeRoutineWaiters(proposalId: string): void {
+    for (const wake of [...(this.routineWaiters.get(proposalId) ?? [])]) wake();
+  }
+
+  /**
+   * The gate one chat's `rtn-` answers run through: Accept creates the routine switched off,
+   * Accept and turn on creates it enabled, Edit raises an input card prefilled with the prompt,
+   * and Decline creates nothing. Only the chat that raised the card answers it (its harness
+   * session too, so a resumed chat still does), and the first answer wins. The card is settled by
+   * `settleRoutineCard` once the routine exists or the create was refused, never here.
+   */
+  private answerRoutine(chat: Chat, requestId: string, answer: InteractionAnswer, outcome: string): string | false {
+    if (!requestId.startsWith(RTN_REQUEST_PREFIX)) return false;
+    // The card the person answered must still wait on this chat: an already-settled card is the
+    // route's 409, and another chat's card is never this one's to answer.
+    if (chat.pendingRoutine(requestId) === undefined) return false;
+    const editSuffix = "-edit";
+    const id = requestId.endsWith(editSuffix) ? requestId.slice(RTN_REQUEST_PREFIX.length, -editSuffix.length) : requestId.slice(RTN_REQUEST_PREFIX.length);
+    void this.settleRoutineCard(chat, { requestId, id, isEdit: requestId.endsWith(editSuffix), answer, outcome }).catch((error: unknown) => {
+      chat.settleRoutine(requestId, `Not added: ${errorMessage(error)}`);
+    });
+    return outcome;
+  }
+
+  /**
+   * What one routine card's answer comes to, settled on the card exactly once. Edit raises its
+   * input card; Accept and Accept and turn on create the routine through the dialog's own save;
+   * every other answer creates nothing, and a failed create says why in the parked call's words.
+   */
+  private async settleRoutineCard(chat: Chat, card: { requestId: string; id: string; isEdit: boolean; answer: InteractionAnswer; outcome: string }): Promise<void> {
+    const proposal = await this.proposals.get(card.id);
+    // Another chat's card, or one an earlier answer already moved on: there is nothing left to
+    // create, and the card must not stay answerable for a routine that can no longer land.
+    if (!proposal || proposal.state !== "pending" || (proposal.chatId !== chat.chatId && !(proposal.sessionId !== null && proposal.sessionId === chat.sessionId))) {
+      chat.settleRoutine(card.requestId, "Cancelled");
+      return;
+    }
+    const choice = card.answer.kind === "select" ? card.answer.value : null;
+    if (!card.isEdit && choice === ROUTINE_EDIT) {
+      try {
+        chat.addPendingRoutine({ id: `${RTN_REQUEST_PREFIX}${card.id}-edit`, kind: "input", title: "Edit the routine's prompt", message: proposal.prompt, prefill: proposal.prompt, createdAt: Date.now() });
+      } catch {
+        await this.refuseRoutine(chat, card.requestId, proposal, "the chat closed before the edit was made");
+        return;
+      }
+      chat.settleRoutine(card.requestId, card.outcome);
+      return;
+    }
+    // One answer wins: the record is claimed before anything is written, so a double answer
+    // cannot create two routines. The loser's answer route sees the card already settled.
+    if (!(await this.proposals.claim(proposal.id))) {
+      chat.settleRoutine(card.requestId, "Cancelled");
+      return;
+    }
+    if (card.isEdit && card.answer.kind !== "input") {
+      await this.refuseRoutine(chat, card.requestId, proposal, "that edit did not arrive as text");
+      return;
+    }
+    const text = card.isEdit && card.answer.kind === "input" ? card.answer.value.trim() : proposal.prompt;
+    if (!text) {
+      await this.refuseRoutine(chat, card.requestId, proposal, "that prompt was empty");
+      return;
+    }
+    if (this.secretRefusal(text, chat) !== null) {
+      chat.notice("error", ROUTINE_SECRET_REFUSAL);
+      await this.refuseRoutine(chat, card.requestId, proposal, ROUTINE_SECRET_REFUSAL);
+      return;
+    }
+    const turnOn = !card.isEdit && choice === ROUTINE_ACCEPT_ON;
+    // Decline, a cancel, or any answer that asks for no routine: nothing is created, so the card's
+    // own words are already true. An edited prompt creates the routine switched off, like Accept.
+    if (!card.isEdit && choice !== ROUTINE_ACCEPT && choice !== ROUTINE_ACCEPT_ON) {
+      if (choice === ROUTINE_DECLINE || card.answer.kind === "cancel") {
+        await this.proposals.markDeclined(proposal.id).catch(() => undefined);
+        chat.settleRoutine(card.requestId, card.outcome);
+        this.wakeRoutineWaiters(proposal.id);
+        return;
+      }
+      await this.refuseRoutine(chat, card.requestId, proposal, `that answer did not name one of the card's four choices`);
+      return;
+    }
+    const save = this.deps.saveRoutine;
+    if (!save) {
+      await this.refuseRoutine(chat, card.requestId, proposal, "routines are not wired on this server");
+      return;
+    }
+    try {
+      const routine = await save({
+        name: proposal.name,
+        prompt: text,
+        harnessId: proposal.harnessId,
+        workspaceId: proposal.workspaceId,
+        cadence: proposal.cadence,
+        botId: proposal.botId,
+        roomId: proposal.roomId,
+        enabled: turnOn,
+      });
+      await this.proposals.markCreated(proposal.id, routine.id, routine.enabled).catch(() => undefined);
+      chat.settleRoutine(card.requestId, routine.enabled ? "Added and turned on" : "Added, switched off");
+    } catch (error) {
+      // A stale bot, a full list, a schedule that cannot run: the routine is not created, so the
+      // card says so instead of an Accept the person clicked.
+      await this.refuseRoutine(chat, card.requestId, proposal, errorMessage(error));
+      return;
+    }
+    this.wakeRoutineWaiters(proposal.id);
+  }
+
+  /**
+   * Say no to one routine card with the reason nothing was created. The parked `routine_propose`
+   * call reads the same reason, so the agent is told what the person read.
+   */
+  private async refuseRoutine(chat: Chat, requestId: string, proposal: RoutineProposal, reason: string): Promise<void> {
+    // Bounded: a reason read by no parked call (the wait already ended) must not pile up.
+    if (this.routineRefusals.size >= 32) this.routineRefusals.delete(this.routineRefusals.keys().next().value as string);
+    this.routineRefusals.set(proposal.id, reason);
+    await this.proposals.markDeclined(proposal.id).catch(() => undefined);
+    chat.settleRoutine(requestId, `Not added: ${reason}`);
+    this.wakeRoutineWaiters(proposal.id);
+  }
+
   private async readyDecisions(): Promise<void> {
     this.decisionsReady ??= this.loadDecisions();
     return this.decisionsReady;
@@ -1280,6 +1564,9 @@ export class Orchestrator {
     // A Remember-this card belongs to the bot whose thread raised it; a harness question is
     // never routed here (chat.answer only calls this for `mem-` ids).
     chat.memoryGate = (requestId, outcome, answer) => this.answerMemory(chat, requestId, answer, outcome);
+    // A routine card is the same kind of question on the same route: only the chat that raised
+    // it answers, and only that answer creates the routine.
+    chat.routineGate = (requestId, outcome, answer) => this.answerRoutine(chat, requestId, answer, outcome);
   }
 
   /**

@@ -91,6 +91,7 @@ import {
   routineSchema,
   routineRunsQuerySchema,
   type Routine,
+  type RoutineInput,
   type RoutineOutcome,
   sessionBulkMarkSchema,
   sessionOrderSchema,
@@ -145,6 +146,7 @@ import { foldInto } from "./boards/budgets.js";
 import { BudgetNotes } from "./budget-notes.js";
 import { botChatContract } from "./boards/context.js";
 import { MEM_REQUEST_PREFIX } from "./boards/bot-memory.js";
+import { RTN_REQUEST_PREFIX } from "./orchestration/routine-propose.js";
 import { botStartConfig } from "./boards/bot-start.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
@@ -755,15 +757,16 @@ export async function createApp(deps: AppDeps) {
   const requireGrant = makeRequireGrant(grantsOf);
 
   /**
-   * A memory card's Edit answer carries free text, and that text becomes a row: it is a memory
-   * write, not an approval, so it also needs `boards.manage`. Accepting the model's own proposal
-   * stays an approval. A room namespaces its card ids by invocation (`<invocation>:mem-…`), so the
-   * check reads the id's last segment.
+   * A proposal card's Edit answer carries free text, and that text becomes what is written: a
+   * memory row, or a routine's prompt. That is a write, not an approval, so it also needs
+   * `boards.manage`. Accepting the model's own proposal stays an approval. A room namespaces its
+   * card ids by invocation (`<invocation>:mem-…`), so the check reads the id's last segment.
    */
-  const memoryEditGrant = (req: Request<{ id: string; requestId: string }>, res: Response, next: NextFunction): void => {
+  const freeTextCardGrant = (req: Request<{ id: string; requestId: string }>, res: Response, next: NextFunction): void => {
     const id = req.params.requestId;
     const raw = id.slice(id.lastIndexOf(":") + 1);
-    if (!raw.startsWith(MEM_REQUEST_PREFIX) || !raw.endsWith("-edit")) return next();
+    const edit = raw.endsWith("-edit") && (raw.startsWith(MEM_REQUEST_PREFIX) || raw.startsWith(RTN_REQUEST_PREFIX));
+    if (!edit) return next();
     return requireGrant("boards.manage")(req, res, next);
   };
   // Delegated tasks: one record store in the state folder, shared by every chat in this process.
@@ -786,6 +789,9 @@ export async function createApp(deps: AppDeps) {
     ...(integrationLedger ? { review: integrationLedger } : {}),
     file: deps.stateDir ? path.join(deps.stateDir, "orchestration", "tasks.json") : null,
     decisionsFile: deps.stateDir ? path.join(deps.stateDir, "orchestration", "decisions.json") : null,
+    routineProposalsFile: deps.stateDir ? path.join(deps.stateDir, "orchestration", "routine-proposals.json") : null,
+    // A person's Accept on a `routine_propose` card creates through the dialog's own save, below.
+    saveRoutine: (input) => saveRoutine(input),
     statuses: agentStatuses,
     // A bound resident's session is tagged with its bot (first tag wins, as bot threads are),
     // so it shows under that bot in Team; residents and bots keep their own stores.
@@ -2598,8 +2604,12 @@ export async function createApp(deps: AppDeps) {
     }
     return runRoutine(routine, target.workspace, target.adapter, manager, { ...hooks, bot: target.bot });
   };
-  app.put("/api/routines", requireGrant("routines.manage"), async (req, res) => {
-    const input = body(routineSchema, req);
+  /**
+   * One routine saved through the dialog's own checks: a schedule that cannot run, stale ids, and
+   * the store's caps are refused in the dialog's words. A routine a person accepts on a
+   * `routine_propose` card comes through here too, so an agent cannot create one by another path.
+   */
+  const saveRoutine = async (input: RoutineInput): Promise<Routine> => {
     // A schedule that cannot run is a bad request, said in the dialog's words (the shape
     // cannot check a cron expression's meaning, only its length).
     const problem = cadenceProblem(input.cadence ?? { kind: "daily", hour: 9, minute: 0 }, Date.now(), input.timezone ?? "");
@@ -2618,12 +2628,15 @@ export async function createApp(deps: AppDeps) {
     }
     if (input.roomId) await board().roomSnapshot(input.roomId);
     try {
-      res.json(await routines.save(input));
+      return await routines.save(input);
     } catch (error) {
       const text = errorMessage(error);
       if (/^At most /.test(text)) throw new ChatError(409, "too_many_routines", text);
       throw new ChatError(400, "bad_routine", text);
     }
+  };
+  app.put("/api/routines", requireGrant("routines.manage"), async (req, res) => {
+    res.json(await saveRoutine(body(routineSchema, req)));
   });
   /**
    * Run a routine now, outside its cadence: the same run the next tick would make, and
@@ -2788,7 +2801,7 @@ export async function createApp(deps: AppDeps) {
     sendInteractionFormDocument(res, html);
   });
 
-  app.post("/api/rooms/:id/requests/:requestId/answer", requireGrant("chat.approve"), memoryEditGrant, async (req, res) => {
+  app.post("/api/rooms/:id/requests/:requestId/answer", requireGrant("chat.approve"), freeTextCardGrant, async (req, res) => {
     const { answer, denialReason } = body(roomAnswerSchema, req);
     await board().answerRequest(req.params.id, req.params.requestId, answer, denialReason);
     res.json({ ok: true });
@@ -4026,7 +4039,7 @@ export async function createApp(deps: AppDeps) {
     sendInteractionFormDocument(res, html);
   });
 
-  app.post("/api/chats/:id/requests/:requestId", requireGrant("chat.approve"), memoryEditGrant, async (req, res) => {
+  app.post("/api/chats/:id/requests/:requestId", requireGrant("chat.approve"), freeTextCardGrant, async (req, res) => {
     const chat = manager.get(req.params.id);
     const { answer, denialReason } = body(answerSchema, req);
     const outcome = chat.answer(req.params.requestId, answer, denialReason);
