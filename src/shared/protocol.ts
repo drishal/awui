@@ -2895,13 +2895,18 @@ export interface RoomInfo {
 }
 
 /** A rooms-list row. */
+/** A rooms-list row. */
 export interface RoomSummary {
   id: string;
   name: string;
   topic: string | null;
   archived: boolean;
+  /** The project this room belongs to, so a dashboard filter can keep it in view. */
+  workspaceId: string;
   leadName: string | null;
   memberCount: number;
+  /** The bot profiles in the room, so a dashboard filter can keep it in view. */
+  botIds: string[];
   status: "idle" | "queued" | "running" | "waiting";
   pendingCount: number;
   lastActivityAt: number | null;

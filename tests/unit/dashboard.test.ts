@@ -22,8 +22,10 @@ const room = (id: string, extra: Partial<RoomSummary> = {}): RoomSummary => ({
   name: id,
   topic: null,
   archived: false,
+  workspaceId: "w",
   leadName: "lead",
   memberCount: 2,
+  botIds: [],
   status: "idle",
   pendingCount: 0,
   lastActivityAt: now - 3_600_000,
@@ -187,11 +189,15 @@ describe("rooms on the board", () => {
     expect(boardCounts(cards)).toEqual({ needs: 1, working: 2, done: 1 });
   });
 
-  it("leaves rooms off a board narrowed by a project or a bot it cannot be checked against", () => {
-    const rooms = [room("waiting", { status: "waiting" })];
-    expect(boardRooms(rooms).needs.map((r) => r.id)).toEqual(["waiting"]);
-    expect(boardRooms(rooms, { project: "w" }).needs).toEqual([]);
-    expect(boardRooms(rooms, { bot: "b1" }).needs).toEqual([]);
+  it("keeps rooms in view when a project or bot filter matches, and hides them only when it does not", () => {
+    const rooms = [
+      room("mine", { status: "waiting", workspaceId: "w", botIds: ["b1"] }),
+      room("other-project", { status: "waiting", workspaceId: "v", botIds: ["b1"] }),
+      room("other-bot", { status: "waiting", workspaceId: "w", botIds: ["b2"] }),
+    ];
+    expect(boardRooms(rooms).needs.map((r) => r.id)).toEqual(["mine", "other-bot", "other-project"]);
+    expect(boardRooms(rooms, { project: "w" }).needs.map((r) => r.id)).toEqual(["mine", "other-bot"]);
+    expect(boardRooms(rooms, { bot: "b1" }).needs.map((r) => r.id)).toEqual(["mine", "other-project"]);
   });
 });
 

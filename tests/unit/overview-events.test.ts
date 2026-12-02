@@ -8,7 +8,7 @@ const harnessId = asHarnessId("fake");
 const session: ProjectSession = { id: "fake:abc", harnessId, workspaceId: "w1", title: "Old", updatedAt: "2026-01-01T00:00:00.000Z" };
 const usage = { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: null, unpriced: 0 };
 const base: SessionsOverview = { workspaces: [], sessions: [session], errors: [] };
-const room: RoomSummary = { id: "r1", name: "Room", topic: null, archived: false, leadName: "A", memberCount: 2, status: "idle", pendingCount: 0, lastActivityAt: 1, usage };
+const room: RoomSummary = { id: "r1", name: "Room", topic: null, archived: false, workspaceId: "w1", leadName: "A", memberCount: 2, botIds: [], status: "idle", pendingCount: 0, lastActivityAt: 1, usage };
 
 describe("lightweight overview reconciliation", () => {
   it("creates native-session ids exactly as harness-scoped, and clears live status on disposal", () => {

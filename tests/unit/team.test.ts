@@ -70,7 +70,7 @@ const SCOUT = bot({ id: "b-scout", name: "Scout", harnessId: "awui", role: "rese
 const CRITIC = bot({ id: "b-critic", name: "Critic", harnessId: "fake-b", role: "critic" });
 
 const rooms: RoomSummary[] = [
-  { id: "r1", name: "Ship it", topic: null, archived: false, leadName: "Atlas", memberCount: 2, status: "idle", pendingCount: 0, lastActivityAt: 1, usage: { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: null, unpriced: 0 } },
+  { id: "r1", name: "Ship it", topic: null, archived: false, workspaceId: "ws", leadName: "Atlas", memberCount: 2, botIds: [], status: "idle", pendingCount: 0, lastActivityAt: 1, usage: { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: null, unpriced: 0 } },
 ];
 
 describe("orderBots", () => {

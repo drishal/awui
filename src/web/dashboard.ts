@@ -143,15 +143,17 @@ export const boardCounts = <T>(cards: Record<BoardColumn, T[]>): Record<BoardCol
 const byRoomRecency = (a: RoomSummary, b: RoomSummary): number => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.name.localeCompare(b.name);
 
 /**
- * The board's rooms by column: unarchived only, the most recently active first. A room's
- * summary names neither its project nor its members, so a project or bot filter — which it
- * cannot be checked against — leaves rooms off the board rather than showing a room the
- * person did not ask for.
+ * The board's rooms by column: unarchived only, the most recently active first. A project
+ * filter keeps rooms in that project; a bot filter keeps rooms that include that bot.
  */
 export function boardRooms(rooms: readonly RoomSummary[], opts: Pick<BoardOptions, "project" | "bot"> = {}): Record<BoardColumn, RoomSummary[]> {
   const out: Record<BoardColumn, RoomSummary[]> = { needs: [], working: [], done: [] };
-  if (opts.project || opts.bot) return out;
-  for (const room of rooms) if (!room.archived) out[roomColumnOf(room)].push(room);
+  for (const room of rooms) {
+    if (room.archived) continue;
+    if (opts.project && room.workspaceId !== opts.project) continue;
+    if (opts.bot && !room.botIds.includes(opts.bot)) continue;
+    out[roomColumnOf(room)].push(room);
+  }
   for (const column of BOARD_COLUMNS) out[column].sort(byRoomRecency);
   return out;
 }

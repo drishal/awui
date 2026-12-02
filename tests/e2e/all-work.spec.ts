@@ -113,7 +113,7 @@ test("a waiting room needs you, the Bot filter shows that bot's thread, and its 
   await expect(page).toHaveURL(new RegExp(`room=${room.room.id}`));
 
   // The Bot filter: that bot's thread, on its own harness, with its model on the card; no
-  // untagged thread, and no room (a room's summary names no members to match a bot against).
+  // untagged thread, and no room that does not include this bot.
   await openAllWork(page);
   await page.getByRole("button", { name: "Bot", exact: true }).click();
   await page.getByRole("option", { name: /^Fake B bot/ }).click();
