@@ -1022,7 +1022,8 @@ export interface InteractionRequest {
   /**
    * A value the person must not be shown back: a sudo password, a skill secret, a vault unlock.
    * The card masks what is typed and never fills it from `prefill`; the answer still travels as
-   * an ordinary `input` and neither the server nor the clients keep it after delivery.
+   * an ordinary `input`, and a client keeps nothing after delivery. The server keeps the last few
+   * values in memory only, never on disk, so a bot memory row that repeats one is refused.
    */
   secret?: boolean;
   /** Absolute epoch ms when the harness gives up on its own. */

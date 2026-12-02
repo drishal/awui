@@ -65,6 +65,18 @@ describe("bot memory store", () => {
     const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
     expect(looksSecret("api-key: sk-abcdef123456")).toBe(true);
     expect(looksSecret("Prefer short answers.")).toBe(false);
+    // The shapes a key arrives in, not only a keyword and a value: a PEM block (whole or cut off),
+    // a GitHub fine-grained token, a Slack token, a GitLab one, and the "… is <value>" wording.
+    expect(looksSecret("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----")).toBe(true);
+    expect(looksSecret("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk")).toBe(true);
+    expect(looksSecret("github_pat_11ABCDEFG0123456789_abcdefghijklmnop")).toBe(true);
+    expect(looksSecret("xoxb-123456789012-abcdefghijkl")).toBe(true);
+    expect(looksSecret("xoxp-987654321098-zyxwvutsrqpo")).toBe(true);
+    expect(looksSecret("glpat-abcdefghij23456789")).toBe(true);
+    expect(looksSecret("the sudo password is hunter2")).toBe(true);
+    // Prose about a password is not a password.
+    expect(looksSecret("The password is stored in your keychain, never here.")).toBe(false);
+    expect(looksSecret("Work line: shipped the private-key rotation script.")).toBe(false);
     const res = await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["api-key: sk-abcdef123456"], preferences: [], worklog: [] });
     expect(res.status).toBe(422);
     expect(String(res.body.code ?? res.body.error ?? "")).toMatch(/secret/i);

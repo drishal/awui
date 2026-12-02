@@ -52,9 +52,17 @@ export function residentKey(caller: ResidentCaller, name: string): string {
 export function redactNote(input: string): string {
   return input
     .replace(/(?:Bearer|Basic|token|api[_ -]?key|apikey|authorization|password|secret|session[_ -]?id)[\s:=]+[A-Za-z0-9_./+=:@%\-]{6,}/gi, "[redacted credential]")
+    // "the password is hunter2": a word between the keyword and the value, which the rule above
+    // cannot see. A digit in the value keeps ordinary prose ("the password is stored there") out.
+    .replace(/\b(?:password|passphrase|secret|token|api[_ -]?key)\s+is\s+["']?[^\s"']*[0-9][^\s"']*/gi, "[redacted credential]")
     .replace(/(?:eyJ[a-zA-Z0-9_-]{10,}\.){2}[a-zA-Z0-9_-]{8,}/g, "[redacted token]")
     .replace(/[a-zA-Z0-9_\-]{24,}\.[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{20,}/g, "[redacted token]")
-    .replace(/(?:sk|rk|ghp|AKIA|ASIA)[A-Za-z0-9]{8,}/g, "[redacted credential]");
+    .replace(/(?:sk|rk|ghp|gho|ghs|ghu|glpat|github_pat_)[_-]?[A-Za-z0-9_-]{8,}/g, "[redacted credential]")
+    .replace(/(?:AKIA|ASIA)[A-Za-z0-9]{8,}/g, "[redacted credential]")
+    // Slack's bot, user, app, and refresh tokens.
+    .replace(/xox[abpr]-[A-Za-z0-9-]{10,}/g, "[redacted credential]")
+    // A PEM block is a credential whole; a bare header is one already, with its body cut off.
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "[redacted credential]")
 }
 
 export class ResidentStore {

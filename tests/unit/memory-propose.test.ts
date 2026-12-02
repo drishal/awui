@@ -184,6 +184,55 @@ describe("memory_propose", () => {
     expect(await botMemory(a, bot.id)).toEqual({ rules: [], preferences: [], worklog: [] });
   });
 
+  it("refuses a row that repeats a value this chat's person typed into a secret request", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const chat = await botThread(a, t, bot, "fake", ws.id);
+    // The fake harness asks for a masked password; the person types a value with no credential
+    // shape at all, so only the chat's own memory of it can refuse a row that repeats it.
+    const secret = "correcthorsebattery";
+    await a.post(`/api/chats/${chat.chatId}/messages`).send({ text: "sudo the disk check" }).expect(202);
+    const asked = () => t!.manager.get(chat.chatId).snapshot().pending.find((r) => r.secret === true);
+    await waitUntil(() => asked() !== undefined);
+    await a.post(`/api/chats/${chat.chatId}/requests/${asked()?.id}`).send({ answer: { kind: "input", value: secret } }).expect(200);
+    await waitUntil(() => t!.manager.get(chat.chatId).status === "idle");
+    const proposed = await call(a, tokenOf(t, chat.chatId), "memory_propose", { kind: "rule", text: `The disk check uses ${secret}.` });
+    expect(proposed.status).toBe(422);
+    expect(proposed.body.code).toBe("secret_refused");
+    expect(JSON.stringify(proposed.body)).toMatch(/keychain/i);
+    // The edit path refuses it too: an accepted card's free text is not a way around the check.
+    const parked = call(a, tokenOf(t, chat.chatId), "memory_propose", { kind: "worklog", text: "2026-12-02: ran the disk check" });
+    void parked.then(() => undefined);
+    const card = await pendingMemCard(t!, chat.chatId);
+    await a.post(`/api/chats/${chat.chatId}/requests/${card.id}`).send({ answer: { kind: "select", value: "Edit" } }).expect(200);
+    await waitUntil(() => t!.manager.get(chat.chatId).snapshot().pending.some((r) => r.id === `${card.id}-edit`));
+    await a.post(`/api/chats/${chat.chatId}/requests/${card.id}-edit`).send({ answer: { kind: "input", value: `reused ${secret} here` } }).expect(200);
+    const done = await parked;
+    expect(String(done.body.text)).toMatch(/not saved/i);
+    expect(String(done.body.text)).toMatch(/keychain/i);
+    expect(await botMemory(a, bot.id)).toEqual({ rules: [], preferences: [], worklog: [] });
+  });
+
+  it("refuses a row that repeats one of the server's own environment secrets", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const value = "envonlysecretvalue";
+    process.env.AWUI_TEST_API_KEY = value;
+    try {
+      const chat = await botThread(a, t, bot, "fake", ws.id);
+      const proposed = await call(a, tokenOf(t, chat.chatId), "memory_propose", { kind: "preference", text: `The key is ${value}.` });
+      expect(proposed.status).toBe(422);
+      expect(proposed.body.code).toBe("secret_refused");
+      expect(await botMemory(a, bot.id)).toEqual({ rules: [], preferences: [], worklog: [] });
+    } finally {
+      delete process.env.AWUI_TEST_API_KEY;
+    }
+  });
+
   it("refuses credential-shaped text and a chat with no bot", async () => {
     t = await makeTestApp();
     const a = await agent(t);

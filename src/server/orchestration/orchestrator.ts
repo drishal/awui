@@ -100,6 +100,22 @@ const MESH_PAIR_REQUEST_PREFIX = "dc-mesh-pair-";
 /** The one sentence a refused secret gets: the card, the notice, and the bot's own answer all say it. */
 const MEMORY_SECRET_REFUSAL = "That looks like a credential: memory never stores secrets — use your keychain or password manager instead";
 
+/**
+ * The environment's own credential values, for refusing a memory row that repeats one. The name
+ * filter is KEY, TOKEN, SECRET, PASSWORD, or PAT — with one exception: a bare PAT also names PATH,
+ * whose value is a list of folders, and a work-log line naming any of them would be refused for
+ * nothing. So a PAT here does not go on with an H.
+ */
+function environmentSecrets(): string[] {
+  const values: string[] = [];
+  for (const [name, value] of Object.entries(process.env)) {
+    if (typeof value !== "string" || value.length < 8) continue;
+    if (!/KEY|TOKEN|SECRET|PASSWORD|PAT(?!H)/i.test(name)) continue;
+    values.push(value);
+  }
+  return values;
+}
+
 /** One pairing card in flight: the link it was raised over, the key and SAS it showed, and the person's verdict once given. */
 interface MeshPairPending {
   chatId: string;
@@ -1019,6 +1035,17 @@ export class Orchestrator {
   private readonly memoryWaiters = new Map<string, Set<() => void>>();
 
   /**
+   * Why a row may not be stored as written, if it may not. A secret is not only a shape: a value
+   * this chat's person typed into a `secret` request, or one of the server's own environment
+   * credentials, is a secret however it reads — and the model that proposes the row has seen both.
+   */
+  private secretRefusal(text: string, chat: Chat): string | null {
+    if (looksSecret(text)) return MEMORY_SECRET_REFUSAL;
+    const known = [...chat.secretValues(), ...environmentSecrets()];
+    return known.some((value) => value.length >= 8 && text.includes(value)) ? MEMORY_SECRET_REFUSAL : null;
+  }
+
+  /**
    * `memory_propose`: a bot proposes one row for its own bot's memory. Rules and preferences
    * always ask on a Remember this? card (Accept / Edit / Decline); a work-log line saves at once
    * when the bot's editor allows auto-accept — never for a read-only caller, whose writes are all
@@ -1030,7 +1057,7 @@ export class Orchestrator {
     const botId = caller.bot?.id;
     if (!botId) throw denial(403, "not_a_bot", "Only a bot's own chat may propose to its memory");
     const text = args.text.trim();
-    if (looksSecret(text)) throw denial(422, "secret_refused", MEMORY_SECRET_REFUSAL);
+    if (this.secretRefusal(text, caller) !== null) throw denial(422, "secret_refused", MEMORY_SECRET_REFUSAL);
     const profile = await this.deps.boards.getBot(botId).catch(() => null);
     if (!profile) throw denial(404, "no_bot", "No such bot profile");
     const readOnly = caller.adapter.capabilities.readOnlyHarness === true;
@@ -1168,7 +1195,7 @@ export class Orchestrator {
       await this.refuseMemory(chat, card.requestId, proposal, "that row was empty");
       return;
     }
-    if (looksSecret(text)) {
+    if (this.secretRefusal(text, chat) !== null) {
       chat.notice("error", MEMORY_SECRET_REFUSAL);
       await this.refuseMemory(chat, card.requestId, proposal, MEMORY_SECRET_REFUSAL);
       return;

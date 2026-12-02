@@ -163,6 +163,8 @@ async function readEnds(file: string, size: number): Promise<string> {
 }
 
 const MAX_LOG_EVENTS = 5000;
+/** How many secret answers one chat keeps in memory, for refusing a memory edit that repeats one. */
+const MAX_SECRET_ANSWERS = 8;
 const DELTA_FLUSH_MS = 30;
 /** A change in the number of attached streams is announced after this long, so a reconnect (one leaves, one arrives) does not flicker. */
 const VIEWERS_DEBOUNCE_MS = 1000;
@@ -1061,6 +1063,12 @@ export class Chat implements CheckpointHost {
    */
   memoryGate?: (requestId: string, outcome: string, answer: InteractionAnswer, denialReason?: string) => string | false;
   private readonly log = new EventLog();
+  /**
+   * The last secret values this chat's person typed for the harness, never written anywhere: a
+   * memory write that repeats one is refused, because the model that proposes it has already seen
+   * it. Bounded, and cleared with the chat.
+   */
+  private readonly secretAnswers: string[] = [];
   private readonly timing = new Timing();
   private readonly reducer: EventReducer;
   private context: ContextUsage | null = null;
@@ -1984,6 +1992,9 @@ export class Chat implements CheckpointHost {
     if (!request) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
     if (denialReason && !isDenial(request, answer)) throw new ChatError(400, "bad_denial_reason", "A reason belongs only with this approval's Deny answer");
     const outcome = describeAnswer(request, answer);
+    // A secret the person typed for the harness is kept here, in memory only and bounded, so a bot
+    // memory row that repeats it can be refused: the model saw it, and memory never stores secrets.
+    this.rememberSecret(request, answer);
     // Synchronous check-deliver-resolve: the first answer wins, later ones see 409.
     const delivered = this.live.answer(requestId, answer);
     if (!delivered) {
@@ -2052,6 +2063,23 @@ export class Chat implements CheckpointHost {
     if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return;
     if (!this.reducer.pendingRequest(requestId)) return;
     this.reducer.resolveRequest(requestId, outcome);
+  }
+
+  /**
+   * The secret values this chat's person typed for its harness, newest last: what a memory edit
+   * must not repeat. In memory only — the words went to the harness and were never stored here.
+   */
+  secretValues(): string[] {
+    return [...this.secretAnswers];
+  }
+
+  /** Keep a secret answer's value, bounded, so a memory write carrying it can be refused. */
+  private rememberSecret(request: InteractionRequest, answer: InteractionAnswer): void {
+    if (request.secret !== true || answer.kind !== "input") return;
+    const value = answer.value.trim();
+    if (value.length < 8) return;
+    this.secretAnswers.push(value);
+    if (this.secretAnswers.length > MAX_SECRET_ANSWERS) this.secretAnswers.shift();
   }
 
   /**
