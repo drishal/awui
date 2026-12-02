@@ -293,7 +293,7 @@ export function GitPanel({ chatId, git, at, onRefresh, onClose: closed }: { chat
                 <span className="muted">working tree clean</span>
               ) : (
                 <span className="git-fact-counts">
-                  {countsLine(git)}
+                  <code>{countsLine(git)}</code>
                   <DiffBadge added={git.added} removed={git.removed} />
                 </span>
               )}
