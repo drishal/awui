@@ -284,7 +284,8 @@ export class RpcPeer {
   /** One already-complete wire write (the preamble carries its own newline). */
   private enqueueRaw(text: string): void {
     if (this.closeReason !== null) return;
-    this.queuedBytes += text.length;
+    // Bytes as written, not UTF-16 units: a multibyte-heavy line is up to three times its length.
+    this.queuedBytes += Buffer.byteLength(text);
     if (this.queuedBytes > MAX_QUEUED_BYTES) {
       // The other side stopped reading: drop the link instead of buffering forever.
       this.close(`backpressure: more than ${MAX_QUEUED_BYTES} bytes waiting to be written`);
@@ -323,7 +324,7 @@ export class RpcPeer {
         return;
       }
       this.queue.shift();
-      this.queuedBytes -= text.length;
+      this.queuedBytes -= Buffer.byteLength(text);
       if (!ok) {
         this.draining = true;
         this.output.once("drain", () => {

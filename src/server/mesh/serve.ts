@@ -250,7 +250,8 @@ const handoffChunkSchema = z
   .object({
     uploadId: z.string().min(1).max(64),
     index: z.number().int().min(0),
-    data: z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, "not base64"),
+    // One chunk is at most 512 KiB raw (HANDOFF_CHUNK_BYTES): 699 052 base64 characters. Refused before it is decoded.
+    data: z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, "not base64").max(699_052),
   })
   .strict();
 const handoffIdSchema = z.object({ uploadId: z.string().min(1).max(64) }).strict();
