@@ -73,6 +73,24 @@
   white-space: nowrap;
 }
 
+/* The project's name is a button that starts a chat in it (a new tab). It keeps the crumb's look at rest and takes
+   the title's ink under the pointer or the keyboard, so it reads as a word first and a control second. */
+button.chat-path-link {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-family: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur-hover) ease;
+}
+button.chat-path-link:hover,
+button.chat-path-link:focus-visible {
+  color: var(--text);
+}
+
 /* The slash at weight 400 in the quieter ink: a separator, not a third word. */
 .chat-crumb-sep {
   flex: none;

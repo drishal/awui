@@ -226,6 +226,19 @@ test("a project's + opens its start screen in a new tab, without replacing the s
   await expect(page.getByTestId("user-prompt")).toHaveText(["second chat in alpha"]);
 });
 
+test("the project's name in the header starts a chat there in a new tab, and the chat being read stays", async ({ page }) => {
+  await signInAndOpen(page);
+  await sendAndWait(page, "the chat I am reading");
+  const before = await tabs(page).count();
+  await page.getByRole("button", { name: "New chat in alpha" }).first().click();
+  await expect(page.getByRole("heading", { name: /What should Fake do in alpha\?/ })).toBeVisible();
+  await expect(tabs(page)).toHaveCount(before + 1);
+  await expect(page.getByRole("textbox", { name: box })).toBeFocused();
+  // The chat it was started from is still one tab away, untouched.
+  await page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /the chat I am reading/ }).click();
+  await expect(page.getByTestId("user-prompt")).toHaveText(["the chat I am reading"]);
+});
+
 test("a share's text and image wait in the start screen's box and go with the first message", async ({ page }) => {
   await signInAndOpen(page);
   await page.keyboard.press("Escape");

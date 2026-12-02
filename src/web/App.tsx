@@ -2823,9 +2823,11 @@ export function App() {
             ) : (
               <>
                 {chat?.capabilities.supportsProjectFolders ? (
-                  <span className="chat-path" title={chat.workspace.path}>
+                  /* The project's name starts a chat in it, the way the sidebar's project + does: a new tab, so the chat
+                     being read stays where it is. */
+                  <button type="button" className="chat-path chat-path-link" aria-label={`New chat in ${chat.workspace.name}`} title={`New chat in ${chat.workspace.path}`} onClick={() => void startIn(chat.workspace)}>
                     {chat.workspace.name}
-                  </span>
+                  </button>
                 ) : null}
                 {chat?.capabilities.supportsProjectFolders ? <span className="chat-crumb-sep" aria-hidden="true">/</span> : null}
                 {headerTitle ? <h1 ref={titleRef} title={headerTitle}>{headerTitle}</h1> : null}
