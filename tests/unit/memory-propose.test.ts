@@ -327,10 +327,13 @@ describe("memory rows", () => {
     expect(sixth.body.code).toBe("too_many_proposals");
     expect(sixth.body.message).toMatch(/unanswered memory proposals/i);
     // Accepting every card applies each row; answering one frees a slot for the next proposal.
-    for (const snap of [1, 2, 3, 4, 5]) {
+    for (const left of [4, 3, 2, 1, 0]) {
       const pending = t!.manager.get(chat.chatId).snapshot().pending.find((r) => r.id.startsWith("mem-") && !r.id.endsWith("-edit"));
       if (!pending) break;
       await a.post(`/api/chats/${chat.chatId}/requests/${pending.id}`).send({ answer: { kind: "select", value: "Accept" } }).expect(200);
+      // The card settles once its row is saved (the memory gate answers after the write), so wait for it to leave
+      // before taking the next one; otherwise the loop answers the same card again.
+      await waitUntil(() => t!.manager.get(chat.chatId).snapshot().pending.filter((r) => r.id.startsWith("mem-")).length === left, 20_000);
     }
     for (const parked of parkedCalls) await parked;
     const memory = await botMemory(a, bot.id);
