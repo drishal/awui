@@ -39,6 +39,7 @@
 //   "alignexamples" repeated short/long/failed calls with interspersed thoughts, for row-geometry evidence
 //   "widethought" a call, thinking shaped like narration with a code line wider than the column, another call
 //   "labeledthought" a call, thinking with one labelled fence and one without, another call (a thought's code header)
+//   "codethought" a call, thinking whose first line carries inline code, another call (the folded preview's code chips)
 //   "tailthought" a call, then a thought as the run's last word (the card's tail is a collapsed thought row)
 //   "moaref" a MoA turn's reference advice as Markdown notice folds, and its status line
 //   "noticefold" a reply, an extension's notice, then a second reply (a tool-less stretch between replies)
@@ -912,6 +913,13 @@ class FakeLiveChat implements LiveChat {
         await this.call({ name: "bash", args: { command: "ls -l /sys/class/sound/card0" }, output: "card0 -> ../../devices/usb5/5-1.1/5-1.1:1.1/sound/card0" }, signal);
         await this.think(FENCED_THOUGHT, signal);
         await this.call({ name: "bash", args: { command: "udevadm info /sys/class/sound/card0" }, output: "E: ID_MODEL=ACCENTUM_Plus" }, signal);
+      }
+      if (/\bcodethought\b/i.test(text)) {
+        // A thought whose first line has inline code: the folded preview draws the same chips the opened body does,
+        // so the line expanding into the paragraph does not change its look on the way.
+        await this.call({ name: "bash", args: { command: "grep -c '= {' flake.nix" }, output: "26" }, signal);
+        await this.think("`nixpkgs-master.url = ...` is a one-liner — my grep for `= {` missed it. So total = 26 + 1 = 27.\n\nLet me verify with a count.", signal);
+        await this.call({ name: "bash", args: { command: "nix eval .#inputs --apply builtins.length" }, output: "27" }, signal);
       }
       if (/\bslowthought\b/i.test(text)) {
         // A thought read out slowly, then a command: the row is open while it streams and folds once the call starts.

@@ -917,6 +917,18 @@
   font-size: var(--chat-small);
 }
 
+/* Inline code in a thought's folded preview is the opened body's chip exactly (.md's code under .thought-body's), so
+   the line keeps its look as it expands into the paragraph and furls back. */
+.drow-prose code {
+  padding: 0.08em 0.25em;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xs);
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
 .drow-suffix {
   font-family: var(--font-sans);
 }

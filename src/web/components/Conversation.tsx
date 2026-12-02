@@ -158,9 +158,13 @@ function firstLine(text: string): string {
 }
 
 /** A thought's one-line summary: the first line with the markers its body renders as style taken out. The summary
- *  previews the words, so "render **markdown** an" reads as "render markdown an"; the opened body keeps them. */
-function summaryLine(text: string): string {
-  return firstLine(text).replace(/(\*\*|__|`)/g, "");
+ *  previews the words, so "render **markdown** an" reads as "render markdown an"; the opened body keeps them. Inline
+ *  code stays code: the opened body draws it as a chip, and the folded line glides into the body's first line (and back),
+ *  so a preview of bare words would change shape on the way. */
+function summaryLine(text: string): React.ReactNode {
+  const parts = firstLine(text).replace(/(\*\*|__)/g, "").split(/(`[^`]+`)/);
+  if (parts.length === 1) return parts[0];
+  return parts.map((part, i) => (part.length > 2 && part.startsWith("`") && part.endsWith("`") ? <code key={i}>{part.slice(1, -1)}</code> : part.replace(/`/g, "")));
 }
 
 /** What a waiting request is about, in a row that sits above the card saying the whole of it: "read" rather than

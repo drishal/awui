@@ -2655,6 +2655,29 @@ test("opening a thought expands its folded line down into the paragraph, on the 
   expect(Math.abs(back.landed!.y - back.preview!.y)).toBeLessThan(2);
 });
 
+test("a thought's folded preview draws its inline code as the body's chips, so the line keeps its look as it opens", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "codethought");
+  const card = page.locator(".process-card").last();
+  const toggle = card.getByTestId("process-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const thought = card.getByTestId("thought-row").first();
+  const chip = thought.locator(".drow-summary code").first();
+  await expect(chip).toHaveText("nixpkgs-master.url = ...");
+  // No backtick is left over as a bare character.
+  await expect(thought.locator(".drow-summary")).not.toContainText("`");
+  const look = (l: ReturnType<typeof page.locator>) =>
+    l.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { font: s.fontFamily, size: s.fontSize, pad: s.padding, border: s.border, radius: s.borderRadius, bg: s.backgroundColor, width: Math.round(el.getBoundingClientRect().width) };
+    });
+  const folded = await look(chip);
+  await thought.locator(".drow-head").first().click();
+  await expect(thought.locator(".collapse.is-settled")).toHaveCount(1);
+  expect(await look(thought.locator(".thought-body code").first())).toEqual(folded);
+});
+
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {
   await signInAndOpen(page);
   const sidebar = page.locator(".sidebar");
