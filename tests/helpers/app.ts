@@ -11,6 +11,7 @@ import { hashPassword, PasswordAuth } from "../../src/server/auth.js";
 import { ChatManager } from "../../src/server/chats/manager.js";
 import { RoomManager } from "../../src/server/boards/manager.js";
 import { FakeAdapter } from "../../src/server/harness/fake.js";
+import type { HarnessAdapter } from "../../src/server/harness/types.js";
 import { HarnessRegistry } from "../../src/server/harness/registry.js";
 import type { Herdr } from "../../src/server/herdr.js";
 import type { DeviceHost } from "../../src/server/device-host.js";
@@ -87,7 +88,9 @@ export interface TestApp {
 
 export async function makeTestApp(options: {
   /** Extra real adapters for custom-ACP fixtures (not a mock: discovery still runs). */
-  extraHarnesses?: FakeAdapter[];
+  /** Smoke tests with a real adapter only omit the stock fakes; default unit tests keep them. */
+  includeFakes?: boolean;
+  extraHarnesses?: HarnessAdapter[];
   allowedHosts?: string[];
   allowedTailscaleUsers?: string[];
   /** Configure a login so other devices can sign in. */
@@ -166,10 +169,8 @@ export async function makeTestApp(options: {
   const registry = new HarnessRegistry();
   for (const adapter of options.extraHarnesses ?? []) registry.register(adapter);
   const fake = new FakeAdapter({ chunkDelayMs: options.chunkDelayMs ?? 2, ...(options.fakeResumeDelayMs ? { resumeDelayMs: options.fakeResumeDelayMs } : {}), ...(options.fakeStopDelayMs ? { stopDelayMs: options.fakeStopDelayMs } : {}) });
-  registry.register(fake);
-  registry.register(
-    new FakeAdapter({ id: "fake-b", displayName: "Fake B", capabilities: { supportsSteer: false, supportsRewind: false, supportsPermissionMode: false, supportsResumeCommand: false, ...(options.fakeBBriefOnly ? { supportsHandoff: false } : {}) } }),
-  );
+  if (options.includeFakes !== false) registry.register(fake);
+  if (options.includeFakes !== false) registry.register(new FakeAdapter({ id: "fake-b", displayName: "Fake B", capabilities: { supportsSteer: false, supportsRewind: false, supportsPermissionMode: false, supportsResumeCommand: false, ...(options.fakeBBriefOnly ? { supportsHandoff: false } : {}) } }));
   await registry.refreshStatus();
   const { workspaces } = await Workspaces.create([root], root);
   // In memory, and the test's to fill: `limits.report({ …, limited: true })` makes a harness limited.
