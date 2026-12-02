@@ -3,7 +3,7 @@
 // closes its guest link, and a guest never receives its chat's transcript.
 import { afterEach, describe, expect, it } from "vitest";
 import request from "supertest";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PAGE_MAX_PINS, PAGE_MAX_VERSIONS, type ChatSnapshot, type PageOwner, type PinnedPageView } from "../../src/shared/protocol.js";
 import { PinnedPages } from "../../src/server/pinned-pages.js";
@@ -146,6 +146,15 @@ describe("pinned pages", () => {
         expect(res.body.grant).toBe("boards.manage");
       }
     }
+  });
+  it("serves the page-guest shell, not an API error", async () => {
+    const webDir = tempDir("awui-page-shell-");
+    writeFileSync(path.join(webDir, "index.html"), "<!doctype html><html><body>Page guest boot</body></html>");
+    const app = t = await makeTestApp({ webDir });
+    const page = await request(app.server).get("/page-guest/an-expiring-token");
+    expect(page.status).toBe(200);
+    expect(page.headers["content-type"]).toContain("text/html");
+    expect(page.text).toContain("Page guest boot");
   });
 });
 

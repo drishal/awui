@@ -1,0 +1,25 @@
+/* Team page pins and the standalone page guest, sharing the render frame.
+   Layout and type only: the theme's tokens decide every colour, radius and face. */
+.page-pin-anchor { position: relative; display: inline-flex; }
+.page-pin-anchor > .btn { display: inline-flex; align-items: center; }
+.page-pin-menu { z-index: 60; top: calc(100% + 4px); max-width: min(260px, calc(100vw - 24px)); }
+.page-pin-error, .team-bot-quiet[role="alert"] { display: block; color: var(--danger); font-size: 11.5px; }
+.page-dialog { max-width: min(960px, calc(100vw - 32px)); width: min(960px, calc(100vw - 32px)); }
+.page-owner-line { margin: 0 0 12px; color: var(--muted-text); font-size: 12px; }
+.page-version-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; color: var(--muted-text); font-size: 12px; }
+.page-version-frame { width: 100%; min-width: 0; }
+.page-guest-url { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; color: var(--muted-text); font-size: 11.5px; }
+.page-guest-url input { width: 100%; min-width: 0; padding: 8px 10px; color: var(--text); font: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-control); }
+.page-guest-links { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--muted-text); }
+.page-guest-links li { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.page-guest-shell { min-height: 100vh; display: block; padding-top: 24px; }
+.page-guest-title { margin: 0 auto 4px; max-width: 960px; font-size: 20px; font-weight: 600; }
+.page-guest-shell > .muted { max-width: 960px; margin: 0 auto 16px; }
+.page-guest-shell .page-view { max-width: 960px; margin: auto; }
+.page-guest-shell .page-version-frame { margin-bottom: 16px; }
+.team-page .session-title { font-weight: 400; }
+.team-page .session-sub { color: var(--muted-text); }
+@media (pointer: coarse) {
+  .page-version-bar .btn { min-height: 44px; }
+  .page-guest-links .btn { min-height: 44px; }
+}

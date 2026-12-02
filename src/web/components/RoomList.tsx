@@ -29,6 +29,7 @@ export function RoomList({
   onOpen,
   onNew,
   onRefresh,
+  pageSuffix,
 }: {
   /** null until the first list arrives. */
   rooms: RoomSummary[] | null;
@@ -38,6 +39,8 @@ export function RoomList({
   onOpen: (roomId: string) => void;
   onNew: () => void;
   onRefresh: () => void;
+  /** Optional pinned pages under one room row (Team). Existing surfaces pass none. */
+  pageSuffix?: (room: RoomSummary) => React.ReactNode;
 }) {
   // Folded until the user opens it or a room exists to show: an empty group must not push everyone's sessions down.
   const [open, setOpen] = useState(() => load<boolean | null>("roomsOpen", null) ?? false);
@@ -127,6 +130,7 @@ export function RoomList({
                   </>
                 ) : null}
               </p>
+              {pageSuffix?.(room)}
             </li>
           ))}
           {archived.length > 0 ? (

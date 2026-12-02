@@ -5,7 +5,7 @@
 // card, carry a menu (new tab, resume command, pin, snooze, archive, move), and, in the Projects view,
 // drag to a new place inside their date section. On phones it is the drawer.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { BotProfile, ChatStatus, Checkout, HarnessStatus, ProjectSession, RoomSummary, Routine, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
+import type { BotProfile, ChatStatus, Checkout, HarnessStatus, ProjectSession, RoomSummary, Routine, PinnedPageView, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
 import { RoomList } from "./RoomList.js";
 import { TeamList } from "./TeamList.js";
 import { useDismiss, useLeave, useNow, useViewSlide } from "../hooks.js";
@@ -1362,6 +1362,7 @@ export function Sidebar(props: {
   onStarterTeam: () => void;
   /** Open Settings at the Awui section, for Team's empty-state no-model note. */
   onOpenAwuiSettings?: () => void;
+  onOpenPage: (page: PinnedPageView) => void;
   /** Start a task as a bot from its Team card: that bot's harness and project, then the new chat. */
   onStartTask: (botId: string) => void;
   /** The way back to a bot from its thread's mark: the Awui scope, the saved Team view, that card in view. */
@@ -1843,6 +1844,8 @@ export function Sidebar(props: {
               onStartTask={props.onStartTask}
               onOpenAwuiSettings={props.onOpenAwuiSettings}
               focusBot={props.focusBot}
+              onOpenPage={props.onOpenPage}
+              roomOnOpenPage={props.onOpenPage}
             />
           ) : null}
           {team ? null : (

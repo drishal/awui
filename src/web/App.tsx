@@ -41,6 +41,7 @@ import type {
   InteractionAnswer,
   RoomInfo,
   BotProfile,
+  PinnedPageView,
   AgentInfo, ModelInfo,
   ProjectSession,
   PushNote,
@@ -72,6 +73,9 @@ import { Composer, releasePastes } from "./components/Composer.js";
 import { Conversation } from "./components/Conversation.js";
 import { UpdateBanner } from "./components/UpdateBanner.js";
 import { Loader } from "./components/Loader.js";
+import { PageActionProvider } from "./components/PageActionProvider.js";
+import { PinnedPageDialog } from "./components/PinnedPageDialog.js";
+import { fetchPins } from "./page-actions.js";
 import { LoginForm } from "./components/LoginForm.js";
 import { StartScreen } from "./components/StartScreen.js";
 import { ToolStyleContext } from "./tool-style.js";
@@ -200,6 +204,8 @@ export function App() {
   const { routines: routinesList, refresh: refreshRoutines } = useRoutines(() => setSignedOut(true));
   /** The room dialog: creating one, or editing the shown room. */
   const [roomEditor, setRoomEditor] = useState<{ mode: "create" } | { mode: "edit" } | null>(null);
+  /** One Team page: the dialog's owner and version are server data. */
+  const [pageDialog, setPageDialog] = useState<PinnedPageView | null>(null);
   // The members sheet opens from the pane header, so the header owns whether it is open.
   const [roomMembersOpen, setRoomMembersOpen] = useState(false);
   /** The bot profile dialog: an id, or null for a new one. */
@@ -2677,6 +2683,7 @@ export function App() {
         routines={routinesList}
         onNewBot={() => setBotEditor({ botId: null })}
         onStarterTeam={() => setStarterTeamOpen(true)}
+        onOpenPage={setPageDialog}
         onStartTask={startBotTaskById}
         onOpenBot={(botId) => openTeam(botId)}
         focusBot={teamFocus}
@@ -3192,6 +3199,7 @@ export function App() {
               </div>
             ) : chat && !holding ? (
               <>
+                <PageActionProvider surface={headerBot ? { kind: "chat", chatId: chat.chatId, botId: headerBot.id } : null} bot={headerBot?.deleted ? null : botsList?.find((bot) => bot.id === headerBot?.id) ?? null} rooms={roomsList}>
                 <Conversation
                   chatId={chat.chatId}
                   items={chat.items}
@@ -3249,6 +3257,7 @@ export function App() {
                   onReview={() => setReviewOpen(true)}
                   limits={limits}
                 />
+                </PageActionProvider>
               </>
             ) : available.length === 0 ? (
               <div className="empty empty-main">
@@ -3436,6 +3445,18 @@ export function App() {
           }}
           onNotice={(text) => setBanner({ level: "info", text })}
           onClose={() => setStarterTeamOpen(false)}
+        />
+      ) : null}
+      {pageDialog ? (
+        <PinnedPageDialog
+          page={pageDialog}
+          onClose={() => setPageDialog(null)}
+          onChanged={async (changed) => {
+            if (changed === null) { setPageDialog(null); return; }
+            const pins = await fetchPins(changed.owner);
+            void refreshRooms();
+            setPageDialog(pins.find((page) => page.renderId === changed.renderId) ?? changed);
+          }}
         />
       ) : null}
       {botEditor ? (

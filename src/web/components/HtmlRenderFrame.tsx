@@ -11,10 +11,11 @@ import type { HtmlRenderRef } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { HTML_RENDER_COLUMN_WIDTH, htmlRenderFrameHeight, htmlRenderThemeFragment, readHtmlRenderContentHeight, type HtmlRenderTheme } from "../../shared/html-render.js";
 
+import { PageFrameMenu } from "./PageFrameMenu.js";
 const THEME_VAR_NAMES = ["--bg", "--surface", "--surface-2", "--border", "--text", "--text-2", "--muted", "--accent", "--accent-hover", "--link", "--ok", "--danger", "--warn", "--info", "--orange", "--thinking", "--font-sans", "--font-mono"] as const;
 
 /** The app's theme as the page's variables, read from :root's computed styles. */
-function readTheme(): HtmlRenderTheme {
+export function readTheme(): HtmlRenderTheme {
   const styles = getComputedStyle(document.documentElement);
   const variables: Record<string, string> = {};
   for (const name of THEME_VAR_NAMES) {
@@ -62,6 +63,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({ chatId, render }:
     <div className="html-render-block">
       <div className="html-render-tools">
         <button type="button" className="btn btn-small btn-ghost" disabled={previewBusy} onClick={() => void capture()}>{previewBusy ? "Checking appearance…" : "Check appearance"}</button>
+        <PageFrameMenu title={render.title} renderId={render.id} />
       </div>
       {previewError ? <p className="notice notice-error">{previewError}</p> : null}
       {preview ? <figure className="render-preview"><img src={preview.url} alt={`Preview of ${render.title || "rendered page"}`} />{preview.console.length > 0 ? <pre>{preview.console.join("\n")}</pre> : null}</figure> : null}
@@ -72,7 +74,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({ chatId, render }:
   );
 });
 
-function HtmlRenderDocument(props: { src: string; title: string; onWidth: (width: number) => void; onContentHeight: (height: number) => void }) {
+export function HtmlRenderDocument(props: { src: string; title: string; onWidth: (width: number) => void; onContentHeight: (height: number) => void }) {
   const theme = useHtmlRenderTheme();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [loaded, setLoaded] = useState(false);

@@ -4,7 +4,7 @@
 // Members/Edit/Export live in the pane header (RoomHeader.tsx), where a chat
 // keeps its own, so the transcript starts right under it as a chat's does.
 import { useState } from "react";
-import type { BotProfile, Bootstrap, InteractionAnswer, InteractionRequest, NoticeAction, RoomInfo } from "../../shared/protocol.js";
+import type { BotProfile, Bootstrap, InteractionAnswer, InteractionRequest, NoticeAction, RoomInfo, RoomSummary } from "../../shared/protocol.js";
 import { isLiveTurn, liveInvocations, type RoomState } from "../room-state.js";
 import { ROOM_CONN_LABEL, TURN_STATUS_LABEL } from "../use-room-stream.js";
 import { ApprovalStack } from "./ApprovalStack.js";
@@ -12,6 +12,7 @@ import { RoomComposer } from "./RoomComposer.js";
 import { RoomConversation } from "./RoomConversation.js";
 import { RoomMembers } from "./RoomMembers.js";
 
+import { PageActionProvider } from "./PageActionProvider.js";
 export function RoomView({
   roomId,
   state,
@@ -137,6 +138,7 @@ export function RoomView({
         </div>
       ) : null}
 
+      <PageActionProvider surface={{ kind: "room", roomId }} rooms={room ? [{ id: room.id, name: room.name, archived: room.archived, botIds: room.members.map((member) => member.botId) } as Pick<RoomSummary, "id" | "name" | "botIds" | "archived">] : null}>
       <RoomConversation
         room={room}
         records={state.records}
@@ -150,6 +152,7 @@ export function RoomView({
         {...(onRaiseBudget ? { onRaiseBudget } : {})}
       />
 
+      </PageActionProvider>
       {state.queued.length > 0 ? (
         <section className="room-queue" aria-label="Queued messages">
           <ul>

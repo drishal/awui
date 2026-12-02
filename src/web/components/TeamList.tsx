@@ -5,7 +5,7 @@
 // thread is the sidebar's own open path, with the scope switched to the thread's harness first. The card's one
 // action starts a task as that bot: it hands the profile's id back to the app, which owns scopes and projects.
 import { useEffect, useRef } from "react";
-import type { BotProfile, HarnessStatus, ProjectSession, RoomSummary, Routine } from "../../shared/protocol.js";
+import type { BotProfile, HarnessStatus, ProjectSession, RoomSummary, Routine, PinnedPageView } from "../../shared/protocol.js";
 import { IconAgents, IconChevronDown, IconPlus } from "../icons.js";
 import { harnessColor } from "../harness-colors.js";
 import { isModKey } from "../shortcuts.js";
@@ -16,6 +16,9 @@ import { buildTeam, shortModel, TEAM_EMPTY_WORDS, threadSpend, type TeamBot, typ
 import { HarnessMark } from "./HarnessMark.js";
 import { RoomList } from "./RoomList.js";
 import { WorkingRing } from "./WorkingRing.js";
+import { TeamPageList } from "./TeamPageList.js";
+import { usePinnedPages } from "../pinned-pages.js";
+import type { PageOwner } from "../../shared/protocol.js";
 
 
 export function TeamList({
@@ -38,6 +41,8 @@ export function TeamList({
   onStarterTeam,
   onStartTask,
   focusBot,
+  onOpenPage,
+  roomOnOpenPage,
   onOpenAwuiSettings,
 }: {
   /** The profiles, null until the list arrives. */
@@ -64,6 +69,8 @@ export function TeamList({
   /** The card to bring into view — what a bot thread's mark lands on — with the moment it was asked for. */
   focusBot: { id: string; at: number } | null;
   /** Open Settings at the Awui section, for the empty state's no-model note. Absent hides the button. */
+  onOpenPage: (page: PinnedPageView) => void;
+  roomOnOpenPage?: (page: PinnedPageView) => void;
   onOpenAwuiSettings?: () => void;
 }) {
   const team = buildTeam({ bots, sessions, rooms: rooms ?? [], harnesses, routines: routines ?? [] });
@@ -124,16 +131,17 @@ export function TeamList({
               onOpenThread={onOpenThread}
               onStartTask={onStartTask}
               focusAt={focusBot !== null && bot.id !== "" && focusBot.id === bot.id ? focusBot.at : null}
+              onOpenPage={onOpenPage}
             />
           ))}
         </ul>
       </li>
-      <RoomList rooms={rooms} activeRoomId={activeRoomId} loading={roomsLoading} error={roomsError} onOpen={onOpenRoom} onNew={onNewRoom} onRefresh={onRefreshRooms} />
+      <RoomList rooms={rooms} activeRoomId={activeRoomId} loading={roomsLoading} error={roomsError} onOpen={onOpenRoom} onNew={onNewRoom} onRefresh={onRefreshRooms} pageSuffix={roomOnOpenPage ? (room) => <RoomPageRows id={room.id} onOpenPage={roomOnOpenPage} /> : undefined} />
     </ul>
   );
 }
 
-function BotCard({ bot, isActive, isWorking, onOpenThread, onStartTask, focusAt }: {
+function BotCard({ bot, isActive, isWorking, onOpenThread, onStartTask, focusAt, onOpenPage }: {
   bot: TeamBot;
   isActive: (s: ProjectSession) => boolean;
   isWorking: (s: ProjectSession) => boolean;
@@ -142,6 +150,7 @@ function BotCard({ bot, isActive, isWorking, onOpenThread, onStartTask, focusAt 
   focusAt: number | null;
   /** Start a task as this bot: the card's one action, and nothing for the deleted group. */
   onStartTask: (botId: string) => void;
+  onOpenPage: (page: PinnedPageView) => void;
 }) {
   const ref = useRef<HTMLLIElement>(null);
   // The card is drawn after the switch, so this runs on the render that lands in Team: `nearest` keeps the
@@ -195,6 +204,7 @@ function BotCard({ bot, isActive, isWorking, onOpenThread, onStartTask, focusAt 
       ) : (
         <p className="team-bot-quiet">No threads yet</p>
       )}
+      <BotPages key={bot.id} bot={bot} onOpenPage={onOpenPage} />
       {bot.routines.length > 0 ? (
         <ul className="session-sublist team-routines" aria-label={`${bot.name}'s routines`}>
           {bot.routines.map((routine) => (
@@ -206,6 +216,17 @@ function BotCard({ bot, isActive, isWorking, onOpenThread, onStartTask, focusAt 
       ) : null}
     </li>
   );
+}
+
+function BotPages({ bot, onOpenPage }: { bot: TeamBot; onOpenPage: (page: PinnedPageView) => void }) {
+  const { pages, error } = usePinnedPages(bot.deleted ? null : { kind: "bot", id: bot.id });
+  return <TeamPageList pages={pages} error={error} onOpen={onOpenPage} />;
+}
+
+function RoomPageRows({ id, onOpenPage }: { id: string; onOpenPage: (page: PinnedPageView) => void }) {
+  const owner: PageOwner = { kind: "room", id };
+  const { pages, error } = usePinnedPages(owner);
+  return <TeamPageList pages={pages} error={error} onOpen={onOpenPage} />;
 }
 
 /** An ordinary session row: the harness's mark in the mark column (a run's ring while it works), the title,

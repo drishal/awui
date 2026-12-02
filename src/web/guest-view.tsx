@@ -1,4 +1,4 @@
-// The guest link's own page, reached at /guest/:token outside the main app shell:
+// The guest link's own private surface, reached at /guest/:token outside the main app shell:
 // redeem once, read one session's text-only history, queue a message for the owner.
 // It calls only the /api/guest* routes with the guest cookie and never sees the app.
 import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
@@ -16,6 +16,44 @@ interface GuestMeta {
   browserSession: "unused" | "bound";
   pending: Array<{ id: string; text: string; at: number }>;
 }
+
+/** The only metadata a pinned-page guest reads: no chat, path, or environment. */
+interface PageGuestMeta {
+  title: string;
+  expiresAt: number;
+  page: PinnedPageView;
+}
+
+export function PageGuestView({ token }: { token: string }) {
+  const [meta, setMeta] = useState<PageGuestMeta | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { setMeta(await api<PageGuestMeta>("/api/page-guest")); setError(null); }
+    catch (cause) { setError(errorText(cause)); }
+  }, []);
+  const redeemed = useRef(false);
+  useEffect(() => {
+    if (redeemed.current) return;
+    redeemed.current = true;
+    api<{ guest: unknown }>("/api/page-guest/redeem", { body: { token } }).catch((cause) => {
+      if (errorText(cause).includes("claimed")) return;
+      throw cause;
+    }).catch((cause) => setError(errorText(cause))).finally(() => void load());
+  }, [token, load]);
+  useEffect(() => { if (!meta) return; const timer = setInterval(() => void load(), 4000); return () => clearInterval(timer); }, [meta, load]);
+  if (error && !meta) return <main className="guest page-guest-shell"><div className="guest-card"><h1>Page guest link</h1><p className="muted">{error}</p></div></main>;
+  if (!meta) return <main className="guest page-guest-shell"><div className="guest-card"><p className="muted">Opening the shared page.</p></div></main>;
+  return <main className="guest page-guest-shell"><h1 className="page-guest-title">{meta.title}</h1><p className="muted">Read-only page; expires {new Date(meta.expiresAt).toLocaleString()}</p><PageGuestBody page={meta.page} onClose={() => undefined} /></main>;
+}
+
+/** A page guest uses this same immutable version component as Team, read-only. */
+function PageGuestBody(props: { page: PinnedPageView; onClose: () => void }) {
+  const { PinnedPageDialog } = pageDialogModule;
+  return <PinnedPageDialog page={props.page} onClose={props.onClose} guest />;
+}
+
+import type { PinnedPageView } from "../shared/protocol.js";
+import * as pageDialogModule from "./components/PinnedPageDialog.js";
 
 interface GuestHistory {
   title: string;
@@ -166,9 +204,16 @@ export function GuestView({ token }: { token: string }) {
 /** The entry: /guest/:token renders the standalone view, anything else the app shell.
     The ripple listener is already installed by main.tsx; a second one would spawn two inks per press. */
 export function mountGuestOrApp(): void {
-  const match = location.pathname.match(/^\/guest\/([A-Za-z0-9_-]+)\/?$/);
   const root = document.getElementById("root");
   if (!root) return;
+  const match = location.pathname.match(/^\/guest\/([A-Za-z0-9_-]+)\/?$/);
+  const page = location.pathname.match(/^\/page-guest\/([A-Za-z0-9_-]+)\/?$/);
+  if (page) {
+    void import("./guest-view.js").then(({ PageGuestView }) => {
+      createRoot(root).render(<StrictMode><PageGuestView token={page[1]!} /></StrictMode>);
+    });
+    return;
+  }
   if (match) {
     import("./guest-view.js").then(({ GuestView }) => {
       createRoot(root).render(

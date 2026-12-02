@@ -4195,7 +4195,7 @@ export async function createApp(deps: AppDeps) {
     const shellFile = embedded.get("/index.html");
     if (shellFile && typeof shellFile.text === "string") {
       const html = shellFile.text;
-      app.get(["/", "/index.html"], (req, res) => appShell(req, res, html));
+      app.get(["/", "/index.html", "/page-guest/:token"], (req, res) => appShell(req, res, html));
     }
     app.get(/^\/(?!api\/).*/, embeddedHandler(embedded));
   } else if (deps.webDir && existsSync(path.join(deps.webDir, "index.html"))) {
@@ -4203,7 +4203,7 @@ export async function createApp(deps: AppDeps) {
     const indexFile = path.join(webDir, "index.html");
     // The two names the shell answers to, before the folder's own files: express.static would send it unwritten.
     // A deep link past them is a guest's own document, which names no theme either way.
-    app.get(["/", "/index.html"], async (req, res) => {
+    app.get(["/", "/index.html", "/page-guest/:token"], async (req, res) => {
       const html = await fsp.readFile(indexFile, "utf8").catch(() => null);
       if (html === null) {
         res.status(404).end();
