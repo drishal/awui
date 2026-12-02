@@ -2664,6 +2664,58 @@ export interface AcpAgentProbe {
   warnings: string[];
 }
 
+/** How an MCP server is reached: a program it runs, an HTTP endpoint, or an entry awui could not classify. */
+export const MCP_TRANSPORTS = ["stdio", "http", "unknown"] as const;
+export type McpTransport = (typeof MCP_TRANSPORTS)[number];
+/** Most harnesses one inventory groups, and most servers one harness's file is listed with. */
+export const MAX_MCP_GROUPS = 24;
+export const MAX_MCP_SERVERS = 40;
+
+/**
+ * One MCP server as a harness's own config names it: the name, how it is reached, and the
+ * program or the endpoint's host. Never its arguments, its environment, or its headers: an
+ * env value is where the token is, so this shape cannot carry one.
+ */
+export const mcpServerEntrySchema = z.object({
+  name: z.string().max(120),
+  transport: z.enum(MCP_TRANSPORTS),
+  /** The program with no arguments ("npx"), or the endpoint's host ("mcp.example.com"). */
+  target: z.string().max(240),
+  /** The entry's own switch is off (`enabled: false`), so the harness does not run it. */
+  disabled: z.boolean(),
+  /** awui's own tool server (render_html, the delegation tools), marked as awui's, never as a connector of the user's. */
+  awuiOwn: z.boolean(),
+});
+export type McpServerEntry = z.infer<typeof mcpServerEntrySchema>;
+
+/**
+ * One harness's servers, read from its own user-level config: where the list came from, and
+ * why it is empty or short when it is (`note`). The Awui harness gets a group of this shape too,
+ * shown apart from the coding harnesses because bots call connectors from its own agent folder.
+ */
+export const mcpInventoryGroupSchema = z.object({
+  harnessId: z.string().max(64),
+  displayName: z.string().max(80),
+  /** The harness is installed here; an uninstalled one is not read. */
+  installed: z.boolean(),
+  /** The file its list was read from, as a person writes it (`~/.pi/agent/mcp.json`), or null when awui cannot read this harness's setup at all. */
+  source: z.string().max(200).nullable(),
+  /** Why the list is empty or short: no such file, an unreadable shape, or a file awui refuses. null when the list is the file's own. */
+  note: z.string().max(400).nullable(),
+  servers: z.array(mcpServerEntrySchema).max(MAX_MCP_SERVERS),
+});
+export type McpInventoryGroup = z.infer<typeof mcpInventoryGroupSchema>;
+
+/** GET /api/mcp/inventory: read-only, user-level MCP servers per harness, and the Awui harness's own list. */
+export const mcpInventorySchema = z.object({
+  /** One sentence on what was read and what a project's own file would add. */
+  scope: z.string().max(400),
+  groups: z.array(mcpInventoryGroupSchema).max(MAX_MCP_GROUPS),
+  /** The Awui harness's isolated agent folder: a bot's own chat reaches these servers, and only these. */
+  awui: mcpInventoryGroupSchema,
+});
+export type McpInventory = z.infer<typeof mcpInventorySchema>;
+
 /**
  * How the tool-card normalizer stands, as its settings section shows it: the resolved backend and
  * the counters a person needs to see that turning it on is doing something (and what it costs).

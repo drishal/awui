@@ -11,6 +11,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { AWUI_ORCH_MCP_SERVER } from "../../shared/awui-mcp.js";
 import { extractedExtensionPath } from "../embedded.js";
 import { ORCH_INSTRUCTIONS } from "../orchestration/tools.js";
 
@@ -74,7 +75,7 @@ export function evalPythonExtensionArgs(): string[] {
 }
 
 /** The MCP server name Claude Code, Codex, and DSH are given for the orchestration tools, beside render_html's `awui`. */
-export const ORCH_MCP_SERVER = "awui-orchestrate";
+export const ORCH_MCP_SERVER = AWUI_ORCH_MCP_SERVER;
 
 let foundOrch: string | null | undefined;
 let foundOrchMcp: string | null | undefined;

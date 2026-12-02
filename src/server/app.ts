@@ -99,6 +99,7 @@ import {
   presenceSchema,
   createThreadSchema,
   replySchema,
+  mcpInventorySchema,
   threadStatusSchema,
   type AttributionSnapshot,
   reanchorSchema,
@@ -173,6 +174,7 @@ import { AcpAdapter } from "./harness/acp.js";
 import { readAwuiConfig, writeAwuiConfig } from "./awui-settings.js";
 import { breakdownRules, readUserConfig, uiSettings } from "./user-config.js";
 import { agentProfiles } from "./config.js";
+import { gatherMcpInventory } from "./mcp-inventory.js";
 import { HerdrError, type Herdr } from "./herdr.js";
 import type { DeviceHost } from "./device-host.js";
 import { SessionMarks } from "./session-marks.js";
@@ -1343,6 +1345,16 @@ export async function createApp(deps: AppDeps) {
   });
   app.put("/api/awui/settings", requireGrant("settings.manage"), async (req, res) => {
     res.json(await writeAwuiConfig(registry, req.body));
+  });
+  // The Settings dialog's Connectors section: which MCP servers each harness is configured with,
+  // read from the user-level file that harness already reads, and the Awui harness's own list apart
+  // (its isolated agent folder is where a bot's chat finds connectors). Read-only and bounded: no
+  // server is started, no credential, argument, env value, or header is returned, and a link that
+  // leaves the folders awui reads is refused (mcp-inventory.ts). Signed-in devices may read it.
+  app.get("/api/mcp/inventory", requireGrant("chat.read"), async (_req, res) => {
+    const harnesses = registry.list().map((adapter) => ({ id: String(adapter.id), displayName: adapter.displayName, installed: registry.isAvailable(adapter.id) }));
+    const inventory = await gatherMcpInventory({ home: deps.home, stateDir: deps.stateDir ?? null, harnesses });
+    res.json(mcpInventorySchema.parse(inventory));
   });
   // The Settings dialog's Test for a saved ACP agent: one `initialize` handshake, no
   // model call, no session. Its stored environment is used server-side only.

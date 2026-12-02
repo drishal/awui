@@ -24,6 +24,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { asHarnessId, type HarnessCapabilities } from "../../shared/protocol.js";
+import { AWUI_AGENT_DIR } from "../awui-paths.js";
 import { orchestrateExtensionArgs, renderHtmlExtension, renderHtmlExtensionArgs, evalPythonExtension, evalPythonExtensionArgs } from "./render-extension.js";
 import { PiAdapter } from "./pi.js";
 
@@ -86,7 +87,7 @@ export class AwuiAdapter extends PiAdapter {
 
   /** The isolated agent dir: awui's own, under its state folder. */
   override async resolveAgentDir(): Promise<string> {
-    const dir = path.join(this.stateDir, "awui-agent");
+    const dir = path.join(this.stateDir, AWUI_AGENT_DIR);
     await this.mirrorLitellm(dir);
     return dir;
   }
@@ -132,7 +133,7 @@ export class AwuiAdapter extends PiAdapter {
   protected override spawnEnv(cwd: string, toolEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     const env = super.spawnEnv(cwd, toolEnv);
     delete env[AGENT_DIR_ENV]; // the flag/env seam knows the isolated agent dir; don't leak the user's
-    env[AGENT_DIR_ENV] = path.join(this.stateDir, "awui-agent");
+    env[AGENT_DIR_ENV] = path.join(this.stateDir, AWUI_AGENT_DIR);
     return env;
   }
 

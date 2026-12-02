@@ -13,14 +13,14 @@
 // reference on its output's last line, which the adapter lifts off
 // (splitRenderMarker). Live (chat.ts) and history (agent-events.ts) both read
 // the reference through here so they agree.
-import { awuiOpenCodeTool } from "../../shared/awui-mcp.js";
+import { AWUI_RENDER_MCP_SERVER, awuiOpenCodeTool } from "../../shared/awui-mcp.js";
 import { HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, type HtmlRenderRef } from "../../shared/protocol.js";
 import { htmlRenderTitle } from "../../shared/html-render.js";
 import { ORCH_TOOLS } from "../orchestration/tools.js";
 import { ORCH_MCP_SERVER, RENDER_TOOL_NAME } from "./render-extension.js";
 
 /** The MCP server Claude Code is given. */
-export const HTML_RENDER_MCP_SERVER = "awui";
+export const HTML_RENDER_MCP_SERVER = AWUI_RENDER_MCP_SERVER;
 /** The MCP tool as Claude Code names it (mcp__<server>__<tool>); Pi and omp's extension registers plain `render_html`. */
 export const HTML_RENDER_MCP_TOOL = `mcp__${HTML_RENDER_MCP_SERVER}__${RENDER_TOOL_NAME}`;
 export const BROWSER_ACTION_TOOL = `mcp__${HTML_RENDER_MCP_SERVER}__browser_action`;

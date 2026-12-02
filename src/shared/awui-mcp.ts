@@ -11,6 +11,16 @@
 /** Every server awui registers on OpenCode's shared server starts with this, so one deny rule covers them all. */
 export const AWUI_MCP_SERVER_PREFIX = "awui-";
 
+/**
+ * The two servers awui serves to a harness that takes MCP config: the render tool
+ * (`extensions/render-html-mcp.mjs`) and the orchestration tools
+ * (`extensions/orchestrate-mcp.mjs`). They live here, in the leaf module every side of the
+ * naming already reads, so a reader that lists a harness's servers does not have to load the
+ * extension code (which reaches back to the chat reducer).
+ */
+export const AWUI_RENDER_MCP_SERVER = "awui";
+export const AWUI_ORCH_MCP_SERVER = "awui-orchestrate";
+
 /** The two families of tool awui gives a chat: the render tool, and the orchestration tools. */
 export type AwuiToolFamily = "render" | "orchestrate";
 
