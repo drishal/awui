@@ -221,7 +221,11 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
   await runs.attach(run.id, chat.chatId, chat.sessionId);
   // A harness can assign its session on the first prompt. Persist the ownership then,
   // not only at settle: a restart must still hide it and close this run as failed.
+  // The manager's ownership callback must still run: replacing it loses the native-session claim
+  // and the late bot/routine tags. Wrap it so this record follows the same session assignment.
+  const onSession = chat.onSession;
   chat.onSession = (active) => {
+    onSession?.(active);
     if (active.sessionId) void runs.attach(run.id, active.chatId, active.sessionId).catch(() => undefined);
   };
   const config = botStartConfig(bot, adapter);
@@ -264,8 +268,8 @@ export async function resolveRoutineTarget(
   const bot = routine.botId ? await deps.getBot(routine.botId).catch(() => null) : null;
   if (routine.botId && !bot) throw new Error(`No such bot profile (${routine.botId}): re-save the routine on a bot that still exists`);
   const harnessId = bot?.harnessId ?? routine.harnessId;
+  // Save already enforces this match; retain a guard for a hand-edited routines file.
   if (bot && bot.harnessId !== routine.harnessId) throw new Error(`"${bot.name}" runs on ${bot.harnessId}; the routine names ${routine.harnessId} (re-save it on the bot's harness)`);
   const adapter = await deps.adapterFor(harnessId);
-  return { adapter, workspace: await deps.workspaceFor(routine.workspaceId), bot };
   return { adapter, workspace: await deps.workspaceFor(routine.workspaceId), bot };
 }
