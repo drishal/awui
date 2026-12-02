@@ -387,8 +387,27 @@
   text-overflow: ellipsis;
 }
 
-.view-switch:hover {
+/* The hover face is a layer behind the word that reaches past it, 6px on the left and 5px on the right: the button
+   itself hugs "Recent" and its chevron (the control's width is spoken for, see above), and a rounded face drawn on
+   those edges put its curve through the R. Nothing about the layout changes. */
+.view-switch {
+  position: relative;
+  isolation: isolate;
+}
+.view-switch::before {
+  content: "";
+  position: absolute;
+  inset: 0 -5px 0 -6px;
+  z-index: -1;
+  border-radius: var(--r-sm);
+  background: transparent;
+  transition: background-color var(--dur-hover) ease;
+  pointer-events: none;
+}
+.view-switch:hover::before {
   background: var(--hover);
+}
+.view-switch:hover {
   color: var(--text);
 }
 
