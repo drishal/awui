@@ -131,6 +131,11 @@ export interface OrchestratorDeps {
    * Settings change applies without a restart. Absent leaves only bots and harness defaults.
    */
   profiles?: () => AgentProfileConfig[];
+  /**
+   * Tag a resident's session with its bound bot (marks.setBot, first tag wins), so the thread
+   * shows under that bot in Team. Absent leaves resident sessions untagged.
+   */
+  tagSession?: (sessionId: string, botId: string) => void;
   log: (message: string) => void;
   /**
    * The limits in force now: config.yml's `orchestration:` block, read at each use (index.ts), so a
@@ -297,10 +302,16 @@ export class Orchestrator {
     };
   }
 
-  private async respondResident(caller: Chat, args: { name?: string; profile?: string; workspaceId?: string; prompt?: string; note?: { key: string; text: string }; forget?: string }): Promise<ToolOutput> {
+  private async respondResident(caller: Chat, args: { name?: string; profile?: string; workspaceId?: string; prompt?: string; note?: { key: string; text: string }; forget?: string; bot?: string | null }): Promise<ToolOutput> {
     if (args.name === undefined) {
-      const residents = this.residents.forOwner(caller).map((r) => ({ name: r.name, harnessId: r.harnessId, workspaceId: r.workspaceId, nativeId: r.nativeId, notes: r.notes }));
-      return { text: residents.length === 0 ? "No named resident agents found." : residents.map((r) => `${r.name} — ${r.harnessId} (${r.notes.length} notes)`).join("\n"), data: { residents } };
+      const owned = this.residents.forOwner(caller);
+      const residents = await Promise.all(
+        owned.map(async (r) => ({ name: r.name, harnessId: r.harnessId, workspaceId: r.workspaceId, nativeId: r.nativeId, notes: r.notes, botId: r.botId, botName: r.botId ? await this.botName(r.botId) : null })),
+      );
+      return {
+        text: residents.length === 0 ? "No named resident agents found." : residents.map((r) => `${r.name} — ${r.harnessId} (${r.notes.length} notes)${r.botName || r.botId ? ` · bound to ${r.botName ?? r.botId}` : ""}`).join("\n"),
+        data: { residents },
+      };
     }
     const name = args.name;
     if (name === undefined) throw denial(400, "invalid_request", "A name is required when calling with no profile or prompt");
@@ -315,8 +326,28 @@ export class Orchestrator {
       this.residentOpen.delete(key);
     }
   }
+  /** A bound bot's name for the resident listing; null when the profile is gone. */
+  private async botName(botId: string): Promise<string | null> {
+    try {
+      return (await this.deps.boards?.getBot(botId))?.name ?? null;
+    } catch {
+      return null;
+    }
+  }
 
-  private async openResident(caller: Chat, args: { name: string; profile?: string; workspaceId?: string; prompt?: string; note?: { key: string; text: string }; forget?: string }): Promise<ToolOutput> {
+  /** A resident binding names a bot profile by id or name; shared profiles and harnesses do not bind. */
+  private async resolveResidentBot(ref: string): Promise<string> {
+    const boards = this.deps.boards;
+    if (!boards) throw new ChatError(404, "board_off", "Board rooms are not wired on this server");
+    try {
+      return (await boards.getBot(ref)).id;
+    } catch {
+      const found = (await boards.listBots()).find((b) => b.name.toLowerCase() === ref.toLowerCase());
+      if (!found) throw denial(422, "unknown_profile", `No saved bot profile called ${ref}`);
+      return found.id;
+    }
+  }
+  private async openResident(caller: Chat, args: { name: string; profile?: string; workspaceId?: string; prompt?: string; note?: { key: string; text: string }; forget?: string; bot?: string | null }): Promise<ToolOutput> {
     const registry = this.deps.registry;
     const existing = this.residents.byName(caller, args.name);
     if (existing && !this.residents.owns(existing, caller)) throw denial(403, "not_your_task", `Resident ${args.name} belongs to another chat`);
@@ -341,9 +372,10 @@ export class Orchestrator {
         await chat.dispose("Resident needs a named native session");
         throw denial(409, "no_session", "The harness did not create a persistent native session");
       }
+      const bound = args.bot === undefined || args.bot === null ? null : await this.resolveResidentBot(args.bot);
       const record = {
         name: args.name, profile: profile?.id ?? null, harnessId, workspaceId: ws.id, workspacePath: ws.path,
-        ownerChatId: caller.chatId, ownerSessionId: caller.sessionId, nativeId: chat.nativeId, notes: [],
+        ownerChatId: caller.chatId, ownerSessionId: caller.sessionId, nativeId: chat.nativeId, notes: [], botId: bound,
       };
       await this.residents.create(record).catch((error: unknown) => {
         void chat.dispose("Resident identity could not be saved");
@@ -357,6 +389,13 @@ export class Orchestrator {
     const record = this.residents.byName(caller, args.name);
     if (!record || !this.residents.owns(record, caller)) throw denial(404, "unknown_task", `Resident ${args.name} was not saved`);
     if (record.workspaceId !== (args.workspaceId ?? record.workspaceId)) throw denial(422, "workspace_unsupported", "A named resident remains in its original project");
+    if (args.bot !== undefined) {
+      const bound = args.bot === null ? null : await this.resolveResidentBot(args.bot);
+      if (bound !== record.botId) await this.residents.setBot(record, bound).catch((error: unknown) => { throw denial(500, "store_failed", errorMessage(error)); });
+    }
+    // A bound resident's session shows under its bot in Team. The tag is first-wins, so a rebind
+    // never steals a thread another bot already owns.
+    if (record.botId) this.deps.tagSession?.(`${record.harnessId}:${record.nativeId}`, record.botId);
     if (args.note) await this.residents.write(record, args.note.key, args.note.text).catch((error: unknown) => { throw denial(500, "store_failed", errorMessage(error)); });
     if (args.forget) await this.residents.forget(record, args.forget);
     let prompted = false;
@@ -370,7 +409,7 @@ export class Orchestrator {
     }
     return {
       text: prompted ? `Resident ${args.name} received its prompt on the same native session.` : `Resident ${args.name} exists in ${record.harnessId}; no model call was made.`,
-      data: { name: record.name, harnessId: record.harnessId, workspaceId: record.workspaceId, nativeId: record.nativeId, notes: record.notes, prompted },
+      data: { name: record.name, harnessId: record.harnessId, workspaceId: record.workspaceId, nativeId: record.nativeId, notes: record.notes, botId: record.botId, prompted },
     };
   }
 

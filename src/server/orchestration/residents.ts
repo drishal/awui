@@ -13,6 +13,8 @@ export type ResidentRecord = {
   workspacePath: string;
   ownerChatId: string;
   ownerSessionId: string | null;
+  /** The bot profile this resident is bound to, shown under that bot in Team; null when unbound. */
+  botId: string | null;
   nativeId: string;
   notes: ResidentNote[];
 };
@@ -30,6 +32,8 @@ const schema = z.object({
     workspacePath: z.string().min(1).max(4096),
     ownerChatId: z.string().min(1).max(128),
     ownerSessionId: z.string().min(1).max(512).nullable(),
+    /** Added in GRO-44 P1: absent in older stores, where no resident is bound. */
+    botId: z.string().min(1).max(128).nullable().default(null),
     nativeId: z.string().min(1).max(1024),
     createdAt: z.number().int().nonnegative(),
     notes: z.array(z.object({ key: z.string().trim().min(1).max(80), text: z.string().max(4000), updatedAt: z.number().int().max(9999999999999) })).max(24),
@@ -105,6 +109,15 @@ export class ResidentStore {
     Object.assign(record, existing);
     await this.save().catch((error) => { existing.notes = before; Object.assign(record, existing); throw error; });
     return true;
+  }
+  /** Bind a resident to a bot profile (or unbind with null), without touching its notes. */
+  async setBot(record: ResidentRecord, botId: string | null): Promise<void> {
+    const existing = this.find(record);
+    if (!existing) throw new Error("Resident is not registered");
+    const before = existing.botId;
+    existing.botId = botId;
+    Object.assign(record, existing);
+    await this.save().catch((error) => { existing.botId = before; Object.assign(record, existing); throw error; });
   }
   async saveIdentity(): Promise<void> { await this.save(); }
 

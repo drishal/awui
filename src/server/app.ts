@@ -452,7 +452,7 @@ export async function createApp(deps: AppDeps) {
       const profile = await board().getBot(botId);
       return { id: profile.id, contract: botChatContract(profile), dispatcher: profile.dispatcher };
     } catch {
-      return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, revision: 0, createdAt: 0, updatedAt: 0 }) };
+      return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], revision: 0, createdAt: 0, updatedAt: 0 }) };
     }
   };
   /**
@@ -750,6 +750,11 @@ export async function createApp(deps: AppDeps) {
     file: deps.stateDir ? path.join(deps.stateDir, "orchestration", "tasks.json") : null,
     decisionsFile: deps.stateDir ? path.join(deps.stateDir, "orchestration", "decisions.json") : null,
     statuses: agentStatuses,
+    // A bound resident's session is tagged with its bot (first tag wins, as bot threads are),
+    // so it shows under that bot in Team; residents and bots keep their own stores.
+    tagSession: (sessionId, botId) => {
+      void marks.setBot(sessionId, botId).catch((error: unknown) => log(`bot tag for ${sessionId}: ${errorMessage(error)}`));
+    },
     // The shared agent profiles come from config.yml, read at each use, so a Settings
     // change lists them (and applies to a delegation) without a restart.
     profiles: deps.configDir === undefined ? undefined : () => agentProfiles(userConfig()),

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
+import { makeBot } from "../helpers/board.js";
 import type { ChatSnapshot, ChatItem } from "../../src/shared/protocol.js";
 
 let t: TestApp | undefined;
@@ -95,5 +96,45 @@ describe("A11 group-synchronized wake", () => {
     function blocked(): Set<string> {
       return new Set(t!.manager.get(blockedId).snapshot().pending.filter((r) => r.kind === "confirm").map((r) => r.id));
     }
+  });
+});
+
+describe("binding a resident to a bot", () => {
+  it("binds at creation, tags the session so Team shows it under the bot, and lists the binding", async () => {
+    const { agent, token } = await setup();
+    const keeper = await makeBot(agent, { name: "Keeper" });
+    const started = await call(agent, token, "resident_agent", { name: "watcher", prompt: "Watch the tree", bot: keeper.id });
+    expect(started.status).toBe(200);
+    expect(started.body.data.botId).toBe(keeper.id);
+    await waitUntil(() => t!.marks.get(`fake:${started.body.data.nativeId as string}`)?.bot === keeper.id, "resident session tagged");
+
+    const listed = await call(agent, token, "resident_agent", {});
+    expect(listed.status).toBe(200);
+    expect(listed.body.data.residents).toMatchObject([{ name: "watcher", botId: keeper.id, botName: "Keeper" }]);
+    expect(listed.body.text).toContain("bound to Keeper");
+  });
+
+  it("binds by name, rebinds, unbinds, and refuses an unknown bot", async () => {
+    const { agent, token } = await setup();
+    const first = await makeBot(agent, { name: "First" });
+    const second = await makeBot(agent, { name: "Second" });
+    const created = await call(agent, token, "resident_agent", { name: "helper", prompt: "Help out", bot: "first" });
+    expect(created.status).toBe(200);
+    expect(created.body.data.botId).toBe(first.id);
+
+    // The session tag is first-wins, like a bot thread's: the record moves on rebind, the tag stays.
+    const rebound = await call(agent, token, "resident_agent", { name: "helper", bot: second.id });
+    expect(rebound.status).toBe(200);
+    expect(rebound.body.data.botId).toBe(second.id);
+    expect(t!.marks.get(`fake:${created.body.data.nativeId as string}`)?.bot).toBe(first.id);
+
+    const unbound = await call(agent, token, "resident_agent", { name: "helper", bot: null });
+    expect(unbound.status).toBe(200);
+    expect(unbound.body.data.botId).toBeNull();
+    const listed = await call(agent, token, "resident_agent", {});
+    expect(listed.body.text).not.toContain("bound to");
+
+    const unknown = await call(agent, token, "resident_agent", { name: "helper", bot: "no-such-bot" });
+    expect(unknown.status).toBe(422);
   });
 });

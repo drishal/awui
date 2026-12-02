@@ -42,12 +42,15 @@ export { MAX_WRITE_SCOPE_GLOBS, MAX_GLOB_CHARS };
 const taskId = z.string().regex(/^[0-9a-f]{4,16}$/);
 const nameSchema = z.string().transform((s: string) => residentName(s));
 export const residentAgentSchema = z.object({
-  name: nameSchema,
+  /** Omitted to list this chat's named residents and their bot bindings. */
+  name: nameSchema.optional(),
   profile: z.string().min(1).max(128).optional(),
   workspaceId: z.string().min(1).max(128).optional(),
   prompt: z.string().max(MAX_DELEGATE_BRIEF_CHARS).optional(),
   note: z.object({ key: z.string().trim().min(1).max(80), text: z.string().min(1).max(4_000) }).optional(),
   forget: z.string().trim().min(1).max(80).optional(),
+  /** Bind the resident to a bot profile (id or name), shown under that bot in Team; null unbinds. */
+  bot: z.string().min(1).max(128).nullable().optional(),
 }).strict();
 
 export const listProfilesSchema = z.object({ workspaceId: z.string().min(1).max(128).optional() }).strict();
