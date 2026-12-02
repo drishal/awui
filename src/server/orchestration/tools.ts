@@ -503,7 +503,7 @@ awui is the web UI running this chat. It serves the orchestration tools itself (
 
 Delegating
 - Use delegate_task when a self-contained piece of work should run in another awui chat: a different harness or model, a second opinion, or work that can run in parallel. The child sees none of this conversation, so write a complete brief. It shares your working tree unless you pass isolation:"worktree".
-- Call list_profiles before naming a harness or model. It also states your budget: delegation levels left, and how many more tasks may run at once (a finished task frees its slot). Read it there; don't work it out yourself.
+- Call list_profiles before naming a harness or model. It also states your budget: delegation levels left, and how many more tasks may run at once (a finished task frees its slot). Read it there; don't work it out yourself. Profiles marked preferred are the calling bot's named delegates: prefer them.
 - After delegating, thread_wait blocks until the child finishes or asks a question. Never poll in a loop. task_status shows where your tasks stand, thread_read what a child said, thread_send continues it, task_cancel stops a run you no longer need.
 - plan_workers drafts a lead/worker plan for a person to confirm before any worker starts. resident_agent keeps one named chat to come back to.
 - delegate_task with peer + peerCwd runs the task on that paired machine's copy of the project (the peer's policy bounds it); list_profiles names the peers. peer_files reads or writes one utf8 file there (lead chats only). peer_handoff instead moves this chat's own work there: it snapshots the tree, uploads a bundle, and opens the task in an isolated worktree (lead chats only).
@@ -534,6 +534,8 @@ export interface ToolProfile {
   permissionMode: string | null;
   role: string | null;
   note: string | null;
+  /** Named in the calling bot's preferred delegates: list_profiles surfaces these first. */
+  preferred: boolean;
 }
 
 /** What a listing tool needs to answer: the calling chat, and what this server knows about it. */
@@ -589,7 +591,7 @@ function firstLine(text: string): string | null {
   return line.length > MAX_PROFILE_NOTE_CHARS ? `${line.slice(0, MAX_PROFILE_NOTE_CHARS - 1)}…` : line;
 }
 
-async function botProfile(bot: BotProfile, registry: HarnessRegistry): Promise<ToolProfile> {
+async function botProfile(bot: BotProfile, registry: HarnessRegistry, preferred: boolean): Promise<ToolProfile> {
   const adapter = registry.get(bot.harnessId);
   return {
     id: bot.id,
@@ -604,6 +606,7 @@ async function botProfile(bot: BotProfile, registry: HarnessRegistry): Promise<T
     permissionMode: bot.permissionMode,
     role: bot.role === "" ? null : bot.role,
     note: firstLine(bot.instructions),
+    preferred,
   };
 }
 
@@ -623,6 +626,7 @@ async function sharedProfile(profile: AgentProfileConfig, registry: HarnessRegis
     permissionMode: profile.permissionMode,
     role: null,
     note: profile.note,
+    preferred: false,
   };
 }
 
@@ -643,9 +647,22 @@ export async function listProfiles(
 ): Promise<ToolOutput> {
   const workspace = args.workspaceId ? await ctx.workspaces.get(args.workspaceId) : ctx.chat.workspace;
   const bots = ctx.boards ? await ctx.boards.listBots() : [];
+  // The calling bot's preferred delegates come first, in the order it named them; the rest keep
+  // their order. A gone profile (or none) means no preferences, never an error.
+  const { rank, ids } = await (async (): Promise<{ rank: Map<string, number>; ids: Set<string> }> => {
+    try {
+      const caller = ctx.chat.bot?.id;
+      if (!caller || !ctx.boards) return { rank: new Map(), ids: new Set() };
+      const preferred = (await ctx.boards.getBot(caller)).preferredBotIds;
+      return { rank: new Map(preferred.map((id, i) => [id, i])), ids: new Set(preferred) };
+    } catch {
+      return { rank: new Map(), ids: new Set() };
+    }
+  })();
+  const ordered = [...bots].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
   const shared = ctx.profiles ? ctx.profiles() : [];
   const profiles: ToolProfile[] = [];
-  for (const bot of bots.slice(0, MAX_PROFILES)) profiles.push(await botProfile(bot, ctx.registry));
+  for (const bot of ordered.slice(0, MAX_PROFILES)) profiles.push(await botProfile(bot, ctx.registry, ids.has(bot.id)));
   for (const profile of shared.slice(0, Math.max(0, MAX_PROFILES - profiles.length))) profiles.push(await sharedProfile(profile, ctx.registry));
   // A read-only harness is never a delegation target: the child would carry the tools it denies.
   for (const adapter of ctx.registry.list()) {
@@ -663,11 +680,13 @@ export async function listProfiles(
       permissionMode: null,
       role: null,
       note: null,
+      preferred: false,
     });
   }
   const { remainingDepth, remainingTasks } = limits;
   const lines = profiles.map((p) => {
     const parts = [p.id, p.name, p.harnessName];
+    if (p.preferred) parts.push("preferred");
     if (p.model) parts.push(p.model);
     if (p.role) parts.push(p.role);
     if (!p.available) parts.push("unavailable");

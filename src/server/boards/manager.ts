@@ -223,6 +223,21 @@ export class RoomManager implements BoardManager {
     return bot;
   }
 
+  /**
+   * A bot's preferred delegates, as stored: every id names an existing profile, never itself,
+   * de-duplicated in the order given. Unknown ids are a 422 naming the first one, so a typo
+   * cannot silently narrow a delegation.
+   */
+  private checkPreferred(ids: string[], selfId: string | null): string[] {
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (id === selfId) throw new ChatError(422, "preferred_self", "A bot cannot prefer itself as a delegate");
+      if (!this.bots.has(id)) throw new ChatError(422, "unknown_bot", `No bot profile called ${id}`);
+      seen.add(id);
+    }
+    return [...seen];
+  }
+
   private claimOwned(room: StoredRoom): void {
     for (const member of room.members) if (member.nativeSession) this.owned.add(`${member.nativeSession.harnessId}\u0000${member.nativeSession.nativeId}`);
     for (const tombstone of room.tombstones ?? []) this.owned.add(`${tombstone.harnessId}\u0000${tombstone.nativeId}`);
@@ -446,6 +461,7 @@ export class RoomManager implements BoardManager {
       accent: input.accent ?? null,
       permissionMode: input.permissionMode ?? null,
       dispatcher: input.dispatcher ?? false,
+      preferredBotIds: this.checkPreferred(input.preferredBotIds ?? [], null),
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -488,6 +504,7 @@ export class RoomManager implements BoardManager {
       ...(input.accent !== undefined ? { accent: input.accent } : {}),
       ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
       ...(input.dispatcher !== undefined ? { dispatcher: input.dispatcher } : {}),
+      ...(input.preferredBotIds !== undefined ? { preferredBotIds: this.checkPreferred(input.preferredBotIds, id) } : {}),
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };

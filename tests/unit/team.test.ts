@@ -51,6 +51,7 @@ const bot = (over: Partial<BotProfile> & Pick<BotProfile, "id" | "name" | "harne
   accent: null,
   permissionMode: null,
   dispatcher: false,
+  preferredBotIds: [],
   revision: 1,
   createdAt: 1,
   updatedAt: 1,

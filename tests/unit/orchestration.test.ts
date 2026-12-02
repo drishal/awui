@@ -117,6 +117,27 @@ describe("orchestration surface", () => {
     expect(res.body.text).toContain(`Critic · Fake · fake/slow · review`);
   });
 
+  it("lists a calling bot's preferred delegates first, in the order it named them", async () => {
+    const app = await makeTestApp();
+    t = app;
+    const agent = await signedIn(app);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as WorkspaceInfo;
+    const first = await makeBot(agent, { name: "First" });
+    const second = await makeBot(agent, { name: "Second" });
+    const caller = await makeBot(agent, { name: "Caller", preferredBotIds: [second.id, first.id] });
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: caller.id })).body as ChatSnapshot;
+    const token = tokenOf(app, chat.chatId);
+
+    const res = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "list_profiles", args: {} });
+    expect(res.status).toBe(200);
+    const data = res.body.data as { profiles: Array<{ id: string; source: string; preferred: boolean }> };
+    const bots = data.profiles.filter((p) => p.source === "bot");
+    expect(bots.slice(0, 2).map((p) => p.id)).toEqual([second.id, first.id]);
+    expect(bots.slice(0, 2).every((p) => p.preferred)).toBe(true);
+    expect(bots.slice(2).every((p) => p.preferred === false)).toBe(true);
+    expect(res.body.text).toContain("preferred");
+  });
+
   it("states the delegation budget in words, and a finished task gives its slot back", async () => {
     const { agent, token } = await setup();
     const line = (text: string) => text.match(/Delegation budget: .*/)?.[0];

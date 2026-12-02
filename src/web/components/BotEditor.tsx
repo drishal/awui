@@ -55,6 +55,7 @@ const ROLE_PRESETS = [
 
 export function BotEditor({
   bot,
+  bots,
   harnesses,
   workspaces,
   sharedProfiles,
@@ -66,6 +67,8 @@ export function BotEditor({
 }: {
   /** null creates a profile; an existing one is edited in place. */
   bot: BotProfile | null;
+  /** Every profile, so this bot can name preferred delegates (itself excluded). */
+  bots: BotProfile[];
   harnesses: HarnessStatus[];
   workspaces: WorkspaceInfo[];
   /** The shared agent profiles (Settings → Agents): one click fills the seat in. */
@@ -87,6 +90,7 @@ export function BotEditor({
   const [accent, setAccent] = useState(bot?.accent ?? "");
   const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? "");
   const [dispatcher, setDispatcher] = useState(bot?.dispatcher ?? false);
+  const [preferred, setPreferred] = useState<string[]>(bot?.preferredBotIds ?? []);
   const [models, setModels] = useState<ModelInfo[]>([]);
   // The harness's own default levels, for when no model is picked (the model's levels win when one is).
   const [harnessLevels, setHarnessLevels] = useState<string[]>([]);
@@ -155,6 +159,7 @@ export function BotEditor({
         accent: accent === "" ? null : accent,
         permissionMode: permission === "" ? null : permission,
         dispatcher,
+        preferredBotIds: preferred.filter((id) => id !== bot?.id && bots.some((b) => b.id === id)),
       };
       const saved = bot ? await patchBot(bot.id, body) : await createBot({ ...body, harnessId });
       onSaved(saved);
@@ -283,6 +288,22 @@ export function BotEditor({
           {harnessId === "awui" ? (
             <FormRow label="Dispatcher" desc="A dispatcher bot's threads can delegate work to bots on any harness. Ordinary Awui threads only read.">
               <Switch label="Dispatcher" checked={dispatcher} onChange={setDispatcher} />
+            </FormRow>
+          ) : null}
+          {bots.filter((b) => b.id !== bot?.id).length > 0 ? (
+            <FormRow label="Preferred delegates" desc="Bots this one asks first. list_profiles names them first, marked preferred (at most 8).">
+              <div role="group" aria-label="Preferred delegates">
+                {bots.filter((b) => b.id !== bot?.id).map((b) => (
+                  <label key={b.id} className="worktree-setup-check">
+                    <input
+                      type="checkbox"
+                      checked={preferred.includes(b.id)}
+                      onChange={(e) => setPreferred((current) => e.target.checked ? [...current, b.id] : current.filter((id) => id !== b.id))}
+                    />
+                    {b.name}
+                  </label>
+                ))}
+              </div>
             </FormRow>
           ) : null}
         </div>

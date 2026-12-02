@@ -18,7 +18,7 @@ export async function openProject(t: TestApp, a: Agent): Promise<WorkspaceInfo> 
   return res.body as WorkspaceInfo;
 }
 
-export async function makeBot(a: Agent, input: Partial<{ name: string; harnessId: string; model: string; thinkingLevel: string; instructions: string; role: string; permissionMode: string; dispatcher: boolean }> = {}): Promise<BotProfile> {
+export async function makeBot(a: Agent, input: Partial<{ name: string; harnessId: string; model: string; thinkingLevel: string; instructions: string; role: string; permissionMode: string; dispatcher: boolean; preferredBotIds: string[] }> = {}): Promise<BotProfile> {
   const res = await a.post("/api/bots").send({ name: input.name ?? "Bot", harnessId: input.harnessId ?? "fake", ...input });
   if (res.status !== 201) throw new Error(`bot create failed: ${res.status} ${JSON.stringify(res.body)}`);
   return res.body as BotProfile;

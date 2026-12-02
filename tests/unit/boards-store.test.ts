@@ -22,6 +22,7 @@ const bot: StoredBot = {
   accent: null,
   permissionMode: null,
   dispatcher: false,
+  preferredBotIds: [],
   revision: 1,
   createdAt: 1,
   updatedAt: 1,

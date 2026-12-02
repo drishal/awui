@@ -8,7 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { ChatError, errorMessage } from "../chats/chat.js";
-import type { BoardUsage, ChatItem, RoomRecord } from "../../shared/protocol.js";
+import { BOARD_MAX_PREFERRED_BOTS, type BoardUsage, type ChatItem, type RoomRecord } from "../../shared/protocol.js";
 import type {
   BoardStore,
   BoardStoreContents,
@@ -49,6 +49,7 @@ const botSchema = z.object({
   permissionMode: z.string().max(64).nullable(),
   /** Added in GRO-44 P1: absent in older stores, where no bot dispatched. */
   dispatcher: z.boolean().default(false),
+  preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).default([]),
   revision: z.number().int().min(1),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),

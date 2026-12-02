@@ -2801,6 +2801,8 @@ export const inviteSignInSchema = z
 
 /** Bound for every Board payload; the plan's defaults (see .todo/awui.md §11). */
 export const BOARD_MAX_BOTS = 100;
+/** How many preferred delegates a bot may name. */
+export const BOARD_MAX_PREFERRED_BOTS = 8;
 export const BOARD_MAX_ROOMS = 50;
 export const BOARD_MAX_MEMBERS = 12;
 export const BOARD_MAX_DIRECT_RESPONDERS = 4;
@@ -2846,6 +2848,8 @@ export interface BotProfile {
   permissionMode: string | null;
   /** An Awui-harness bot that may delegate to bots on any harness: its threads get the orchestration tools. */
   dispatcher: boolean;
+  /** Bots this one prefers to delegate to, by profile id: list_profiles surfaces them first. */
+  preferredBotIds: string[];
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -3021,6 +3025,7 @@ export const botCreateSchema = z
     accent: z.string().min(1).max(32).nullable().optional(),
     permissionMode: z.string().min(1).max(64).nullable().optional(),
     dispatcher: z.boolean().optional(),
+    preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
   })
   .strict();
 export const botPatchSchema = z
@@ -3033,6 +3038,7 @@ export const botPatchSchema = z
     accent: z.string().min(1).max(32).nullable().optional(),
     permissionMode: z.string().min(1).max(64).nullable().optional(),
     dispatcher: z.boolean().optional(),
+    preferredBotIds: z.array(z.string().min(1).max(64)).max(BOARD_MAX_PREFERRED_BOTS).optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
 

@@ -56,6 +56,47 @@ describe("bot profiles", () => {
   });
 });
 
+describe("preferred delegates", () => {
+  it("stores a bot's preferred delegates, de-duplicated in order, and clears them with an empty list", async () => {
+    const t = await makeTestApp();
+    try {
+      const a = await agent(t);
+      const worker = await makeBot(a, { name: "Worker" });
+      const critic = await makeBot(a, { name: "Critic" });
+      const chief = await makeBot(a, { name: "Chief", preferredBotIds: [worker.id, critic.id, worker.id] });
+      expect(chief.preferredBotIds).toEqual([worker.id, critic.id]);
+
+      const cleared = await a.patch(`/api/bots/${chief.id}`).send({ preferredBotIds: [] });
+      expect(cleared.status).toBe(200);
+      expect(cleared.body.preferredBotIds).toEqual([]);
+
+      const replaced = await a.patch(`/api/bots/${chief.id}`).send({ preferredBotIds: [critic.id] });
+      expect(replaced.status).toBe(200);
+      expect(replaced.body).toMatchObject({ preferredBotIds: [critic.id], revision: 3 });
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("refuses unknown, self, and over-long preferred lists", async () => {
+    const t = await makeTestApp();
+    try {
+      const a = await agent(t);
+      const chief = await makeBot(a, { name: "Chief" });
+      const unknown = await a.patch(`/api/bots/${chief.id}`).send({ preferredBotIds: ["no-such-bot"] });
+      expect(unknown.status).toBe(422);
+      expect(unknown.body.code).toBe("unknown_bot");
+      const self = await a.patch(`/api/bots/${chief.id}`).send({ preferredBotIds: [chief.id] });
+      expect(self.status).toBe(422);
+      expect(self.body.code).toBe("preferred_self");
+      const many = await a.post("/api/bots").send({ name: "Greedy", harnessId: "fake", preferredBotIds: Array.from({ length: 9 }, (_, i) => `b${i}`) });
+      expect(many.status).toBe(400);
+    } finally {
+      await t.close();
+    }
+  });
+});
+
 describe("rooms and memberships", () => {
   it("creates a room with a lead and default handles, and lists it", async () => {
     const t = await makeTestApp();

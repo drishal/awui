@@ -3421,6 +3421,7 @@ export function App() {
       {botEditor ? (
         <BotEditor
           bot={botEditor.botId ? botsList?.find((b) => b.id === botEditor.botId) ?? null : null}
+          bots={botsList ?? []}
           harnesses={boot.harnesses}
           workspaces={boardWorkspaces}
           sharedProfiles={boot.agentProfiles}
