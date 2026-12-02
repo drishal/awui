@@ -43,18 +43,22 @@ export const CONN_BANNER: Record<ConnectionState, string> = {
 /** `hash`: the chat names the page's URL (the main chat does; the one beside it does not). */
 export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () => void; hash?: boolean }) {
   const [chat, setChat] = useState<ChatState | null>(null);
-  const [conn, setConn] = useState<ConnectionState>("disconnected");
+  // The connection the stream last reported, and for which chat. A chat that has just been named has no report yet, and
+  // reads as "connecting" (not the idle "disconnected" a chat-less page has), or the header would flash Offline for a
+  // frame on every open and every reload.
+  const [report, setReport] = useState<{ chatId: string | null; state: ConnectionState }>({ chatId: null, state: "disconnected" });
   // The caller's closure may be rebuilt per render; the latest one wins.
   const signedOutRef = useRef(onSignedOut);
   signedOutRef.current = onSignedOut;
   const chatId = chat?.chatId ?? null;
+  const conn: ConnectionState = report.chatId === chatId ? report.state : chatId ? "connecting" : "disconnected";
   // The snapshot in hand when the stream starts; the stream resumes after it.
   const fromRef = useRef<number | null>(null);
   fromRef.current = chat?.lastEventId ?? null;
 
   useEffect(() => {
     if (!chatId) {
-      setConn("disconnected");
+      setReport({ chatId: null, state: "disconnected" });
       return;
     }
     if (hash) setHash(chatId);
@@ -71,7 +75,7 @@ export function useChatStream({ onSignedOut, hash = true }: { onSignedOut: () =>
         queue.push(event);
         if (frame === null) frame = window.requestAnimationFrame(flush);
       },
-      onState: setConn,
+      onState: (state: ConnectionState) => setReport({ chatId, state }),
       onGone: (status: number) => {
         if (status === 401) signedOutRef.current();
         else {
