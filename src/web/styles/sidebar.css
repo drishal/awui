@@ -2408,11 +2408,18 @@ body.is-resizing {
   :root:not([data-sidebar="compact"]):not([data-density="compact"]) .search-scope {
     padding: 0 10px 0 26px;
   }
+  /* A list with no mark column hangs its titles on the gutter alone (22px), so the note follows them there. */
+  :root:not([data-sidebar="compact"]):not([data-density="compact"]) .search-scope[data-marks="none"] {
+    padding-left: 10px;
+  }
   /* Density compact defaults to a 4px note gutter. The session's own title column is one 24px inset
      from the panel's left, so a search under one focused folder must use that same edge, not the
      airy 26px rule below nor the plain 4px note gutter (the actual title's screen leading edge). */
   :root[data-density="compact"]:not([data-sidebar="compact"]) .search-scope {
     padding: 0 10px 0 24px;
+  }
+  :root[data-density="compact"]:not([data-sidebar="compact"]) .search-scope[data-marks="none"] {
+    padding-left: 8px;
   }
 }
 
@@ -2429,6 +2436,9 @@ body.is-resizing {
 /* The compact inset keeps search notes on the row's own text edge, 2px left of the airy default. */
 :root[data-sidebar="compact"] .search-scope {
   padding: 0 10px 0 24px;
+}
+:root[data-sidebar="compact"] .search-scope[data-marks="none"] {
+  padding-left: 8px;
 }
 /* The longer Projects label must fit on the same minimum rail; coarse pointers retain their own input floor.
    Density compact shares the fine-pointer floor: its airy default panel is one width narrower than the
