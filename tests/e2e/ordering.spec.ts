@@ -1,12 +1,11 @@
 // Transcript order under overlapping streams, surface by surface: the Awui stand-in, a coding
 // chat on `fake`, the chat a handoff opens, a delegated child, a queued Then step, a side chat,
-// and a room's turn of two bots. Each asserts what the document draws (prompt, tool rows, answer)
-// while the chat runs and again after a reload, which is the history path. The server is this
-// spec's own (port offset 9), so nothing here depends on, or disturbs, another spec's chats.
-//
-// P0.2 bot tags, P0.4 Team rows and P0.8 All work are not in the tree yet; their asserts go where
-// the placeholder comments sit once those surfaces exist. The side-chat case uses GRO-43's landed
-// "Ask about this turn" control, untouched here.
+// a room's turn of two bots, the Awui scope's Team rows, and the All work board. Each asserts what
+// the document draws (prompt, tool rows, answer) while the chat runs and again after a reload,
+// which is the history path. Opening a chat from Team or All work shows the same transcript order
+// the chat itself drew. The server is this spec's own (port offset 9), so nothing here depends on,
+// or disturbs, another spec's chats. The side-chat case uses GRO-43's landed "Ask about this turn"
+// control, untouched here.
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,14 +148,12 @@ async function makeBot(page: Page, name: string): Promise<void> {
 }
 
 test("each surface keeps its transcript in order, live and after a reload", async ({ page }) => {
-  // Seven surfaces in one page: the server's own runs and reloads, not a slow matrix.
+  // Nine surfaces in one page: the server's own runs and reloads, not a slow matrix.
   test.setTimeout(300_000);
   // The side pane (a delegated child, a side chat) needs the split layout a phone does not have.
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`${base}/`);
   await showSidebar(page);
-  // P0.4 Team rows: assert the Awui scope's bot rows keep this same order here.
-  // P0.8 All work: assert the all-work list keeps this same order here.
 
   await test.step("the Awui stand-in and a coding chat stream at once", async () => {
     await startChat(page, "Awui");
@@ -192,7 +189,7 @@ test("each surface keeps its transcript in order, live and after a reload", asyn
     await page.keyboard.press("Enter");
     await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
     // The banner comes first, above the conversation it describes.
-    const banner = page.getByText(/^Continued in Fake B · copied 1 turn/);
+    const banner = page.getByText(/^Continued from Fake · copied 1 turn/);
     await expect(banner).toBeVisible();
     await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 30_000 });
     await expect.poll(() => transcriptOrder(page)).toEqual([`prompt:${CODING}`, "tool:read", "answer"]);
@@ -293,5 +290,70 @@ test("each surface keeps its transcript in order, live and after a reload", asyn
     await expect(page.getByTestId("bot-run")).toHaveCount(2);
     await expect(page.getByTestId("room-user-message")).toHaveCount(1);
     expect(await roomOrder(page)).toEqual(["user", "run:Order First", "run:Order Second"]);
+  });
+
+  await test.step("Team rows keep the bots and the room in order, live and after a reload", async () => {
+    // Team is the Awui scope's own view: the room's bots stand there with the room below them.
+    await chooseHarness(page, "Awui");
+    await page.getByRole("button", { name: /^Sidebar view: / }).click();
+    await page.getByRole("menuitemradio", { name: "Team", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Sidebar view: Team" })).toBeVisible();
+    // Both bots were made in rank order and neither holds a thread yet: their cards stand in that
+    // order above the rooms, which name the room this turn ran in.
+    const cards = page.getByTestId("team-bot");
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(0)).toContainText("Order First");
+    await expect(cards.nth(1)).toContainText("Order Second");
+    const teamRoom = page.getByTestId("rooms-group").getByRole("button", { name: "Open room Order Room" });
+    await expect(teamRoom).toBeVisible();
+    // Opening the room from Team's rows shows the same turn: one message, then each bot's run in rank order.
+    await teamRoom.click();
+    await expect(page.getByTestId("room-view")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("bot-run")).toHaveCount(2);
+    expect(await roomOrder(page)).toEqual(["user", "run:Order First", "run:Order Second"]);
+
+    // The history path: Team is the saved view, so the cards are there after a reload and the room replays in the same order.
+    await page.reload();
+    await showSidebar(page);
+    await chooseHarness(page, "Awui");
+    await expect(page.getByTestId("team-bot").nth(0)).toContainText("Order First");
+    await expect(page.getByTestId("team-bot").nth(1)).toContainText("Order Second");
+    await expect(tab(page, /Order Room/)).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("room-view")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("bot-run")).toHaveCount(2);
+    expect(await roomOrder(page)).toEqual(["user", "run:Order First", "run:Order Second"]);
+  });
+
+  await test.step("All work lists the same chats and rooms, and each opens in order", async () => {
+    /** All work, opened from the palette by the words that still find it. */
+    const openAllWork = async () => {
+      await showSidebar(page);
+      await page.keyboard.press("Control+k");
+      await page.getByRole("combobox", { name: "Search commands and sessions" }).fill("agent dashboard");
+      await page.getByRole("option", { name: /^All work/ }).click();
+      await expect(page.getByTestId("dashboard-board")).toBeVisible();
+    };
+    await openAllWork();
+    // The interleaved chats and the room all reached the board: the chained chat as a session card
+    // and the room as a room card, both settled and so done for now.
+    const board = page.getByTestId("dashboard-board");
+    await expect(board.getByTestId("dashboard-card").filter({ hasText: "delegate a short" })).toHaveCount(1);
+    await expect(board.getByTestId("dashboard-room").filter({ hasText: "Order Room" })).toHaveCount(1);
+    // The session card opens the chat itself, whose transcript keeps the delegated, chained and queued turns in order.
+    await board.getByTestId("dashboard-card").filter({ hasText: "delegate a short" }).getByRole("button").first().click();
+    await expect(page.getByTestId("dashboard-board")).toBeHidden();
+    await expect.poll(() => transcriptOrder(page)).toEqual(CHAIN_ORDER);
+    // The room card opens the room itself: the message once, then each bot's run in rank order.
+    await openAllWork();
+    await page.getByTestId("dashboard-board").getByTestId("dashboard-room").filter({ hasText: "Order Room" }).getByRole("button").first().click();
+    await expect(page.getByTestId("room-view")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("bot-run")).toHaveCount(2);
+    expect(await roomOrder(page)).toEqual(["user", "run:Order First", "run:Order Second"]);
+
+    // The history path: after a reload the board still lists the same session card and room card.
+    await page.reload();
+    await openAllWork();
+    await expect(page.getByTestId("dashboard-board").getByTestId("dashboard-card").filter({ hasText: "delegate a short" })).toHaveCount(1);
+    await expect(page.getByTestId("dashboard-board").getByTestId("dashboard-room").filter({ hasText: "Order Room" })).toHaveCount(1);
   });
 });
