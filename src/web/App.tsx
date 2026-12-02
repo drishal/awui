@@ -996,6 +996,7 @@ export function App() {
     leaveRoom();
     rememberShown();
     setStartSeed(null);
+    setRestoreSerial((n) => n + 1);
     startTabKey.current = null;
     setTabState((st) => ({ ...st, active: -1 }));
     setChat(null);
@@ -1014,6 +1015,8 @@ export function App() {
     leaveRoom();
     rememberShown();
     setStartSeed(null);
+    // A screen already showing keeps its instance (and its typed words) unless its key changes: a new tab starts a fresh box.
+    setRestoreSerial((n) => n + 1);
     startTabKey.current = null;
     // Placed from the ref, not inside a state updater: React runs an updater later, and the key is read at once.
     const placed = placeTab(tabsRef.current, draftTab(harnessId ?? "", workspace?.path ?? ""), { newTab: true });
@@ -1514,6 +1517,8 @@ export function App() {
   const finishClosedTab = (closing: Tab) => {
     if (closing.chatId || closing.sessionId) closedTabs.current = [...closedTabs.current.filter((t) => t.key !== closing.key), closing].slice(-10);
     tabCache.current.delete(closing.key);
+    // A closed draft tab's words and images can never be shown again: the pasted pictures go with it.
+    startDrafts.current.delete(closing.key);
     const before = tabsRef.current;
     const after = closeTab(before, before.tabs.findIndex((t) => t.key === closing.key));
     if (after === before) return;

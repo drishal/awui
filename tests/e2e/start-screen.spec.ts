@@ -311,6 +311,19 @@ test("the start screen offers the harness's permission modes, and the pick is wh
   await expect(page.getByTestId("permission-picker")).toHaveAttribute("data-mode", "acceptEdits");
 });
 
+test("a new tab's start screen starts with an empty box, not the words typed on the screen before it", async ({ page }) => {
+  await signInAndOpen(page);
+  await sendAndWait(page, "a chat to keep");
+  await page.getByRole("button", { name: "New chat in a new tab" }).click();
+  await page.getByRole("textbox", { name: box }).fill("words for the first draft");
+  await page.getByRole("button", { name: "New chat in a new tab" }).click();
+  await expect(tabs(page)).toHaveCount(3);
+  await expect(page.getByRole("textbox", { name: box })).toHaveValue("");
+  // The first draft still has its words.
+  await tabs(page).nth(1).click();
+  await expect(page.getByRole("textbox", { name: box })).toHaveValue("words for the first draft");
+});
+
 test("a project's + opens its start screen in a new tab, without replacing the shown history", async ({ page }) => {
   // The per-folder + and the focus mode it is reached through are the grouped view's.
   await useProjectsView(page);
