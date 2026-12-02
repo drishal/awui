@@ -7,7 +7,7 @@ import type { DirenvState, GitFileDiff, GitStatus } from "../../shared/protocol.
 import { api, errorText } from "../api.js";
 import { GROUP_LABEL, branchWords, commitWords, countsLine, groupFiles, OPERATION_LABEL, stateLetter, stateTone, syncWordsOf, type GroupedFile } from "../../shared/git-words.js";
 import { ago } from "../turns.js";
-import { useNow } from "../hooks.js";
+import { useNow, useSheetClose } from "../hooks.js";
 import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconRefresh, IconTerminal, IconX } from "../icons.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
 import { Dot, dotted } from "./Dot.js";
@@ -134,8 +134,10 @@ function FileRow({
   );
 }
 
-export function GitPanel({ chatId, git, at, onRefresh, onClose }: { chatId: string; git: GitStatus; at: number; onRefresh: () => Promise<void>; onClose: () => void }) {
+export function GitPanel({ chatId, git, at, onRefresh, onClose: closed }: { chatId: string; git: GitStatus; at: number; onRefresh: () => Promise<void>; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Closing plays the sheet's way out (banners-dialogs.css) before the panel unmounts.
+  const { leaving, close: onClose } = useSheetClose(closed);
   const [refreshing, setRefreshing] = useState(false);
   const now = useNow(true, 10_000);
   useEffect(() => {
@@ -171,8 +173,9 @@ export function GitPanel({ chatId, git, at, onRefresh, onClose }: { chatId: stri
   return (
     <dialog
       ref={ref}
-      className="review git-sheet"
+      className={`review git-sheet${leaving ? " is-leaving" : ""}`}
       aria-label="Git status"
+      inert={leaving || undefined}
       onCancel={(e) => {
         e.preventDefault();
         onClose();

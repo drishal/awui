@@ -286,8 +286,12 @@
   }
 }
 
+/* The scrim eases its dim and its blur in and out, and never its opacity: a backdrop-filter on an element whose
+   opacity animates is drawn by the compositor as a filter group, and the blur then drops out for a frame or two
+   (the scrim reads as a plain, more transparent dim) whenever something else repaints — a click inside Settings,
+   a panel opening. Animating the filter and the colour themselves keeps the blur applied for the whole move. */
 .dialog[open]::backdrop {
-  animation: fade-in 0.22s ease;
+  animation: scrim-in 0.22s ease;
 }
 
 /* Exit is a short inert phase, so Escape/click never strands focus or accepts actions. */
@@ -296,7 +300,21 @@
   animation: dialog-out var(--dur-hover) var(--ease-out) forwards;
 }
 .dialog[open].is-leaving::backdrop {
-  animation: fade-out var(--dur-hover) ease-out forwards;
+  animation: scrim-out var(--dur-hover) ease-out forwards;
+}
+@keyframes scrim-in {
+  from {
+    background-color: transparent;
+    -webkit-backdrop-filter: blur(0);
+    backdrop-filter: blur(0);
+  }
+}
+@keyframes scrim-out {
+  to {
+    background-color: transparent;
+    -webkit-backdrop-filter: blur(0);
+    backdrop-filter: blur(0);
+  }
 }
 @keyframes dialog-out {
   to { opacity: 0; transform: translateY(8px); }

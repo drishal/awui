@@ -4,6 +4,7 @@
 // again, survive the chat being closed, and ride in the next batch until they are
 // resolved. The panel only draws them and asks for changes.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSheetClose } from "../hooks.js";
 import { ApiError, api, errorText } from "../api.js";
 import type { ChatItem, ChatSnapshot, ChatStatus, HarnessStatus, ProjectSession, ReviewSendResult, ReviewThread } from "../../shared/protocol.js";
 import { IconCheck, IconX } from "../icons.js";
@@ -75,7 +76,7 @@ export function ReviewPanel({
   followUp,
   harnesses,
   onSent,
-  onClose,
+  onClose: closed,
 }: {
   chatId: string;
   items: ChatItem[];
@@ -92,6 +93,8 @@ export function ReviewPanel({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Closing plays the sheet's way out (banners-dialogs.css) before the panel unmounts.
+  const { leaving, close: onClose } = useSheetClose(closed);
   const files = useMemo(() => collectChanges(items, workspace), [items, workspace]);
   // Which of these lines the agent wrote, and which have been changed outside this chat since.
   const origins = useAttribution(chatId, files);
@@ -282,8 +285,9 @@ export function ReviewPanel({
   return (
     <dialog
       ref={ref}
-      className="review"
+      className={`review${leaving ? " is-leaving" : ""}`}
       aria-label="Review changes"
+      inert={leaving || undefined}
       onCancel={(e) => {
         e.preventDefault();
         if (composing) setComposing(null);

@@ -73,6 +73,29 @@
   backdrop-filter: blur(var(--glass-blur-overlay));
 }
 
+/* The way out is the way in played backwards, and quicker: the sheet slides back off the edge as it fades and the
+   scrim goes with it. Inert while it plays (the panel sets `inert` too), so nothing is clicked on the way out.
+   useSheetClose (hooks.ts) unmounts it once this has run. */
+.review[open]::backdrop {
+  animation: scrim-in 0.22s ease;
+}
+
+.review[open].is-leaving {
+  pointer-events: none;
+  animation: review-out var(--dur-hover) var(--ease-out) forwards;
+}
+
+.review[open].is-leaving::backdrop {
+  animation: scrim-out var(--dur-hover) ease-out forwards;
+}
+
+@keyframes review-out {
+  to {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
 .review-body {
   display: flex;
   flex-direction: column;

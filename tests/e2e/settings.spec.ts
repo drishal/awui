@@ -769,7 +769,8 @@ test.describe("shared look in config.yml", () => {
     await expect(settings).toBeVisible();
     const token = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--glass-blur-overlay").trim());
     expect(token).toBe("6px");
-    expect(await settings.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(`blur(${token})`);
+    // The scrim eases its blur in (scrim-in), so the value is read once it has settled.
+    await expect.poll(() => settings.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(`blur(${token})`);
   });
 });
 

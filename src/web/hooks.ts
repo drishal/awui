@@ -18,6 +18,29 @@ export function useNow(enabled: boolean, intervalMs = 1000): number {
 export const LEAVE_MS = 160;
 
 /**
+ * A sheet that closes by leaving: `close()` marks it `leaving` (the stylesheet's `.is-leaving` runs the way out,
+ * and the sheet goes inert so nothing is clicked on its way), and `onClose` runs once the furl has played. Closing
+ * twice is one close, and with reduced motion it is at once. Unmounting first cancels the timer.
+ */
+export function useSheetClose(onClose: () => void): { leaving: boolean; close: () => void } {
+  const [leaving, setLeaving] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  const latest = useRef(onClose);
+  latest.current = onClose;
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const close = () => {
+    if (timer.current !== undefined) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      latest.current();
+      return;
+    }
+    setLeaving(true);
+    timer.current = window.setTimeout(() => latest.current(), LEAVE_MS);
+  };
+  return { leaving, close };
+}
+
+/**
  * Keep a popover mounted briefly after `open` goes false so its closing furl
  * (an `.is-leaving` animation) can play: `render` stays true for LEAVE_MS with
  * `leaving` set, then both go false. Reopening inside the window cancels it.
