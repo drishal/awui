@@ -5,8 +5,8 @@ import type { PageOwner, PinnedPageView } from "../shared/protocol.js";
 import { errorText } from "./api.js";
 import { fetchPins } from "./page-actions.js";
 
-  const generation = useRef(0);
 export function usePinnedPages(owner: PageOwner | null) {
+  const generation = useRef(0);
   const [pages, setPages] = useState<PinnedPageView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refresh = useCallback(async () => {
