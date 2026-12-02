@@ -74,6 +74,37 @@ describe("cardRest", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
+  it("opens at once when the pointer crosses from one open card to the next, and waits again after a pause", () => {
+    const warm = { until: 0 };
+    const first = cardRest(500, open, close, "row-a", warm);
+    const second = cardRest(500, open, close, "row-b", warm);
+    first.rest(el);
+    vi.advanceTimersByTime(500);
+    expect(open).toHaveBeenCalledTimes(1);
+    // The pointer leaves row A and enters row B in the same breath: B's card does not wait out the rest.
+    first.leave();
+    second.rest(el);
+    vi.advanceTimersByTime(0);
+    expect(open).toHaveBeenCalledTimes(2);
+    // Gone for longer than the warm window, the next row waits its full rest again.
+    second.leave();
+    vi.advanceTimersByTime(400);
+    first.rest(el);
+    vi.advanceTimersByTime(499);
+    expect(open).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1);
+    expect(open).toHaveBeenCalledTimes(3);
+    // A card that never showed warms nothing: a row passed over quickly does not hurry the next one.
+    first.leave();
+    vi.advanceTimersByTime(400);
+    second.rest(el);
+    vi.advanceTimersByTime(100);
+    second.leave();
+    first.rest(el);
+    vi.advanceTimersByTime(499);
+    expect(open).toHaveBeenCalledTimes(3);
+  });
+
   it("opens after the rest, and not before it", () => {
     gate.rest(el);
     vi.advanceTimersByTime(499);

@@ -10,7 +10,7 @@ import { RoomList } from "./RoomList.js";
 import { TeamList } from "./TeamList.js";
 import { useDismiss, useLeave, useNow, useViewSlide } from "../hooks.js";
 import { projectScoped } from "../harness-policy.js";
-import { useHoverCard, type CardSide } from "../hover-card.js";
+import { sessionCardWarmth, useHoverCard, type CardSide } from "../hover-card.js";
 import { menuStep, useMenuKeys } from "../menu-focus.js";
 import { useFocusTrap } from "../focus-trap.js";
 import { shortPath } from "../project-path.js";
@@ -536,7 +536,7 @@ function SessionRow({
   const hover = useRef(0);
   // The row's id outlives its node: the switch a click starts redraws the list under the pointer, and the
   // press must keep the card away past that.
-  const { anchor: cardAt, show: showCard, hold: holdCard, hide: hideCard } = useHoverCard(HOVER_CARD_MS, s.id);
+  const { anchor: cardAt, show: showCard, hold: holdCard, hide: hideCard } = useHoverCard(HOVER_CARD_MS, s.id, sessionCardWarmth);
   // A card opened by the keyboard sits under its row, where it never covers the row it belongs to.
   const [cardSide, setCardSide] = useState<CardSide>("right");
   const cardId = useId();

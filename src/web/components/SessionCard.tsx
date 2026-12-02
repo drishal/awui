@@ -30,8 +30,12 @@ export function SessionCard({ s, anchor, side = "right", harnessName, project, b
   // Moving the pointer from one row to the next closes one card and opens another, each row owning its own. Left
   // behind on close and claimed on open, the box makes it read as one card gliding between rows. It is decided
   // once, on the first draw: a card that arrives with a box waiting skips the fade-in it would otherwise play.
-  const [gliding] = useState(() => pending(CARD_KEY));
+  // React may remove the old card and mount this one in a single commit, so the question is asked in a layout
+  // effect (after the old card's cleanup has left its box, before the first paint) and answered on the node.
   const box = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    if (pending(CARD_KEY)) card.current?.classList.add("is-gliding");
+  }, []);
   useLayoutEffect(() => {
     const el = card.current;
     if (el) { const r = el.getBoundingClientRect(); box.current = { left: r.left, top: r.top, width: r.width, height: r.height }; }
@@ -41,7 +45,8 @@ export function SessionCard({ s, anchor, side = "right", harnessName, project, b
     const frame = requestAnimationFrame(() => land(CARD_KEY, card.current, { duration: 220 }));
     return () => cancelAnimationFrame(frame);
   }, []);
-  useEffect(() => () => handoff(CARD_KEY, box.current), []);
+  // A layout cleanup, not a passive one: the next card can open in the very next task, and a passive cleanup would not have left the box yet.
+  useLayoutEffect(() => () => handoff(CARD_KEY, box.current), []);
   const model = data?.model?.split("/").pop();
   // The quiet facts the row folds into one glyph (or drops, for liveness): the card names them all.
   const marks = [
@@ -51,7 +56,7 @@ export function SessionCard({ s, anchor, side = "right", harnessName, project, b
     s.handover ? "Handed to a terminal" : null,
   ].filter((fact): fact is string => fact !== null);
   return (
-    <div ref={card} id={id} role="tooltip" className={`session-card${gliding ? " is-gliding" : ""}`} style={{ left, top, ...harnessColor(s.harnessId) }}>
+    <div ref={card} id={id} role="tooltip" className="session-card" style={{ left, top, ...harnessColor(s.harnessId) }}>
       <div className="session-card-title">{s.title}</div>
       <div className="session-card-meta">
         <span className="badge badge-harness">{harnessName}</span>

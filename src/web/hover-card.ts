@@ -37,9 +37,23 @@ const HOLD_MS = 4000;
  */
 const pressed = new Map<string, number>();
 
+/** How long after one card closes that the next may open at once: the pointer crossing from row to row, not resting. */
+export const WARM_MS = 300;
+
+/**
+ * A family of cards that hands the pointer from one to the next (the sidebar's rows, each owning a card): the moment
+ * the last one closed, so the next can skip the rest it would otherwise wait out. Without it, crossing to the next
+ * row closed the card and showed nothing for the half second the new one waited, which read as a flicker.
+ */
+export interface CardWarmth {
+  until: number;
+}
+
 /** What a hover card waits on, apart from React, so its rules can be tested: a rest opens it after `delay`. */
-export function cardRest(delay: number, open: (el: Element) => void, close: () => void, key: string | null = null) {
+export function cardRest(delay: number, open: (el: Element) => void, close: () => void, key: string | null = null, warm?: CardWarmth) {
   let timer = 0;
+  // Whether this card is up, so only closing a card that was showing warms the family.
+  let shown = false;
   // Something under the pointer was pressed (or opened a menu): that press already answered what the card
   // would offer, so the rest may not bring it back until the pointer leaves and comes back.
   let held = false;
@@ -48,6 +62,8 @@ export function cardRest(delay: number, open: (el: Element) => void, close: () =
   const clear = (): void => {
     window.clearTimeout(timer);
     timer = 0;
+    if (shown && warm) warm.until = Date.now() + WARM_MS;
+    shown = false;
     close();
   };
   return {
@@ -55,7 +71,12 @@ export function cardRest(delay: number, open: (el: Element) => void, close: () =
     rest(el: Element): void {
       window.clearTimeout(timer);
       if (isHeld()) return;
-      timer = window.setTimeout(() => open(el), delay);
+      // A card closed a moment ago in this family: the pointer is travelling between them, so this one opens now.
+      const wait = warm && Date.now() < warm.until ? 0 : delay;
+      timer = window.setTimeout(() => {
+        shown = true;
+        open(el);
+      }, wait);
     },
     /** Keep the card away until the pointer leaves: a press, or a menu opened on the element. */
     hold(): void {
@@ -86,9 +107,9 @@ export function cardRest(delay: number, open: (el: Element) => void, close: () =
  * `key` names the anchor across a replaced node, so a press survives the
  * redraw that follows it (the sidebar's rows).
  */
-export function useHoverCard(delay: number, key: string | null = null) {
+export function useHoverCard(delay: number, key: string | null = null, warm?: CardWarmth) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const card = useMemo(() => cardRest(delay, (el) => setAnchor(el.getBoundingClientRect()), () => setAnchor(null), key), [delay, key]);
+  const card = useMemo(() => cardRest(delay, (el) => setAnchor(el.getBoundingClientRect()), () => setAnchor(null), key, warm), [delay, key, warm]);
   useEffect(() => () => card.clear(), [card]);
   useEffect(() => {
     if (!anchor) return;
@@ -97,6 +118,9 @@ export function useHoverCard(delay: number, key: string | null = null) {
   }, [anchor, card]);
   return { anchor, show: card.rest, hold: card.hold, hide: card.leave };
 }
+
+/** The sidebar's session cards are one family: crossing from one row to the next keeps the card up. */
+export const sessionCardWarmth: CardWarmth = { until: 0 };
 
 /** A card's place, measured after it draws (its size is not known before) and again when `deps` change. */
 export function useCardPlace(ref: RefObject<HTMLElement | null>, anchor: DOMRect, side: CardSide, deps: readonly unknown[]): CardPlace {
