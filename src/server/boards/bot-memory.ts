@@ -284,9 +284,13 @@ export class BotMemoryStore {
     let change: Omit<MemoryChange, "id" | "at" | "undone">;
     if (op.op === "add") {
       const list = listOf(op.kind);
+      // Work-log rows are dated one-liners: a model- or user-written line that lacks a
+      // leading date gets today's (About you's zone when set, else the server's), so the
+      // log stays sortable and the injection reads as a dated history.
+      const stamped = op.kind === "worklog" ? dateStamp(text, this.about) : text;
       // Pre-emptive: the memory on disk never breaches the cap, so no later save
       // has to cut Rules to fit and the cap stays hard for row ops too.
-      next[list].push(text);
+      next[list].push(stamped);
       if (op.kind === "rule" && rulesBytes(next.rules) > BOARD_MAX_MEMORY_BYTES) throw new Error(RULES_OVER_CAP);
       // A full work log rolls its oldest line off instead of failing the add — an
       // auto-accept must not turn into a tool error at the cap — and the drop is
@@ -297,7 +301,7 @@ export class BotMemoryStore {
           : null;
       if (drop) next.worklog.splice(0, 1);
       else if (next[list].length > maxOf(list)) throw new Error(`Those ${list} are full (at most ${maxOf(list)} rows): delete or pin one first`);
-      change = { kind: "add", rowKind: op.kind, index: next[list].length - 1, text, prevText: null, fromKind: null, fromIndex: null, added: null };
+      change = { kind: "add", rowKind: op.kind, index: next[list].length - 1, text: stamped, prevText: null, fromKind: null, fromIndex: null, added: null };
       if (drop) await this.logChangeNow(botId, drop);
     } else if (op.op === "edit") {
       const list = listOf(op.kind);
@@ -503,6 +507,15 @@ function rulesBytes(rules: string[]): number {
   // Longest-form injection (rules only — a shorter form only shrinks the text).
   const longest = formatMemory({ rules, preferences: [], worklog: [] }, { name: "", timezone: "", languages: "" });
   return Buffer.byteLength(longest, "utf8");
+}
+
+const ISO_DATE_HEAD = /^\d{4}-\d{2}-\d{2}(?:[ T:]|$)/;
+/** Today in `zone` (About you's when set, else the server's), as `YYYY-MM-DD: ` for an undated work-log row. */
+function dateStamp(text: string, about: AboutYou): string {
+  if (ISO_DATE_HEAD.test(text)) return text;
+  const zone = about.timezone.trim();
+  const today = new Intl.DateTimeFormat("en-CA", zone ? { timeZone: zone } : undefined).format(new Date());
+  return `${today}: ${text}`;
 }
 const RULES_OVER_CAP = "Rules alone exceed the 6 KB memory cap: delete or shorten a rule first";
 function cleanChange(raw: unknown): MemoryChange | null {

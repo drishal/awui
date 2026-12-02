@@ -149,6 +149,21 @@ describe("bot memory store", () => {
     expect(restored.worklog).toHaveLength(200);
   });
 
+  it("dates an undated work-log row on add (About you's zone when set) and leaves dated rows alone", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    await a.put("/api/bot-memory/about").send({ name: "Sam", timezone: "Pacific/Kiritimati", languages: "" }).expect(200);
+    await a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "add", kind: "worklog", text: "shipped the chip" }).expect(200);
+    const memory = (await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body as BotMemory;
+    expect(memory.worklog[0]).toMatch(/^\d{4}-\d{2}-\d{2}: shipped the chip$/);
+    // A row that brings its own date is stored as written.
+    await a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "add", kind: "worklog", text: "2026-01-05: brought its own date" }).expect(200);
+    const after = (await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body as BotMemory;
+    expect(after.worklog[1]).toBe("2026-01-05: brought its own date");
+  });
+
   it("stores nothing outside its own files: no harness memory file is written", async () => {
     t = await makeTestApp();
     const a = await agent(t);
