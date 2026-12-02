@@ -142,6 +142,7 @@ import type { BoardManager } from "./boards/types.js";
 import { foldInto } from "./boards/budgets.js";
 import { BudgetNotes } from "./budget-notes.js";
 import { botChatContract } from "./boards/context.js";
+import { MEM_REQUEST_PREFIX } from "./boards/bot-memory.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
 import { interactionFormDocument } from "../shared/interaction-form.js";
@@ -752,6 +753,19 @@ export async function createApp(deps: AppDeps) {
     return invite === null ? null : (await invites.getAfterLoad(invite))?.grants ?? [];
   };
   const requireGrant = makeRequireGrant(grantsOf);
+
+  /**
+   * A memory card's Edit answer carries free text, and that text becomes a row: it is a memory
+   * write, not an approval, so it also needs `boards.manage`. Accepting the model's own proposal
+   * stays an approval. A room namespaces its card ids by invocation (`<invocation>:mem-…`), so the
+   * check reads the id's last segment.
+   */
+  const memoryEditGrant = (req: Request<{ id: string; requestId: string }>, res: Response, next: NextFunction): void => {
+    const id = req.params.requestId;
+    const raw = id.slice(id.lastIndexOf(":") + 1);
+    if (!raw.startsWith(MEM_REQUEST_PREFIX) || !raw.endsWith("-edit")) return next();
+    return requireGrant("boards.manage")(req, res, next);
+  };
   // Delegated tasks: one record store in the state folder, shared by every chat in this process.
   // The limits come from config.yml, read at each use, so a changed number needs no restart.
   const orchestrationLimits = deps.orchestrationLimits ?? (() => DEFAULT_ORCHESTRATION_LIMITS);
@@ -2758,7 +2772,7 @@ export async function createApp(deps: AppDeps) {
     sendInteractionFormDocument(res, html);
   });
 
-  app.post("/api/rooms/:id/requests/:requestId/answer", requireGrant("chat.approve"), async (req, res) => {
+  app.post("/api/rooms/:id/requests/:requestId/answer", requireGrant("chat.approve"), memoryEditGrant, async (req, res) => {
     const { answer, denialReason } = body(roomAnswerSchema, req);
     await board().answerRequest(req.params.id, req.params.requestId, answer, denialReason);
     res.json({ ok: true });
@@ -3999,7 +4013,7 @@ export async function createApp(deps: AppDeps) {
     sendInteractionFormDocument(res, html);
   });
 
-  app.post("/api/chats/:id/requests/:requestId", requireGrant("chat.approve"), async (req, res) => {
+  app.post("/api/chats/:id/requests/:requestId", requireGrant("chat.approve"), memoryEditGrant, async (req, res) => {
     const chat = manager.get(req.params.id);
     const { answer, denialReason } = body(answerSchema, req);
     const outcome = chat.answer(req.params.requestId, answer, denialReason);

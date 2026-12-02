@@ -9,6 +9,8 @@ import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GRANTS, InviteStore, invitesFileOf, makeRequireGrant } from "../../src/server/grants.js";
 import { makeTestApp, PASS, USER, type TestApp } from "../helpers/app.js";
+import { agent, makeBot, openProject, waitUntil } from "../helpers/board.js";
+import type { ChatSnapshot } from "../../src/shared/protocol.js";
 
 let t: TestApp | null = null;
 afterEach(async () => {
@@ -208,6 +210,50 @@ describe("limited sign-ins end to end", () => {
     const openedId = (openedFirst.body as { id: string }).id;
     const files = await request(t.server).get(`/api/workspaces/${openedId}/files`).set("Host", host).set("Cookie", limitedCookie);
     expect(files.status).toBe(200);
+  });
+
+  it("a chat.approve device approves a memory card but cannot type its Edit text", async () => {
+    t = await makeTestApp({ withPassword: true, lanHosts: [LAN] });
+    const host = lanHost(t.port);
+    const fullCookie = await signIn();
+    const created = await createInvite(fullCookie, "Phone", ["chat.read", "chat.approve"]);
+    const limitedCookie = String((await inviteSignIn(created.invite.id, created.secret)).headers["set-cookie"] as unknown as string[]).split(";")[0] as string;
+    // The owner opens a bot thread and the bot proposes a row: its card waits on the chat.
+    const owner = await agent(t);
+    const ws = await openProject(t, owner);
+    const bot = await makeBot(owner, { name: "Atlas", harnessId: "fake" });
+    const chat = (await owner.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: bot.id }).expect(201)).body as ChatSnapshot;
+    const propose = (text: string) => {
+      const token = t?.manager.list().find((c) => c.chatId === chat.chatId)?.orchestration?.token;
+      return owner.post("/api/orchestration/call").set("x-awui-orch-token", token ?? "").send({ tool: "memory_propose", args: { kind: "rule", text } });
+    };
+    const cardOf = async (): Promise<string> => {
+      await waitUntil(() => (t?.manager.get(chat.chatId).snapshot().pending ?? []).some((r) => r.id.startsWith("mem-") && !r.id.endsWith("-edit")));
+      const request = t?.manager.get(chat.chatId).snapshot().pending.find((r) => r.id.startsWith("mem-") && !r.id.endsWith("-edit"));
+      return request?.id as string;
+    };
+    const parked = propose("Cite the failing test.");
+    void parked.then(() => undefined);
+    // The Edit card's free text becomes a Rule: typing it is a memory write, so the device needs
+    // boards.manage for that answer and not for the model's own text.
+    const card = await cardOf();
+    await owner.post(`/api/chats/${chat.chatId}/requests/${card}`).send({ answer: { kind: "select", value: "Edit" } }).expect(200);
+    await waitUntil(() => (t?.manager.get(chat.chatId).snapshot().pending ?? []).some((r) => r.id === `${card}-edit`));
+    const typed = await request(t.server).post(`/api/chats/${chat.chatId}/requests/${card}-edit`).set("Host", host).set("Cookie", limitedCookie).send({ answer: { kind: "input", value: "Always ship on Fridays." } });
+    expect(typed.status).toBe(403);
+    expect(typed.body.code).toBe("missing_grant");
+    expect(typed.body.grant).toBe("boards.manage");
+    // The owner finishes the edit; then a second proposal is accepted by the limited device, which
+    // only needs chat.approve for the model's own words.
+    await owner.post(`/api/chats/${chat.chatId}/requests/${card}-edit`).send({ answer: { kind: "input", value: "Always ship on Fridays." } }).expect(200);
+    await parked;
+    const second = propose("Keep answers short.");
+    void second.then(() => undefined);
+    const accepted = await cardOf();
+    const answered = await request(t.server).post(`/api/chats/${chat.chatId}/requests/${accepted}`).set("Host", host).set("Cookie", limitedCookie).send({ answer: { kind: "select", value: "Accept" } });
+    expect(answered.status).toBe(200);
+    expect((await second).body.data).toMatchObject({ state: "applied" });
+    expect((await owner.get(`/api/bots/${bot.id}/memory`).expect(200)).body).toEqual({ rules: ["Always ship on Fridays.", "Keep answers short."], preferences: [], worklog: [] });
   });
 
   it("revoking an invitation ends its sign-in as well as its sessions", async () => {
