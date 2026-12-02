@@ -863,6 +863,46 @@
   color: var(--text-2);
 }
 
+/* What a bot remembers, one row each: the sentence takes the width, and the row's own moves sit at its end, so a
+   rule reads across the card instead of wrapping around three buttons. A plain list, because a row is a sentence
+   and its controls, never a bullet. */
+.bot-memory-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bot-memory-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bot-memory-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bot-memory-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  /* About you puts three fields and Save on one line: they keep a readable width and wrap under each other
+     rather than each shrinking to a few characters. */
+  flex-wrap: wrap;
+}
+/* The field takes the width its buttons leave; on its own `.input` is 100 % wide and would push them under it. */
+.bot-memory-row > .input,
+.bot-memory-add > .input {
+  flex: 1 0 140px;
+  width: auto;
+  min-width: 0;
+}
+
 /* Role presets: a label to start from and the kind of model the role wants — never a model. */
 .board-role-row {
   display: flex;
