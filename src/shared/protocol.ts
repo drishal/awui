@@ -3138,6 +3138,10 @@ export const botMemorySchema = z
     worklog: z.array(z.string().trim().min(1).max(BOARD_MAX_MEMORY_ROW_CHARS)).max(BOARD_MAX_MEMORY_WORKLOG).default([]),
   })
   .strict();
+
+/** One-way import of a resident's notes into a bot's memory: name the resident, and the
+ * server reads its own (already-redacted) notes — a client never supplies the rows. */
+export const memoryImportSchema = z.object({ residentName: z.string().trim().min(1).max(80) }).strict();
 /** The global About you: who the user is, for every bot's injection. All user-edited. */
 export const aboutYouSchema = z
   .object({

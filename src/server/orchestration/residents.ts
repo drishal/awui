@@ -82,7 +82,19 @@ export class ResidentStore {
   byName(caller: ResidentCaller, name: string): ResidentRecord | undefined { return this.records.get(residentKey(caller, name)); }
   owned(record: ResidentRecord, caller: ResidentCaller): boolean { return record.ownerChatId === caller.chatId || (record.ownerSessionId !== null && record.ownerSessionId === caller.sessionId); }
   owns(record: ResidentRecord, caller: ResidentCaller): boolean { return this.owned(record, caller); }
-
+  /** A resident bound to a bot, by name: the memory import reads notes through this, so the
+   * binding is also the ownership check — an unbound resident has no notes any bot may take. */
+  boundByName(name: string): ResidentRecord | undefined {
+    const normalized = (() => {
+      try {
+        return residentName(name);
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!normalized) return undefined;
+    return [...this.records.values()].find((r) => r.name === normalized && r.botId !== null);
+  }
   private find(record: ResidentRecord) {
     const direct = this.records.get(residentKey({ chatId: record.ownerChatId, sessionId: record.ownerSessionId }, record.name));
     if (direct) return direct;

@@ -242,15 +242,29 @@ describe("bot memory store", () => {
     expect(botChatContract({ ...bot, instructions: "Do it." }, "")).not.toContain("memory");
   });
 
-  it("imports resident notes one way without merging the stores", async () => {
+  it("imports a bound resident's notes one way, server-read, without merging the stores", async () => {
     t = await makeTestApp();
     const a = await signedIn(t);
     const ws = await openProject(t, a);
     const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
-    const out = (await a.post(`/api/bots/${bot.id}/memory/import`).send({ notes: [{ key: "rule-code", text: "Cite the test first." }, { key: "other", text: "Likes demos on Fridays." }, { key: "token", text: "api-key: sk-abcdef123456" }] }).expect(200)).body as { added: number; skipped: string[] };
-    expect(out.added).toBe(2);
-    expect(out.skipped).toEqual(["token"]);
-    expect((await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body).toEqual({ rules: ["Cite the test first."], preferences: [], worklog: ["Likes demos on Fridays."] });
+    // A resident bound to the bot: notes are created through the resident_agent tool path.
+    const parent = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const token = t.manager.list().find((chat) => chat.chatId === parent.chatId)?.orchestration?.token;
+    if (!token) throw new Error("orchestration token missing");
+    const started = await a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "resident_agent", args: { name: "scribe", prompt: "Take notes", bot: bot.id, note: { key: "rule-format", text: "Cite the test first." } } }).expect(200);
+    const nativeId = started.body.data.nativeId as string;
+    const residentChat = t.manager.list().find((chat) => chat.nativeId === nativeId);
+    await waitUntil(() => t!.manager.get(residentChat!.chatId).status === "idle");
+    // The body names the resident; it cannot supply the rows.
+    const out = (await a.post(`/api/bots/${bot.id}/memory/import`).send({ residentName: "scribe" }).expect(200)).body as { added: number; skipped: string[] };
+    expect(out.added).toBe(1);
+    expect(out.skipped).toEqual([]);
+    expect((await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body).toEqual({ rules: ["Cite the test first."], preferences: [], worklog: [] });
+    // An unknown or unbound resident is a 404, and a bad body is a schema error.
+    const missing = await a.post(`/api/bots/${bot.id}/memory/import`).send({ residentName: "nobody" });
+    expect(missing.status).toBe(404);
+    const badBody = await a.post(`/api/bots/${bot.id}/memory/import`).send({ notes: [{ key: "x", text: "bypass" }] });
+    expect(badBody.status).toBe(400);
     void ws;
   });
 

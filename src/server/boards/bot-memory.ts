@@ -223,21 +223,31 @@ export class BotMemoryStore {
    * Preferences, everything else in the Work log; credential-shaped notes are
    * skipped and named in the returned report.
    */
-  async importResidentNotes(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
+  /**
+   * One-way import of a resident's notes into a bot's memory (the stores stay
+   * separate). The notes are the resident's own, read server-side and already
+   * redacted; note keys starting with `rule` land in Rules, `pref` in
+   * Preferences, everything else in the Work log. Credential-shaped notes and
+   * already-redacted placeholders are skipped and named in the report; existing
+   * rows are never cut — a note past its list's limit is skipped too.
+   */
+  importResidentNotes(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[]; noteCount: number }> {
     return this.serial(this.memKey(botId), () => this.importResidentNotesNow(botId, notes));
   }
 
   /** The import proper: serialized on the bot's chain, so it cannot lose a concurrent row op. */
-  private async importResidentNotesNow(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
+  private async importResidentNotesNow(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[]; noteCount: number }> {
     const current = await this.readNow(botId);
     const next: BotMemory = { rules: [...current.rules], preferences: [...current.preferences], worklog: [...current.worklog] };
     let added = 0;
     const skipped: string[] = [];
+    let noteCount = 0;
     const addedRows: Array<{ kind: "rule" | "preference" | "worklog"; text: string }> = [];
     for (const note of notes) {
+      noteCount += 1;
       const text = note.text.trim().slice(0, 500);
       if (!text) continue;
-      if (looksSecret(note.text)) {
+      if (looksSecret(note.text) || note.text.includes("[redacted")) {
         skipped.push(note.key);
         continue;
       }
@@ -257,7 +267,7 @@ export class BotMemoryStore {
     }
     await this.writeMemory(botId, next);
     if (added > 0) await this.logChangeNow(botId, { kind: "import", rowKind: "worklog", index: null, text: `${added} imported`, prevText: null, fromKind: null, fromIndex: null, added: addedRows });
-    return { added, skipped };
+    return { added, skipped, noteCount };
   }
 
   /** One row change from the Memory tab: validated, saved, and logged for Undo. */

@@ -14,6 +14,7 @@ import {
   workerPlanConfirmSchema,
   botCreateSchema,
   botMemorySchema,
+  memoryImportSchema,
   memoryRowOpSchema,
   aboutYouSchema,
   botPatchSchema,
@@ -2695,10 +2696,12 @@ export async function createApp(deps: AppDeps) {
     await manager.refreshBotContracts();
     res.json(memory);
   });
-  // One-way import of a resident's notes into a bot's memory. The stores stay separate.
+  // One-way import of a resident's notes into a bot's memory. The stores stay separate:
+  // the body only names a resident bound to this bot, and the server reads the notes itself.
   app.post("/api/bots/:id/memory/import", requireGrant("boards.manage"), express.json({ limit: "32kb" }), async (req, res) => {
-    const notes = Array.isArray((req.body as { notes?: unknown })?.notes) ? (req.body as { notes: Array<{ key: string; text: string }> }).notes : [];
-    const report = await board().importResidentNotes(req.params.id, notes.filter((n) => typeof n?.key === "string" && typeof n?.text === "string"));
+    const { residentName } = body(memoryImportSchema, req);
+    const report = await board().importResidentNotes(req.params.id, residentName, (name) => orchestration.boundResident(name)?.notes);
+    // An import adds Rules/Preferences, so open threads of this bot must see them (S1).
     await manager.refreshBotContracts();
     res.json(report);
   });

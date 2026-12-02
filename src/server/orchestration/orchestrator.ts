@@ -2746,6 +2746,11 @@ export class Orchestrator {
     return botChatContract(profile, await this.deps.boards.memoryText(profile.id).catch(() => ""));
   }
 
+  /** A resident bound to a bot, by name — the memory import's read path, so the request
+   * body never carries the note rows and the binding doubles as the ownership check. */
+  boundResident(name: string) {
+    return this.residents.boundByName(name);
+  }
   private async findProfile(idOrName: string) {
     // A shared profile wins its `shared:<name>` handle and its bare name; bots keep theirs.
     const shared = this.deps.profiles ? this.deps.profiles() : [];

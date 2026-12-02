@@ -344,8 +344,9 @@ export interface BoardManager {
   saveMemory(botId: string, input: unknown): Promise<BotMemory>;
   /** Read one bot's memory for the editor. Unknown bots read empty, never an error. */
   readMemory(botId: string): Promise<BotMemory>;
-  /** One-way import of a resident's notes into a bot's memory (the stores stay separate). */
-  importResidentNotes(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }>;
+  /** One-way import of a resident's notes into a bot's memory (the stores stay separate).
+   * The notes come from the resident store through `readNotes`, never from the request body. */
+  importResidentNotes(botId: string, resident: string, readNotes: (name: string) => Array<{ key: string; text: string }> | undefined): Promise<{ added: number; skipped: string[]; noteCount: number }>;
   /** The global About you, user-edited only. */
   readAbout(): Promise<AboutYou>;
   /** Replace the global About you; credential-shaped values are refused with a reason. */

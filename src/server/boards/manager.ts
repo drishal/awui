@@ -549,9 +549,12 @@ export class RoomManager implements BoardManager {
       throw new ChatError(422, "secret_refused", text);
     }
   }
-  /** One-way import of a resident's notes into a bot's memory (the stores stay separate). */
-  async importResidentNotes(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
+  /** One-way import of a resident's notes into a bot's memory (the stores stay separate).
+   * The notes come from the resident store through `readNotes`, never from the request body. */
+  async importResidentNotes(botId: string, resident: string, readNotes: (name: string) => Array<{ key: string; text: string }> | undefined): Promise<{ added: number; skipped: string[]; noteCount: number }> {
     this.requireBot(botId);
+    const notes = readNotes(resident);
+    if (!notes) throw new ChatError(404, "no_resident", `No resident named “${resident}” is bound to this bot`);
     return this.memory.importResidentNotes(botId, notes);
   }
   /** The global About you, user-edited only. */

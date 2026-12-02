@@ -80,8 +80,9 @@ export function undoMemoryChange(id: string, changeId: string): Promise<BotMemor
   return api<BotMemory>(`/api/bots/${enc(id)}/memory/changes/${enc(changeId)}/undo`, { method: "POST" });
 }
 
-export function importResidentNotes(id: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
-  return api<{ added: number; skipped: string[] }>(`/api/bots/${enc(id)}/memory/import`, { method: "POST", body: { notes } });
+/** No UI calls this yet: the route takes { residentName } and reads the notes server-side. */
+export function importResidentNotes(id: string, residentName: string): Promise<{ added: number; skipped: string[]; noteCount: number }> {
+  return api<{ added: number; skipped: string[]; noteCount: number }>(`/api/bots/${enc(id)}/memory/import`, { method: "POST", body: { residentName } });
 }
 
 export function fetchAboutYou(): Promise<AboutYou> {
