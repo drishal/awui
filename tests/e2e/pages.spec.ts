@@ -69,6 +69,10 @@ test("pin a rendered page, version it, and open only that page as a guest", asyn
   }
   await page.reload();
   await page.goto(`${base}/#chat=${chat.chatId}`);
+  await expect(page.locator('.html-render-frame')).toBeVisible();
+  // The draft tab the test began on keeps the main pane, so a chat opened by its link lands beside it: make it the main one.
+  const makeMain = page.getByRole("button", { name: "Make main" });
+  if (await makeMain.isVisible()) await makeMain.click();
   await expect(page.locator('[data-pane="main"] .html-render-frame')).toBeVisible();
   expect(initialRenderId).toMatch(/^[0-9a-f]{32}$/);
   await page.getByRole("button", { name: "Pin page", exact: true }).click();

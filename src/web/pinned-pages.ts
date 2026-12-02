@@ -1,12 +1,16 @@
 // Team's pinned-page list: a small metadata projection, refreshed on mount and
 // after inverse writes, then at a short interval to show routine versions.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PageOwner, PinnedPageView } from "../shared/protocol.js";
 import { errorText } from "./api.js";
 import { fetchPins } from "./page-actions.js";
 
-export function usePinnedPages(owner: PageOwner | null) {
+export function usePinnedPages(given: PageOwner | null) {
   const generation = useRef(0);
+  // Callers build the owner inline, so it is the pair that identifies it: a new object each render must not restart the list.
+  const kind = given?.kind;
+  const id = given?.id;
+  const owner = useMemo<PageOwner | null>(() => (kind && id ? ({ kind, id } as PageOwner) : null), [kind, id]);
   const [pages, setPages] = useState<PinnedPageView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refresh = useCallback(async () => {
