@@ -259,16 +259,17 @@ button.folder-chip.is-needed {
   color: var(--accent);
 }
 
-/* The menu opens down from the chip (it sits in the middle of the pane). */
+/* The menu opens up from the chip, like the agent, model and permission menus beside it (model-morph.ts measures it). */
 .menu-list.folder-menu {
-  top: calc(100% + 6px);
-  bottom: auto;
-  left: 0;
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: -4px;
   right: auto;
   width: min(320px, calc(100vw - 32px));
   max-height: min(320px, 50dvh);
   overflow-y: auto;
-  transform-origin: top left;
+  transform-origin: bottom left;
+  animation-name: pop-up;
 }
 
 .folder-menu button {

@@ -6,11 +6,12 @@
 // composer's names ("Message", "Send") so every shortcut and test finds them.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { IMAGE_MIME_TYPES, MAX_IMAGES, type HarnessStatus, type ModelInfo } from "../../shared/protocol.js";
-import type { AgentInfo } from "../../shared/protocol.js";
+import type { AgentInfo, PermissionModeInfo } from "../../shared/protocol.js";
 import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { handoff, type Box } from "../morph.js";
 import { boxOf } from "../measure.js";
+import { usePopupMorph } from "../model-morph.js";
 import { IconArrowUp, IconChevronDown, IconFolder, IconImage, IconLink, IconPlus, IconX, Spinner } from "../icons.js";
 import { dataUrl, imageFiles, prepareImage, type PendingImage } from "../images.js";
 import { projectScoped } from "../harness-policy.js";
@@ -19,6 +20,7 @@ import { HeroGrid } from "./HeroGrid.js";
 import { HarnessMenu } from "./HarnessMenu.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { AgentPicker } from "./AgentPicker.js";
+import { PermissionPicker } from "./PermissionPicker.js";
 import { harnessColor } from "../harness-colors.js";
 
 export function StartScreen({
@@ -37,6 +39,9 @@ export function StartScreen({
   onModel,
   onRefreshModels,
   workspace,
+  permissionModes = [],
+  permission = null,
+  onPermission,
   recent,
   onPickFolder,
   onOpenRecent,
@@ -55,6 +60,11 @@ export function StartScreen({
   harnesses: HarnessStatus[];
   harnessId: string | null;
   onHarness: (id: string) => void;
+  /** The permission modes a fresh chat could start in (Claude Code, Codex); none draws no chip. */
+  permissionModes?: PermissionModeInfo[];
+  /** The mode in force for the chat to be: a pick, else the harness's own default. */
+  permission?: string | null;
+  onPermission?: (mode: string) => void;
   /** The harness's models for this folder, read before any chat exists. */
   models: ModelInfo[];
   /** Visible primary roles for a harness that exposes them before a chat exists. */
@@ -417,6 +427,11 @@ export function StartScreen({
                     </div>
                   ) : null}
                 </div>
+                {permissionModes.length > 0 ? (
+                  <div className="composer-policy">
+                    <PermissionPicker modes={permissionModes} current={permission} disabled={busy} onSelect={(mode) => onPermission?.(mode)} />
+                  </div>
+                ) : null}
                 {!projectless ? <FolderChip workspace={workspace} recent={recent} onPick={onPickFolder} onOpen={onOpenRecent} /> : null}
               </div>
               <div className="composer-actions">
@@ -459,7 +474,10 @@ function FolderChip({ workspace, recent, onPick, onOpen }: { workspace: { name: 
   const { render: showMenu, leaving } = useLeave(open);
   const wrap = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLUListElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   useDismiss(wrap, open, () => setOpen(false));
+  // The same placement and glide as the agent, model and permission menus beside it.
+  usePopupMorph(trigger, menu, showMenu, leaving, true);
   const items = recentForChip(recent, workspace?.path ?? null);
   const pick = (run: () => void) => {
     setOpen(false);
@@ -488,6 +506,7 @@ function FolderChip({ workspace, recent, onPick, onOpen }: { workspace: { name: 
   return (
     <div className="folder-chip-wrap" ref={wrap}>
       <button
+        ref={trigger}
         type="button"
         className={`folder-chip${workspace ? "" : " is-needed"}`}
         aria-label={`Folder: ${workspace?.name ?? "none chosen"}`}

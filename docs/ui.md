@@ -435,6 +435,13 @@ a literal colour.
   the native role pane, `AgentOptions` uses shared option-row styles, because the
   detached class would add an unwanted second spring/clip. The pane's first sample
   must fit every choice inside its owning dialog, not just the lowest row.
+  The composer's menus (agent, model, permission, folder) share one rule in `model-morph.ts`: each opens
+  above its own chip with its left edge 4px outside the chip's, unfurls from the chip's edge, and furls back
+  into it on close (a vertical crop plus a short drift toward the chip, never a scale). A menu that opens
+  within 320ms of another in the same `.composer-card` closing starts at that menu's corner and size and grows
+  to its own (`lastClosed`), so choosing between chips reads as one surface changing. The effort slider draws
+  its focus ring only for keyboard use (`data-ring`): it takes focus when its popover opens, and a chord such
+  as a window manager's Super+S must not light it.
   `AgentOptions.tsx` owns the one focused primary-role list (arrows, Home, End,
   Enter, Escape), reused by `AgentPicker.tsx`; on a phone `ConfigSheet.tsx` shows
   it as a sub-pane of the existing native dialog, with Back and focus restoration.

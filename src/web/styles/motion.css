@@ -152,6 +152,8 @@
    measured glide once data-morph appears (model-morph.ts). Do not also run the original corner spring or
    remove a closing panel before its reverse is visible. */
 .model-pop[data-morph],
+.composer-card .harness-menu[data-morph],
+.composer-card .folder-menu[data-morph],
 .permission-menu[data-morph],
 .permission-menu.is-leaving[data-morph],
 .usage-pop[data-morph] {
@@ -205,6 +207,7 @@
   transform-origin: bottom left;
 }
 
+.menu-list.folder-menu.is-leaving,
 .menu-list.stash-menu.is-leaving,
 .menu-list.then-menu.is-leaving,
 .menu-list.answer-menu-list.is-leaving {

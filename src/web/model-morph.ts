@@ -12,6 +12,30 @@ export const POPUP_LEAVE_MS = 140;
 export const MORPH_TRAVEL_PX = 8;
 export interface Box { top: number; left: number; right: number; bottom: number }
 
+
+/** A glide from a sibling menu is a touch longer than a plain open: it travels and resizes. */
+export const POPUP_GLIDE_MS = 260;
+/** A menu closed this recently, in the same composer card, hands its place to the next one. */
+const GLIDE_WINDOW_MS = 320;
+let lastClosed: { card: Element; at: number; left: number; bottom: number; width: number; height: number } | null = null;
+
+/** Remember where a composer menu stood as it began to close. */
+function rememberClosed(chip: HTMLElement, box: DOMRect): void {
+  const card = chip.closest(".composer-card");
+  lastClosed = card ? { card, at: performance.now(), left: box.left, bottom: box.bottom, width: box.width, height: box.height } : null;
+}
+
+/** The first frame of a menu opening right after another one in the same card closed: the new panel at the old one's
+ *  corner. Never cropped: its text stays whole all the way. Null when there is nothing to glide from (the record is used once). */
+function takeGlideFrom(chip: HTMLElement, panel: DOMRect): Keyframe | null {
+  const old = lastClosed;
+  lastClosed = null;
+  const card = chip.closest(".composer-card");
+  if (!old || !card || old.card !== card || performance.now() - old.at > GLIDE_WINDOW_MS) return null;
+  // Menus open above their chips, so the bottom-left corners line up.
+  return { transform: `translate(${Math.round(old.left - panel.left)}px, ${Math.round(old.bottom - panel.bottom)}px)`, opacity: "0.6" };
+}
+
 /** The nearest ancestor between the chip and its owner whose box cuts its content off: a scrolling pane, a
  *  clipping panel. Null when everything between them is visible, so the owner's own box is the edge. */
 function clipAbove(chip: HTMLElement, owner: HTMLElement | null): HTMLElement | null {
@@ -156,13 +180,20 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     const b = boxOf(chip);
     const shift = morphShift({ top: b.top - a.top, left: b.left - a.left, right: b.right - a.left, bottom: b.bottom - a.top }, { top: 0, left: 0, right: a.width, bottom: a.height });
     const facing = `translate(${shift.x}px, ${shift.y}px)`;
-    const currentTransform = getComputedStyle(face).transform;
-    const currentOpacity = getComputedStyle(face).opacity;
+    const current = getComputedStyle(face);
+    const currentTransform = current.transform;
+    const currentOpacity = current.opacity;
+    // A phone's sheet is fixed to the screen's edge: it keeps its own rise and leave, and hands nothing to a sibling.
+    const fixed = getComputedStyle(face).position === "fixed";
+    // Another composer menu closed a moment ago: this one grows out of where that one stood (its corner, then its size),
+    // so choosing between the chips reads as one surface changing, not one menu vanishing and another appearing.
+    const from0 = openingRun || leaving || fixed ? null : takeGlideFrom(chip, a);
     const from = { transform: currentTransform === "none" ? "translate(0, 0)" : currentTransform, opacity: currentOpacity };
-    // Normal opening has the small facing-axis glide and a single linear opacity ramp.
-    // A leave reverses it monotonically, never holding for two frames before drifting away.
-    const away = leaving ? from : { transform: facing, opacity: "0.96" };
-    const rest = { transform: "translate(0, 0)", opacity: leaving ? "0" : "1" };
+    // Opening drifts in from the chip's side and a little faint; a leave is that in reverse, back toward the chip and out,
+    // monotonically, never holding for two frames before it goes. The text is never cropped on the way.
+    const away = leaving ? from : from0 ?? { transform: facing, opacity: "0.96" };
+    const rest = leaving ? { transform: facing, opacity: "0" } : { transform: "translate(0, 0)", opacity: "1" };
+    if (leaving && !fixed) rememberClosed(chip, a);
     // WAAPI owns the initial offset from frame zero; an inline transform above the newer
     // animation would override it and can look like a first-frame snap on a fast refresh.
     face.style.transform = "none";
@@ -172,7 +203,7 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
     face.dataset.morph = leaving ? "leaving" : "";
     const run = face.animate([away, rest], {
       id: "morph:popup",
-      duration: leaving ? POPUP_LEAVE_MS : POPUP_ENTER_MS,
+      duration: leaving ? POPUP_LEAVE_MS : from0 ? POPUP_GLIDE_MS : POPUP_ENTER_MS,
       easing: "cubic-bezier(.2, 0, 0, 1)",
     });
 
