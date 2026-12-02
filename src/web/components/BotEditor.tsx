@@ -10,6 +10,7 @@ import { createBot, deleteBot, patchBot } from "../rooms.js";
 import { IconRefresh, IconX } from "../icons.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { Dialog } from "./Dialog.js";
+import { BotMemoryTab } from "./BotMemoryTab.js";
 import { FormRow } from "./FormRow.js";
 import { Select } from "./Select.js";
 import { Switch } from "./Switch.js";
@@ -95,6 +96,8 @@ export function BotEditor({
   const [dispatcher, setDispatcher] = useState(bot?.dispatcher ?? false);
   // Memory injection is on unless the person turns it off (the rollback); the size chip names its bytes.
   const [memoryEnabled, setMemoryEnabled] = useState(bot?.memoryEnabled ?? true);
+  // Work-log lines may save without the card; rules and preferences always ask.
+  const [autoAcceptWorklog, setAutoAcceptWorklog] = useState(bot?.autoAcceptWorklog ?? false);
   const [preferred, setPreferred] = useState<string[]>(bot?.preferredBotIds ?? []);
   // Spend caps, as typed: empty is no cap (null on the wire).
   const [maxCost, setMaxCost] = useState(bot?.maxCost !== null && bot?.maxCost !== undefined ? String(bot.maxCost) : "");
@@ -177,6 +180,7 @@ export function BotEditor({
         permissionMode: permission === "" ? null : permission,
         dispatcher,
         memoryEnabled,
+        autoAcceptWorklog,
         preferredBotIds: preferred.filter((id) => id !== bot?.id && bots.some((b) => b.id === id)),
         maxCost: cost === "" ? null : Number(cost),
         maxInvocations: runs === "" ? null : Number(runs),
@@ -347,7 +351,10 @@ export function BotEditor({
               Memory · {bot?.memoryBytes ? `${(bot.memoryBytes / 1024).toFixed(1)} KB` : "empty"}
             </span>
             <Switch label="Inject memory with every message" checked={memoryEnabled} onChange={setMemoryEnabled} />
+            <Switch label="Auto-accept work-log lines" checked={autoAcceptWorklog} onChange={setAutoAcceptWorklog} />
+            <span className="muted">Work-log lines the bot proposes save at once; rules and preferences always ask on a Remember this? card.</span>
           </FormRow>
+          {bot ? <BotMemoryTab botId={bot.id} onNotice={onNotice} /> : <span className="muted">Save the bot first, then its memory rows live here.</span>}
         </div>
         <div className="form-card">
           <FormRow label="Role" desc={preset?.hint ?? "A label for you; routing follows @mentions, never the role. A preset also fills in its instructions."} stack>

@@ -280,6 +280,9 @@ export const ORCH_DENIAL_CODES = [
   "peer_not_saved",
   "peer_unreachable",
   "peer_changed",
+  "not_a_bot",
+  "no_bot",
+  "secret_refused",
 ] as const;
 export type OrchDenialCode = (typeof ORCH_DENIAL_CODES)[number];
 

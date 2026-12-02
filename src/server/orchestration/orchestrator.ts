@@ -49,6 +49,7 @@ import {
   meshPeerPairSchema,
   meshPeerSyncConfigSchema,
   requestDecisionSchema,
+  memoryProposeSchema,
   MAX_DELEGATE_BRIEF_CHARS,
   READ_ONLY_CALLER_TOOLS,
   budgetLine,
@@ -58,6 +59,7 @@ import {
   type ToolOutput,
 } from "./tools.js";
 import type { OrchestrationLimits } from "./limits.js";
+import { MEM_REQUEST_PREFIX, looksSecret, type MemoryProposal } from "../boards/bot-memory.js";
 import { checkSpend, emptySpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "../boards/budgets.js";
 import { botChatContract } from "../boards/context.js";
 import type { AuditEntry } from "../mesh/audit.js";
@@ -285,6 +287,8 @@ export class Orchestrator {
         return this.meshPeerSyncConfig(caller, meshPeerSyncConfigSchema.parse(args));
       case "request_decision":
         return this.requestDecision(caller, requestDecisionSchema.parse(args));
+      case "memory_propose":
+        return this.memoryPropose(caller, memoryProposeSchema.parse(args));
       case "set_status":
         return setStatus(caller, setStatusSchema.parse(args), this.deps.statuses);
       case "schedule_heartbeat":
@@ -604,6 +608,20 @@ export class Orchestrator {
         chat.addPendingDecision(gateRequestOf(decision));
       } catch {
         // A chat mid-shutdown refuses the item; the record keeps the question either way.
+      }
+    }
+    // A pending Remember-this card on this thread is re-raised when the thread reopened without
+    // it (a restart, or a chat opened after the proposal): the question never goes quiet.
+    if (this.deps.boards) {
+      const pending = await this.deps.boards.pendingMemoryProposals(chat.chatId, chat.sessionId).catch(() => []);
+      for (const proposal of pending) {
+        if (chat.pendingMemory(`${MEM_REQUEST_PREFIX}${proposal.id}`)) continue;
+        const bot = await this.deps.boards.getBot(proposal.botId).catch(() => null);
+        try {
+          chat.addPendingMemory(this.memoryCardOf(proposal, bot?.name ?? "the bot"));
+        } catch {
+          // A chat mid-shutdown refuses the item; the record keeps the question either way.
+        }
       }
     }
     const waiting = this.tasks.filter((task) => task.state === "result_available" && task.wake.pendingSince !== null && task.wake.skipped === null && this.ownTaskOf(task, chat));
@@ -987,6 +1005,153 @@ export class Orchestrator {
     for (const wake of [...(this.decisionWaiters.get(decisionId) ?? [])]) wake();
   }
 
+  /** Callers parked in memory_propose, by proposal id. */
+  private readonly memoryWaiters = new Map<string, Set<() => void>>();
+
+  /**
+   * `memory_propose`: a bot proposes one row for its own bot's memory. Rules and preferences
+   * always ask on a Remember this? card (Accept / Edit / Decline); a work-log line saves at once
+   * when the bot's editor allows auto-accept — never for a read-only caller, whose writes are all
+   * reviewed. An accepted row lands in the change list with Undo. Deletes are never a model
+   * request (the Memory tab deletes with Undo). Credential-shaped text is refused and never stored.
+   */
+  private async memoryPropose(caller: Chat, args: { kind: "rule" | "preference" | "worklog"; text: string; waitMs?: number }): Promise<ToolOutput> {
+    if (!this.deps.boards) throw denial(501, "unsupported", "Bot memory is not wired on this server");
+    const botId = caller.bot?.id;
+    if (!botId) throw denial(403, "not_a_bot", "Only a bot's own chat may propose to its memory");
+    const text = args.text.trim();
+    if (looksSecret(text)) throw denial(422, "secret_refused", "That looks like a credential: memory never stores secrets — use your keychain or password manager instead");
+    const profile = await this.deps.boards.getBot(botId).catch(() => null);
+    if (!profile) throw denial(404, "no_bot", "No such bot profile");
+    const readOnly = caller.adapter.capabilities.readOnlyHarness === true;
+    if (args.kind === "worklog" && profile.autoAcceptWorklog === true && !readOnly) {
+      const { change } = await this.deps.boards.applyMemoryRow(botId, { op: "add", kind: "worklog", text });
+      return { text: `Saved to ${profile.name}'s work log (Undo in the bot editor's Memory tab).`, data: { botId, kind: args.kind, state: "applied", changeId: change.id } };
+    }
+    const proposal = await this.deps.boards.createMemoryProposal(botId, args.kind, text, caller.chatId, caller.sessionId);
+    const kindWord = args.kind === "rule" ? "Rule" : args.kind === "preference" ? "Preference" : "Work log";
+    try {
+      caller.addPendingMemory({
+        id: `${MEM_REQUEST_PREFIX}${proposal.id}`,
+        kind: "select",
+        title: "Remember this?",
+        message: `${kindWord} for ${profile.name}: ${text}`,
+        options: ["Accept", "Edit", "Decline"],
+        createdAt: Date.now(),
+      });
+    } catch {
+      // The thread closed under the proposal: nothing waits on a card nobody can answer.
+      await this.deps.boards.setMemoryProposalState(proposal.id, "declined");
+      throw denial(409, "task_not_running", "This chat is closed; there is no one left to answer for it");
+    }
+    // Bounded park: the answer, a cancel, or the cap ends it. The card stays answerable after
+    // the cap (a later answer still applies), and nothing is ever auto-answered.
+    await this.waitForMemory(proposal.id, args.waitMs ?? DEFAULT_WAIT_MS);
+    const settled = await this.deps.boards.getMemoryProposal(proposal.id);
+    if (!settled || settled.state === "pending") {
+      return { text: `Still waiting for the person to answer Remember this? (“${text}”). Ask again later, or the person answers the card on this chat.`, data: { botId, kind: args.kind, state: "pending", proposalId: proposal.id } };
+    }
+    if (settled.state === "applied") {
+      return { text: `Saved to ${profile.name}'s memory (Undo in the bot editor's Memory tab).`, data: { botId, kind: args.kind, state: "applied", proposalId: proposal.id } };
+    }
+    return { text: `The person declined that memory (“${text}”); nothing was saved.`, data: { botId, kind: args.kind, state: settled.state, proposalId: proposal.id } };
+  }
+
+  /** Park until the proposal is answered, or the cap passes. No timer survives the answer. */
+  private waitForMemory(proposalId: string, waitMs: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.memoryWaiters.get(proposalId)?.delete(wake);
+        resolve();
+      };
+      const wake = () => {
+        void this.deps.boards?.getMemoryProposal(proposalId).then((proposal) => {
+          if (!proposal || proposal.state !== "pending") done();
+        });
+      };
+      const timer = setTimeout(done, Math.max(0, waitMs));
+      timer.unref?.();
+      const set = this.memoryWaiters.get(proposalId) ?? new Set<() => void>();
+      set.add(wake);
+      this.memoryWaiters.set(proposalId, set);
+      wake();
+    });
+  }
+
+  private wakeMemoryWaiters(proposalId: string): void {
+    for (const wake of [...(this.memoryWaiters.get(proposalId) ?? [])]) wake();
+  }
+
+  /** A Remember-this card's words, as the person reads them on the bot's thread. */
+  private memoryCardOf(proposal: MemoryProposal, botName: string): InteractionRequest {
+    const kindWord = proposal.kind === "rule" ? "Rule" : proposal.kind === "preference" ? "Preference" : "Work log";
+    return {
+      id: `${MEM_REQUEST_PREFIX}${proposal.id}`,
+      kind: "select",
+      title: "Remember this?",
+      message: `${kindWord} for ${botName}: ${proposal.text}`,
+      options: ["Accept", "Edit", "Decline"],
+      createdAt: proposal.createdAt,
+    };
+  }
+
+  /**
+   * The gate one bot thread's `mem-` answers run through: Accept saves the row (logged with
+   * Undo), Edit raises an input card prefilled with the text, Decline drops it. Only the chat
+   * that raised the card answers it, and the first answer wins. Secret-shaped edits are declined,
+   * never stored.
+   */
+  private answerMemory(chat: Chat, requestId: string, answer: InteractionAnswer): boolean {
+    if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return false;
+    const boards = this.deps.boards;
+    if (!boards) return false;
+    const editSuffix = "-edit";
+    const id = (requestId.endsWith(editSuffix) ? requestId.slice(MEM_REQUEST_PREFIX.length, -editSuffix.length) : requestId.slice(MEM_REQUEST_PREFIX.length));
+    const pending = chat.pendingMemory(requestId);
+    // The card the person answered must still wait on this chat: an already-settled card is the
+    // route's 409, and another chat's card is never this one's to answer.
+    void boards.getMemoryProposal(id).then((proposal) => {
+      if (!proposal || proposal.state !== "pending") return;
+      if (proposal.chatId !== chat.chatId && !(proposal.sessionId !== null && proposal.sessionId === chat.sessionId)) return;
+      if (requestId.endsWith(editSuffix)) {
+        if (answer.kind !== "input") return;
+        const text = answer.value.trim();
+        if (!text) return;
+        if (looksSecret(text)) {
+          void boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id));
+          return;
+        }
+        void boards.applyMemoryRow(proposal.botId, { op: "add", kind: proposal.kind, text }).then(
+          () => boards.setMemoryProposalState(id, "applied").then(() => this.wakeMemoryWaiters(id)),
+          () => boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id)),
+        );
+        return;
+      }
+      if (answer.kind === "select" && answer.value === "Accept") {
+        void boards.applyMemoryRow(proposal.botId, { op: "add", kind: proposal.kind, text: proposal.text }).then(
+          () => boards.setMemoryProposalState(id, "applied").then(() => this.wakeMemoryWaiters(id)),
+          () => boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id)),
+        );
+        return;
+      }
+      if (answer.kind === "select" && answer.value === "Edit") {
+        if (chat.status === "disposed") {
+          void boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id));
+          return;
+        }
+        try {
+          chat.addPendingMemory({ id: `${MEM_REQUEST_PREFIX}${id}-edit`, kind: "input", title: "Edit memory", message: proposal.text, prefill: proposal.text, createdAt: Date.now() });
+        } catch {
+          void boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id));
+        }
+        return;
+      }
+      void boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id));
+    });
+    return pending !== undefined;
+  }
+
   private async readyDecisions(): Promise<void> {
     this.decisionsReady ??= this.loadDecisions();
     return this.decisionsReady;
@@ -1022,11 +1187,15 @@ export class Orchestrator {
   }
 
   /** Install the decision gate on a chat the manager registered (a resumed worker answers through it too). */
+  /** Install the decision and memory gates on a chat the manager registered (a resumed thread answers through them too). */
   private installGate(chat: Chat): void {
     // A pairing card is answered first — its pin is this orchestrator's own business, not a
     // StoredDecision's — and everything else falls through to the decisions' gate unchanged.
     chat.decisionGate = (requestId, outcome, answer, reason) =>
       this.answerMeshPair(chat, requestId, answer) || this.answerGate(chat, requestId, outcome, answer, reason);
+    // A Remember-this card belongs to the bot whose thread raised it; a harness question is
+    // never routed here (chat.answer only calls this for `mem-` ids).
+    chat.memoryGate = (requestId, _outcome, answer) => this.answerMemory(chat, requestId, answer);
   }
 
   /**

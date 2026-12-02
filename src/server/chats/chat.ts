@@ -57,6 +57,7 @@ import { CONTINUE_TEXT } from "../../shared/limit-stop.js";
 import { ENVELOPE_BEGIN, visibleOfEnvelope } from "../envelope.js";
 import { isDenial } from "../../shared/approval.js";
 import { GATE_REQUEST_PREFIX } from "../orchestration/decisions.js";
+import { MEM_REQUEST_PREFIX } from "../boards/bot-memory.js";
 import { noteChat, noteSessionOfChat } from "../overview-events.js";
 import type { DecisionContext, NormalizerService, ToolDecisionPatch } from "../normalizer/service.js";
 
@@ -1051,6 +1052,13 @@ export class Chat implements CheckpointHost {
    * this chat's or was already answered. Absent otherwise.
    */
   decisionGate?: (requestId: string, outcome: string, answer: InteractionAnswer, denialReason?: string) => boolean;
+  /**
+   * The memory gate behind this chat's `mem-` cards: the orchestrator installs it with the
+   * bot's `memory_propose` tool, and `answer` hands a Remember-this answer to it instead of
+   * the harness, which did not ask for one. Returns false when the card was not this chat's
+   * or was already answered. Absent otherwise.
+   */
+  memoryGate?: (requestId: string, outcome: string, answer: InteractionAnswer, denialReason?: string) => boolean;
   private readonly log = new EventLog();
   private readonly timing = new Timing();
   private readonly reducer: EventReducer;
@@ -1945,6 +1953,21 @@ export class Chat implements CheckpointHost {
       this.reducer.resolveRequest(requestId, outcome, denialReason);
       return outcome;
     }
+    // A `mem-` card is this server's own memory gate, not the harness's: the person answers it
+    // through the same route, but the recorded answer goes to the gate, never to the harness,
+    // which did not ask a question of its own. An `mem-<id>-edit` input carries the edited row.
+    if (requestId.startsWith(MEM_REQUEST_PREFIX)) {
+      if (!this.memoryGate) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
+      const request = this.reducer.pendingRequest(requestId);
+      if (!request) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
+      if (denialReason && !isDenial(request, answer)) throw new ChatError(400, "bad_denial_reason", "A reason belongs only with this approval's Deny answer");
+      const outcome = describeAnswer(request, answer);
+      // The gate records the verdict and wakes the parked call; false is an already-answered card.
+      if (!this.memoryGate(requestId, outcome, answer, denialReason)) throw new ChatError(409, "request_resolved", "This memory card was already answered");
+      // The transcript item keeps the answer beside the question, as any request's outcome does.
+      this.reducer.resolveRequest(requestId, outcome, denialReason);
+      return outcome;
+    }
     const request = this.reducer.pendingRequest(requestId);
     if (!request) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
     if (denialReason && !isDenial(request, answer)) throw new ChatError(400, "bad_denial_reason", "A reason belongs only with this approval's Deny answer");
@@ -1986,6 +2009,35 @@ export class Chat implements CheckpointHost {
    */
   cancelPendingDecision(requestId: string): void {
     if (!requestId.startsWith(GATE_REQUEST_PREFIX)) return;
+    if (!this.reducer.pendingRequest(requestId)) return;
+    this.reducer.resolveRequest(requestId, "Cancelled");
+    this.reducer.resolveRequest(requestId, "Cancelled");
+  }
+
+  /**
+   * Put one of this server's own memory cards on the chat as a regular request item: the
+   * same Remember-this card, stream, snapshot, and answer route as any harness question, so
+   * the person answers a bot's `memory_propose` without knowing it came from the orchestrator.
+   */
+  addPendingMemory(request: InteractionRequest): void {
+    this.assertOpen();
+    if (!request.id.startsWith(MEM_REQUEST_PREFIX)) throw new ChatError(400, "bad_request_id", `A memory gate request's id starts with ${MEM_REQUEST_PREFIX}`);
+    this.apply({ type: "request", request });
+  }
+
+  /** The `mem-` card still waiting on the chat, or undefined: the gate's question as the person sees it. */
+  pendingMemory(requestId: string): InteractionRequest | undefined {
+    if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return undefined;
+    return this.reducer.pendingRequest(requestId);
+  }
+
+  /**
+   * Take one of this server's own memory cards back with no answer: the parked caller
+   * gave up (its wait ended), so the card must not linger as answerable. No-op when the
+   * card is already gone — answered, cancelled, or the chat closed.
+   */
+  cancelPendingMemory(requestId: string): void {
+    if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return;
     if (!this.reducer.pendingRequest(requestId)) return;
     this.reducer.resolveRequest(requestId, "Cancelled");
   }

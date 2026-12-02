@@ -55,6 +55,15 @@ export const residentAgentSchema = z.object({
   bot: z.string().min(1).max(128).nullable().optional(),
 }).strict();
 
+/** Propose one memory row for the calling bot's own memory (never another bot's, never a delete). */
+export const memoryProposeSchema = z
+  .object({
+    kind: z.enum(["rule", "preference", "worklog"]),
+    text: z.string().trim().min(1).max(500),
+    waitMs: z.number().int().min(0).max(MAX_WAIT_MS).optional(),
+  })
+  .strict();
+
 export const listProfilesSchema = z.object({ workspaceId: z.string().min(1).max(128).optional() }).strict();
 
 export const delegateTaskSchema = z
@@ -490,13 +499,30 @@ const DEFINED_TOOLS: OrchTool[] = [
       ["name", "prompt", "intervalMs"],
     ),
   },
+  {
+    name: "memory_propose",
+    description:
+      "Propose one row for your own bot's memory: a rule (how to work), a preference, or a work-log line (what happened). " +
+      "The person sees a Remember this? card with Accept, Edit, and Decline, and an accepted row lands in the bot's change list with Undo; credential-shaped text is refused and never stored. " +
+      "Only your own bot's memory, never another bot's; forgetting is a delete with Undo in the bot editor, never this tool. " +
+      "A work-log line may save at once when the bot's editor allows auto-accept; rules and preferences always ask.",
+    parameters: object(
+      {
+        kind: { type: "string", enum: ["rule", "preference", "worklog"], description: "rule: how to work; preference: how to answer; worklog: one dated line about what happened." },
+        text: stringProperty("The row, in one short line (at most 500 characters).", 500),
+        waitMs: { type: "integer", minimum: 0, maximum: MAX_WAIT_MS, description: `How long to wait for the person's answer, in ms (default ${DEFAULT_WAIT_MS}, at most ${MAX_WAIT_MS}).` },
+      },
+      ["kind", "text"],
+    ),
+  },
 ];
 
 /**
  * What a read-only dispatcher's token reaches: delegation, the threads it started, the plan it drafts,
- * and its own names and status. Every other tool writes somewhere this harness's promise says it cannot
- * (config.yml, peers.json, a project's .git, a peer's files), prompts a chat on a timer, or runs work
- * with no review gate, so the gate refuses it by name and the catalogue leaves it out.
+ * its own names and status, and memory proposals (every one asks on a card with Undo; auto-accept
+ * never applies to a read-only caller). Every other tool writes somewhere this harness's promise says
+ * it cannot (config.yml, peers.json, a project's .git, a peer's files), prompts a chat on a timer, or
+ * runs work with no review gate, so the gate refuses it by name and the catalogue leaves it out.
  */
 export const READ_ONLY_CALLER_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
@@ -510,6 +536,7 @@ export const READ_ONLY_CALLER_TOOLS: ReadonlySet<string> = new Set([
   "list_profiles",
   "set_status",
   "request_decision",
+  "memory_propose",
 ]);
 
 /** The catalogue one caller is offered: a read-only dispatcher sees only what its token can call. */

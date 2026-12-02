@@ -2893,6 +2893,11 @@ export interface BotProfile {
   memoryEnabled?: boolean;
   /** Injected memory's bytes (rules, preferences, work log after the cap); absent while unknown. */
   memoryBytes?: number;
+  /**
+   * True lets the bot's own `memory_propose` save work-log lines at once, without the
+   * Remember-this card. Rules and preferences always ask; read-only callers always ask.
+   */
+  autoAcceptWorklog?: boolean;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -3092,6 +3097,7 @@ export const botCreateSchema = z
     maxCost: z.number().nonnegative().nullable().optional(),
     maxInvocations: z.number().int().nonnegative().nullable().optional(),
     memoryEnabled: z.boolean().optional(),
+    autoAcceptWorklog: z.boolean().optional(),
   })
   .strict();
 export const botPatchSchema = z
@@ -3108,6 +3114,7 @@ export const botPatchSchema = z
     maxCost: z.number().nonnegative().nullable().optional(),
     maxInvocations: z.number().int().nonnegative().nullable().optional(),
     memoryEnabled: z.boolean().optional(),
+    autoAcceptWorklog: z.boolean().optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "empty patch" });
 
@@ -3127,6 +3134,41 @@ export const aboutYouSchema = z
     languages: z.string().trim().max(200).default(""),
   })
   .strict();
+
+/** One row change in the Memory tab: add, edit, delete, or pin (pin promotes to Rules). */
+export const memoryRowOpSchema = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("add"), kind: z.enum(["rule", "preference", "worklog"]), text: z.string().trim().min(1).max(BOARD_MAX_MEMORY_ROW_CHARS) }).strict(),
+  z.object({ op: z.literal("edit"), kind: z.enum(["rule", "preference", "worklog"]), index: z.number().int().min(0).max(200), text: z.string().trim().min(1).max(BOARD_MAX_MEMORY_ROW_CHARS) }).strict(),
+  z.object({ op: z.literal("delete"), kind: z.enum(["rule", "preference", "worklog"]), index: z.number().int().min(0).max(200) }).strict(),
+  z.object({ op: z.literal("pin"), kind: z.enum(["preference", "worklog"]), index: z.number().int().min(0).max(200) }).strict(),
+]);
+export type MemoryRowOp = z.infer<typeof memoryRowOpSchema>;
+/** One entry in a bot's memory change list: every accepted change, undoable once. */
+export interface MemoryChange {
+  id: string;
+  at: number;
+  /** How the memory changed: a proposal's accept, an editor row op, or an import. */
+  kind: "add" | "delete" | "edit" | "pin" | "import";
+  /** The list the row belongs to now (pin always lands in Rules). */
+  rowKind: "rule" | "preference" | "worklog";
+  /** Where the row sits now (an import's rows append; undo removes them). */
+  index: number | null;
+  /** The row as saved, or the added rows joined for an import. */
+  text: string;
+  /** The row as it was before an edit or delete. */
+  prevText: string | null;
+  /** Where a pinned row came from, so Undo puts it back. */
+  fromKind: "preference" | "worklog" | null;
+  fromIndex: number | null;
+  /** An import's added rows, so Undo removes exactly those. */
+  added: Array<{ kind: "rule" | "preference" | "worklog"; text: string }> | null;
+  undone: boolean;
+}
+/** One row change applied: the memory as it stands, and the logged change behind Undo. */
+export interface RowOpResult {
+  memory: BotMemory;
+  change: MemoryChange;
+}
 
 /** A member as room creation and member-add spell it. */
 const memberShape = {

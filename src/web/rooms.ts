@@ -4,7 +4,7 @@
 // caller shows as a banner rather than a thrown React error.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api.js";
-import type { BotProfile, InteractionAnswer, RoomInfo, RoomRecord, RoomSnapshot, RoomSummary, RoomTurnView } from "../shared/protocol.js";
+import type { AboutYou, BotMemory, BotProfile, InteractionAnswer, MemoryChange, MemoryRowOp, RoomInfo, RoomRecord, RoomSnapshot, RoomSummary, RoomTurnView, RowOpResult } from "../shared/protocol.js";
 import { BOARD_HISTORY_PAGE } from "../shared/protocol.js";
 import { mergeRoomOverview } from "../shared/overview-events.js";
 import { useOverviewStream } from "./overview-stream.js";
@@ -45,17 +45,50 @@ export function createBot(body: {
   permissionMode?: string | null;
   dispatcher?: boolean;
   memoryEnabled?: boolean;
+  autoAcceptWorklog?: boolean;
   preferredBotIds?: string[];
 }): Promise<BotProfile> {
   return api<BotProfile>("/api/bots", { method: "POST", body });
 }
 
-export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "preferredBotIds">>): Promise<BotProfile> {
+export function patchBot(id: string, patch: Partial<Pick<BotProfile, "name" | "model" | "thinkingLevel" | "instructions" | "role" | "accent" | "permissionMode" | "dispatcher" | "memoryEnabled" | "autoAcceptWorklog" | "preferredBotIds">>): Promise<BotProfile> {
   return api<BotProfile>(`/api/bots/${enc(id)}`, { method: "PATCH", body: patch });
 }
 
 export function deleteBot(id: string): Promise<unknown> {
   return api<unknown>(`/api/bots/${enc(id)}`, { method: "DELETE" });
+}
+
+export function fetchBotMemory(id: string): Promise<BotMemory> {
+  return api<BotMemory>(`/api/bots/${enc(id)}/memory`);
+}
+
+export function saveBotMemory(id: string, memory: BotMemory): Promise<BotMemory> {
+  return api<BotMemory>(`/api/bots/${enc(id)}/memory`, { method: "PUT", body: memory });
+}
+
+export function applyMemoryRow(id: string, op: MemoryRowOp): Promise<RowOpResult> {
+  return api<RowOpResult>(`/api/bots/${enc(id)}/memory/rows`, { method: "POST", body: op });
+}
+
+export function fetchMemoryChanges(id: string): Promise<{ changes: MemoryChange[] }> {
+  return api<{ changes: MemoryChange[] }>(`/api/bots/${enc(id)}/memory/changes`);
+}
+
+export function undoMemoryChange(id: string, changeId: string): Promise<BotMemory> {
+  return api<BotMemory>(`/api/bots/${enc(id)}/memory/changes/${enc(changeId)}/undo`, { method: "POST" });
+}
+
+export function importResidentNotes(id: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
+  return api<{ added: number; skipped: string[] }>(`/api/bots/${enc(id)}/memory/import`, { method: "POST", body: { notes } });
+}
+
+export function fetchAboutYou(): Promise<AboutYou> {
+  return api<AboutYou>("/api/bot-memory/about");
+}
+
+export function saveAboutYou(about: AboutYou): Promise<AboutYou> {
+  return api<AboutYou>("/api/bot-memory/about", { method: "PUT", body: about });
 }
 
 export function fetchRooms(): Promise<RoomSummary[]> {

@@ -172,6 +172,7 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `list_profiles` | `workspaceId` | yes |
 | `set_status` | `status` (`working`/`blocked`/`review`/`done`), `comment` (≤200 chars, optional) | yes |
 | `request_decision` | `question` (1–200 chars), `decisionId` (≤128 chars), `message` (≤2 000 chars, optional), `kind` (`confirm`/`select`), `options` (≤6, for select), `waitMs` (≤110 000, optional) | yes |
+| `memory_propose` | `kind` (`rule`/`preference`/`worklog`), `text` (≤500 chars), `waitMs` (≤110 000, optional) | yes |
 | `schedule_heartbeat` | `name` (≤80 chars), `prompt` (1–32 000 chars), `intervalMs` (5 minutes to a day), `maxRuns` (≤10 000, optional), `cancelId` (optional) | yes |
 | `mesh_peer_add` | `name`, one of `tls` / `ssh` / `docker`, `awui_path` (optional), `inbound_policy` (optional) | yes |
 | `mesh_peer_pair` | `name` | yes |
@@ -245,6 +246,19 @@ week): a restart re-raises the question on the worker's chat when it opens and n
 it, because only the person may answer. The worker's task row reads *Waiting* with the question's
 title while its decision stands, and the parent's `thread_wait` reports it, exactly as it does for
 a harness question.
+
+## Memory proposals
+
+`memory_propose` is how a bot proposes one row for its own bot's memory. Rules and preferences
+always ask on a **Remember this?** card (Accept / Edit / Decline) on the bot's own thread; Edit
+raises an input card prefilled with the text. A work-log line may save at once when the bot's
+editor allows auto-accept — never for a read-only dispatcher thread, whose writes are all
+reviewed. An accepted row lands in the bot's change list with Undo; forgetting is a delete with
+Undo in the Memory tab, never this tool. Only the thread that raised the card answers it
+(matched by harness session too, so a resumed thread still answers its own); a second answer
+sees the first, and nothing is ever auto-answered. Credential-shaped text is refused with a
+reason that names the keychain, and never stored. Proposals persist in
+`bot-memory/proposals.json`; a reopened thread gets its pending cards back.
 
 | `resident_agent` | optional `name` (1–80 lowercase chars; required to create/query a purpose), `profile`, `workspaceId`, `prompt` (≤32 000 chars, required on first use), `note` (`key`,`text` ≤4 000), `forget` | yes |
 

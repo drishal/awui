@@ -18,6 +18,8 @@ import {
   type AboutYou,
   type BoardUsage,
   type BotMemory,
+  type MemoryChange,
+  type MemoryRowOp,
   type BotProfile,
   type InteractionAnswer,
   type InteractionRequest,
@@ -41,7 +43,7 @@ import { TurnRunner, type RecordDraft, type TurnRunnerHost } from "./turn-runner
 import { addUsage, createTurnBudget, emptyUsage, markExpired, type TurnBudget } from "./budget.js";
 import { checkSpend, emptySpend, foldUsage, foldInto, raiseOrStop, startOfDayUtc, type BotSpend } from "./budgets.js";
 import { BotSessionPoolImpl } from "./sessions.js";
-import { BotMemoryStore } from "./bot-memory.js";
+import { BotMemoryStore, type MemoryProposal, type RowOpResult } from "./bot-memory.js";
 import { noteRoom } from "../overview-events.js";
 import type {
   BoardDeps,
@@ -563,6 +565,54 @@ export class RoomManager implements BoardManager {
       throw new ChatError(422, "secret_refused", errorMessage(error));
     }
   }
+  /** One row change from the Memory tab; credential-shaped text is refused with a reason. */
+  async applyMemoryRow(botId: string, op: MemoryRowOp): Promise<RowOpResult> {
+    this.requireBot(botId);
+    try {
+      return await this.memory.applyRowOp(botId, op);
+    } catch (error) {
+      if (error instanceof ChatError) throw error;
+      const text = errorMessage(error);
+      if (/credential|secret/i.test(text)) throw new ChatError(422, "secret_refused", text);
+      throw new ChatError(400, "bad_memory_row", text);
+    }
+  }
+  /** Undo one logged memory change once; a second Undo is refused. */
+  async undoMemoryChange(botId: string, changeId: string): Promise<BotMemory> {
+    this.requireBot(botId);
+    try {
+      return await this.memory.undoChange(botId, changeId);
+    } catch (error) {
+      if (error instanceof ChatError) throw error;
+      throw new ChatError(400, "bad_memory_undo", errorMessage(error));
+    }
+  }
+  /** A bot's change list, newest first, for the Memory tab's Undo. */
+  async listMemoryChanges(botId: string): Promise<MemoryChange[]> {
+    this.requireBot(botId);
+    return this.memory.listChanges(botId);
+  }
+  /** Record a bot's `memory_propose`; the card's answer moves it to applied or declined. */
+  async createMemoryProposal(botId: string, kind: "rule" | "preference" | "worklog", text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal> {
+    this.requireBot(botId);
+    return this.memory.createProposal(botId, kind, text, chatId, sessionId);
+  }
+  /** One proposal by its card id, for the answer gate; missing reads undefined. */
+  async getMemoryProposal(id: string): Promise<MemoryProposal | undefined> {
+    return this.memory.getProposal(id);
+  }
+  /** Pending proposals for one chat, so a reopened thread gets its cards back. */
+  async pendingMemoryProposals(chatId: string, sessionId: string | null): Promise<MemoryProposal[]> {
+    return this.memory.pendingForChat(chatId, sessionId);
+  }
+  /** Move a proposal to applied, declined, or expired. */
+  async setMemoryProposalState(id: string, state: "applied" | "declined" | "expired"): Promise<MemoryProposal | undefined> {
+    return this.memory.setProposalState(id, state);
+  }
+  /** Pending proposals left by a dead process never auto-answer: they read as expired. */
+  async expireMemoryProposals(): Promise<number> {
+    return this.memory.expirePendingProposals();
+  }
 
   async createBot(input: BotCreateInput): Promise<BotProfile> {
     if (this.bots.size >= BOARD_MAX_BOTS) throw new ChatError(409, "too_many_bots", `At most ${BOARD_MAX_BOTS} bot profiles are kept`);
@@ -590,6 +640,7 @@ export class RoomManager implements BoardManager {
       maxCost: input.maxCost ?? null,
       maxInvocations: input.maxInvocations ?? null,
       memoryEnabled: input.memoryEnabled ?? true,
+      autoAcceptWorklog: input.autoAcceptWorklog ?? false,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -637,6 +688,7 @@ export class RoomManager implements BoardManager {
       ...(input.maxCost !== undefined ? { maxCost: input.maxCost } : {}),
       ...(input.maxInvocations !== undefined ? { maxInvocations: input.maxInvocations } : {}),
       ...(input.memoryEnabled !== undefined ? { memoryEnabled: input.memoryEnabled } : {}),
+      ...(input.autoAcceptWorklog !== undefined ? { autoAcceptWorklog: input.autoAcceptWorklog } : {}),
       revision: bot.revision + 1,
       updatedAt: Date.now(),
     };

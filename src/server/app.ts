@@ -14,6 +14,7 @@ import {
   workerPlanConfirmSchema,
   botCreateSchema,
   botMemorySchema,
+  memoryRowOpSchema,
   aboutYouSchema,
   botPatchSchema,
   memberAddSchema,
@@ -2635,6 +2636,18 @@ export async function createApp(deps: AppDeps) {
   });
   app.put("/api/bot-memory/about", requireGrant("boards.manage"), async (req, res) => {
     res.json(await board().saveAbout(body(aboutYouSchema, req)));
+  });
+
+  // One row change in the Memory tab; "Forget" is a delete here with Undo, never a model request.
+  app.post("/api/bots/:id/memory/rows", requireGrant("boards.manage"), express.json({ limit: "32kb" }), async (req, res) => {
+    res.json(await board().applyMemoryRow(req.params.id, body(memoryRowOpSchema, req)));
+  });
+  // Every accepted change lands here, each undoable once.
+  app.get("/api/bots/:id/memory/changes", requireGrant("chat.read"), async (req, res) => {
+    res.json({ changes: await board().listMemoryChanges(req.params.id) });
+  });
+  app.post("/api/bots/:id/memory/changes/:changeId/undo", requireGrant("boards.manage"), async (req, res) => {
+    res.json(await board().undoMemoryChange(req.params.id, req.params.changeId));
   });
 
   app.get("/api/rooms", requireGrant("chat.read"), async (_req, res) => {

@@ -21,6 +21,8 @@ import type {
   AboutYou,
   BotMemory,
   BotProfile,
+  MemoryChange,
+  MemoryRowOp,
   ChatItem,
   InteractionAnswer,
   InteractionRequest,
@@ -39,6 +41,7 @@ import type { ChatManager } from "../chats/manager.js";
 import type { HarnessRegistry } from "../harness/registry.js";
 import type { Workspaces } from "../workspaces.js";
 import type { BotSpend, SpendCaps } from "./budgets.js";
+import type { RowOpResult, MemoryProposal } from "./bot-memory.js";
 export type { ChatOwner, RoomBudgets };
 
 // ---- inputs (the routes parse; the manager takes them typed) --------------
@@ -341,6 +344,22 @@ export interface BoardManager {
   readAbout(): Promise<AboutYou>;
   /** Replace the global About you; credential-shaped values are refused with a reason. */
   saveAbout(input: unknown): Promise<AboutYou>;
+  /** One row change from the Memory tab; credential-shaped text is refused with a reason. */
+  applyMemoryRow(botId: string, op: MemoryRowOp): Promise<RowOpResult>;
+  /** Undo one logged memory change once; a second Undo is refused. */
+  undoMemoryChange(botId: string, changeId: string): Promise<BotMemory>;
+  /** A bot's change list, newest first, for the Memory tab's Undo. */
+  listMemoryChanges(botId: string): Promise<MemoryChange[]>;
+  /** Record a bot's `memory_propose`; the card's answer moves it to applied or declined. */
+  createMemoryProposal(botId: string, kind: "rule" | "preference" | "worklog", text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal>;
+  /** One proposal by its card id, for the answer gate; missing reads undefined. */
+  getMemoryProposal(id: string): Promise<MemoryProposal | undefined>;
+  /** Pending proposals for one chat, so a reopened thread gets its cards back. */
+  pendingMemoryProposals(chatId: string, sessionId: string | null): Promise<MemoryProposal[]>;
+  /** Move a proposal to applied, declined, or expired. */
+  setMemoryProposalState(id: string, state: "applied" | "declined" | "expired"): Promise<MemoryProposal | undefined>;
+  /** Pending proposals left by a dead process never auto-answer: they read as expired. */
+  expireMemoryProposals(): Promise<number>;
 
   listRooms(): Promise<RoomSummary[]>;
   createRoom(input: RoomCreateInput): Promise<RoomInfo>;

@@ -5,13 +5,21 @@
 // harness; a per-bot toggle disables it (the rollback), and deleting the
 // folder restores today's behavior. awui never writes a harness memory file
 // (no CLAUDE.md, no Grok memory): this store is the only place bot memory lives.
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   BOARD_MAX_MEMORY_BYTES,
+  BOARD_MAX_MEMORY_PREFS,
+  BOARD_MAX_MEMORY_ROW_CHARS,
+  BOARD_MAX_MEMORY_RULES,
+  BOARD_MAX_MEMORY_WORKLOG,
   aboutYouSchema,
   botMemorySchema,
   type AboutYou,
   type BotMemory,
+  type MemoryChange,
+  type MemoryRowOp,
+  type RowOpResult,
 } from "../../shared/protocol.js";
 import { redactNote } from "../orchestration/residents.js";
 import { isObj, readJson, writeJson } from "../state-file.js";
@@ -182,6 +190,7 @@ export class BotMemoryStore {
     const next: BotMemory = { rules: [...current.rules], preferences: [...current.preferences], worklog: [...current.worklog] };
     let added = 0;
     const skipped: string[] = [];
+    const addedRows: Array<{ kind: "rule" | "preference" | "worklog"; text: string }> = [];
     for (const note of notes) {
       const text = note.text.trim().slice(0, 500);
       if (!text) continue;
@@ -190,16 +199,237 @@ export class BotMemoryStore {
         continue;
       }
       const lower = note.key.toLowerCase();
-      const rows = lower.startsWith("rule") ? next.rules : lower.startsWith("pref") ? next.preferences : next.worklog;
+      const list = lower.startsWith("rule") ? "rules" : lower.startsWith("pref") ? "preferences" : ("worklog" as const);
+      const rows = next[list];
       if (!rows.includes(text)) {
         rows.push(text);
         added += 1;
+        addedRows.push({ kind: list === "rules" ? "rule" : list === "preferences" ? "preference" : "worklog", text });
       }
     }
-    next.rules = next.rules.slice(-200);
-    next.preferences = next.preferences.slice(-200);
-    next.worklog = next.worklog.slice(-200);
+    next.rules = next.rules.slice(-BOARD_MAX_MEMORY_RULES);
+    next.preferences = next.preferences.slice(-BOARD_MAX_MEMORY_PREFS);
+    next.worklog = next.worklog.slice(-BOARD_MAX_MEMORY_WORKLOG);
     await this.save(botId, next);
+    if (added > 0) await this.logChange(botId, { kind: "import", rowKind: "worklog", index: null, text: `${added} imported`, prevText: null, fromKind: null, fromIndex: null, added: addedRows });
     return { added, skipped };
   }
+
+  /** One row change from the Memory tab: validated, saved, and logged for Undo. */
+  async applyRowOp(botId: string, op: MemoryRowOp): Promise<RowOpResult> {
+    const current = await this.get(botId);
+    const next: BotMemory = { rules: [...current.rules], preferences: [...current.preferences], worklog: [...current.worklog] };
+    const text = "text" in op ? op.text.trim() : "";
+    if (text && looksSecret(text)) throw new Error("That looks like a credential: memory never stores secrets — use your keychain or password manager instead");
+    let change: Omit<MemoryChange, "id" | "at" | "undone">;
+    if (op.op === "add") {
+      const list = listOf(op.kind);
+      if (next[list].length >= maxOf(list)) throw new Error(`Those ${list} are full (at most ${maxOf(list)} rows): delete or pin one first`);
+      next[list].push(text);
+      change = { kind: "add", rowKind: op.kind, index: next[list].length - 1, text, prevText: null, fromKind: null, fromIndex: null, added: null };
+    } else if (op.op === "edit") {
+      const list = listOf(op.kind);
+      const prev = next[list][op.index];
+      if (prev === undefined) throw new Error("No such memory row: the list changed under it");
+      next[list][op.index] = text;
+      change = { kind: "edit", rowKind: op.kind, index: op.index, text, prevText: prev, fromKind: null, fromIndex: null, added: null };
+    } else if (op.op === "delete") {
+      const list = listOf(op.kind);
+      const prev = next[list][op.index];
+      if (prev === undefined) throw new Error("No such memory row: the list changed under it");
+      next[list].splice(op.index, 1);
+      change = { kind: "delete", rowKind: op.kind, index: op.index, text: "", prevText: prev, fromKind: null, fromIndex: null, added: null };
+    } else {
+      // Pin promotes to Rules, which the injection cap never drops; Undo puts it back.
+      const list = listOf(op.kind);
+      const row = next[list][op.index];
+      if (row === undefined) throw new Error("No such memory row: the list changed under it");
+      if (next.rules.length >= BOARD_MAX_MEMORY_RULES) throw new Error("Rules are full: delete or edit one first");
+      next[list].splice(op.index, 1);
+      next.rules.unshift(row);
+      change = { kind: "pin", rowKind: "rule", index: 0, text: row, prevText: null, fromKind: op.kind, fromIndex: op.index, added: null };
+    }
+    await this.save(botId, next);
+    const logged = await this.logChange(botId, change);
+    return { memory: await this.get(botId), change: logged };
+  }
+
+  /** Undo one logged change once; a second Undo of the same change is refused. */
+  async undoChange(botId: string, changeId: string): Promise<BotMemory> {
+    const changes = await this.readChanges(botId);
+    const change = changes.find((entry) => entry.id === changeId);
+    if (!change) throw new Error("No such memory change: it may have been pruned");
+    if (change.undone) throw new Error("That change is already undone");
+    const current = await this.get(botId);
+    const next: BotMemory = { rules: [...current.rules], preferences: [...current.preferences], worklog: [...current.worklog] };
+    const dropFirst = (list: RowList, row: string): boolean => {
+      const at = next[list].indexOf(row);
+      if (at < 0) return false;
+      next[list].splice(at, 1);
+      return true;
+    };
+    if (change.kind === "add") {
+      if (!dropFirst(listOf(change.rowKind), change.text)) throw new Error("That row is already gone, so there is nothing to undo");
+    } else if (change.kind === "delete") {
+      const list = listOf(change.rowKind);
+      next[list].splice(Math.min(change.index ?? next[list].length, next[list].length), 0, change.prevText ?? "");
+    } else if (change.kind === "edit") {
+      const list = listOf(change.rowKind);
+      const at = next[list][change.index ?? -1] === change.text ? (change.index as number) : next[list].indexOf(change.text);
+      if (at < 0) throw new Error("That row changed since, so Undo cannot put it back safely");
+      next[list][at] = change.prevText ?? "";
+    } else if (change.kind === "pin") {
+      if (!dropFirst("rules", change.text)) throw new Error("That row is already gone, so there is nothing to undo");
+      const list = listOf(change.fromKind ?? "worklog");
+      next[list].splice(Math.min(change.fromIndex ?? next[list].length, next[list].length), 0, change.text);
+    } else {
+      for (const row of change.added ?? []) dropFirst(listOf(row.kind), row.text);
+    }
+    // Restored rows are the user's own words; a save's secret check still runs, and a
+    // refusal here means the row cannot come back (it was credential-shaped all along).
+    await this.save(botId, next);
+    await this.writeChanges(botId, changes.map((entry) => (entry.id === changeId ? { ...entry, undone: true } : entry)));
+    return this.get(botId);
+  }
+
+  /** A bot's change list, newest first: every accepted change, each undoable once. */
+  async listChanges(botId: string): Promise<MemoryChange[]> {
+    const changes = await this.readChanges(botId);
+    return [...changes].reverse().map((entry) => ({ ...entry, added: entry.added ? [...entry.added] : null }));
+  }
+
+  private changesFile(botId: string): string | null {
+    if (this.dir === null) return null;
+    if (!BOT_ID_PATTERN.test(botId)) throw new Error("A bot id names its memory file");
+    return path.join(this.dir, "changes", `${botId}.json`);
+  }
+
+  private proposalsFile(): string | null {
+    return this.dir === null ? null : path.join(this.dir, "proposals.json");
+  }
+
+  private async readChanges(botId: string): Promise<MemoryChange[]> {
+    const raw = await readJson(this.changesFile(botId));
+    if (!isObj(raw) || !Array.isArray(raw.changes)) return [];
+    return raw.changes.map(cleanChange).filter((entry): entry is MemoryChange => entry !== null);
+  }
+
+  private async writeChanges(botId: string, changes: MemoryChange[]): Promise<void> {
+    await writeJson(this.changesFile(botId), { changes: changes.slice(-MAX_MEMORY_CHANGES) });
+  }
+
+  private async logChange(botId: string, entry: Omit<MemoryChange, "id" | "at" | "undone">): Promise<MemoryChange> {
+    const change: MemoryChange = { ...entry, added: entry.added ? [...entry.added] : null, id: randomUUID(), at: Date.now(), undone: false };
+    const changes = await this.readChanges(botId);
+    changes.push(change);
+    await this.writeChanges(botId, changes);
+    return { ...change };
+  }
+
+  /** Record a bot's proposal; the card's answer moves it to applied or declined. */
+  async createProposal(botId: string, kind: MemoryProposal["kind"], text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal> {
+    const raw = await readJson(this.proposalsFile());
+    const proposals = isObj(raw) && Array.isArray(raw.proposals) ? raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null) : [];
+    const proposal: MemoryProposal = { id: randomUUID(), botId, kind, text, chatId, sessionId, createdAt: Date.now(), state: "pending" };
+    proposals.push(proposal);
+    const pending = proposals.filter((p) => p.state === "pending");
+    const settled = proposals.filter((p) => p.state !== "pending");
+    await writeJson(this.proposalsFile(), { proposals: [...settled.slice(-MAX_PROPOSALS), ...pending].slice(-MAX_PROPOSALS * 2) });
+    return proposal;
+  }
+
+  async getProposal(id: string): Promise<MemoryProposal | undefined> {
+    const raw = await readJson(this.proposalsFile());
+    if (!isObj(raw) || !Array.isArray(raw.proposals)) return undefined;
+    return raw.proposals.map(cleanProposal).find((p): p is MemoryProposal => p !== null && p.id === id);
+  }
+
+  /** Pending proposals for one chat, so a reopened thread gets its cards back. */
+  async pendingForChat(chatId: string, sessionId: string | null): Promise<MemoryProposal[]> {
+    const raw = await readJson(this.proposalsFile());
+    if (!isObj(raw) || !Array.isArray(raw.proposals)) return [];
+    return raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null && p.state === "pending" && (p.chatId === chatId || (sessionId !== null && p.sessionId === sessionId)));
+  }
+
+  async setProposalState(id: string, state: MemoryProposal["state"]): Promise<MemoryProposal | undefined> {
+    const raw = await readJson(this.proposalsFile());
+    if (!isObj(raw) || !Array.isArray(raw.proposals)) return undefined;
+    const proposals = raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null);
+    const proposal = proposals.find((p) => p.id === id);
+    if (!proposal) return undefined;
+    proposal.state = state;
+    await writeJson(this.proposalsFile(), { proposals });
+    return { ...proposal };
+  }
+
+  /** Pending proposals left by a dead process never auto-answer: they read as expired. */
+  async expirePendingProposals(): Promise<number> {
+    const raw = await readJson(this.proposalsFile());
+    if (!isObj(raw) || !Array.isArray(raw.proposals)) return 0;
+    const proposals = raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null);
+    let expired = 0;
+    for (const proposal of proposals) if (proposal.state === "pending") {
+      proposal.state = "expired";
+      expired += 1;
+    }
+    if (expired > 0) await writeJson(this.proposalsFile(), { proposals });
+    return expired;
+  }
 }
+/** A bot's pending `memory_propose`: the card the person answers, then it applies or drops. */
+export interface MemoryProposal {
+  id: string;
+  botId: string;
+  kind: "rule" | "preference" | "worklog";
+  text: string;
+  chatId: string;
+  /** The harness session, so a reopened thread gets its pending cards back under a new chat id. */
+  sessionId: string | null;
+  createdAt: number;
+  state: "pending" | "applied" | "declined" | "expired";
+}
+
+/** This server's own memory-card request ids: a harness never mints one, so the watcher can tell them apart. */
+export const MEM_REQUEST_PREFIX = "mem-";
+/** How many changes one bot's list keeps: enough to undo a session of edits, not a log. */
+export const MAX_MEMORY_CHANGES = 20;
+/** How many proposals wait at once across bots: a stuck card never holds the file. */
+const MAX_PROPOSALS = 50;
+
+type RowList = "rules" | "preferences" | "worklog";
+const listOf = (kind: "rule" | "preference" | "worklog"): RowList => (kind === "rule" ? "rules" : kind === "preference" ? "preferences" : "worklog");
+const maxOf = (list: RowList): number => (list === "rules" ? BOARD_MAX_MEMORY_RULES : list === "preferences" ? BOARD_MAX_MEMORY_PREFS : BOARD_MAX_MEMORY_WORKLOG);
+
+function cleanChange(raw: unknown): MemoryChange | null {
+  if (!isObj(raw)) return null;
+  const { id, at, kind, rowKind, index, text, prevText, fromKind, fromIndex, undone, added } = raw as Record<string, unknown>;
+  if (typeof id !== "string" || !id || typeof at !== "number") return null;
+  if (!["add", "delete", "edit", "pin", "import"].includes(kind as string)) return null;
+  if (!["rule", "preference", "worklog"].includes(rowKind as string)) return null;
+  return {
+    id,
+    at,
+    kind: kind as MemoryChange["kind"],
+    rowKind: rowKind as MemoryChange["rowKind"],
+    index: typeof index === "number" ? index : null,
+    text: typeof text === "string" ? text : "",
+    prevText: typeof prevText === "string" ? prevText : null,
+    fromKind: fromKind === "preference" || fromKind === "worklog" ? fromKind : null,
+    fromIndex: typeof fromIndex === "number" ? fromIndex : null,
+    added: Array.isArray(added) ? added.filter((row): row is { kind: "rule" | "preference" | "worklog"; text: string } => isObj(row) && ["rule", "preference", "worklog"].includes((row as { kind: unknown }).kind as string) && typeof (row as { text: unknown }).text === "string") : null,
+    undone: undone === true,
+  };
+}
+
+function cleanProposal(raw: unknown): MemoryProposal | null {
+  if (!isObj(raw)) return null;
+  const { id, botId, kind, text, chatId, sessionId, createdAt, state } = raw as Record<string, unknown>;
+  if (typeof id !== "string" || !id || typeof botId !== "string" || !botId) return null;
+  if (!["rule", "preference", "worklog"].includes(kind as string) || typeof text !== "string" || !text) return null;
+  if (typeof chatId !== "string" || !chatId || typeof createdAt !== "number") return null;
+  if (!["pending", "applied", "declined", "expired"].includes(state as string)) return null;
+  return { id, botId, kind: kind as MemoryProposal["kind"], text, chatId, createdAt, sessionId: typeof sessionId === "string" ? sessionId : null, state: state as MemoryProposal["state"] };
+}
+
+
+export type { RowOpResult } from "../../shared/protocol.js";

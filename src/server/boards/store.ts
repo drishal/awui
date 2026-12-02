@@ -54,6 +54,7 @@ const botSchema = z.object({
   maxInvocations: z.number().int().nonnegative().nullable().default(null),
   /** Added in GRO-44 P2: absent in older stores, where every bot injected memory. */
   memoryEnabled: z.boolean().default(true),
+  autoAcceptWorklog: z.boolean().default(false),
   revision: z.number().int().min(1),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
