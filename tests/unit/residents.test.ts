@@ -145,15 +145,17 @@ describe("binding a resident to a bot", () => {
     expect(created.status).toBe(200);
     expect(created.body.data.botId).toBe(first.id);
 
-    // The session tag is first-wins, like a bot thread's: the record moves on rebind, the tag stays.
+    // The binding owns the tag (a resident has no other source for it), so a rebind moves it.
     const rebound = await call(agent, token, "resident_agent", { name: "helper", bot: second.id });
     expect(rebound.status).toBe(200);
     expect(rebound.body.data.botId).toBe(second.id);
-    expect(t!.marks.get(`fake:${created.body.data.nativeId as string}`)?.bot).toBe(first.id);
+    await waitUntil(() => t!.marks.get(`fake:${created.body.data.nativeId as string}`)?.bot === second.id, "tag moved on rebind");
 
     const unbound = await call(agent, token, "resident_agent", { name: "helper", bot: null });
     expect(unbound.status).toBe(200);
     expect(unbound.body.data.botId).toBeNull();
+    // Unbinding has its inverse: the tag it owned is gone, and Team no longer lists it under a bot.
+    await waitUntil(() => t!.marks.get(`fake:${created.body.data.nativeId as string}`)?.bot === undefined, "tag cleared on unbind");
     const listed = await call(agent, token, "resident_agent", {});
     expect(listed.body.text).not.toContain("bound to");
 

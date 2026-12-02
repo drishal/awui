@@ -164,6 +164,24 @@ export class SessionMarks {
   }
 
   /**
+   * Move a session's bot tag when it is still the one a binding owned: `to` null clears it (a resident
+   * unbound), a bot id moves it (rebound). A tag another bot wrote, or a first tag, is left alone: a
+   * thread's work stays with the bot that started it, and every transition here has its inverse.
+   */
+  replaceBot(sessionId: string, from: string, to: string | null): Promise<SessionMark> {
+    const current = this.marks.get(sessionId) ?? {};
+    if (current.bot !== from) return Promise.resolve(current);
+    const next: SessionMark = { ...current };
+    if (to === null) delete next.bot;
+    else {
+      const bot = to.trim();
+      if (!bot || bot.length > 64) throw new RangeError(`a bot id is 1 to 64 characters, not ${JSON.stringify(to)}`);
+      next.bot = bot;
+    }
+    return this.store(sessionId, next);
+  }
+
+  /**
    * The sessions tagged with this bot (or with any bot, given no id): the spend counter reads them, and
    * nothing else needs the whole set. Ordered as the file keeps them, which is not a promise.
    */

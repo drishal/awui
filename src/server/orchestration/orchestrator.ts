@@ -148,6 +148,11 @@ export interface OrchestratorDeps {
    */
   tagSession?: (sessionId: string, botId: string) => void;
   /**
+   * Move a resident's tag when its binding changes (marks.replaceBot): cleared on unbind, moved on
+   * rebind, and only when the tag is still the one the old binding wrote. Absent leaves the tag alone.
+   */
+  replaceBot?: (sessionId: string, from: string, to: string | null) => void;
+  /**
    * Whether a hit budget may post its Needs-you line now (budget-notes.ts: once per budget per
    * UTC day). Absent posts every time, which tests use; a live server always wires it.
    */
@@ -423,14 +428,21 @@ export class Orchestrator {
     if (record.workspaceId !== (args.workspaceId ?? record.workspaceId)) throw denial(422, "workspace_unsupported", "A named resident remains in its original project");
     if (args.bot !== undefined) {
       const bound = args.bot === null ? null : await this.resolveResidentBot(args.bot);
-      if (bound !== record.botId) await this.residents.setBot(record, bound).catch((error: unknown) => { throw denial(500, "store_failed", errorMessage(error)); });
+      if (bound !== record.botId) {
+        const previous = record.botId;
+        await this.residents.setBot(record, bound).catch((error: unknown) => { throw denial(500, "store_failed", errorMessage(error)); });
+        // The binding owns the tag: unbinding clears it and rebinding moves it, so a resident does not
+        // stay under a bot it is no longer bound to. Only a tag this binding wrote is moved.
+        if (previous !== null) this.deps.replaceBot?.(`${record.harnessId}:${record.nativeId}`, previous, bound);
+      }
     }
     // A bound resident's session shows under its bot in Team. The tag is first-wins, so a rebind
     // never steals a thread another bot already owns.
     if (record.botId) this.deps.tagSession?.(`${record.harnessId}:${record.nativeId}`, record.botId);
     // A bound resident is that bot's chat: its sends re-state the bot's own instructions, resolved
-    // from the profile here. A resident bound to no bot, or to one since deleted, carries none.
-    if (record.botId !== null && record.botId !== chat.bot?.id) {
+    // from the profile here. Unbound, it re-states nothing again; bound to a deleted profile, nothing to state.
+    if (record.botId === null) chat.bot = undefined;
+    else if (record.botId !== chat.bot?.id) {
       const bound = await this.deps.boards?.getBot(record.botId).catch(() => null);
       if (bound) chat.bot = { id: bound.id, contract: botChatContract(bound) };
     }

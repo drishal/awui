@@ -772,6 +772,10 @@ export async function createApp(deps: AppDeps) {
     tagSession: (sessionId, botId) => {
       void marks.setBot(sessionId, botId).catch((error: unknown) => log(`bot tag for ${sessionId}: ${errorMessage(error)}`));
     },
+    // A resident's binding owns its tag: unbinding clears it, rebinding moves it (never steals another's).
+    replaceBot: (sessionId, from, to) => {
+      void marks.replaceBot(sessionId, from, to).catch((error: unknown) => log(`bot tag for ${sessionId}: ${errorMessage(error)}`));
+    },
     // The shared agent profiles come from config.yml, read at each use, so a Settings
     // change lists them (and applies to a delegation) without a restart.
     profiles: deps.configDir === undefined ? undefined : () => agentProfiles(userConfig()),
