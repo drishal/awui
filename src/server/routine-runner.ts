@@ -11,7 +11,8 @@
 import type { BotProfile, InteractionAnswer, InteractionRequest, Routine, RoutineOutcome, RoutineRun, ChatItem, WorkspaceInfo } from "../shared/protocol.js";
 import { approvalAnswers, approvalTimeoutReason, DENIED_NO_ANSWER_PREFIX, isApproval } from "../shared/approval.js";
 import { botChatContract } from "./boards/context.js";
-import type { Chat } from "./chats/chat.js";
+import { botStartConfig } from "./boards/bot-start.js";
+import { errorMessage, type Chat } from "./chats/chat.js";
 import type { ChatManager } from "./chats/manager.js";
 import type { HarnessAdapter } from "./harness/types.js";
 import { runPrecheck } from "./routine-precheck.js";
@@ -219,6 +220,19 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
   const memory = bot ? (await hooks.memoryText?.(bot.id).catch(() => "") ?? "") : "";
   const chat = await manager.create(adapter, workspace, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory), dispatcher: bot.dispatcher } } : undefined);
   await runs.attach(run.id, chat.chatId);
+  const config = botStartConfig(bot, adapter);
+  if (Object.keys(config).length > 0) {
+    try {
+      await chat.setConfig(config);
+    } catch (error) {
+      const reason = errorMessage(error);
+      await chat.dispose(`The bot's startup settings were refused: ${reason}`).catch(() => undefined);
+      // This run already exists, so close it rather than creating a second failed history row.
+      const finished = await runs.finish(run.id, { outcome: "failed", detail: reason, chatId: chat.chatId, sessionId: chat.sessionId });
+      await hooks.markOutcome?.(routine.id, "failed", reason);
+      return { chat: null, detail: reason, run: finished ?? null };
+    }
+  }
   await chat.send(routine.prompt, "normal", [], { origin: "agent" });
   // The run outlives this call: the timer must not wait for the agent, and its
   // verdict is recorded whenever the chat settles.

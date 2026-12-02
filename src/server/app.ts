@@ -143,6 +143,7 @@ import { foldInto } from "./boards/budgets.js";
 import { BudgetNotes } from "./budget-notes.js";
 import { botChatContract } from "./boards/context.js";
 import { MEM_REQUEST_PREFIX } from "./boards/bot-memory.js";
+import { botStartConfig } from "./boards/bot-start.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
 import { interactionFormDocument } from "../shared/interaction-form.js";
@@ -2936,15 +2937,12 @@ export async function createApp(deps: AppDeps) {
     const adapter = await availableAdapter(input.harnessId);
     const ws = await workspaces.get(input.workspaceId);
     const chat = await manager.create(adapter, ws, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, await board().memoryText(bot.id).catch(() => "")), dispatcher: bot.dispatcher } } : undefined);
-    // The start screen's own picks win; what the request did not pick comes from the profile. A
-    // permission mode only where the adapter has them, as the profile itself was checked.
-    const model = input.model ?? bot?.model ?? null;
-    const thinkingLevel = input.thinkingLevel ?? bot?.thinkingLevel ?? null;
+    // The start screen's own picks win; what the request did not pick comes from the profile.
     const config = {
-      ...(model ? { model } : {}),
-      ...(thinkingLevel ? { thinkingLevel } : {}),
+      ...botStartConfig(bot, adapter),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
       ...(input.agent ? { agent: input.agent } : {}),
-      ...(bot?.permissionMode && adapter.capabilities.supportsPermissionMode ? { permissionMode: bot.permissionMode } : {}),
     };
     if (Object.keys(config).length > 0) {
       // A start-screen pick applies now, before any model call—including a primary role alone.

@@ -87,6 +87,36 @@ describe("routines as a bot or into a room", () => {
     expect(runs[0]?.detail).toContain('posted into room "Room"');
   });
 
+  it("starts a bot routine on the bot's model, thinking and permission mode", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake", model: "acme/gpt-5.5-mini", thinkingLevel: "high", permissionMode: "acceptEdits" });
+    const routine = await saveRoutine(a, { name: "Nightly", prompt: "hello routine", harnessId: "fake", workspaceId: ws.id, cadence: { kind: "daily", hour: 9, minute: 0 }, botId: bot.id });
+    const res = await runNow(a, routine.id).expect(202);
+    const chat = t.manager.get((res.body as { chatId: string }).chatId);
+    // Before send: the routine's prompt must not run on the harness's defaults.
+    expect(chat.snapshot().config).toMatchObject({ model: "acme/gpt-5.5-mini", thinkingLevel: "high", permissionMode: "acceptEdits" });
+    expect(promptsOf(t, chat.sessionId!).join("\n")).toContain("hello routine");
+    await waitUntil(() => chat.status === "idle");
+  });
+
+  it("disposes a bot routine whose startup settings are refused and fails one slot", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake", model: "acme/gpt-5.5-mini", permissionMode: "acceptEdits" });
+    await a.patch(`/api/bots/${bot.id}`).send({ model: "removed/model" }).expect(200);
+    const routine = await saveRoutine(a, { name: "Nightly", prompt: "hello routine", harnessId: "fake", workspaceId: ws.id, cadence: { kind: "daily", hour: 9, minute: 0 }, botId: bot.id });
+    const res = await runNow(a, routine.id);
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(res.body)).toContain("Unknown model");
+    expect(t.manager.list()).toHaveLength(0);
+    const runs = (await a.get(`/api/routines/runs?routineId=${routine.id}`).expect(200)).body.runs as RoutineRun[];
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ outcome: "failed", detail: "Unknown model" });
+  });
+
   it("keeps a plain routine working as today: an untagged chat, no room post", async () => {
     t = await makeTestApp();
     const a = await agent(t);
