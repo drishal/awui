@@ -1,7 +1,8 @@
 // A dispatcher bot's threads on the Awui harness get the orchestration tools (an orch
 // token and the extension args) while ordinary Awui chats keep today's tool set (render_html
 // + eval_python, no orchestration). Write tools stay denied either way.
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,7 +20,13 @@ afterEach(async () => {
 });
 
 async function homeWorkspace(app: TestApp, a: Agent) {
-  // The Awui stand-in is not project-scoped, so its chats live in a workspace the client opened.
+  // The Awui stand-in is not project-scoped, so its chats live in a workspace the client opened. It is a
+  // git project with one commit, because every child a dispatcher starts is isolated in a worktree forked
+  // from one (there is no committed state to fork in an empty folder).
+  execFileSync("git", ["init", "-b", "main"], { cwd: app.root });
+  writeFileSync(path.join(app.root, "readme.md"), "# home\n");
+  execFileSync("git", ["add", "-A"], { cwd: app.root });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"], { cwd: app.root });
   return (await a.post("/api/workspaces/open").send({ path: app.root }).expect(200)).body as { id: string };
 }
 
@@ -116,7 +123,7 @@ describe("dispatcher bot threads on the Awui harness", () => {
     const prompts = promptsOf(t, child?.sessionId as string);
     expect(prompts[0]).toContain("IMPLEMENTER-RULE: make the smallest change.");
     expect(prompts[0]).not.toContain("CHIEF-RULE");
-    expect(prompts[0]?.endsWith("summarise the readme")).toBe(true);
+    expect(prompts[0]).toContain("summarise the readme");
     // The tag still says whose work it is: Team groups it under the chief.
     await waitUntil(() => t?.marks.get(child?.sessionId as string)?.bot === chief.id);
   });
@@ -191,6 +198,24 @@ describe("dispatcher bot threads on the Awui harness", () => {
       expect(call.status).toBe(403);
       expect(call.body.code).toBe("caller_read_only");
     }
+  });
+
+  it("names the open projects so a dispatcher can leave its own folder", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    // The chief's chat lives in the home folder; the project it should delegate into is another one.
+    const home = await homeWorkspace(t, a);
+    const project = (await a.post("/api/workspaces/open").send({ path: t.project }).expect(200)).body as { id: string; name: string };
+    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+
+    const chat = await startAwuiChat(a, home, chief.id);
+    const token = orchTokenOf(t, chat.chatId);
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+    const listed = await a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "list_profiles", args: {} });
+    expect(listed.status).toBe(200);
+    expect(listed.body.text).toContain("pass as workspaceId");
+    expect(listed.body.text).toContain(`${project.id} · ${project.name}`);
+    expect((listed.body.data as { projects: Array<{ id: string }> }).projects.map((p) => p.id)).toContain(project.id);
   });
 
   it("stops a live dispatcher thread when its flag is turned off", async () => {

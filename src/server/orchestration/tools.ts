@@ -31,6 +31,8 @@ export const MAX_WAIT_MS = 110_000;
 export const DEFAULT_WAIT_MS = 55_000;
 /** Profiles one call may list, and the note a bot contributes. */
 export const MAX_PROFILES = 64;
+/** Projects one listing names for a caller that cannot browse them itself. */
+export const MAX_LISTED_PROJECTS = 20;
 export const MAX_PROFILE_NOTE_CHARS = 120;
 /** The most text one peer_files call reads or writes: one wire call carries at most 512 KiB of file. */
 export const MAX_PEER_FILE_TEXT_BYTES = 512 * 1024;
@@ -461,8 +463,9 @@ const DEFINED_TOOLS: OrchTool[] = [
   {
     name: "list_profiles",
     description:
-      "List the workers you can delegate to: this project's saved bot profiles and one entry per installed harness at its default model. " +
-      "Use it to pick a harness, model, and provider — a council picks distinct providers from this list. Mesh peers are named too; add one with mesh_peer_add.",
+      "List the bots and harnesses you can delegate to: this project's saved bot profiles and one entry per installed harness at its default model. " +
+      "Use it to pick a harness, model, and provider — a council picks distinct providers from this list. Mesh peers are named too; add one with mesh_peer_add. " +
+      "A chat that cannot browse folders is also given the projects it may pass as workspaceId, and the child works in this chat's own project until one is named.",
     parameters: object({ workspaceId: stringProperty("Project id to list for; defaults to this chat's project.") }),
   },
   {
@@ -712,6 +715,10 @@ export async function listProfiles(
     });
   }
   const { remainingDepth, remainingTasks } = limits;
+  // A caller whose harness has no project browser (an Awui dispatcher thread) works in the one folder its
+  // chat was opened in and cannot look for others, so the listing names the projects it may pass as
+  // `workspaceId`. Nothing else is told them: a harness with folders shows its own project already.
+  const projects = ctx.chat.adapter.capabilities.supportsProjectFolders ? [] : ctx.workspaces.opened().slice(0, MAX_LISTED_PROJECTS).map((ws) => ({ id: ws.id, name: ws.name }));
   const lines = profiles.map((p) => {
     const parts = [p.id, p.name, p.harnessName];
     if (p.preferred) parts.push("preferred");
@@ -721,11 +728,16 @@ export async function listProfiles(
     if (p.note) parts.push(p.note);
     return `- ${parts.join(" · ")}`;
   });
+  const canBrowse = ctx.chat.adapter.capabilities.supportsProjectFolders;
   const text = [
     `${profiles.length} profiles in project "${workspace.name}".`,
     ...lines,
     ...(limits.peerLine ? [limits.peerLine] : []),
+    // Guidance, not a warning: these are the ids to pass, and the reason they are new here.
+    ...(canBrowse || projects.length === 0
+      ? []
+      : [`Projects you may pass as workspaceId (this chat cannot browse folders, so name one explicitly or the child works in "${workspace.name}"):`, ...projects.map((p) => `- ${p.id} · ${p.name}`)]),
     budgetLine(remainingDepth, remainingTasks),
   ].join("\n");
-  return { text, data: { profiles, workspace, remainingDepth, remainingTasks } };
+  return { text, data: { profiles, workspace, ...(canBrowse ? {} : { projects }), remainingDepth, remainingTasks } };
 }

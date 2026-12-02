@@ -87,6 +87,14 @@ export class Workspaces {
     return info;
   }
 
+  /**
+   * The projects opened in this process, most recently used last: the ids a tool or route may name.
+   * Read only — a caller with no project browser of its own is told these instead of browsing.
+   */
+  opened(): WorkspaceInfo[] {
+    return [...this.byId.values()];
+  }
+
   /** Look up an opened workspace and revalidate it: a directory replaced by a link must not escape the approved roots. */
   async get(id: string): Promise<WorkspaceInfo> {
     const info = this.byId.get(id);
