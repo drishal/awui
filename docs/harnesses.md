@@ -385,6 +385,13 @@ agent on this machine:
   if (JSON.stringify(acpAgents(c, ctx.home)) !== r.acpAgents) out.push("acpAgents");
 - **Settled means settled.** A message end is not the end of a run; tool calls
   and follow-ups can still come. Emit `settled` only on the agent's own signal.
+- **Never mint a server-owned request id.** Two prefixes belong to awui, not the
+  harness: `dc-` is a `request_decision` card the orchestrator answers through its
+  own gate, and `mem-` is a bot's Remember-this card (`mem-<id>-edit` is its
+  edited-row input). `Chat.answer` hands either to that gate and never to
+  `LiveChat.answer`, so a harness question whose id happened to start with one of
+  them could not be answered at all: the person's answer would be refused with
+  "already answered or cancelled". Use any other shape for the harness's own ids.
 - **A mid-turn steer is a list entry, not a user row.** Hermes splices the text into the
   running turn's next tool result. It never echoes the row and it has no event for the
   tool boundary, so the adapter keeps its own `QueueState` and emits `queue`: the chat's
