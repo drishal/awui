@@ -1052,11 +1052,11 @@ test("the permission mode changes mid-run, from its picker, by keyboard, and fro
   await openChat(page);
   const picker = page.getByTestId("permission-picker");
   await expect(picker).toHaveAccessibleName("Permissions: Ask first");
-  // The default mode is a shield among the row's other glyphs: its mark shows, only the word and the chevron are
-  // hidden, so the control is visibly there before anyone opens it.
+  // Even the default mode is the full pill, as on every harness: the shield, the mode's word, and the chevron.
   const shield = picker.locator("svg.icon").first();
   await expect(shield).toBeVisible();
   expect((await shield.boundingBox())?.width ?? 0).toBeGreaterThan(0);
+  await expect(picker.getByText("Ask first")).toBeVisible();
   // While a run goes the model and thinking wait for it; the permission mode does not.
   await send(page, "slow permissions");
   await expect(status(page)).toHaveText("Working");
@@ -1064,6 +1064,11 @@ test("the permission mode changes mid-run, from its picker, by keyboard, and fro
   await picker.click();
   const list = page.getByRole("listbox", { name: "Permission mode" });
   await expect(list.getByRole("option")).toHaveText([/Ask first/, /Accept edits/, /Bypass/]);
+  // The menu opens straight above its own pill (not above the whole composer card, with a gap between).
+  await list.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const pillBox = (await picker.boundingBox()) as { y: number };
+  const listBox = (await list.boundingBox()) as { y: number; height: number };
+  expect(pillBox.y - (listBox.y + listBox.height)).toBeLessThan(16);
   await list.getByRole("option", { name: "Accept edits" }).click();
   await expect(list).toBeHidden();
   await expect(picker).toHaveAccessibleName("Permissions: Accept edits");

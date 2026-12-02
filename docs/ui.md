@@ -450,8 +450,8 @@ a literal colour.
   a second sheet over its parent. When Harness default starts a fresh chat, the old
   chip or pane owner is detached with the previous chat, so the new composer takes
   focus if the close left it on the document body. Common choices lead; the harness handoff list
-  follows, and a harness there opens the handoff pane inside this same sheet (Back returns focus to its row). The permission mode stays separate, with its safe default as a quiet
-  shield and a cautious mode named in its warning wash.
+  follows, and a harness there opens the handoff pane inside this same sheet (Back returns focus to its row). The permission mode stays separate, always a full pill (shield, mode word,
+  chevron) on every harness, with a cautious mode in its warning wash; its menu opens straight above its own pill.
   Send is the row's one solid and one control a size larger, 40px round; a coarse
   pointer raises Send, Stop and the context chip to 44px, and hides attachment
   controls while Steer/Follow-up/Then/Stop own the row instead of stranding a lone

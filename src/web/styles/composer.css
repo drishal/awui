@@ -955,32 +955,11 @@
   color: var(--muted-text);
 }
 
-/* The safe default mode is one shield in the row; a mode that stops asking keeps its word and its
+/* The permission mode is always a full pill (shield, mode word, chevron); a mode that stops asking keeps its
    warn wash (model-picker.css), because that is the state worth seeing at a glance. */
 .composer-policy {
   display: inline-flex;
   min-width: 0;
-}
-
-/* Demoted to an icon button, it joins the row's quiet glyphs (attach, capture, stash) instead of
-   asking for a chip of its own; hovering it says the mode in words. */
-.composer-controls .composer-policy.is-quiet .pill-trigger {
-  width: 32px;
-  padding: 0;
-  justify-content: center;
-  background: transparent;
-}
-
-.composer-controls .composer-policy.is-quiet .pill-trigger:hover:not(:disabled),
-.composer-controls .composer-policy.is-quiet .pill-trigger[aria-expanded="true"] {
-  background: var(--hover);
-}
-
-/* The quiet mode is one glyph: its mark, and neither its word nor its chevron. Named by class, not by
-   `:last-child`, for the same reason the group's hidden chevron is: a ripple clip is a last child too. */
-.composer-controls .composer-policy.is-quiet .pill-trigger .pill-label,
-.composer-controls .composer-policy.is-quiet .pill-trigger .pill-chevron {
-  display: none;
 }
 
 /* The sheet the chip opens: the harness list, then one row per picker, and each

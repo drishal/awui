@@ -67,13 +67,6 @@ function HandoffChip({ chat, harnesses, draft, onHandoff, onError }: { chat: Cha
   );
 }
 
-/** The harness's own first-listed permission mode is the safe default: it needs one shield, not a word.
- *  Any other mode stops part of the asking and keeps its label (and its warn wash). */
-function quietPolicy(config: ChatState["config"]): boolean {
-  const first = config.permissionModes?.[0]?.id;
-  return config.permissionMode === null || config.permissionMode === first;
-}
-
 export function ComposerControls({
   chat,
   harnesses,
@@ -142,8 +135,8 @@ export function ComposerControls({
           ) : null}
         </div>
         {caps.supportsPermissionMode && config.permissionModes?.length ? (
-          // The harness's default mode is one shield; a mode that stops asking keeps its word.
-          <div className={`composer-policy${quietPolicy(config) ? " is-quiet" : ""}`}>
+          // Always the full pill (shield, mode word, chevron), the same on every harness; a mode that stops asking adds its warn wash.
+          <div className="composer-policy">
             <PermissionPicker
               modes={config.permissionModes}
               current={config.permissionMode ?? null}
