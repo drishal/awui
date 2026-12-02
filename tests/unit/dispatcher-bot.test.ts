@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatSnapshot } from "../../src/shared/protocol.js";
 import { AwuiAdapter } from "../../src/server/harness/awui.js";
+import { FakeAdapter } from "../../src/server/harness/fake.js";
 import { FakeAwuiAdapter } from "../../src/server/harness/fake-awui.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 import { makeBot, waitUntil, type Agent } from "../helpers/board.js";
@@ -30,6 +31,13 @@ async function startAwuiChat(a: Agent, home: { id: string }, botId?: string): Pr
 
 const orchTokenOf = (app: TestApp, chatId: string): string | undefined =>
   app.manager.list().find((c) => c.chatId === chatId)?.orchestration?.token;
+
+/** What the harness itself received for a session: the prompts as sent, contract and all. */
+function promptsOf(app: TestApp, sessionId: string): string[] {
+  const nativeId = sessionId.slice(sessionId.indexOf(":") + 1);
+  const adapter = app.registry.get(sessionId.slice(0, sessionId.indexOf(":"))) as FakeAdapter;
+  return (adapter.sessions.get(nativeId)?.messages ?? []).filter((m) => (m as { role?: unknown }).role === "user").map((m) => String((m as { content?: unknown }).content ?? ""));
+}
 
 describe("dispatcher bot threads on the Awui harness", () => {
   it("mints an orchestration token for a dispatcher bot's chat", async () => {
@@ -83,6 +91,33 @@ describe("dispatcher bot threads on the Awui harness", () => {
     expect(child?.harnessId).toBe("fake");
     // The child inherits the dispatcher's bot tag, as delegated children do.
     await waitUntil(() => Boolean(child?.sessionId));
+    await waitUntil(() => t?.marks.get(child?.sessionId as string)?.bot === chief.id);
+  });
+
+  it("gives a delegated child its target bot's contract, never the dispatcher's", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true, instructions: "CHIEF-RULE: answer the person yourself." });
+    const implementer = await makeBot(a, { name: "Implementer", harnessId: "fake", role: "implementer", instructions: "IMPLEMENTER-RULE: make the smallest change." });
+
+    const chat = await startAwuiChat(a, home, chief.id);
+    const token = orchTokenOf(t, chat.chatId);
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+    const res = await a
+      .post("/api/orchestration/call")
+      .set("x-awui-orch-token", token)
+      .send({ tool: "delegate_task", args: { brief: "summarise the readme", profile: implementer.id, title: "Summariser" } });
+    expect(res.status).toBe(200);
+    const task = res.body.data as { childChatId: string | null };
+    const child = t.manager.list().find((c) => c.chatId === task.childChatId);
+    await waitUntil(() => Boolean(child?.sessionId));
+
+    const prompts = promptsOf(t, child?.sessionId as string);
+    expect(prompts[0]).toContain("IMPLEMENTER-RULE: make the smallest change.");
+    expect(prompts[0]).not.toContain("CHIEF-RULE");
+    expect(prompts[0]?.endsWith("summarise the readme")).toBe(true);
+    // The tag still says whose work it is: Team groups it under the chief.
     await waitUntil(() => t?.marks.get(child?.sessionId as string)?.bot === chief.id);
   });
 

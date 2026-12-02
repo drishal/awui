@@ -445,9 +445,18 @@ export async function createApp(deps: AppDeps) {
   manager.handedOver = (sessionId) => handovers.get(sessionId);
   // A resumed or restarted session re-attaches the bot it already belongs to, so every send still carries
   // its envelope. The profile may be gone; the id still stays, so the tag and its "Deleted bot" words hold.
+  // A delegated child is the exception: its session is tagged as its caller's work, but the contract it
+  // re-states is its target's (or none), never the caller's — its brief is its own instruction.
   manager.botForSession = async (sessionId) => {
     const botId = marks.get(sessionId)?.bot;
     if (!botId) return undefined;
+    const cut = sessionId.indexOf(":");
+    const target = manager.delegatedProfile?.(sessionId.slice(0, cut), sessionId.slice(cut + 1));
+    if (target !== undefined) {
+      if (target === null || target.startsWith("shared:")) return { id: botId };
+      const profile = await board().getBot(target).catch(() => null);
+      return profile ? { id: botId, contract: botChatContract(profile) } : { id: botId };
+    }
     try {
       const profile = await board().getBot(botId);
       return { id: profile.id, contract: botChatContract(profile), dispatcher: profile.dispatcher };
@@ -767,6 +776,7 @@ export async function createApp(deps: AppDeps) {
   // what it is; the load starts here and marks what the last process left running.
   manager.lineageFor = (chat) => orchestration.lineageOf(chat);
   manager.delegatedSession = (harnessId, nativeId) => orchestration.isDelegatedSession(harnessId, nativeId);
+  manager.delegatedProfile = (harnessId, nativeId) => orchestration.delegatedProfileFor(harnessId, nativeId);
   manager.tasksFor = (chat) => orchestration.tasksFor(chat);
   manager.planFor = (chat) => orchestration.planFor(chat);
   // A parent that was closed when a report was written (or when the last process died) gets it here.

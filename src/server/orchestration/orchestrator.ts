@@ -58,6 +58,7 @@ import {
 } from "./tools.js";
 import type { OrchestrationLimits } from "./limits.js";
 import { checkSpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc } from "../boards/budgets.js";
+import { botChatContract } from "../boards/context.js";
 import type { AuditEntry } from "../mesh/audit.js";
 import type { PeerConnection, PeerManager } from "../mesh/manager.js";
 import { PeerHarnessAdapter } from "../mesh/peer-adapter.js";
@@ -367,7 +368,7 @@ export class Orchestrator {
       const ws = args.workspaceId ? await this.deps.workspaces.get(args.workspaceId) : caller.workspace;
       const problem = harness.workspaceProblem(ws.path);
       if (problem) throw denial(422, "workspace_unsupported", problem);
-      const permission = this.permissionModeFor(caller, harness, profile?.permissionMode ?? undefined);
+      const permission = this.permissionModeFor(caller, harness, undefined, profile?.permissionMode ?? undefined);
       chat = await this.deps.chats.create(harness, ws);
       if (!chat.nativeId) {
         await chat.dispose("Resident needs a named native session");
@@ -397,6 +398,12 @@ export class Orchestrator {
     // A bound resident's session shows under its bot in Team. The tag is first-wins, so a rebind
     // never steals a thread another bot already owns.
     if (record.botId) this.deps.tagSession?.(`${record.harnessId}:${record.nativeId}`, record.botId);
+    // A bound resident is that bot's chat: its sends re-state the bot's own instructions, resolved
+    // from the profile here. A resident bound to no bot, or to one since deleted, carries none.
+    if (record.botId !== null && record.botId !== chat.bot?.id) {
+      const bound = await this.deps.boards?.getBot(record.botId).catch(() => null);
+      if (bound) chat.bot = { id: bound.id, contract: botChatContract(bound) };
+    }
     if (args.note) await this.residents.write(record, args.note.key, args.note.text).catch((error: unknown) => { throw denial(500, "store_failed", errorMessage(error)); });
     if (args.forget) await this.residents.forget(record, args.forget);
     let prompted = false;
@@ -475,6 +482,17 @@ export class Orchestrator {
   isDelegatedSession(harnessId: string, nativeId: string): boolean {
     const sessionId = namespacedSessionId(harnessId, nativeId);
     return this.tasks.some((task) => task.childSessionId === sessionId);
+  }
+
+  /**
+   * The saved bot profile a delegated child was given, if any: a resumed child re-states that bot's
+   * contract, never its caller's tag on the session. Null for a child whose target named no saved
+   * profile, and undefined when this session is nobody's delegated child.
+   */
+  delegatedProfileFor(harnessId: string, nativeId: string): string | null | undefined {
+    const sessionId = namespacedSessionId(harnessId, nativeId);
+    const task = this.tasks.find((candidate) => candidate.childSessionId === sessionId);
+    return task === undefined ? undefined : task.profile;
   }
 
   /** This chat's delegated tasks, for a chat the manager is registering (a reopened parent). */
@@ -1510,10 +1528,14 @@ export class Orchestrator {
     // An open project by id, never a path: the caller's own unless it names another.
     const workspace = args.workspaceId === undefined ? caller.workspace : await this.deps.workspaces.get(args.workspaceId);
     let permissionMode: string | undefined;
+    // The child's own contract: the target bot's when the target names a saved profile, and none for a
+    // harness, a shared profile, or a peer relay (whose brief is the work, not a bot's standing rules).
+    let contract: string | undefined;
     if (peer === null) {
       const problem = adapter.workspaceProblem(workspace.path);
       if (problem) throw denial(422, "workspace_unsupported", problem);
-      permissionMode = this.permissionModeFor(caller, adapter, args.permissionMode ?? bot?.permissionMode ?? undefined);
+      permissionMode = this.permissionModeFor(caller, adapter, args.permissionMode, bot?.permissionMode ?? undefined);
+      contract = await this.contractFor(bot);
     }
     // Spend caps stop a new delegation before anything is created: the running children keep
     // running and settle on their own; only starting more work is refused.
@@ -1610,9 +1632,13 @@ export class Orchestrator {
       // Marked delegated: the child's own harness treats its subagents differently (Claude Code's
       // prompt-cache lifetime), and it is spawned before the lineage record reaches the chat.
       // Isolated: the child's own checkout of the project, seeded like any managed worktree.
-      // A child of a bot's chat is that bot's work: the same tag is stamped before registration, so the
-      // child's session appears under the bot in Team without a new tool argument or a second write.
-      child = await this.deps.chats.create(adapter, iso === null ? workspace : iso.ws, undefined, { delegated: true, ...(caller.bot ? { bot: caller.bot } : {}) });
+      // A child of a bot's chat is that bot's work: the caller's tag is stamped before registration, so
+      // the child's session appears under the bot in Team without a new tool argument or a second write.
+      // The contract is the target's, never the caller's: the brief is the child's instruction, and a
+      // dispatcher's own rules would otherwise tell every child to answer for it. A harness or shared
+      // profile target names no bot, so its child carries none; `dispatcher` is never inherited.
+      const attachment = caller.bot === undefined ? undefined : { id: caller.bot.id, ...(contract !== undefined ? { contract } : {}) };
+      child = await this.deps.chats.create(adapter, iso === null ? workspace : iso.ws, undefined, { delegated: true, ...(attachment ? { bot: attachment } : {}) });
     } catch (error) {
       // A worktree created for a child that never started is this call's own to undo:
       // git's registration and the project's record both go, so no orphan tree is left.
@@ -2324,6 +2350,16 @@ export class Orchestrator {
     const ws = await this.deps.workspaces.open(task.workspacePath).catch(() => undefined);
     return ws?.id ?? task.parentChatId;
   }
+  /**
+   * The contract a delegated child starts each send with: the target bot's own instructions, when the
+   * target names a saved profile that still exists. A harness or shared profile names no bot, so its
+   * child carries none — and no child ever carries its caller's.
+   */
+  private async contractFor(bot: { id: string } | undefined): Promise<string | undefined> {
+    if (!bot || bot.id.startsWith("shared:") || !this.deps.boards) return undefined;
+    const profile = await this.deps.boards.getBot(bot.id).catch(() => null);
+    return profile ? botChatContract(profile) : undefined;
+  }
 
   private async findProfile(idOrName: string) {
     // A shared profile wins its `shared:<name>` handle and its bare name; bots keep theirs.
@@ -2343,11 +2379,15 @@ export class Orchestrator {
   }
 
   /**
+  /**
    * A child inherits the caller's permission mode; an explicit one must rank at or below
    * the caller's own, by the order the caller's harness lists its modes (broadest last).
-   * A mode the caller does not have cannot be ranked, and is never granted.
+   * A mode the caller does not have cannot be ranked, and is never granted. `saved` is the
+   * target profile's own mode: for a caller with modes it stands in for a mode the call does
+   * not name, so a profile's setting is checked exactly as a requested one.
    */
-  private permissionModeFor(caller: Chat, adapter: HarnessAdapter, requested: string | undefined): string | undefined {
+  private permissionModeFor(caller: Chat, adapter: HarnessAdapter, requested: string | undefined, saved?: string | undefined): string | undefined {
+    const wanted = requested ?? saved;
     const config = caller.snapshot().config;
     const parentMode = config.permissionMode ?? null;
     const modes = config.permissionModes ?? [];
@@ -2358,16 +2398,16 @@ export class Orchestrator {
       if (parentMode !== null && modes.length > 1 && rank(parentMode) < modes.length - 1) {
         throw denial(403, "mode_escalation_denied", `${adapter.displayName} has no permission modes, so it cannot be held to this chat's ${parentMode} mode`);
       }
-      if (requested !== undefined) throw denial(400, "unsupported", `${adapter.displayName} has no permission modes`);
+      if (wanted !== undefined) throw denial(400, "unsupported", `${adapter.displayName} has no permission modes`);
       return undefined;
     }
-    if (requested === undefined) return parentMode ?? undefined;
+    if (wanted === undefined) return parentMode ?? undefined;
     const parentRank = parentMode === null ? -1 : rank(parentMode);
-    const wantedRank = rank(requested);
+    const wantedRank = rank(wanted);
     if (parentRank < 0 || wantedRank < 0 || wantedRank > parentRank) {
-      throw denial(403, "mode_escalation_denied", `${requested} is not at or below this chat's own ${parentMode ?? "no"} permission mode`);
+      throw denial(403, "mode_escalation_denied", `${wanted} is not at or below this chat's own ${parentMode ?? "no"} permission mode`);
     }
-    return requested;
+    return wanted;
   }
 
   /** The child's error notice, or a plain line when it only set its status. */

@@ -27,10 +27,19 @@ interface ChatTools {
   env: NodeJS.ProcessEnv;
 }
 
-/** The bot a chat starts or continues as: its tag, its per-send contract, and whether it dispatches. */
+/**
+ * The bot a chat starts or continues as: its tag, its per-send contract, and whether it dispatches.
+ * The tag and the contract travel separately: a delegated child is tagged as its caller's work and
+ * carries the target bot's contract, or none.
+ */
 export interface BotAttachment {
   id: string;
-  contract: string;
+  /**
+   * The profile's hidden envelope, re-stated on every send. Absent for a chat that is only tagged with
+   * a bot: a delegated child's brief is its own task, so no bot's instructions reach it, and a harness
+   * or shared-profile target names no bot to have any.
+   */
+  contract?: string;
   /** A dispatcher bot's threads get the orchestration tools, even on a read-only harness. */
   dispatcher?: boolean;
 }
@@ -94,6 +103,12 @@ export class ChatManager {
    * lineage cannot be read, and the orchestrator's records are what know it.
    */
   delegatedSession?: (harnessId: string, nativeId: string) => boolean;
+  /**
+   * The saved bot profile a delegated child was given, if any: a resumed child re-attaches that
+   * bot's contract, never the one its session is tagged with (its caller's). Null for a child whose
+   * target named no saved profile, undefined for a session that is nobody's delegated child.
+   */
+  delegatedProfile?: (harnessId: string, nativeId: string) => string | null | undefined;
   tasksFor?: (chat: Chat) => DelegatedTaskView[];
   /** The one plan belonging to this chat's stable native session, if any. */
   planFor?: (chat: Chat) => Plan | null;

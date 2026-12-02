@@ -1015,12 +1015,15 @@ export class Chat implements CheckpointHost {
    */
   purpose?: "handoff-writer";
   /**
+  /**
    * Set when the chat was started as a bot profile (`POST /api/chats` with a `botId`): the
-   * profile's id, which tags its session, and the contract every send carries so a native
-   * compaction cannot erase the bot's instructions. Server-only, never serialized, and
-   * deliberately not `owner`: a room-owned chat is a different thing, with its own envelope.
+   * profile's id, which tags its session, and — when it has one — the contract every send carries
+   * so a native compaction cannot erase the bot's instructions. A delegated child is tagged as its
+   * caller's work but carries the target bot's contract or none, never the caller's. Server-only,
+   * never serialized, and deliberately not `owner`: a room-owned chat is a different thing, with
+   * its own envelope.
    */
-  bot?: { id: string; contract: string; /** A dispatcher bot's threads get the orchestration tools, even on a read-only harness. */ dispatcher?: boolean };
+  bot?: { id: string; contract?: string; /** A dispatcher bot's threads get the orchestration tools, even on a read-only harness. */ dispatcher?: boolean };
   /**
    * This chat's side chats as the snapshot carries them, stamped by the manager when the store
    * is wired. Absent on a chat nobody asked a side question of, which is most of them.
@@ -1548,8 +1551,9 @@ export class Chat implements CheckpointHost {
     // envelope (envelope.ts): a native compaction can drop what the session was once told, so
     // the identity and instructions go again, after the last marker is the only visible text.
     // Every mode goes through here (normal, steer, follow-up), and a room-owned chat never
-    // carries one: a room builds its own envelope.
-    if (this.bot) text = `${this.bot.contract}\n\n${text}`;
+    // carries one: a room builds its own envelope. A chat tagged with a bot but carrying no contract
+    // (a delegated child) sends its prompt as written.
+    if (this.bot?.contract) text = `${this.bot.contract}\n\n${text}`;
     // A prompt of the user's own takes the place of a scheduled continuation.
     this.clearContinue(true);
     // The harness echoes the prompt back as a user_message; remember that this one is not the
