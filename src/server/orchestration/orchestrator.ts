@@ -50,6 +50,7 @@ import {
   meshPeerSyncConfigSchema,
   requestDecisionSchema,
   MAX_DELEGATE_BRIEF_CHARS,
+  READ_ONLY_CALLER_TOOLS,
   budgetLine,
   setStatus,
   setStatusSchema,
@@ -225,6 +226,13 @@ export class Orchestrator {
     if (!this.limits.enabled) throw denial(404, "orch_off", "Orchestration is turned off in config.yml (orchestration.enabled)");
     await this.ready();
     this.countCall(caller.chatId);
+    // A read-only harness gets an orchestration token only as a dispatcher bot's thread, and only for the
+    // delegation tools: its own promise is that it writes nothing. The profile is re-read on every call,
+    // so turning the flag off (or deleting the bot) stops a live thread at its next call, not at its next open.
+    if (caller.adapter.capabilities.readOnlyHarness) {
+      if (!(await this.isDispatcher(caller))) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate: this thread is not a dispatcher bot's`);
+      if (!READ_ONLY_CALLER_TOOLS.has(name)) throw denial(403, "caller_read_only", `${name} is not available to a read-only dispatcher`);
+    }
     const args = rawArgs ?? {};
     switch (name) {
       case "list_profiles":
@@ -1435,7 +1443,7 @@ export class Orchestrator {
   }
 
   private async editPlan(caller: Chat, args: z.input<typeof planEditSchema>): Promise<ToolOutput> {
-    if (caller.adapter.capabilities.readOnlyHarness && caller.bot?.dispatcher !== true) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate workers`);
+    if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot coordinate workers`);
     let record: PlanRecord;
     if (args.action === "save") {
       record = args.planId ? await this.plans.edit(caller, args.planId, { title: args.title, tasks: args.tasks, maxParallel: args.maxParallel }) : await this.plans.create(caller, { title: args.title, tasks: args.tasks, maxParallel: args.maxParallel });
@@ -1493,7 +1501,7 @@ export class Orchestrator {
   ): Promise<ToolOutput> {
     // A read-only surface cannot delegate, except through a dispatcher bot's thread: the chief of
     // staff on the Awui harness names bots on any harness, while its own write and exec tools stay denied.
-    if (caller.adapter.capabilities.readOnlyHarness && caller.bot?.dispatcher !== true) {
+    if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) {
       throw denial(403, "caller_read_only", `${caller.adapter.displayName} is a read-only surface and cannot delegate work`);
     }
     // A repeated request is the same task, never a second child.
@@ -2350,6 +2358,21 @@ export class Orchestrator {
     const ws = await this.deps.workspaces.open(task.workspacePath).catch(() => undefined);
     return ws?.id ?? task.parentChatId;
   }
+  /**
+   * Whether this caller is still a dispatcher: a read-only thread whose profile, read now, says so.
+   * A missing profile, a deleted one, or a flag turned off answers no, so a live thread loses the
+   * tools without being closed.
+   */
+  private async isDispatcher(caller: Chat): Promise<boolean> {
+    const id = caller.bot?.id;
+    if (!id || !this.deps.boards) return false;
+    try {
+      return (await this.deps.boards.getBot(id)).dispatcher === true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * One harness's permission modes in their broadest-last order, as a live chat of that harness lists
    * them. Empty when none is open: a mode this server has not seen cannot be ranked, and is never granted.

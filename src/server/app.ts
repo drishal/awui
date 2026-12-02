@@ -222,7 +222,7 @@ import { performRenderAction } from "./render-browser.js";
 import { GuestStore } from "./guests.js";
 import { Orchestrator, type OrchestratorDeps } from "./orchestration/orchestrator.js";
 import { IntegrationReview, type IntegrationRecord, type ReviewProject } from "./orchestration/review.js";
-import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "./orchestration/tools.js";
+import { ORCH_INSTRUCTIONS, ORCH_TOOLS, toolsForCaller } from "./orchestration/tools.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "./orchestration/limits.js";
 import { orchestrationSkills } from "./orchestration/skills.js";
 import { answerMcp, isToolCall } from "./orchestration/mcp.js";
@@ -943,7 +943,11 @@ export async function createApp(deps: AppDeps) {
       const token = req.get("x-awui-orch-token") ?? "";
       orchOn();
       if (token === "" || !manager.knowsOrchToken(token)) throw denial(401, "bad_orch_token", "Not a live chat's orchestration token");
-      res.json({ tools: ORCH_TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters })), instructions: ORCH_INSTRUCTIONS });
+      // A read-only harness's token reaches the delegation tools alone (the call route refuses the rest),
+      // so it is never offered a tool the gate would only refuse.
+      const caller = manager.chatForOrchToken(token);
+      const tools = toolsForCaller(caller !== undefined && caller.adapter.capabilities.readOnlyHarness);
+      res.json({ tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })), instructions: ORCH_INSTRUCTIONS });
     } catch (error) {
       if (!orchFailed(res, error)) throw error;
     }

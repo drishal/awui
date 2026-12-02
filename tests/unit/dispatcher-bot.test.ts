@@ -167,6 +167,48 @@ describe("dispatcher bot threads on the Awui harness", () => {
     expect(sessions.find((s) => s.id === sessionId)?.delegatedCount).toBe(1);
   });
 
+  it("offers a dispatcher only the delegation tools, and refuses every other call", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+
+    const chat = await startAwuiChat(a, home, chief.id);
+    const token = orchTokenOf(t, chat.chatId);
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+
+    const served = await a.get("/api/orchestration/tools").set("x-awui-orch-token", token).expect(200);
+    const names = (served.body.tools as Array<{ name: string }>).map((tool) => tool.name);
+    expect(names).toContain("delegate_task");
+    expect(names).toContain("list_profiles");
+    for (const refused of ["mesh_peer_add", "mesh_peer_sync_config", "peer_handoff", "peer_files", "schedule_heartbeat", "resident_agent"]) {
+      expect(names).not.toContain(refused);
+    }
+
+    // The gate refuses them by name even when a call is made directly, whatever the mesh setting.
+    for (const tool of ["mesh_peer_add", "peer_files", "schedule_heartbeat", "resident_agent"]) {
+      const call = await a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool, args: {} });
+      expect(call.status).toBe(403);
+      expect(call.body.code).toBe("caller_read_only");
+    }
+  });
+
+  it("stops a live dispatcher thread when its flag is turned off", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+
+    const chat = await startAwuiChat(a, home, chief.id);
+    const token = orchTokenOf(t, chat.chatId);
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+    await a.patch(`/api/bots/${chief.id}`).send({ dispatcher: false }).expect(200);
+
+    const refused = await a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "summarise the readme", profile: chief.id } });
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe("caller_read_only");
+  });
+
   it("re-arms a dispatcher thread with the tools when its session resumes", async () => {
     t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
     const a = await signedIn(t);

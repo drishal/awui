@@ -484,6 +484,31 @@ const DEFINED_TOOLS: OrchTool[] = [
   },
 ];
 
+/**
+ * What a read-only dispatcher's token reaches: delegation, the threads it started, the plan it drafts,
+ * and its own names and status. Every other tool writes somewhere this harness's promise says it cannot
+ * (config.yml, peers.json, a project's .git, a peer's files), prompts a chat on a timer, or runs work
+ * with no review gate, so the gate refuses it by name and the catalogue leaves it out.
+ */
+export const READ_ONLY_CALLER_TOOLS: ReadonlySet<string> = new Set([
+  "delegate_task",
+  "plan_workers",
+  "task_status",
+  "task_review",
+  "task_cancel",
+  "thread_send",
+  "thread_read",
+  "thread_wait",
+  "list_profiles",
+  "set_status",
+  "request_decision",
+]);
+
+/** The catalogue one caller is offered: a read-only dispatcher sees only what its token can call. */
+export function toolsForCaller(readOnly: boolean): OrchTool[] {
+  return readOnly ? ORCH_TOOLS.filter((tool) => READ_ONLY_CALLER_TOOLS.has(tool.name)) : ORCH_TOOLS;
+}
+
 /** What a harness is told these tools are: a model that sees `delegate_task` in a list has no way to know whose it is. */
 export const AWUI_TOOL_BRAND = "awui";
 
