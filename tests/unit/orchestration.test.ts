@@ -622,6 +622,27 @@ describe("thread_read", () => {
     await call(a, token, "thread_wait", { taskIds: [bare.body.data.taskId], waitMs: 15_000 });
   });
 
+  it("judges a bare harness default by its real model, under an allowlist whose rules all name a model", async () => {
+    const folder = tempDir("awui-default-allow-");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "config.yml"), "orchestration:\n  allowedModels: [fake/**/echo]\n");
+    const app = await makeTestApp({ configDir: folder });
+    t = app;
+    const a = await signedIn(app);
+    const ws = (await a.post("/api/workspaces/open").send({ path: app.project })).body as WorkspaceInfo;
+    const chat = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const token = tokenOf(app, chat.chatId);
+    // The default is fake's echo model: the rule names a model segment, and the default still passes it.
+    const bare = await call(a, token, "delegate_task", { brief: "default fake echo only" });
+    expect(bare.status).toBe(200);
+    await call(a, token, "thread_wait", { taskIds: [bare.body.data.taskId], waitMs: 15_000 });
+    // A harness no rule names has no allowed default at all.
+    writeFileSync(path.join(folder, "config.yml"), "orchestration:\n  allowedModels: [claude/**]\n");
+    const refused = await call(a, token, "delegate_task", { brief: "no rule names this harness" });
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe("model_not_allowed");
+  });
+
   it("lists shared profiles and applies the chosen model and thinking to its child", async () => {
     const folder = tempDir("awui-shared-profiles-");
     mkdirSync(folder, { recursive: true });

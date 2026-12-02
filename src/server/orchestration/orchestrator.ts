@@ -394,8 +394,6 @@ export class Orchestrator {
         return this.prWatch(caller, prWatchSchemaOrch.parse(args));
       case "pr_unwatch":
         return this.prUnwatch(caller, prUnwatchSchemaOrch.parse(args));
-      case "request_decision":
-        return this.requestDecision(caller, requestDecisionSchema.parse(args));
       case "memory_propose":
         return this.memoryPropose(caller, memoryProposeSchema.parse(args));
       case "routine_propose":
@@ -2398,7 +2396,8 @@ export class Orchestrator {
     const harnessId = args.harness ?? bot?.harnessId ?? caller.adapter.id;
     const model = args.model ?? bot?.model ?? undefined;
     const thinkingLevel = args.thinkingLevel ?? bot?.thinkingLevel ?? undefined;
-    this.checkModel({ id: harnessId }, model, bot?.name);
+    // A named model is judged now; a harness default is judged below, once the catalog says what that default is.
+    if (model !== undefined) this.checkModel({ id: harnessId }, model, bot?.name);
     // A peer task's child chat is a relay to another machine, so installed, available, and
     // workspace are the worker's to judge; here the task is only a record plus that relay.
     const peer = peerName === undefined ? null : { name: peerName, harness: harnessId, cwd: args.peerCwd ?? "" };
@@ -3179,11 +3178,11 @@ export class Orchestrator {
     const policy = this.deps.modelPolicy?.() ?? {};
     if (!modelAllowed(policy, harness.id, model)) throw denial(403, "model_not_allowed", modelRefusal(policy, harness.id, model, source));
   }
-  /** Enforce a default target only when a policy names that harness; the catalog gives its real default. */
+  /** Enforce a default target whenever a policy is set; the catalog gives the harness's real default. */
   private async checkDefaultTarget(harnessId: string, workspace: WorkspaceInfo, source?: string): Promise<void> {
     const policy = this.deps.modelPolicy?.() ?? {};
-    const touchesDefault = [...(policy.allowedModels ?? []), ...(policy.deniedModels ?? [])].some((rule) => rule.startsWith(`${harnessId}/`) || rule.startsWith("*/") || rule.startsWith("**/"));
-    if (!touchesDefault) return;
+    // Any policy judges a default: an allowlist that never names this harness refuses its default too.
+    if (policy.allowedModels === undefined && (policy.deniedModels ?? []).length === 0) return;
     const harness = this.deps.registry.get(harnessId);
     const fallback = harness?.defaultModel ? await harness.defaultModel(workspace.path).catch(() => null) : null;
     const model = harness && this.deps.modelCatalog ? (await this.deps.modelCatalog.get(harness, workspace.path).catch(() => null))?.defaultModel?.model ?? fallback?.model ?? undefined : fallback?.model ?? undefined;
