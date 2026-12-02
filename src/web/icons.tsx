@@ -295,6 +295,12 @@ export const IconPlan = (p: IconProps) => (
     <path d="M2.75 4.25 3.75 5.25l1.75-2M2.75 8.75l1 1 1.75-2M7.5 4.25h6M7.5 8.75h6M7.5 12.75h6M3 12.75h1.5" />
   </Svg>
 );
+/** A script: a pair of braces, for a call that runs code which calls other tools (Pi's codemode). */
+export const IconBraces = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5.5 2.5H5a1.5 1.5 0 0 0-1.5 1.5v2.25L2.5 8l1 1.75V12A1.5 1.5 0 0 0 5 13.5h.5M10.5 2.5h.5A1.5 1.5 0 0 1 12.5 4v2.25L13.5 8l-1 1.75V12a1.5 1.5 0 0 1-1.5 1.5h-.5" />
+  </Svg>
+);
 /** A usage limit: a gauge at its end. */
 export const IconGauge = (p: IconProps) => (
   <Svg {...p}>
@@ -376,10 +382,11 @@ export function RaySpinner({ size = 14 }: { size?: number }) {
   );
 }
 
-export function ToolIcon({ category, size, test = false, plan = false }: { category: ToolCategory; size?: number; test?: boolean; plan?: boolean }) {
+export function ToolIcon({ category, size, test = false, plan = false, script = false }: { category: ToolCategory; size?: number; test?: boolean; plan?: boolean; script?: boolean }) {
   const props = size ? { size } : {};
   if (test) return <IconFlask {...props} />;
   if (plan) return <IconPlan {...props} />;
+  if (script) return <IconBraces {...props} />;
   switch (category) {
     case "read":
       return <IconFile {...props} />;

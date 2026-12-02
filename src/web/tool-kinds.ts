@@ -4,7 +4,7 @@
 import { awuiOpenCodeFamily } from "../shared/awui-mcp.js";
 import type { ChatItem, ToolCategory, ToolKind } from "../shared/protocol.js";
 import { toolFacts } from "../shared/output-facts.js";
-import { isPlanCall, orchestrationTool } from "../shared/tool-row.js";
+import { isPlanCall, isScriptCall, orchestrationTool } from "../shared/tool-row.js";
 
 /** A kind as the icon stack draws it: the category's glyph, a server's monogram, or the checklist. */
 export interface ToolKindChip {
@@ -17,6 +17,8 @@ export interface ToolKindChip {
   test?: boolean;
   /** A todo or plan call: it wears the checklist, and is a kind of its own. */
   plan?: boolean;
+  /** A script that calls other tools (Pi's codemode): it wears the braces, and is a kind of its own. */
+  script?: boolean;
 }
 
 /** The chip a server-side kind wears: a monogram for an MCP server, the checklist for a plan or a todo, the run glyph for a test. */
@@ -24,6 +26,7 @@ function chipOf(kind: ToolKind, category: ToolCategory): ToolKindChip {
   if (kind.startsWith("mcp:")) return { key: kind, category, server: kind.slice(4) };
   if (kind === "test") return { key: "test", category: "command", test: true };
   if (kind === "plan" || kind === "todo") return { key: "plan", category, plan: true };
+  if (kind === "script") return { key: "script", category, script: true };
   return { key: kind, category: kind as ToolCategory };
 }
 
@@ -39,6 +42,7 @@ export function toolKind(item: Extract<ChatItem, { kind: "tool" }>): ToolKindChi
   // does (`<server>_<tool>`); awui's own per-chat servers on OpenCode all read as "awui".
   const server = /^mcp__(.+?)__/.exec(item.name)?.[1] ?? (awuiOpenCodeFamily(item.name) ? "awui" : undefined);
   if (server) return { key: `mcp:${server}`, category: item.category, server };
+  if (isScriptCall(item)) return { key: "script", category: item.category, script: true };
   // Agents win over the call's own kind: omp's eval spawns them from inside code.
   if (item.subagents) return { key: "agent", category: "agent" };
   if (item.category === "command" && toolFacts(item).kind === "test") return { key: "test", category: "command", test: true };
@@ -50,8 +54,8 @@ export function toolKind(item: Extract<ChatItem, { kind: "tool" }>): ToolKindChi
  * The glyph a row's lead draws, from the chip its run's stack drew: a passing test run wears the
  * flask there, so it must wear it on the row too rather than the command's terminal.
  */
-export function rowMark(kind: ToolKindChip): { category: ToolCategory; test: boolean; plan: boolean } {
-  return { category: kind.category, test: kind.test === true, plan: kind.plan === true };
+export function rowMark(kind: ToolKindChip): { category: ToolCategory; test: boolean; plan: boolean; script: boolean } {
+  return { category: kind.category, test: kind.test === true, plan: kind.plan === true, script: kind.script === true };
 }
 
 /** The distinct kinds of tool the items called, in the order each was first used. */

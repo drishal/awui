@@ -12,9 +12,10 @@ import { IconCheck, IconCircle, IconDot, IconFile, IconGlobe, IconSearch, IconTe
 import { parseJsonContainer } from "../json-tree.js";
 import { relativePath } from "../turns.js";
 import { toolFacts } from "../../shared/output-facts.js";
-import { echoesDiff } from "../../shared/tool-row.js";
+import { echoesDiff, isScriptCall } from "../../shared/tool-row.js";
 import { FileLink } from "./FileLink.js";
 import { JsonTree } from "./JsonTree.js";
+import { ScriptBody } from "./ScriptBody.js";
 
 import { orchestrationCard } from "../../shared/orchestration-card.js";
 type Args = Record<string, unknown>;
@@ -386,6 +387,9 @@ function CallBody({ item, workspace }: { item: ToolItem; workspace: string }) {
       {body}
     </div>
   );
+
+  // A script (Pi's codemode) is the calls it made, its source, and what came of it; a diff its edits made is on the row.
+  if (isScriptCall(item)) return <ScriptBody item={item} workspace={workspace} changes={item.diff ? <DiffView diff={item.diff} workspace={workspace} file={item.paths.length === 1 && item.paths[0] ? relativePath(item.paths[0], workspace) : null} colour={item.status !== "running"} /> : null} />;
 
   const orchestration = orchestrationCard(item);
   if (orchestration) {

@@ -68,3 +68,39 @@ test("resting on a file's path shows its first lines, and a click still opens th
     rmSync(path.join(dir, "net.ts"), { force: true });
   }
 });
+
+test("a codemode script reads as one row: its calls, its source, and what it logged and returned", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "codemode");
+  // The calls the script made from inside it are not rows of their own.
+  await expect(page.getByTestId("tool-row")).toHaveCount(1);
+  const row = page.getByTestId("tool-row").last();
+  await expect(row).toHaveAttribute("data-tool", "codemode");
+  await expect(row).toContainText("Ran a script: Find where the session list is sorted, then check its tests");
+  await expect(row).toContainText("4 calls · 1 failed");
+  // One inner call failing is the script's fact, not its outcome: the row's own mark is not a failure.
+  await expect(row).not.toHaveClass(/is-failed/);
+  await row.getByRole("button").first().click();
+  const calls = row.locator(".script-call");
+  await expect(calls).toHaveCount(4);
+  await expect(calls.nth(0)).toHaveAccessibleName(/Searched for sortSessions.*, done/);
+  await expect(calls.nth(2)).toHaveAccessibleName(/, failed$/);
+  await expect(calls.nth(2)).toContainText("ENOENT");
+  await expect(calls.nth(3)).toHaveAccessibleName(/, stopped$/);
+  // The source is coloured and folded past ten lines; Show all opens the rest.
+  const source = row.locator(".script-source");
+  await expect(source.locator(".tk-comment").first()).toHaveText("// Find where the session list is sorted, then check its tests");
+  await expect(source).not.toContainText("return [summary");
+  await row.getByRole("button", { name: "Show all 13 lines" }).click();
+  await expect(source).toContainText("return [summary");
+  // Pi's report header is gone; the log and the two returned values are their own sections.
+  await expect(row.locator(".tool-card")).not.toContainText("Wall time");
+  await expect(row.locator(".script-console")).toHaveText("matches: 1");
+  await expect(row.getByRole("tree", { name: "Returned value as JSON" })).toBeVisible();
+  await expect(row.locator(".script-part")).toHaveText(["1 of 2", "2 of 2"]);
+  // A reload reads the stored transcript the same way.
+  await page.reload();
+  const again = page.getByTestId("tool-row").last();
+  await expect(again).toContainText("4 calls · 1 failed");
+});

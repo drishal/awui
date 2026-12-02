@@ -221,7 +221,7 @@ const ThoughtRow = memo(function ThoughtRow({ id, thinking, streaming, at, ended
 function KindChip({ kind, running = false }: { kind: ToolKindChip; running?: boolean }) {
   return (
     <span className={`kind-chip${kind.server ? ` is-server hue-${serverHue(kind.server)}` : ""}${kind.test ? " is-test" : ""}`} aria-hidden="true">
-      {running ? <Spinner size={14} /> : kind.server ? <span className="kind-mono">{monogram(kind.server)}</span> : <ToolIcon category={kind.category} size={14} test={kind.test === true} plan={kind.plan === true} />}
+      {running ? <Spinner size={14} /> : kind.server ? <span className="kind-mono">{monogram(kind.server)}</span> : <ToolIcon {...rowMark(kind)} size={14} />}
     </span>
   );
 }
@@ -301,7 +301,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
               {/* One danger chip, and only when the counts do not already carry it: a failure with an exit code
                   says "exit 1" in red, and a second "failed" beside it is the same fact twice. */}
               {outcomeFailed && !saysFailed && !exitFact ? <span className="tool-outcome">failed</span> : null}
-              {item.diffStat ? <span className="drow-aside"><DiffBadge added={item.diffStat.added} removed={item.diffStat.removed} /></span> : sentence.facts.length > 0 ? <span className="tool-fact">{sentence.facts.map((fact, i) => <Fragment key={i}><span className={sentence.failed && /\bfailed\b/i.test(fact) ? "is-failed" : /^exit \d+$/i.test(fact) ? "tool-exit" : undefined}>{fact}</span>{i < sentence.facts.length - 1 ? " · " : null}</Fragment>)}</span> : null}
+              {item.diffStat ? <span className="drow-aside"><DiffBadge added={item.diffStat.added} removed={item.diffStat.removed} /></span> : sentence.facts.length > 0 ? <span className="tool-fact">{sentence.facts.map((fact, i) => <Fragment key={i}><span className={(sentence.failed || kind.script) && /\bfailed\b/i.test(fact) ? "is-failed" : /^exit \d+$/i.test(fact) ? "tool-exit" : undefined}>{fact}</span>{i < sentence.facts.length - 1 ? " · " : null}</Fragment>)}</span> : null}
               {time ? <span className="tool-time"><Rolling text={time} /></span> : null}
             </span>
             {/* One mark at the row's end, and only while it matters. A running call spins; a failed one keeps one

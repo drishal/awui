@@ -1040,3 +1040,137 @@
     transform: none;
   }
 }
+
+/* A script's body (ScriptBody.tsx, Pi's codemode): its calls as small rows in the row's own words, its source
+   coloured and folded, then what came of it. The sections share the card's label column (.io-section). */
+.tool-card.is-script .script-section {
+  max-height: 340px;
+}
+
+.script-calls,
+.script-results,
+.script-source-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.script-results {
+  gap: 8px;
+}
+
+.script-call-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.script-call {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) max-content;
+  column-gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: var(--chat-small);
+  line-height: 1.55;
+}
+
+.script-call-mark {
+  display: inline-flex;
+  align-self: center;
+  justify-content: center;
+  color: var(--muted-text);
+}
+
+.script-call-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.script-call-verb,
+.script-call-rest {
+  color: var(--muted-text);
+}
+
+.script-call-text code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.script-call-time {
+  color: var(--muted-text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.script-call.is-error .script-call-mark,
+.script-call-error {
+  color: var(--danger);
+}
+
+/* Cut off with its script: it never ran to the end, so it reads quieter than the calls that did. */
+.script-call.is-stopped {
+  opacity: 0.55;
+}
+
+.script-call-error {
+  grid-column: 2 / -1;
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.script-more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.script-more:hover {
+  text-decoration: underline;
+}
+
+.script-note,
+.script-part {
+  color: var(--muted-text);
+  font-family: var(--font-sans);
+  font-size: 11px;
+}
+
+.script-part {
+  display: block;
+  margin-bottom: 2px;
+}
+
+/* The source's last shown lines fade out where it is folded, so it reads as continuing past the button. */
+.script-source.is-folded {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+}
+
+.script-empty {
+  color: var(--muted-text);
+}
+
+.script-changes > .diff {
+  padding-block: 6px;
+}

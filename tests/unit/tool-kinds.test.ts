@@ -39,8 +39,10 @@ describe("a test run", () => {
     // The flat line skin draws the row's own glyph; a settled command whose output is a test tally
     // must wear the same test mark its chip does, and a plan call its checklist.
     const run = bash(" Test Files  1 passed (1)\n      Tests  8 passed (8)\n   Duration  200ms") as Extract<ChatItem, { kind: "tool" }>;
-    expect(rowMark(toolKind(run))).toEqual({ category: "command", test: true, plan: false });
-    expect(rowMark(toolKind(tool("todo", "other") as Extract<ChatItem, { kind: "tool" }>))).toEqual({ category: "other", test: false, plan: true });
+    expect(rowMark(toolKind(run))).toEqual({ category: "command", test: true, plan: false, script: false });
+    expect(rowMark(toolKind(tool("todo", "other") as Extract<ChatItem, { kind: "tool" }>))).toEqual({ category: "other", test: false, plan: true, script: false });
+    // A script (Pi's codemode) wears the braces on its row and in the stack, a kind of its own.
+    expect(rowMark(toolKind({ ...tool("codemode", "other"), toolKind: "script" } as Extract<ChatItem, { kind: "tool" }>))).toEqual({ category: "other", test: false, plan: false, script: true });
   });
 });
 
