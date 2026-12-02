@@ -54,6 +54,8 @@ import {
   requestDecisionSchema,
   memoryProposeSchema,
   routineProposeSchema,
+  prReadSchema,
+  ciLogsSchema,
   MAX_DELEGATE_BRIEF_CHARS,
   READ_ONLY_CALLER_TOOLS,
   budgetLine,
@@ -77,6 +79,7 @@ import {
   type RoutineProposal,
 } from "./routine-propose.js";
 import type { OrchestrationLimits } from "./limits.js";
+import { failingChecks, failingLog, prReadText, readPullRequest } from "./pr-tools.js";
 import { MEM_REQUEST_PREFIX, looksSecret, type MemoryProposal } from "../boards/bot-memory.js";
 import { checkSpend, emptySpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "../boards/budgets.js";
 import { botChatContract } from "../boards/context.js";
@@ -218,6 +221,7 @@ export interface OrchestratorDeps {
    */
   limits: () => OrchestrationLimits;
   /** The heartbeat store (heartbeats.ts); absent leaves the tool saying it is not wired. */
+  /** The heartbeat store (heartbeats.ts); absent leaves the tool saying it is not wired. */
   heartbeats?: Heartbeats;
   /**
    * The mesh peers a delegation may name (manager.ts). Absent, or with enabled() false,
@@ -342,6 +346,12 @@ export class Orchestrator {
         return this.meshPeerSyncConfig(caller, meshPeerSyncConfigSchema.parse(args));
       case "request_decision":
         return this.requestDecision(caller, requestDecisionSchema.parse(args));
+      case "pr_read":
+        return this.prRead(caller, prReadSchema.parse(args));
+      case "ci_logs":
+        return this.ciLogs(caller, ciLogsSchema.parse(args));
+      case "request_decision":
+        return this.requestDecision(caller, requestDecisionSchema.parse(args));
       case "memory_propose":
         return this.memoryPropose(caller, memoryProposeSchema.parse(args));
       case "routine_propose":
@@ -390,6 +400,33 @@ export class Orchestrator {
       data: heartbeatViewOf(saved),
     };
   }
+  // ---- PR/CI tools --------------------------------------------------------
+  //
+  // The repo is always the calling chat's own validated workspace: no argument of
+  // these tools ever names a path or another project. Reads answer directly; the two
+  // outward writes (pr_create, ci_rerun) raise an approval card through the same
+  // request_decision gate a worker's question takes, unless `orchestration.prTools`
+  // is "auto", and a read-only caller is never offered them at all.
+
+  /** pr_read: one PR's detail and checks, by number or the current branch's own. */
+  private async prRead(caller: Chat, args: { pr?: number }): Promise<ToolOutput> {
+    const read = await readPullRequest(caller.workspace, args.pr);
+    return { text: prReadText(read), data: read };
+  }
+
+  /** ci_logs: a failing check's bounded log excerpt. */
+  private async ciLogs(caller: Chat, args: { pr?: number; check?: string }): Promise<ToolOutput> {
+    const read = await readPullRequest(caller.workspace, args.pr);
+    const failing = failingChecks(read.checks);
+    const named = args.check === undefined ? failing : failing.filter((check) => check.name === args.check);
+    if (named.length === 0) {
+      const states = read.checks.map((check) => `${check.name}: ${check.state}`).join("; ");
+      throw denial(409, "no_failure", args.check === undefined ? `No failing check on #${read.number}${states ? ` (checks: ${states})` : ""}` : `Check "${args.check}" has not failed on #${read.number}`);
+    }
+    const log = await failingLog(caller.workspace, named[0] ?? null);
+    return { text: `${named[0]?.name}: ${log}`, data: { pr: read.number, check: named[0]?.name ?? null, log } };
+  }
+
 
   private async respondResident(caller: Chat, args: { name?: string; profile?: string; workspaceId?: string; prompt?: string; note?: { key: string; text: string }; forget?: string; bot?: string | null }): Promise<ToolOutput> {
     if (args.name === undefined) {
@@ -1571,7 +1608,6 @@ export class Orchestrator {
     await this.decisionStore.write(this.decisions);
   }
 
-  /** Install the decision gate on a chat the manager registered (a resumed worker answers through it too). */
   /** Install the decision and memory gates on a chat the manager registered (a resumed thread answers through them too). */
   private installGate(chat: Chat): void {
     // A pairing card is answered first — its pin is this orchestrator's own business, not a

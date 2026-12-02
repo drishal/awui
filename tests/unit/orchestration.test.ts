@@ -23,7 +23,11 @@ afterEach(async () => {
   t = null;
 });
 
+<<<<<<< HEAD
 const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "list_profiles", "schedule_heartbeat", "memory_propose", "routine_propose"];
+=======
+const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "list_profiles", "pr_read", "ci_logs", "schedule_heartbeat", "memory_propose"];
+>>>>>>> 647d0f64 (feat(server): read a project's pull requests and CI from an agent)
 
 async function setup(options: Parameters<typeof makeTestApp>[0] = {}) {
   const app = await makeTestApp(options);

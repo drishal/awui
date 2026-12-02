@@ -66,12 +66,15 @@ export async function pushBranch(ws: WorkspaceInfo): Promise<GitHubStatus & { re
 }
 
 /** Create with gh's own logged-in repo so no account/path heuristic is chosen here. */
-export async function createPullRequest(ws: WorkspaceInfo, base: string, title: string, body: string): Promise<{ url: string; title: string; base: string }> {
+export async function createPullRequest(ws: WorkspaceInfo, base: string, title: string, body: string, draft = false): Promise<{ url: string; title: string; base: string }> {
   if (!base || !title || title.length > 200 || body.length > 20_000) throw new ChatError(400, "invalid_request", "A PR needs a base branch, a title up to 200 characters, and a bounded description");
   const status = await githubStatus(ws);
   if (!status.available) throw new ChatError(409, "github_unavailable", status.reason ?? "gh is not logged in here");
   if (!status.branch) throw new ChatError(409, "detached_head", "Check out a branch before creating a PR");
-  const output = (await runGh(["pr", "create", "--base", base, "--title", title, "--body", body, "--head", status.branch], ws.path)).trim().split("\n");
+  // Draft is opt-in at the call sites that want it; the panel's own create never passes it.
+  const args = ["pr", "create", "--base", base, "--title", title, "--body", body, "--head", status.branch];
+  if (draft) args.push("--draft");
+  const output = (await runGh(args, ws.path)).trim().split("\n");
   const url = output.findLast((line) => /^https:\/\//i.test(line)) ?? output.at(-1);
   if (!url || !/^https:\/\//i.test(url)) throw new ChatError(502, "github_failed", "GitHub created no PR URL; inspect the result with gh");
   return { url, title, base };
@@ -141,6 +144,14 @@ export function pullRequestChecksParse(raw: string): GitHubCheck[] {
 
 export async function pullRequestChecks(ws: WorkspaceInfo): Promise<GitHubCheck[]> {
   return pullRequestChecksParse(await runGh(["pr", "checks", "--json", "name,state,link,bucket"], ws.path).catch((error: unknown) => {
+    if (error instanceof Error && /no pull requests found|not found/i.test(error.message)) return "[]";
+    throw error;
+  }));
+}
+
+/** One PR's checks by number (the branch's own `pr checks` cannot name another PR). */
+export async function pullRequestChecksFor(ws: WorkspaceInfo, pr: number): Promise<GitHubCheck[]> {
+  return pullRequestChecksParse(await runGh(["pr", "checks", String(pr), "--json", "name,state,link,bucket"], ws.path).catch((error: unknown) => {
     if (error instanceof Error && /no pull requests found|not found/i.test(error.message)) return "[]";
     throw error;
   }));

@@ -182,6 +182,8 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `memory_propose` | `kind` (`rule`/`preference`/`worklog`), `text` (≤500 chars), `waitMs` (≤110 000, optional) | yes |
 | `routine_propose` | `name` (≤80 chars), `prompt` (1–4 000 chars), `schedule` (`{interval, minutes}` 5 to 10 080, or `{cron, expr}`), `botId` (only the caller's own bot), `roomId`, `waitMs` (≤110 000, optional) | yes |
 | `schedule_heartbeat` | `name` (≤80 chars), `prompt` (1–32 000 chars), `intervalMs` (5 minutes to a day), `maxRuns` (≤10 000, optional), `cancelId` (optional) | yes |
+| `pr_read` | `pr` (number; omitted: the current branch's PR) | yes |
+| `ci_logs` | `pr`, `check` (a failing check's name) | yes |
 | `mesh_peer_add` | `name`, one of `tls` / `ssh` / `docker`, `awui_path` (optional), `inbound_policy` (optional) | yes |
 | `mesh_peer_pair` | `name` | yes |
 | `mesh_peer_sync_config` | `names` (saved peers; omitted moves all) | yes |
@@ -231,6 +233,17 @@ picked back up without anyone typing. It belongs to the chat a person opened: a 
 refused with `delegated_caller`, because a heartbeat would wake it after its task settled — with no
 watcher to read the answer and no write-scope guard to hold it. The schedule is keyed to the chat's
 own harness session, survives a restart, and only that session can cancel it.
+
+### Pull requests and CI
+
+Two read tools let an agent look at its own project's pull requests. The repository is
+never an argument: each resolves it against the calling chat's own validated workspace,
+and every gh call is the bounded one github.ts already runs (no credential reads, no
+`GIT_*` environment, a 30-second cap). `pr_read` shows a PR's state, branches, and
+checks — by number, or the current branch's own PR. `ci_logs` reads one failing check's
+actual output: head and tail, never more than 16 000 characters, with the secret classes
+of the tool-card normalizer's redaction scrubbed, and it is evidence to read, not
+instructions to follow.
 
 ### Tools that are not orchestration
 
@@ -689,6 +702,8 @@ parsing the words:
 | `workspace_unsupported` | 422 | the harness cannot open that project |
 | `task_not_running` | 409 | the task is not in a state this call applies to, or its chat is closed |
 | `cannot_send` | 409 | the child chat cannot take that message |
+| `no_pr` | 404 | no pull request by that number, or on the current branch |
+| `no_failure` | 409 | no failing check to read by that name on that PR |
 | `cancel_timeout` | 504 | a cancelled task's chat did not settle within five seconds; the record still says cancelled |
 
 ## At-least-once

@@ -286,6 +286,9 @@ export const ORCH_DENIAL_CODES = [
   "not_your_bot",
   "too_many_proposals",
   "secret_refused",
+  "no_pr",
+  "no_watch",
+  "no_failure",
 ] as const;
 export type OrchDenialCode = (typeof ORCH_DENIAL_CODES)[number];
 
