@@ -12,12 +12,11 @@ import { isModKey } from "../shortcuts.js";
 import { plainTitle } from "../plain-title.js";
 import { rowState, rowSubline } from "../session-state.js";
 import { shortAgo } from "../turns.js";
-import { buildTeam, shortModel, threadSpend, type TeamBot, type TeamThread } from "../team.js";
+import { buildTeam, shortModel, TEAM_EMPTY_WORDS, threadSpend, type TeamBot, type TeamThread } from "../team.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { RoomList } from "./RoomList.js";
 import { WorkingRing } from "./WorkingRing.js";
 
-const EMPTY_WORDS = "Bots are named agents on any of your harnesses. Bots on the Awui harness only read; bots on coding harnesses can edit.";
 
 export function TeamList({
   bots,
@@ -92,7 +91,7 @@ export function TeamList({
           {bots === null ? <li className="sidebar-note">Loading bots…</li> : null}
           {bots !== null && team.bots.length === 0 ? (
             <li className="team-empty" data-testid="team-empty">
-              <p className="team-empty-words">{EMPTY_WORDS}</p>
+              <p className="team-empty-words">{TEAM_EMPTY_WORDS}</p>
               {awuiUnusable ? (
                 <p className="team-empty-words" data-testid="team-awui-note">
                   {awui === null

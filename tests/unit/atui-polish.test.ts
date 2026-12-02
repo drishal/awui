@@ -320,9 +320,9 @@ describe("keys", () => {
       // A full cell would butt against its neighbour; the air is what keeps the grid scannable.
       expect(line.length).toBeLessThanOrEqual(WHICH_KEY_CELL - WHICH_KEY_AIR);
     }
-    // Three columns on an 80-column pane (its padding off), so the panel is nine rows, not fourteen.
+    // Three columns on an 80-column pane (its padding off), so the panel is ten rows, not fourteen.
     expect(whichKeyColumns(LEADER_KEYS, 78, WHICH_KEY_CELL)).toHaveLength(3);
-    expect(whichKeyGrid(LEADER_KEYS.length, 78, WHICH_KEY_CELL).rows).toBeLessThanOrEqual(9);
+    expect(whichKeyGrid(LEADER_KEYS.length, 78, WHICH_KEY_CELL).rows).toBeLessThanOrEqual(10);
   });
 });
 

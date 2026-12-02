@@ -8,6 +8,7 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type {
   Bootstrap,
+  BotProfile,
   ChatEvent,
   ChatWidth,
   ChatSnapshot,
@@ -15,6 +16,7 @@ import type {
   CheckpointPreview,
   CheckpointRestored,
   GitStatus,
+  HarnessStatus,
   ImageAttachment,
   InteractionAnswer,
   ModelInfo,
@@ -47,6 +49,7 @@ import { HANDOFF_TOO_LATE, handoffAnswered, handoffBusyFor, handoffFailureText, 
 import { followChat, idempotencyKey, Server, ServerError, type Connection } from "./client.js";
 import { themeFrom, type Theme } from "./theme.js";
 import { parsePresets, presetName, withPreset, withPresetAt, withoutPreset, type Preset } from "./presets.js";
+import { taggedSessions } from "./team.js";
 
 export interface AtuiOptions {
   cwd: string;
@@ -110,6 +113,15 @@ export function createAtui(server: Server, opts: AtuiOptions) {
   const [workspace, setWorkspace] = createSignal<WorkspaceInfo | null>(null);
   const [overview, setOverview] = createSignal<SessionsOverview>({ workspaces: [], sessions: [], errors: [] });
   const [chat, setChat] = createSignal<ChatState | null>(null);
+  /** The bot profiles Team lists; null until the first answer, so an empty listing never claims no bots before the read. */
+  const [bots, setBots] = createSignal<BotProfile[] | null>(null);
+  /** Every bot-tagged session on the server, from every harness and project; the sidebar's list is scoped to one project. */
+  const [teamSessions, setTeamSessions] = createSignal<ProjectSession[]>([]);
+  /** Every harness the server reports, the web-only ones kept: Team words a bot's capability and where its chats open. boot() drops the web-only ones from the terminal's pickers. */
+  const [teamHarnesses, setTeamHarnesses] = createSignal<HarnessStatus[]>([]);
+  /** The projects those sessions are in, so a thread in a project the scoped list does not know still opens. */
+  const [teamWorkspaces, setTeamWorkspaces] = createSignal<WorkspaceInfo[]>([]);
+  const [teamError, setTeamError] = createSignal<string | null>(null);
   // One reading position per assistant message, shared when a reply becomes the answer.
   // A tab switch starts a new map: already-received history should not retype.
   const pacedMemory = createMemo(() => { chat()?.chatId; return new Map<string, number>(); });
@@ -250,6 +262,26 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     }
   };
 
+  /**
+   * Read Team's own lists: the bot profiles, and every harness's sessions (the scoped list above holds
+   * one project, so a bot's threads in other projects, or on another harness, would be missing). Only
+   * the bot-tagged sessions are kept, as the browser's model keeps them. A list that fails leaves the
+   * last one; both failing says so, rather than reading as an empty team.
+   */
+  const refreshTeam = async () => {
+    setTeamError(null);
+    const [profiles, listed] = await Promise.all([
+      server.call<BotProfile[]>("/api/bots").catch(() => null),
+      server.call<SessionsOverview>("/api/sessions").catch(() => null),
+    ]);
+    if (profiles) setBots(profiles);
+    if (listed) {
+      setTeamSessions(taggedSessions(listed.sessions));
+      setTeamWorkspaces(listed.workspaces);
+    }
+    if (!profiles && !listed) setTeamError("Could not read the team");
+  };
+
   const refreshLimits = async () => {
     try {
       setLimits(await server.call<UsageLimits>("/api/limits"));
@@ -266,6 +298,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
   const refreshUi = async () => {
     try {
       const b = await server.call<Bootstrap>("/api/bootstrap");
+      setTeamHarnesses(b.harnesses);
       setBoot((cur) => (cur ? { ...cur, ui: b.ui } : cur));
     } catch {
       // the look stays as it was
@@ -305,7 +338,9 @@ export function createAtui(server: Server, opts: AtuiOptions) {
 
   const init = async () => {
     const b = await server.call<Bootstrap>("/api/bootstrap");
-    // A web-only harness (the awui chat surface) never appears in a terminal.
+    // Team keeps the whole list: a bot may run on the web-only Awui harness, and its card says so.
+    setTeamHarnesses(b.harnesses);
+    // A web-only harness (the awui chat surface) never appears in a terminal's pickers.
     b.harnesses = b.harnesses.filter((h) => !h.capabilities.webOnly);
     const t = await server.call<ThemeInfo>("/api/theme").catch(() => null);
     batch(() => {
@@ -639,7 +674,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
   const openSession = async (s: ProjectSession, { newTab = false }: { newTab?: boolean } = {}) => {
     const open = findTab(tabs(), { chatId: s.liveChatId ?? null, sessionId: s.id });
     if (open >= 0) return switchTab(open);
-    const target = overview().workspaces.find((w) => w.id === s.workspaceId);
+    const target = overview().workspaces.find((w) => w.id === s.workspaceId) ?? teamWorkspaces().find((w) => w.id === s.workspaceId);
     // Its harness runs in a herdr pane: show that pane, since a resume here would be a second writer on the session.
     const again = herdrAsked !== null && herdrAsked.id === s.id && Date.now() - herdrAsked.at < HERDR_AGAIN_MS;
     if (s.herdr && !s.liveChatId && !again) {
@@ -1283,6 +1318,11 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     putBackable,
     putBack,
     overview,
+    bots,
+    teamSessions,
+    teamHarnesses,
+    teamError,
+    refreshTeam,
     chat,
     conn,
     limits,

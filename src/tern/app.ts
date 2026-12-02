@@ -38,11 +38,14 @@ import { CONTEXT_SCROLL_ID, contextNode } from "./context.js";
 import { railNode, toolPlace } from "./rail.js";
 import { DELEGATED_SCROLL_ID, delegatedNode } from "./delegated.js";
 import { boardFilterLine, boardNode, cursorCard, moveCard, moveColumn, nextPrFilter, nextProject, type BoardCursor } from "./board.js";
+import { teamNode } from "./team.js";
 import { contextCards, gitSummaryLine } from "../web/context-panel.js";
 import { railEntries, type RailEntry } from "../atui/rail.js";
 import { ACTION_KEYS, moveRow, taskRows, type TaskRow } from "../atui/delegated.js";
+import { moveTeam, openThreadReason, teamBotKey, teamFold, teamRows, toggleTeamFold, type TeamRow } from "../atui/team.js";
 import { reviewActions, type ReviewAction, type ReviewFacts } from "../web/delegated-tasks.js";
 import { BOARD_COLUMNS, boardCards, boardCounts, boardProjects, prStateOf, type PrFilter, type PrState, type PullRequestShape } from "../web/dashboard.js";
+import { buildTeam } from "../web/team.js";
 import { stylesheet, themeSheet } from "./look.js";
 import { SIDEBAR_AUTO_FOLD, sidebarModel, sidebarNode, sidebarRail } from "./sidebar.js";
 import { GIT_INPUT_ID, editMessage, gitNode, gitScreen, type GitScreen as GitScreenState } from "./git.js";
@@ -88,6 +91,7 @@ const LEADER: Array<{ key: string; label: string }> = [
   { key: "g", label: "Find in chat" },
   { key: "j", label: "Delegated work" },
   { key: "k", label: "Agents board" },
+  { key: "T", label: "Team: bots and their threads" },
   { key: "p", label: "Active work" },
   { key: "l", label: "Chat width" },
   { key: "i", label: "Usage across chats" },
@@ -561,6 +565,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       if (c && buildTurns(c.items, c.status, c.runStartedAt).length > 0) items.push({ id: "timing", label: "Timing of the latest turn", icon: "clock", keywords: "waterfall speed slow" });
       items.push({ id: "x:i", label: "Usage", value: "C-x i", icon: "chart", keywords: "tokens cost limits spend" });
       items.push({ id: "x:k", label: "Agents: every session, by column", value: "C-x k", icon: "kanban", keywords: "dashboard board needs working done" });
+      items.push({ id: "x:T", label: "Team: bots and their threads", value: "C-x T", icon: "users", keywords: "bots team threads harness researcher list" });
       if (c) items.push({ id: "x:p", label: "Active work: workers, jobs, questions, context", value: "C-x p", icon: "layers", keywords: "context panel rail" });
       if (c) items.push({ id: "x:j", label: "Delegated work: review a worker…", value: "C-x j", icon: "task", keywords: "task review apply patch", ...(c.delegated && c.delegated.length > 0 ? {} : { disabled: "This chat has delegated nothing" }) });
       // The project's screens need a chat on the server (the git status rides on it); offered with the reason when there is none.
@@ -1140,6 +1145,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
           return openDelegated();
         case "k":
           return openBoard();
+        case "T":
+          return openTeam();
         case "p":
           return openRail();
         case "y": {
@@ -1457,6 +1464,10 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
     const [boardPr, setBoardPr] = createSignal<PrFilter>("any");
     const [boardPrs, setBoardPrs] = createSignal<Record<string, PullRequestShape | null>>({});
     const [boardReading, setBoardReading] = createSignal(false);
+    // The Team listing: read-only bots and their threads, from every harness (the web sidebar's Team view).
+    const [teamOpen, setTeamOpen] = createSignal(false);
+    const [teamAt, setTeamAt] = createSignal(0);
+    const [teamFolded, setTeamFolded] = createSignal<ReadonlySet<string>>(new Set());
     const [clockTick, setClockTick] = createSignal(0);
     const clockTimer = setInterval(() => setClockTick((n) => n + 1), 1000);
     onCleanup(() => clearInterval(clockTimer));
@@ -1786,6 +1797,55 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       }
     };
 
+    // ---- Team (read-only bots and their threads) --------------------------------------------
+
+    const teamModel = createMemo(() => buildTeam({ bots: app.bots(), sessions: app.teamSessions(), rooms: [], harnesses: app.teamHarnesses(), routines: null }));
+    const teamListing = createMemo(() => teamRows(teamModel(), teamFolded()));
+
+    /** Open the Team sheet: one surface at a time, and its lists are read fresh (another device may have made a bot). */
+    const openTeam = () => {
+      setLeader(false);
+      setMenu(null);
+      setUsage(null);
+      setTiming(null);
+      setContextOpen(false);
+      setRailOpen(false);
+      setDelegated(null);
+      setBoardOpen(false);
+      setTeamOpen(true);
+      setTeamAt(0);
+      void app.refreshTeam();
+    };
+
+    /** Enter on a row: a bot folds its threads, a thread opens in its own harness (or says why it cannot). */
+    const activateTeam = (row: TeamRow | undefined) => {
+      if (!row) return;
+      if (row.kind === "bot") return setTeamFolded((set) => toggleTeamFold(set, row.key));
+      const reason = openThreadReason(app.teamHarnesses(), row.thread);
+      if (reason) return say(reason);
+      setTeamOpen(false);
+      void app.openSession(row.thread.session);
+    };
+
+    const onTeamKey = (key: Key) => {
+      const { name, ctrl } = key;
+      if (name === "escape" || (ctrl && name === "g")) return setTeamOpen(false);
+      const rows = teamListing();
+      if (name === "up" || name === "k") return setTeamAt((i) => moveTeam(rows, i, -1));
+      if (name === "down" || name === "j") return setTeamAt((i) => moveTeam(rows, i, 1));
+      if (name === "page_up") return setTeamAt((i) => moveTeam(rows, i, -8));
+      if (name === "page_down" || name === "space") return setTeamAt((i) => moveTeam(rows, i, 8));
+      if (name === "home") return setTeamAt(0);
+      if (name === "end") return setTeamAt(moveTeam(rows, rows.length, 0));
+      if (name === "r") return void app.refreshTeam();
+      // A fold can shorten the list under the cursor: keys act on the row that exists there.
+      const row = rows[rows.length === 0 ? 0 : Math.min(teamAt(), rows.length - 1)];
+      const bot = row?.kind === "bot" ? row.bot : row?.bot;
+      if ((name === "left" || name === "h") && bot) return setTeamFolded((set) => teamFold(set, teamBotKey(bot), false));
+      if ((name === "right" || name === "l") && bot) return setTeamFolded((set) => teamFold(set, teamBotKey(bot), true));
+      if (name === "enter") return activateTeam(row);
+    };
+
     const view = () => {
       const c = shownChat();
       const h = harness();
@@ -1961,9 +2021,10 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       const railShown = railOpen() && c ? railNode({ chat: { title: plainTitle(c.title) || "New chat", harnessId: h?.displayName ?? c.harnessId, workspace: c.workspace.name }, cards: railCards(), selected: railSelected(), project: gitSummaryLine(app.git()), on: { close: () => setRailOpen(false), select: setRailSelected, pick: (index) => { const entry = railList()[index]; if (entry) pickRail(entry); } } }) : undefined;
       const delegatedShown = delegated() !== null && c ? delegatedNode({ rows: delegatedRows(), selected: delegatedSelected(), opened: delegatedRow(), review: reviewFacts(), reading: delegatedReading(), actions: delegatedActions(), changes: delegatedChanges(), note: delegatedNote(), writing: delegatedWriting(), confirming: delegatedConfirm()?.label ?? null, busy: delegatedBusy(), error: delegatedError(), supports: (k) => session.caps.kinds.includes(k), on: { close: () => setDelegated(null), back: () => setDelegatedOpened(null), select: setDelegatedSelected, open: (index) => setDelegatedOpened(delegatedRows()[index]?.key ?? null), act: delegatedAct, cancel: () => { const row = delegatedRow(); if (row) delegatedCancel(row); }, editNote: (from, to, text) => setDelegatedNote((value) => value.slice(0, from) + text + value.slice(to)), openChat: (chatId) => void app.openChat(chatId) } }) : undefined;
       const boardShown = boardOpen() ? boardNode({ cards: boardCardsNow(), counts: boardCountsNow(), cursor: boardCursor(), filter: boardFilter(), projectName: (id) => app.overview().workspaces.find((w) => w.id === id)?.name ?? "", harnessName, prs: boardPrs(), reading: boardReading(), on: { close: () => setBoardOpen(false), select: (column, at) => setBoardCursor({ column, at }), open: (s) => { setBoardOpen(false); void app.openSession(s); } } }) : undefined;
+      const teamShown = teamOpen() ? teamNode({ model: teamModel(), folded: teamFolded(), at: teamAt(), reading: app.bots() === null && app.teamError() === null, error: app.teamError(), on: { close: () => setTeamOpen(false), select: setTeamAt, activate: activateTeam } }) : undefined;
       // The Usage, Timing, context, and every screen (the rail, a worker, the board, git, review, GitHub) hold the keys:
       // the composer's menu, whatever its text says, waits behind them.
-      const kind = screen || timed || details || railShown || delegatedShown || boardShown || gitting() || reviewing() || githubing() ? null : (m?.kind ?? caretKind());
+      const kind = screen || timed || details || railShown || delegatedShown || boardShown || teamShown || gitting() || reviewing() || githubing() ? null : (m?.kind ?? caretKind());
       if (screen) {
         layer.push(
           usageNode({
@@ -1993,6 +2054,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         layer.push(delegatedShown);
       } else if (boardShown) {
         layer.push(boardShown);
+      } else if (teamShown) {
+        layer.push(teamShown);
       } else if (gitting()) {
         layer.push(
           gitNode({
@@ -2332,6 +2395,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
         if (railOpen()) return setRailOpen(false);
         if (delegated() !== null) return setDelegated(null);
         if (boardOpen()) return setBoardOpen(false);
+        if (teamOpen()) return setTeamOpen(false);
         if (gitting()) return setGitting(null);
         if (reviewing()) return setReviewing(null);
         if (githubing()) return setGithubing(null);
@@ -2348,6 +2412,7 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       if (railOpen()) return onRailKey(key);
       if (delegated() !== null) return onDelegatedKey(key);
       if (boardOpen()) return onBoardKey(key);
+      if (teamOpen()) return onTeamKey(key);
       if (gitting()) return onGitKey(key);
       if (reviewing()) return onReviewKey(key);
       if (githubing()) return onGithubKey(key);

@@ -1021,6 +1021,45 @@ describe("awui tern", () => {
     expect(tern.text("main")).toContain("board please");
     expect(tern.errors).toEqual([]);
   }, 60_000);
+
+  it("lists the team's bots and their threads, folds a bot, and opens a thread's chat", async () => {
+    client = await start();
+    const { tern, app, until } = client;
+    const workspaceId = app.workspace()?.id;
+    expect(workspaceId).toBeTruthy();
+    // A bot on this harness with one thread of its own: the server tags the session, and Team groups by the tag.
+    const bot = await app.server.call<{ id: string }>("/api/bots", { method: "POST", body: { name: "Researcher", harnessId: "fake", role: "researcher", model: "fake/echo" } });
+    const chat = await app.server.call<{ chatId: string }>("/api/chats", { method: "POST", body: { harnessId: "fake", workspaceId, botId: bot.id } });
+    await app.server.call(`/api/chats/${chat.chatId}/messages`, { method: "POST", body: { text: "tern team thread" } });
+    for (let i = 0; i < 100; i++) {
+      const snap = await app.server.call<{ status: string }>(`/api/chats/${chat.chatId}`);
+      if (snap.status === "idle") break;
+      await wait(50);
+    }
+    // C-x T: the sheet's head carries the counts, the bot's row says what its harness allows, and its thread is under it.
+    tern.type("\x18T");
+    await until(() => sheets(tern).some((n) => n.p.head === "Team"), "the Team sheet");
+    const sheet = () => sheets(tern).find((n) => n.p.head === "Team");
+    // The head's meta is a prop, not a child: read it as the frame holds it.
+    expect(JSON.stringify(sheet()?.p.meta)).toContain("1 bot · 1 thread");
+    const rows = tern.find("item", "layer");
+    expect(JSON.stringify(rows[0]?.p.label)).toContain("Researcher");
+    expect(JSON.stringify(rows[0]?.p.label)).toContain("researcher");
+    expect(JSON.stringify(rows[0]?.p.detail)).toContain("Can edit");
+    expect(JSON.stringify(rows[0]?.p.detail)).toContain("echo");
+    // A bot's prompt carries the hidden envelope, so a title cut inside it leaves no words: the row names the chat.
+    expect(tern.text("layer")).toContain("Bot chat");
+    // Enter on the bot's row folds its threads; Enter again opens them.
+    tern.type("\r");
+    await until(() => !tern.text("layer").includes("Bot chat"), "the fold");
+    tern.type("\r");
+    await until(() => tern.text("layer").includes("Bot chat"), "the unfold");
+    // One row down is the thread: Enter opens its chat, and the sheet goes.
+    tern.type("\x1b[B");
+    tern.type("\r");
+    await until(() => sheets(tern).length === 0 && tern.text("main").includes("tern team thread"), "the thread's chat");
+    expect(tern.errors).toEqual([]);
+  }, 60_000);
   // ---- the Git, Review, and GitHub screens -----------------------------------------------
 
   const leader = (key: string) => {

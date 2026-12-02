@@ -1791,6 +1791,46 @@ describe("atui", () => {
     ui.keys.pressEnter();
     await ui.until("❯ board please");
   }, 60_000);
+
+  it("lists a bot and its threads in Team, folds a bot, and opens a thread's own chat", async () => {
+    ui = await mount(path.join(server.root, "alpha"), { width: 100 });
+    await ui.until("What should Fake do in alpha?");
+    const workspaceId = ui.app.workspace()?.id;
+    expect(workspaceId).toBeTruthy();
+    // A bot on this harness, and one thread of its own: the tag is the server's, so Team finds it.
+    const bot = await ui.app.server.call<{ id: string }>("/api/bots", { method: "POST", body: { name: "Researcher", harnessId: "fake", role: "researcher", model: "fake/echo" } });
+    const chat = await ui.app.server.call<{ chatId: string }>("/api/chats", { method: "POST", body: { harnessId: "fake", workspaceId, botId: bot.id } });
+    await ui.app.server.call(`/api/chats/${chat.chatId}/messages`, { method: "POST", body: { text: "team thread please" } });
+    // The title is the first prompt, once the harness names the session: wait for the run, not a guessed pause.
+    for (let i = 0; i < 100; i++) {
+      const snap = await ui.app.server.call<{ status: string }>(`/api/chats/${chat.chatId}`);
+      if (snap.status === "idle") break;
+      await wait(50);
+    }
+    // C-x T: the bot's card says what its harness allows, and its thread is under it.
+    ui.keys.pressKey("x", { ctrl: true });
+    ui.keys.pressKey("T");
+    // A bot's first prompt carries the hidden envelope and the harness names the session after it:
+    // the row shows what the person wrote, which here leaves nothing, so it names the chat itself.
+    const team = await ui.until("Bot chat");
+    expect(team).toContain("Team");
+    expect(team).toContain("1 bot · 1 thread");
+    expect(team).toContain("Researcher");
+    expect(team).toContain("researcher");
+    expect(team).toContain("Can edit");
+    expect(team).toContain("echo");
+    // Enter on the bot's head folds its threads; Enter again opens them.
+    ui.keys.pressEnter();
+    await wait(100);
+    expect(await ui.frame()).not.toContain("Bot chat");
+    ui.keys.pressEnter();
+    await ui.until("Bot chat");
+    // The thread under the head opens in its harness: the chat's prompt is on screen and Team is gone.
+    ui.keys.pressArrow("down");
+    ui.keys.pressEnter();
+    await ui.until("❯ team thread please");
+    await idle(ui);
+  }, 60_000);
 });
 
 describe("atui's density at 80 columns", () => {

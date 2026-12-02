@@ -8,6 +8,9 @@ import { dollars, shortTokens, tokensOf } from "./usage.js";
 /** The name the group of threads whose bot profile was deleted wears (the session keeps its bot tag). */
 export const DELETED_BOT_NAME = "Deleted bot";
 
+/** The empty Team's explanation, worded once for the web sidebar and the terminal clients. */
+export const TEAM_EMPTY_WORDS = "Bots are named agents on any of your harnesses. Bots on the Awui harness only read; bots on coding harnesses can edit.";
+
 /**
  * The bot a tagged session belongs to, as a row's mark and its hover line word it: the profile's name, the
  * accent token its dot wears, and the model the profile states. A tag whose profile is gone still names a

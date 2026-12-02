@@ -31,6 +31,7 @@ export const LEADER_KEYS: PrefixKey[] = [
   { key: "d", label: "review changes" },
   { key: "j", label: "delegated work" },
   { key: "k", label: "agents dashboard" },
+  { key: "T", label: "team: bots, threads" },
   { key: "p", label: "active work panel" },
   { key: "u", label: "git panel" },
   { key: "x", label: "run a command" },
@@ -49,7 +50,7 @@ export const LEADER_HELP = LEADER_KEYS.map((k) => `${k.key} ${k.label.replace(/^
  * The width of one which-key column. Every `k → label (state)` fits it with
  * two columns to spare (the unit test pins this), so a full cell keeps air
  * beside its neighbour and the renderer's mid-word cut never fires — and
- * three columns fit an 80-column pane, keeping the panel to nine rows
+ * three columns fit an 80-column pane, keeping the panel to ten rows
  * instead of fourteen.
  */
 export const WHICH_KEY_CELL = 26;

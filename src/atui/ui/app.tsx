@@ -53,6 +53,7 @@ import { Splash } from "./splash.js";
 import { TabBar } from "./tabbar.js";
 import { UndoDialog } from "./undo.js";
 import { BoardView } from "./board.js";
+import { TeamView } from "./team.js";
 import { DelegatedView } from "./delegated.js";
 import { ContextRailView } from "./rail.js";
 import { ReviewView } from "./review.js";
@@ -79,7 +80,7 @@ type Dialog = "palette" | "handoff" | "handoff-model" | "handoff-writer" | "hand
 const PALETTE_GROUPS: Record<string, string> = {
   new: "Chats", "new-tab": "Chats", "next-tab": "Chats", "prev-tab": "Chats", "close-tab": "Chats", history: "Chats", find: "Chats", queue: "Chats", timing: "Chats", "copy-answer": "Chats", "copy-turn": "Chats", sessions: "Chats",
   retry: "Chats", edit: "Chats", undo: "Chats", fork: "Chats", branches: "Chats", "put-back": "Chats", quote: "Chats",
-  stop: "Agent", review: "Agent", board: "Agent", delegated: "Agent", "active-work": "Agent", run: "Agent", compact: "Agent",
+  stop: "Agent", review: "Agent", board: "Agent", team: "Agent", delegated: "Agent", "active-work": "Agent", run: "Agent", compact: "Agent",
   model: "Agent", thinking: "Agent", permission: "Agent", "refresh-models": "Agent", harness: "Agent", presets: "Agent",
   sidebar: "View", panel: "View", work: "View", thoughts: "View", keybinds: "View", glass: "View", icons: "View",
   git: "Project", github: "Project", usage: "Project", compare: "Project", race: "Project",
@@ -170,6 +171,8 @@ export function App(p: {
   const [delegated, setDelegated] = createSignal<{ taskId?: string } | null>(null);
   const [rail, setRail] = createSignal(false);
   const [board, setBoard] = createSignal(false);
+  /** The Team view: the bots on any harness, each with its threads (read-only). */
+  const [team, setTeam] = createSignal(false);
   /** The git panel: the project's status, staging, and commits (C-x u). */
   const [gitting, setGitting] = createSignal(false);
   const [shell, setShell] = createSignal(false);
@@ -490,6 +493,8 @@ export function App(p: {
         return setDelegated({});
       case "k":
         return setBoard(true);
+      case "T":
+        return setTeam(true);
       case "p":
         if (!app.chat()) return flash("No chat for active work yet");
         return setRail(true);
@@ -535,7 +540,7 @@ export function App(p: {
   };
 
   useKeyboard((key) => {
-    if (dialog() || app.undoTurn() !== null || reviewing() || running() || delegated() !== null || rail() || board() || gitting() || hubbing() || shell()) return;
+    if (dialog() || app.undoTurn() !== null || reviewing() || running() || delegated() !== null || rail() || board() || team() || gitting() || hubbing() || shell()) return;
     if (key.meta && !key.ctrl && key.name === "q") {
       key.preventDefault();
       return quoteSelection();
@@ -547,7 +552,9 @@ export function App(p: {
       setLeaderOn(false);
       if (key.name === "escape" || (key.ctrl && (key.name === "g" || key.name === "x"))) return;
       if (key.ctrl || key.meta) return flash(`${leader(`${key.ctrl ? "C-" : "M-"}${key.name}`, keybinds())} is undefined`);
-      return runLeader(key.name);
+      // A shifted letter arrives as its lowercase name with the capital in its sequence ("T"): the
+      // leader table names every key as it is pressed, so Team's C-x T reads T.
+      return runLeader(key.shift && key.sequence.length === 1 ? key.sequence : key.name);
     }
     // Vim's keys: Esc leaves INSERT for NORMAL; in NORMAL the keys move and act.
     // The Emacs chords below are off in this style, but the universal keys (PageUp/Down,
@@ -737,6 +744,7 @@ export function App(p: {
       });
     }
     add({ id: "board", label: "Agents board", hint: leader("k", keybinds()), keywords: "every session by column dashboard kanban needs working done", run: () => runLeader("k") });
+    add({ id: "team", label: "Team: bots and their threads", hint: leader("T", keybinds()), keywords: "bots team threads researcher harness list", run: () => runLeader("T") });
     if (c) {
       const workers = c.delegated ?? [];
       const git = app.git();
@@ -1723,7 +1731,7 @@ export function App(p: {
 
   // A dialog takes the conversation's place rather than drawing over it: OpenTUI paints a bordered box's own body
   // after a sibling overlay, so a floating picker lets the cards behind it through.
-  const sheet = () => reviewing() || app.undoTurn() !== null || running() !== null || delegated() !== null || rail() || board() || gitting() || hubbing() || shell();
+  const sheet = () => reviewing() || app.undoTurn() !== null || running() !== null || delegated() !== null || rail() || board() || team() || gitting() || hubbing() || shell();
   /** What the side panel leaves of the screen for a sheet. */
   const room = () => (sidebar() ? sideWidth() : RAIL_WIDTH);
 
@@ -2039,6 +2047,16 @@ export function App(p: {
                     onClose={() => setBoard(false)}
                     onOpenSession={(session) => {
                       setBoard(false);
+                      void app.openSession(session);
+                    }}
+                  />
+                </Show>
+                <Show when={team()}>
+                  <TeamView
+                    side={room()}
+                    onClose={() => setTeam(false)}
+                    onOpenSession={(session) => {
+                      setTeam(false);
                       void app.openSession(session);
                     }}
                   />
