@@ -71,9 +71,17 @@ export async function resolvePullRequest(ws: WorkspaceInfo, pr?: number): Promis
 export async function readPullRequest(ws: WorkspaceInfo, pr?: number): Promise<ToolPrRead> {
   const resolved = await resolvePullRequest(ws, pr);
   if (!resolved) throw new ChatError(404, "no_pr", pr === undefined ? "The current branch has no pull request" : `No pull request #${pr}`);
-  const checks = await pullRequestChecksFor(ws, resolved.number);
-  return { ...resolved, checks };
+  const all = await pullRequestChecksFor(ws, resolved.number);
+  // A matrix repo can report thousands of checks; the failing ones come first, so a cut never hides what to fix.
+  const failing = failingChecks(all);
+  const failed = new Set(failing);
+  const rest = all.filter((check) => !failed.has(check));
+  const checks = [...failing, ...rest].slice(0, MAX_CHECKS);
+  return { ...resolved, checks, ...(all.length > checks.length ? { omittedChecks: all.length - checks.length } : {}) };
 }
+
+/** The most checks one pr_read carries into a result, the event log and the browser's snapshot. */
+export const MAX_CHECKS = 200;
 
 export interface ToolPrRead {
   url: string;
@@ -85,6 +93,8 @@ export interface ToolPrRead {
   headRefName: string;
   headRefOid: string;
   checks: GitHubCheck[];
+  /** How many more checks the PR reports than `checks` carries (absent when none were cut). */
+  omittedChecks?: number;
 }
 
 /** The lines a model reads for pr_read: one fact per line, checks flagged. */
@@ -96,6 +106,7 @@ export function prReadText(read: ToolPrRead): string {
   ];
   if (read.checks.length === 0) lines.push("No checks reported.");
   else for (const check of read.checks) lines.push(`${check.name}: ${check.state}`);
+  if (read.omittedChecks) lines.push(`(${read.omittedChecks} more checks not shown)`);
   return lines.join("\n");
 }
 
