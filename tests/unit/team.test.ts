@@ -131,6 +131,21 @@ describe("buildTeam", () => {
     expect(team.bots[0]?.threads[0]?.model).toBe("anthropic/claude");
     expect(team.bots[0]?.harness?.displayName).toBe("Fake");
   });
+
+  it("shows a real spend line for priced usage, and cost unavailable when nothing was priced", () => {
+    const priced = { turns: 2, steps: 3, input: 1000, cachedInput: 0, cacheWrite: 0, output: 2400, cost: 0.04, llmMs: null, ttftMs: null, tokensPerSecond: null };
+    const team = buildTeam({
+      bots: [LEAD, SCOUT],
+      harnesses: [HARFAKE, HARAWUI],
+      rooms: [],
+      sessions: [
+        { ...session("f1", "fake", "2026-10-01T10:00:00Z", LEAD.id), usage: priced },
+        session("a1", "awui", "2026-10-02T10:00:00Z", SCOUT.id),
+      ],
+    });
+    expect(team.bots[0]?.spend).toBe("3.4k tokens · $0.04");
+    expect(team.bots[1]?.spend).toBe("cost unavailable");
+  });
 });
 
 describe("newestFirst", () => {

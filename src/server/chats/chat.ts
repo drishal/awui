@@ -1317,6 +1317,11 @@ export class Chat implements CheckpointHost {
     return [...this.contextHistory];
   }
 
+  /** Session-wide usage, for listing and Team spend. */
+  get sessionUsage(): SessionUsage | null {
+    return this.usage;
+  }
+
   apply(event: HarnessEvent): void {
     if (event.type === "limits") {
       this.onLimits?.(event.account);

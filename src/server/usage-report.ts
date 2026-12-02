@@ -4,7 +4,7 @@
 // model, and session. A session's calls are read once per version of it; a
 // time budget bounds a long history, and the report says what it could not
 // read (a harness with no reader of its own).
-import type { ProjectSession, UsageReport, UsageTotals, WorkspaceInfo } from "../shared/protocol.js";
+import type { ProjectSession, SessionUsage, UsageReport, UsageTotals, WorkspaceInfo } from "../shared/protocol.js";
 import type { UsageEntry } from "./harness/types.js";
 
 export interface UsageTarget {
@@ -41,6 +41,23 @@ function add(into: UsageTotals, e: UsageEntry): void {
   else into.cost += e.cost;
 }
 
+/** Lifetime totals from per-call entries, as a session summary carries (no server-measured timing). */
+export function sessionUsageFromEntries(entries: readonly UsageEntry[]): SessionUsage | null {
+  if (entries.length === 0) return null;
+  let input = 0;
+  let cachedInput = 0;
+  let cacheWrite = 0;
+  let output = 0;
+  let cost: number | null = null;
+  for (const e of entries) {
+    input += e.input;
+    cachedInput += e.cachedInput;
+    cacheWrite += e.cacheWrite;
+    output += e.output;
+    if (e.cost !== null) cost = (cost ?? 0) + e.cost;
+  }
+  return { turns: 0, steps: entries.length, input, cachedInput, cacheWrite, output, cost, llmMs: null, ttftMs: null, tokensPerSecond: null };
+}
 /** `at`'s day, as "2026-10-14", in the zone `tz` minutes behind UTC (getTimezoneOffset's sign). */
 export function dayOf(at: number, tz: number): string {
   return new Date(at - tz * 60_000).toISOString().slice(0, 10);
@@ -143,6 +160,33 @@ export class UsageReader {
     this.cachedCalls += entries?.length ?? 0;
     while (this.cache.size > 1 && (this.cache.size > CACHED_SESSIONS || this.cachedCalls > CACHED_CALLS)) this.forget(this.cache.keys().next().value as string);
     return entries;
+  }
+
+  /**
+   * Lifetime usage for sessions, bounded by a time budget. Sessions whose read was skipped or failed
+   * are absent; a live chat's own usage is fresher and should win over this file read.
+   */
+  async sessionUsage(targets: UsageTarget[], opts?: { budgetMs?: number; refresh?: boolean }): Promise<Map<string, SessionUsage>> {
+    const started = Date.now();
+    const budget = opts?.budgetMs ?? BUDGET_MS;
+    const out = new Map<string, SessionUsage>();
+    let next = 0;
+    let outOfTime = false;
+    const worker = async () => {
+      while (next < targets.length) {
+        if (Date.now() - started > budget) {
+          outOfTime = true;
+          return;
+        }
+        const target = targets[next++] as UsageTarget;
+        const entries = await this.entriesOf(target, opts?.refresh === true);
+        const usage = entries ? sessionUsageFromEntries(entries) : null;
+        if (usage) out.set(target.session.id, usage);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, targets.length) }, worker));
+    void outOfTime;
+    return out;
   }
 
   async report(targets: UsageTarget[], opts: { days: number; tz: number; workspaces: WorkspaceInfo[]; unreadable: string[]; refresh?: boolean; now?: number; budgetMs?: number }): Promise<UsageReport> {

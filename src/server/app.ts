@@ -412,7 +412,7 @@ function toSession(
     title: s.title,
     updatedAt: latest(s.updatedAt, live?.talkedAt ?? null),
     ...(s.messageCount !== undefined ? { messageCount: s.messageCount } : {}),
-    ...(live ? { liveChatId: live.chatId, status: live.status, ...(live.pendingCount > 0 ? { asking: true as const } : {}), ...(live.lineage ? { lineage: live.lineage } : {}) } : {}),
+    ...(live ? { liveChatId: live.chatId, status: live.status, ...(live.pendingCount > 0 ? { asking: true as const } : {}), ...(live.lineage ? { lineage: live.lineage } : {}), ...(live.sessionUsage ? { usage: live.sessionUsage } : {}) } : {}),
   };
   return ws ? { ...summary, workspaceId: ws.id } : summary;
 }
@@ -2291,6 +2291,33 @@ export async function createApp(deps: AppDeps) {
       // The line its own agent set (the orchestration tool surface's set_status).
       const agentStatus = agentStatuses.get(id);
       if (mark || pane || origin || agentStatus || handed) sessions.set(id, { ...s, ...mark, ...(origin ? { origin } : {}), ...(bot ? { bot } : {}), ...(agentStatus ? { agentStatus } : {}), ...(pane ? { herdr: { paneId: pane.paneId, status: pane.status } } : {}), ...(handed ? { handover: true as const, handoverCommand: handovers.get(id) ?? undefined } : {}) });
+    }
+    // Lifetime usage for Team spend and session summaries: live chat first, then the harness's file, bounded.
+    try {
+      const byWs = new Map([...projects.values()].map((ws) => [ws.id, ws]));
+      const targets: UsageTarget[] = [];
+      for (const [id, s] of sessions) {
+        const live = manager.liveChatFor(s.harnessId, s.id.slice(s.harnessId.length + 1));
+        const liveUsage = live?.sessionUsage ?? null;
+        if (liveUsage) {
+          sessions.set(id, { ...s, usage: liveUsage });
+          continue;
+        }
+        const adapter = registry.get(s.harnessId);
+        const ws = byWs.get(s.workspaceId);
+        const prefix = `${s.harnessId}:`;
+        if (!adapter?.readUsage || !ws || !s.id.startsWith(prefix)) continue;
+        targets.push({ session: s, read: () => adapter.readUsage?.({ cwd: ws.path, nativeId: s.id.slice(prefix.length) }) ?? Promise.resolve(null) });
+      }
+      if (targets.length > 0) {
+        const usageById = await usageReader.sessionUsage(targets, { budgetMs: 2000 });
+        for (const [id, s] of sessions) {
+          const usage = usageById.get(id);
+          if (usage) sessions.set(id, { ...s, usage });
+        }
+      }
+    } catch {
+      // Usage is best-effort: a read failure must not fail the session list.
     }
     const checkouts: Record<string, Checkout> = {};
     await Promise.all(
