@@ -215,6 +215,23 @@ describe("bot memory store", () => {
     expect(bad.status).toBe(422);
   });
 
+  it("keeps every concurrent work-log write: two row ops at once both land", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    // Two writers race: without serialization the second read-modify-write
+    // would start from the file the first had not yet written and drop its row.
+    const [first, second] = await Promise.all([
+      a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "add", kind: "worklog", text: "2026-12-02: first" }),
+      a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "add", kind: "worklog", text: "2026-12-02: second" }),
+    ]);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    const memory = (await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body as BotMemory;
+    expect(memory.worklog).toEqual(["2026-12-02: first", "2026-12-02: second"]);
+  });
+
   it("builds room prompts with memory in the identity section, and without it when absent", async () => {
     t = await makeTestApp();
     const room = { name: "Team", topic: null } as never;

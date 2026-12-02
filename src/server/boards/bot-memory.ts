@@ -5,12 +5,11 @@
 // harness; a per-bot toggle disables it (the rollback), and deleting the
 // folder restores today's behavior. awui never writes a harness memory file
 // (no CLAUDE.md, no Grok memory): this store is the only place bot memory lives.
-import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   BOARD_MAX_MEMORY_BYTES,
   BOARD_MAX_MEMORY_PREFS,
-  BOARD_MAX_MEMORY_ROW_CHARS,
   BOARD_MAX_MEMORY_RULES,
   BOARD_MAX_MEMORY_WORKLOG,
   aboutYouSchema,
@@ -21,8 +20,9 @@ import {
   type MemoryRowOp,
   type RowOpResult,
 } from "../../shared/protocol.js";
-import { redactNote } from "../orchestration/residents.js";
 import { isObj, readJson, writeJson } from "../state-file.js";
+import { redactNote } from "../orchestration/residents.js";
+import { randomUUID } from "node:crypto";
 
 export type { AboutYou, BotMemory };
 
@@ -89,6 +89,7 @@ export class BotMemoryStore {
     private readonly memos = new Map<string, BotMemory>(),
     private about: AboutYou = { name: "", timezone: "", languages: "" },
     private ready: Promise<void> | null = null,
+    private queues = new Map<string, Promise<unknown>>(),
   ) {}
 
   static inMemory(): BotMemoryStore {
@@ -106,6 +107,18 @@ export class BotMemoryStore {
     return store;
   }
 
+  /**
+   * One read-modify-write at a time per key: a bot's memory and its change list share the
+   * bot's chain, and the proposals file has its own. Without it, two concurrent writers
+   * (an Accept landing while a delegated child auto-accepts) each read, change, and write,
+   * and the second write loses the first's rows. Chains reject silently so a failed task
+   * does not poison the ones queued behind it.
+   */
+  private serial<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const next = (this.queues.get(key) ?? Promise.resolve()).then(task, task);
+    this.queues.set(key, next.catch(() => undefined));
+    return next;
+  }
   private file(botId: string): string | null {
     if (this.dir === null) return null;
     if (!BOT_ID_PATTERN.test(botId)) throw new Error("A bot id names its memory file");
@@ -130,6 +143,16 @@ export class BotMemoryStore {
     await this.load();
     const cached = this.memos.get(botId);
     if (cached) return { rules: [...cached.rules], preferences: [...cached.preferences], worklog: [...cached.worklog] };
+    return this.serial(this.memKey(botId), () => this.readNow(botId));
+  }
+
+  private memKey(botId: string): string {
+    // Memory and its change list change together (a row op writes both), so one chain guards both files.
+    return `mem:${botId}`;
+  }
+
+  /** Unserialized read: call only inside the bot's chain (or before any write of this bot). */
+  private async readNow(botId: string): Promise<BotMemory> {
     const raw = await readJson(this.file(botId));
     const memory = cleanMemory(raw ?? {});
     if (raw !== null) this.memos.set(botId, memory);
@@ -144,9 +167,14 @@ export class BotMemoryStore {
       if (looksSecret(row)) throw new Error("That looks like a credential: memory never stores secrets — use your keychain or password manager instead");
     }
     const memory: BotMemory = { rules: [...parsed.rules], preferences: [...parsed.preferences], worklog: [...parsed.worklog] };
+    await this.serial(this.memKey(botId), () => this.writeMemory(botId, memory));
+    return this.get(botId);
+  }
+
+  /** Unvalidated, unserialized write: call only inside the bot's chain. */
+  private async writeMemory(botId: string, memory: BotMemory): Promise<void> {
     this.memos.set(botId, memory);
     await writeJson(this.file(botId), memory);
-    return this.get(botId);
   }
 
   /** What one bot injects ("" when disabled, empty, or unknown): formatted, capped, bounded. */
@@ -186,7 +214,12 @@ export class BotMemoryStore {
    * skipped and named in the returned report.
    */
   async importResidentNotes(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
-    const current = await this.get(botId);
+    return this.serial(this.memKey(botId), () => this.importResidentNotesNow(botId, notes));
+  }
+
+  /** The import proper: serialized on the bot's chain, so it cannot lose a concurrent row op. */
+  private async importResidentNotesNow(botId: string, notes: Array<{ key: string; text: string }>): Promise<{ added: number; skipped: string[] }> {
+    const current = await this.readNow(botId);
     const next: BotMemory = { rules: [...current.rules], preferences: [...current.preferences], worklog: [...current.worklog] };
     let added = 0;
     const skipped: string[] = [];
@@ -210,14 +243,19 @@ export class BotMemoryStore {
     next.rules = next.rules.slice(-BOARD_MAX_MEMORY_RULES);
     next.preferences = next.preferences.slice(-BOARD_MAX_MEMORY_PREFS);
     next.worklog = next.worklog.slice(-BOARD_MAX_MEMORY_WORKLOG);
-    await this.save(botId, next);
-    if (added > 0) await this.logChange(botId, { kind: "import", rowKind: "worklog", index: null, text: `${added} imported`, prevText: null, fromKind: null, fromIndex: null, added: addedRows });
+    await this.writeMemory(botId, next);
+    if (added > 0) await this.logChangeNow(botId, { kind: "import", rowKind: "worklog", index: null, text: `${added} imported`, prevText: null, fromKind: null, fromIndex: null, added: addedRows });
     return { added, skipped };
   }
 
   /** One row change from the Memory tab: validated, saved, and logged for Undo. */
-  async applyRowOp(botId: string, op: MemoryRowOp): Promise<RowOpResult> {
-    const current = await this.get(botId);
+  applyRowOp(botId: string, op: MemoryRowOp): Promise<RowOpResult> {
+    return this.serial(this.memKey(botId), () => this.applyRowOpNow(botId, op));
+  }
+
+  /** The row op proper: serialized on the bot's chain, so two writers cannot interleave. */
+  private async applyRowOpNow(botId: string, op: MemoryRowOp): Promise<RowOpResult> {
+    const current = await this.readNow(botId);
     const next: BotMemory = { rules: [...current.rules], preferences: [...current.preferences], worklog: [...current.worklog] };
     const text = "text" in op ? op.text.trim() : "";
     if (text && looksSecret(text)) throw new Error("That looks like a credential: memory never stores secrets — use your keychain or password manager instead");
@@ -249,18 +287,22 @@ export class BotMemoryStore {
       next.rules.unshift(row);
       change = { kind: "pin", rowKind: "rule", index: 0, text: row, prevText: null, fromKind: op.kind, fromIndex: op.index, added: null };
     }
-    await this.save(botId, next);
-    const logged = await this.logChange(botId, change);
-    return { memory: await this.get(botId), change: logged };
+    await this.writeMemory(botId, next);
+    const logged = await this.logChangeNow(botId, change);
+    return { memory: await this.readNow(botId), change: logged };
   }
 
   /** Undo one logged change once; a second Undo of the same change is refused. */
-  async undoChange(botId: string, changeId: string): Promise<BotMemory> {
+  undoChange(botId: string, changeId: string): Promise<BotMemory> {
+    return this.serial(this.memKey(botId), () => this.undoChangeNow(botId, changeId));
+  }
+  /** The undo proper: serialized on the bot's chain, so it cannot race a row op. */
+  private async undoChangeNow(botId: string, changeId: string): Promise<BotMemory> {
     const changes = await this.readChanges(botId);
     const change = changes.find((entry) => entry.id === changeId);
     if (!change) throw new Error("No such memory change: it may have been pruned");
     if (change.undone) throw new Error("That change is already undone");
-    const current = await this.get(botId);
+    const current = await this.readNow(botId);
     const next: BotMemory = { rules: [...current.rules], preferences: [...current.preferences], worklog: [...current.worklog] };
     const dropFirst = (list: RowList, row: string): boolean => {
       const at = next[list].indexOf(row);
@@ -287,9 +329,9 @@ export class BotMemoryStore {
     }
     // Restored rows are the user's own words; a save's secret check still runs, and a
     // refusal here means the row cannot come back (it was credential-shaped all along).
-    await this.save(botId, next);
+    await this.writeMemory(botId, next);
     await this.writeChanges(botId, changes.map((entry) => (entry.id === changeId ? { ...entry, undone: true } : entry)));
-    return this.get(botId);
+    return this.readNow(botId);
   }
 
   /** A bot's change list, newest first: every accepted change, each undoable once. */
@@ -318,16 +360,20 @@ export class BotMemoryStore {
     await writeJson(this.changesFile(botId), { changes: changes.slice(-MAX_MEMORY_CHANGES) });
   }
 
-  private async logChange(botId: string, entry: Omit<MemoryChange, "id" | "at" | "undone">): Promise<MemoryChange> {
+  /** Append one change: always called inside the bot's chain (a row op, an import, an undo). */
+  private async logChangeNow(botId: string, entry: Omit<MemoryChange, "id" | "at" | "undone">): Promise<MemoryChange> {
     const change: MemoryChange = { ...entry, added: entry.added ? [...entry.added] : null, id: randomUUID(), at: Date.now(), undone: false };
     const changes = await this.readChanges(botId);
     changes.push(change);
     await this.writeChanges(botId, changes);
     return { ...change };
   }
-
   /** Record a bot's proposal; the card's answer moves it to applied or declined. */
-  async createProposal(botId: string, kind: MemoryProposal["kind"], text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal> {
+  createProposal(botId: string, kind: MemoryProposal["kind"], text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal> {
+    return this.serial("proposals", () => this.createProposalNow(botId, kind, text, chatId, sessionId));
+  }
+
+  private async createProposalNow(botId: string, kind: MemoryProposal["kind"], text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal> {
     const raw = await readJson(this.proposalsFile());
     const proposals = isObj(raw) && Array.isArray(raw.proposals) ? raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null) : [];
     const proposal: MemoryProposal = { id: randomUUID(), botId, kind, text, chatId, sessionId, createdAt: Date.now(), state: "pending" };
@@ -351,7 +397,11 @@ export class BotMemoryStore {
     return raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null && p.state === "pending" && (p.chatId === chatId || (sessionId !== null && p.sessionId === sessionId)));
   }
 
-  async setProposalState(id: string, state: "applied" | "declined"): Promise<MemoryProposal | undefined> {
+  setProposalState(id: string, state: "applied" | "declined"): Promise<MemoryProposal | undefined> {
+    return this.serial("proposals", () => this.setProposalStateNow(id, state));
+  }
+
+  private async setProposalStateNow(id: string, state: "applied" | "declined"): Promise<MemoryProposal | undefined> {
     const raw = await readJson(this.proposalsFile());
     if (!isObj(raw) || !Array.isArray(raw.proposals)) return undefined;
     const proposals = raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null);
