@@ -86,6 +86,28 @@ describe("dispatcher bot threads on the Awui harness", () => {
     await waitUntil(() => t?.marks.get(child?.sessionId as string)?.bot === chief.id);
   });
 
+  it("counts a dispatcher's live children on its session, for the thread's spend line", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", dispatcher: true });
+    const worker = await makeBot(a, { name: "Worker", harnessId: "fake" });
+
+    const chat = await startAwuiChat(a, home, chief.id);
+    const sessionId = t.manager.get(chat.chatId).sessionId as string;
+    const token = orchTokenOf(t, chat.chatId);
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+    await a
+      .post("/api/orchestration/call")
+      .set("x-awui-orch-token", token)
+      .send({ tool: "delegate_task", args: { brief: "slow work on the parser", profile: worker.id } })
+      .expect(200);
+
+    await waitUntil(() => (t?.manager.get(chat.chatId).delegated?.().length ?? 0) > 0);
+    const sessions = (await a.get("/api/sessions").expect(200)).body.sessions as Array<{ id: string; delegatedCount?: number }>;
+    expect(sessions.find((s) => s.id === sessionId)?.delegatedCount).toBe(1);
+  });
+
   it("re-arms a dispatcher thread with the tools when its session resumes", async () => {
     t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
     const a = await signedIn(t);

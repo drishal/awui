@@ -1357,6 +1357,8 @@ export function Sidebar(props: {
   onNewBot: () => void;
   /** The empty state's one-step template (a chief, its specialists, and their room). */
   onStarterTeam: () => void;
+  /** Open Settings at the Awui section, for Team's empty-state no-model note. */
+  onOpenAwuiSettings?: () => void;
   /** Start a task as a bot from its Team card: that bot's harness and project, then the new chat. */
   onStartTask: (botId: string) => void;
   /** The way back to a bot from its thread's mark: the Awui scope, the saved Team view, that card in view. */
@@ -1835,6 +1837,7 @@ export function Sidebar(props: {
               onNewBot={props.onNewBot}
               onStarterTeam={props.onStarterTeam}
               onStartTask={props.onStartTask}
+              onOpenAwuiSettings={props.onOpenAwuiSettings}
               focusBot={props.focusBot}
             />
           ) : null}

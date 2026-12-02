@@ -12,7 +12,7 @@ import { isModKey } from "../shortcuts.js";
 import { plainTitle } from "../plain-title.js";
 import { rowState, rowSubline } from "../session-state.js";
 import { shortAgo } from "../turns.js";
-import { buildTeam, shortModel, type TeamBot, type TeamThread } from "../team.js";
+import { buildTeam, shortModel, threadSpend, type TeamBot, type TeamThread } from "../team.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { RoomList } from "./RoomList.js";
 import { WorkingRing } from "./WorkingRing.js";
@@ -37,6 +37,7 @@ export function TeamList({
   onStarterTeam,
   onStartTask,
   focusBot,
+  onOpenAwuiSettings,
 }: {
   /** The profiles, null until the list arrives. */
   bots: BotProfile[] | null;
@@ -60,8 +61,14 @@ export function TeamList({
   onStartTask: (botId: string) => void;
   /** The card to bring into view — what a bot thread's mark lands on — with the moment it was asked for. */
   focusBot: { id: string; at: number } | null;
+  /** Open Settings at the Awui section, for the empty state's no-model note. Absent hides the button. */
+  onOpenAwuiSettings?: () => void;
 }) {
   const team = buildTeam({ bots, sessions, rooms: rooms ?? [], harnesses });
+  const awui = harnesses.find((h) => h.id === "awui") ?? null;
+  // The starter team's chief runs on the Awui harness: when it is missing or unusable, a bot team
+  // cannot start here, and the empty state says so with the way to fix it.
+  const awuiUnusable = bots !== null && team.bots.length === 0 && (awui === null || !awui.available);
   return (
     <ul className="session-list team-list" aria-label="Team">
       <li className="project-group section-group is-open team-bots-group" data-testid="team-bots-group">
@@ -83,7 +90,20 @@ export function TeamList({
           {bots !== null && team.bots.length === 0 ? (
             <li className="team-empty" data-testid="team-empty">
               <p className="team-empty-words">{EMPTY_WORDS}</p>
+              {awuiUnusable ? (
+                <p className="team-empty-words" data-testid="team-awui-note">
+                  {awui === null
+                    ? "The Awui harness is not installed, so no chief of staff can run here."
+                    : `The Awui harness has no usable model here (${awui.reason ?? "unavailable"}), so no chief of staff can run.`}{" "}
+                  Set it up in Settings → Awui.
+                </p>
+              ) : null}
               <span className="team-empty-actions">
+                {awuiUnusable && onOpenAwuiSettings ? (
+                  <button type="button" className="btn btn-small btn-ghost" onClick={onOpenAwuiSettings}>
+                    Open Awui settings
+                  </button>
+                ) : null}
                 <button type="button" className="btn btn-small btn-ghost" onClick={onStarterTeam}>
                   Set up a starter team
                 </button>
@@ -188,8 +208,13 @@ function ThreadRow({ thread, active, working, onOpen }: {
   const s = thread.session;
   const state = rowState(s, { working, showHarness: false });
   // A thread's tag line is the harness and model above, so only the session's own fact rides beside it.
+  // A thread's tag line is the harness and model above, so the session's own fact rides beside it.
+  // The thread's own spend rides with them: its window's tokens and dollars, and how many
+  // delegated children it runs — the children's own usage stays "Delegated" in the context
+  // panel, never merged into these tokens.
   const line = rowSubline(s, {});
   const sub = line && line.kind !== "tag" ? line : null;
+  const spend = threadSpend(s.usage, s.delegatedCount ?? 0);
   const age = s.updatedAt ? shortAgo(Date.parse(s.updatedAt)) : "";
   const harnessName = thread.harnessName;
   // A bot's first prompt carries the hidden envelope and the harness named the session after it: the row shows
@@ -217,9 +242,10 @@ function ThreadRow({ thread, active, working, onOpen }: {
             </span>
           </span>
           <span className={`session-sub${sub?.kind === "agent" ? ` session-agent is-${sub.state}` : ""}`}>
-            <span className="session-sub-name">
+            <span className="session-sub-name" title={spend ? `Thread spend: ${spend}` : undefined}>
               {harnessName}
               {thread.model ? ` · ${shortModel(thread.model)}` : ""}
+              {spend ? ` · ${spend}` : ""}
             </span>
             {sub ? <span className="team-thread-status">{sub.text}</span> : null}
           </span>

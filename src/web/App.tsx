@@ -2703,6 +2703,11 @@ export function App() {
           setSettingsOpen(true);
           setDrawerOpen(false);
         }}
+        onOpenAwuiSettings={() => {
+          setSettingsSection("awui");
+          setSettingsOpen(true);
+          setDrawerOpen(false);
+        }}
         onClose={() => setDrawerOpen(false)}
         onCollapse={() => collapseSidebar(true)}
       />

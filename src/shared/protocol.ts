@@ -125,6 +125,8 @@ export interface SessionSummary {
   messageCount?: number;
   /** Lifetime tokens and cost, when the harness can read them; absent when unknown. */
   usage?: SessionUsage;
+  /** Live delegated children right now, so a bot thread can say how many it runs; absent when none or not live. */
+  delegatedCount?: number;
   /** Chat id when this session is already open in this process. */
   liveChatId?: string;
   /** That live chat's status, so lists can show which sessions are working. */

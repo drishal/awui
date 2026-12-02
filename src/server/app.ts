@@ -412,7 +412,7 @@ function toSession(
     title: s.title,
     updatedAt: latest(s.updatedAt, live?.talkedAt ?? null),
     ...(s.messageCount !== undefined ? { messageCount: s.messageCount } : {}),
-    ...(live ? { liveChatId: live.chatId, status: live.status, ...(live.pendingCount > 0 ? { asking: true as const } : {}), ...(live.lineage ? { lineage: live.lineage } : {}), ...(live.sessionUsage ? { usage: live.sessionUsage } : {}) } : {}),
+    ...(live ? { liveChatId: live.chatId, status: live.status, ...(live.pendingCount > 0 ? { asking: true as const } : {}), ...(live.lineage ? { lineage: live.lineage } : {}), ...(live.sessionUsage ? { usage: live.sessionUsage } : {}), ...(live.delegated && live.delegated().length > 0 ? { delegatedCount: live.delegated().length } : {}) } : {}),
   };
   return ws ? { ...summary, workspaceId: ws.id } : summary;
 }
@@ -2281,6 +2281,7 @@ export async function createApp(deps: AppDeps) {
         workspaceId: chat.workspace.id,
         ...(chat.pendingCount > 0 ? { asking: true as const } : {}),
         ...(chat.lineage ? { lineage: chat.lineage } : {}),
+        ...(chat.delegated && chat.delegated().length > 0 ? { delegatedCount: chat.delegated().length } : {}),
       });
     }
     const inHerdr = deps.herdr ? await deps.herdr.bySession() : null;

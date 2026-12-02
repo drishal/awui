@@ -122,6 +122,18 @@ export function spendWords(usages: ReadonlyArray<SessionUsage | null | undefined
   return [`${shortTokens(tokens)} tokens`, unpriced > 0 || cost === null ? "cost unavailable" : dollars(cost, true)].join(" · ");
 }
 
+/**
+ * One bot thread's running line: its own window's tokens and dollars (or "cost unavailable"
+ * when nothing was priced), and how many delegated children it runs right now. The children's
+ * own usage stays labeled "Delegated" where the context panel breaks it out — it is counted,
+ * never merged into the parent window's tokens here. Null when there is nothing to say.
+ */
+export function threadSpend(usage: SessionUsage | null | undefined, delegatedChildren: number): string | null {
+  if (!usage && delegatedChildren <= 0) return null;
+  const spend = spendWords([usage]);
+  return delegatedChildren > 0 ? `${spend} · ${delegatedChildren} delegated` : spend;
+}
+
 /** Bot profiles in the order they are listed: leads first, and the person's own order kept within each rank. */
 export function orderBots(bots: readonly BotProfile[]): BotProfile[] {
   const lead = (bot: BotProfile) => (bot.role.trim().toLowerCase() === "lead" ? 1 : 0);
