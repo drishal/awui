@@ -15,6 +15,7 @@ import { IconArrowUp, IconChevronDown, IconFolder, IconImage, IconLink, IconPlus
 import { dataUrl, imageFiles, prepareImage, type PendingImage } from "../images.js";
 import { projectScoped } from "../harness-policy.js";
 import { recentForChip, startAction, startExamples, startHeading, startSendBlocked, startSetup, type StartSetup } from "../start-screen.js";
+import { HeroGrid } from "./HeroGrid.js";
 import { HarnessMenu } from "./HarnessMenu.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { AgentPicker } from "./AgentPicker.js";
@@ -238,7 +239,9 @@ export function StartScreen({
           {/* The mark: an outlined prompt chevron with its cursor, drawn on the dot grid behind it. One
               hairline sheen inside the chevron's upper arm is the only fill, so it reads as a lit edge
               rather than a flat glyph. Nothing here is traced from a reference. */}
-          <span className="hero-mark-grid" />
+          <span className="hero-mark-grid">
+            <HeroGrid />
+          </span>
           <svg viewBox="0 0 56 56" width="56" height="56" fill="none">
             <path d="M16 16 29 28 16 40" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
             <path d="M34 40h6" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />

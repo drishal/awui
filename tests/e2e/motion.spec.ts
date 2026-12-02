@@ -42,45 +42,40 @@ test("a streaming answer draws no caret", async ({ page }) => {
   expect(await item.evaluate((node) => getComputedStyle(node, "::after").content)).toBe("none");
 });
 
-// The start screen's sheet drifts a cell at a time under a mask that stays put: the window is still, its lines
-// move. A draft in the box holds the sheet still, caret or not, and reduced motion leaves it where it is.
-test("the hero sheet drifts under a still mask, and holds while the box is in use", async ({ page }) => {
+// The start screen's sheet is drawn on a canvas that travels a cell every four seconds (HeroGrid.tsx): the lines are
+// soft strokes at one shared phase, so the grid stays even while it moves. A draft in the box holds it still, caret or
+// not, and reduced motion leaves one still frame.
+test("the hero sheet moves on its canvas, and holds while the box is in use", async ({ page }) => {
   await signInAndOpen(page);
-  const sheet = page.locator(".hero-mark-grid");
-  await expect(sheet).toBeVisible();
-  const state = () =>
-    sheet.evaluate((node) => {
-      const lines = getComputedStyle(node, "::before");
-      return {
-        frame: getComputedStyle(node).animationName,
-        mask: getComputedStyle(node).maskImage,
-        lines: lines.animationName,
-        curve: lines.animationTimingFunction,
-        play: lines.animationPlayState,
-      };
-    });
+  const canvas = page.locator(".hero-mark-grid canvas");
+  await expect(canvas).toBeVisible();
+  const frame = () => canvas.evaluate((node) => (node as HTMLCanvasElement).toDataURL());
+  const drawn = (data: string) => data.length > 1000;
 
-  const still = await state();
-  expect(still.frame, "the mask is the still window, not part of the animation").toBe("none");
-  expect(still.mask, "the mask ends the sheet in an ellipse").toContain("radial-gradient");
-  expect(still.lines, "the lines under it are what moves").toBe("grid-drift");
-  expect(still.curve, "constant motion, so the loop has no stall at its seam").toBe("linear");
+  // It moves: two frames a moment apart are not the same picture, and neither is blank.
+  const first = await frame();
+  expect(drawn(first), "the sheet has lines in it").toBe(true);
+  await expect.poll(async () => (await frame()) !== first, { timeout: 4000 }).toBe(true);
 
-  // The start screen focuses its box on desktop, and an empty box drifts whether or not it has the caret.
+  // A draft holds it still, even once the box is left.
   const box = page.locator(".composer-input");
-  await expect(box).toBeFocused();
-  await expect.poll(async () => (await state()).play).toBe("running");
-
-  // A draft holds the sheet still, even once the box is left.
   await box.fill("a draft");
-  await expect.poll(async () => (await state()).play).toBe("paused");
+  await page.waitForTimeout(600);
+  const held = await frame();
+  await page.waitForTimeout(700);
+  expect(await frame(), "a draft holds the sheet").toBe(held);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await expect.poll(async () => (await state()).play).toBe("paused");
+  await page.waitForTimeout(500);
+  expect(await frame(), "leaving the box does not let it go").toBe(held);
 
-  // Clearing it lets the sheet go again: fill() puts the caret back in the box, and an empty box still drifts.
+  // Clearing the draft lets it go again.
   await box.fill("");
-  await expect.poll(async () => (await state()).play).toBe("running");
+  await expect.poll(async () => (await frame()) !== held, { timeout: 4000 }).toBe(true);
 
+  // Reduced motion: one frame, and it stays.
   await page.emulateMedia({ reducedMotion: "reduce" });
-  expect((await state()).lines, "reduced motion leaves the sheet where it started").toBe("none");
+  await page.waitForTimeout(700);
+  const still = await frame();
+  await page.waitForTimeout(700);
+  expect(await frame(), "reduced motion leaves the sheet where it is").toBe(still);
 });

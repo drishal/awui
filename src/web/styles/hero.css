@@ -41,11 +41,12 @@
   pointer-events: none;
 }
 
-/* The window a hairline sheet is seen through, 288px square, ended in an ellipse so the sheet fades out before the
-   heading instead of stopping at an edge. Half a cell of offset puts the glyph in the middle of a cell, not on a
-   crossing. This element is the window and nothing else: the lines live on its ::before, a whole cell larger on
-   every side, so they can be moved under a mask that stays put (motion.css, grid-drift). A mask on the same element
-   as the moving lines travels with them, and then the whole sheet reads as one soft blob shifting by a few pixels. */
+/* The window the hairline sheet is seen through: a 288px square holding one canvas. The canvas draws the sheet and
+   its soft elliptical edge itself (hero-grid.ts), so there is no mask here and nothing for a compositor to resample
+   or snap: the lines are fully clear where the headline's cap height starts (measured: the h1's box begins 100 px
+   above this box's bottom edge), so the sheet reads as the mark's own paper, never as a table behind the words.
+   Half a cell of offset puts the glyph in the middle of a cell, not on a crossing. The colour is --hero-grid
+   (tokens.css), paper-toned on a light page and a pale hairline on a dark one, handed to the canvas as its `color`. */
 .hero-mark-grid {
   position: absolute;
   top: 50%;
@@ -53,25 +54,16 @@
   width: 288px;
   height: 288px;
   transform: translate(-50%, -50%);
-  /* Fully clear where the headline's cap height starts: measured, the h1's box begins 100 px above this box's
-     bottom edge, and its cap line sits about 90 px below the mask's centre — just past where this ends. The
-     sheet reads as the mark's own paper, never as a table drawn behind the words. */
-  mask-image: radial-gradient(60% 50% at 50% 38%, #000 20%, transparent 62%);
+  /* 1 runs the sheet; a draft in the box sets 0 (motion.css), and the canvas reads it. */
+  --grid-run: 1;
   pointer-events: none;
 }
 
-/* The sheet itself: a 24px cell of lines, drawn from --hero-grid (tokens.css) — paper-toned on a light page, a
-   pale hairline on a dark one. It starts a whole cell outside the window on all four sides, so a full cell of travel
-   still leaves the window covered. -12px is half a cell: the percentage resolves to the layer's own zero excess, so
-   the lines land on the same phase the 288px box had them on. */
-.hero-mark-grid::before {
-  content: "";
-  position: absolute;
-  inset: -24px;
-  background-image:
-    repeating-linear-gradient(to right, var(--hero-grid) 0 1px, transparent 1px 24px),
-    repeating-linear-gradient(to bottom, var(--hero-grid) 0 1px, transparent 1px 24px);
-  background-position: calc(50% - 12px) calc(50% - 12px);
+.hero-mark-grid-canvas {
+  display: block;
+  width: 288px;
+  height: 288px;
+  color: var(--hero-grid);
 }
 
 .hero-mark svg {

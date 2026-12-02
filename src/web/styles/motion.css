@@ -453,38 +453,11 @@
 
 /* The mark itself holds still. It used to swell 3% on a 4 s clock, and a scaled hairline glyph re-snaps its strokes to
    the pixel grid at every step, which read as the icon jumping about; the motion belongs to the sheet and the wash
-   behind it. */
-/* The blueprint behind that mark is a sheet under a window that stays put: the hairline grid scrolls one whole
-   24px cell diagonally every 4 s (6 px/s: you can see it travel, and it still never pulls the eye off the words),
-   and nothing else moves. A cell per loop is what makes the seam invisible; a distance that is not a whole cell
-   would jump back at the end. The mask stays on the still window, not on the moving lines, so the soft edge holds
-   while the lines run through it. `linear` is the only honest curve for a loop: eased motion would visibly stall
-   at the turn. It sits on its own layer so a frame costs a translate, never a repaint. Reduced motion stops it
-   with every other animation (tokens.css), leaving the sheet where it started. */
-.hero-mark-grid::before {
-  animation: grid-drift 4s linear infinite;
-  will-change: transform;
-  /* The sheet is its own compositor layer, never drawn into its parent's: a frame is a GPU translate. */
-  backface-visibility: hidden;
-}
-
-/* A 3-D translate keeps the sheet on the compositor in engines that would otherwise paint a 2-D one on the main
-   thread (a traced run of this screen shows no paint, layout or style work while it moves). The window it moves
-   under paints on its own too, so nothing the page does elsewhere repaints it. */
-.hero-mark-grid {
-  contain: layout paint style;
-  isolation: isolate;
-}
-
-@keyframes grid-drift {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(24px, 24px, 0);
-  }
-}
-
+   behind it. The sheet behind it is a canvas (HeroGrid.tsx, hero-grid.ts) that scrolls one 24px cell diagonally every
+   4 s, a cell per loop so the seam is invisible and constant speed so the loop has no stall. It is drawn rather than
+   animated here because a CSS-moved 1px line is resampled by Chromium (uneven, flickering lines) and snapped to whole
+   pixels by Firefox (a 6 px/s drift becomes six ticks a second). Reduced motion leaves one still frame, which the
+   component decides itself (the blanket reset below cannot stop a script). */
 /* The accent wash behind the mark swells a little on its own clock: 11 s, never a multiple of the glyph's 4 s, so
    the two never beat together. Opacity only, and shallow — the words are read over it, so it must not pump. */
 .hero-mark::before {
@@ -499,7 +472,9 @@
 /* An empty box lets the room drift, caret or not; a box with a draft holds still, so nothing moves under your eyes
    while you write. :placeholder-shown is the empty field, so a draft pauses the sheet and clearing it lets it go
    again. */
-.start-screen:has(.composer-input:not(:placeholder-shown)) .hero-mark-grid::before,
+.start-screen:has(.composer-input:not(:placeholder-shown)) .hero-mark-grid {
+  --grid-run: 0;
+}
 .start-screen:has(.composer-input:not(:placeholder-shown)) .hero-mark::before {
   animation-play-state: paused;
 }
