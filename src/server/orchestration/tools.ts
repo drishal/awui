@@ -122,14 +122,6 @@ export const ciRerunSchema = z
   })
   .strict();
 
-/** Arm (pr_watch) or disarm (pr_unwatch) this chat's own per-session PR activity watch. */
-export const prWatchSchemaOrch = z.object({ pr: z.number().int().min(1).max(999_999).optional() }).strict();
-export const prUnwatchSchemaOrch = z
-  .object({
-    /** The watch's PR URL, as pr_watch answered it; the newest one when omitted. */
-    url: z.string().max(2048).optional(),
-  })
-  .strict();
 export const listProfilesSchema = z.object({ workspaceId: z.string().min(1).max(128).optional() }).strict();
 
 export const delegateTaskSchema = z
@@ -568,6 +560,33 @@ const DEFINED_TOOLS: OrchTool[] = [
     ),
   },
   {
+    name: "pr_create",
+    description:
+      "Open a pull request of this chat's current branch: it is pushed first (setting its upstream when it has none), then created against the base you name — draft unless you say otherwise. " +
+      "The person approves the card this raises before anything is pushed, unless this server's prTools setting is auto. Never merges: merging stays the person's own action.",
+    parameters: object(
+      {
+        base: stringProperty("The base branch to open the PR against, as the repository spells it.", 200),
+        title: stringProperty("The PR's title, one line.", 200),
+        body: stringProperty("The PR's description: what changed and how it was verified. Markdown.", 20_000),
+        draft: { type: "boolean", description: "Create as a draft (the default when omitted)." },
+      },
+      ["base", "title"],
+    ),
+  },
+  {
+    name: "ci_rerun",
+    description:
+      "Re-run a pull request's failed checks after a fix (GitHub's own rerun of failed runs, not a new build). " +
+      "The person approves the card this raises first, unless this server's prTools setting is auto. Never merges.",
+    parameters: object(
+      {
+        pr: { type: "integer", minimum: 1, description: "The pull-request number; omit it for the current branch's PR." },
+        check: stringProperty("Re-run only this failed check; omit it to re-run every failed check.", 120),
+      },
+    ),
+  },
+  {
     name: "schedule_heartbeat",
     description:
       "Schedule a prompt this chat itself receives on an interval (5 minutes to a day apart), so you can pick long work back up without anyone prompting you. " +
@@ -647,10 +666,11 @@ export const READ_ONLY_CALLER_TOOLS: ReadonlySet<string> = new Set([
   "list_profiles",
   "set_status",
   "request_decision",
+  "request_decision",
   "memory_propose",
   "routine_propose",
-  // PR/CI reads: nothing here writes anywhere, so a read-only dispatcher may hold them
-  // (pr_create and ci_rerun, when they arrive, never join this list).
+  // PR/CI reads: nothing here pushes, creates, or reruns, so a read-only dispatcher may
+  // hold them (pr_create and ci_rerun never join this list).
   "pr_read",
   "ci_logs",
 ]);

@@ -173,6 +173,109 @@ describe("pr_read and ci_logs", () => {
     const wrong = await orchCall(agent, token, "ci_logs", { pr: 42, check: "unit tests" });
     expect(wrong.status).toBe(409);
     expect(wrong.body.code).toBe("no_failure");
+    writeGh2([{ name: "unit tests", bucket: "pass", state: "pass", link: null }]);
+    const res = await orchCall(agent, token, "ci_rerun", { pr: 42, check: "unit tests" });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("no_failure");
   });
 });
 
+/** Rewrite the stand-in's document between calls in the same test. */
+function writeGh2(checks: unknown): void {
+  const doc: GhDoc = { pr: prDoc(), checks, log: "" };
+  if (ghStateDir) writeFileSync(path.join(ghStateDir, "gh.json"), JSON.stringify(doc));
+}
+
+describe("pr_create and ci_rerun ask the person first", () => {
+  it("parks on the approval card, then pushes and creates only after Approve", async () => {
+    writeGh(tempDir("awui-pr-create-"), { pr: prDoc(), checks: checksDoc, log: "" });
+    const { app, agent, token, chatId } = await setup();
+    const pending = orchCall(agent, token, "pr_create", { base: "main", title: "The fix", body: "Smallest change." });
+    void pending.then(() => undefined);
+    await waitUntil(() => app.manager.get(chatId).snapshot().pending.some((r) => r.id.startsWith("dc-pr-")));
+    const card = app.manager.get(chatId).snapshot().pending.find((r) => r.id.startsWith("dc-pr-"))!;
+    expect(card.title).toBe("Create the pull request?");
+    expect(card.message).toContain("draft");
+    expect(card.message).toContain("The fix");
+    await agent.post(`/api/chats/${chatId}/requests/${card.id}`).send({ answer: { kind: "confirm", confirmed: true } }).expect(200);
+    const done = await pending;
+    expect(done.status).toBe(200);
+    expect(done.body.text).toContain(URL_ONE);
+    expect(done.body.data.draft).toBe(true);
+    // The create went out with the draft flag, because a draft is the default here.
+    expect(recordedCalls().some((argv) => argv[0] === "pr" && argv[1] === "create" && argv.includes("--draft"))).toBe(true);
+  });
+
+  it("pushes and creates nothing when the person declines", async () => {
+    writeGh(tempDir("awui-pr-decline-"), { pr: prDoc(), checks: checksDoc, log: "" });
+    const { app, agent, token, chatId } = await setup();
+    const pending = orchCall(agent, token, "pr_create", { base: "main", title: "The fix" });
+    void pending.then(() => undefined);
+    await waitUntil(() => app.manager.get(chatId).snapshot().pending.some((r) => r.id.startsWith("dc-pr-")));
+    const card = app.manager.get(chatId).snapshot().pending.find((r) => r.id.startsWith("dc-pr-"))!;
+    await agent.post(`/api/chats/${chatId}/requests/${card.id}`).send({ answer: { kind: "confirm", confirmed: false } }).expect(200);
+    const done = await pending;
+    expect(done.body.data).toMatchObject({ state: "declined" });
+    expect(recordedCalls().some((argv) => argv[0] === "pr" && argv[1] === "create")).toBe(false);
+  });
+
+  it("re-runs the failed checks after approval, naming the run the check's link carries", async () => {
+    writeGh(tempDir("awui-pr-rerun-"), { pr: prDoc(), checks: checksDoc, log: "" });
+    const { app, agent, token, chatId } = await setup();
+    const parked = orchCall(agent, token, "ci_rerun", { pr: 42 });
+    void parked.then(() => undefined);
+    await waitUntil(() => app.manager.get(chatId).snapshot().pending.some((r) => r.id.startsWith("dc-pr-")));
+    const card = app.manager.get(chatId).snapshot().pending.find((r) => r.id.startsWith("dc-pr-"))!;
+    await agent.post(`/api/chats/${chatId}/requests/${card.id}`).send({ answer: { kind: "confirm", confirmed: true } }).expect(200);
+    const done = await parked;
+    expect(done.status).toBe(200);
+    expect(done.body.text).toContain("re-run started");
+    expect(recordedCalls().some((argv) => argv[0] === "run" && argv[1] === "rerun" && argv[2] === "931")).toBe(true);
+  });
+
+  it("acts at once when orchestration.prTools is auto, and raises no card", async () => {
+    writeGh(tempDir("awui-pr-auto-"), { pr: prDoc(), checks: checksDoc, log: "" });
+    const { app, agent, token, chatId } = await setup({ orchestrationLimits: { prTools: "auto" } });
+    const done = await orchCall(agent, token, "ci_rerun", { pr: 42 });
+    expect(done.status).toBe(200);
+    expect(app.manager.get(chatId).snapshot().pending.some((r) => r.id.startsWith("dc-pr-"))).toBe(false);
+    expect(recordedCalls().some((argv) => argv[0] === "run" && argv[1] === "rerun")).toBe(true);
+  });
+
+  it("refuses a rerun when nothing failed", async () => {
+    writeGh(tempDir("awui-pr-green-"), { pr: prDoc(), checks: [{ name: "unit tests", bucket: "pass", state: "pass", link: "https://github.com/example/repo/actions/runs/900" }], log: "" });
+    const { agent, token } = await setup();
+    const res = await orchCall(agent, token, "ci_rerun", { pr: 42 });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("no_failure");
+  });
+});
+
+describe("the read-only caller's PR tools", () => {
+  it("gives a dispatcher the reads and the watch pair, never the two writes", async () => {
+    writeGh(tempDir("awui-pr-ro-"), { pr: prDoc(), checks: checksDoc, log: "" });
+    const app = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    t = app;
+    const a = await signedIn(app);
+    execFileSync("git", ["init", "-b", "main"], { cwd: app.root });
+    writeFileSync(path.join(app.root, "readme.md"), "# home\n");
+    execFileSync("git", ["add", "-A"], { cwd: app.root });
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"], { cwd: app.root });
+    const home = (await a.post("/api/workspaces/open").send({ path: app.root })).body as { id: string };
+    const bot = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+    const chat = (await a.post("/api/chats").send({ harnessId: "awui", workspaceId: home.id, botId: bot.id })).body as { chatId: string };
+    await waitUntil(() => app.manager.get(chat.chatId).status === "idle");
+    const roToken = tokenOf(app, chat.chatId);
+
+    const catalogue = await a.get("/api/orchestration/tools").set("x-awui-orch-token", roToken);
+    const names = (catalogue.body.tools as Array<{ name: string }>).map((tool) => tool.name);
+    expect(names).toContain("pr_read");
+    expect(names).toContain("ci_logs");
+    expect(names).not.toContain("pr_create");
+    expect(names).not.toContain("ci_rerun");
+
+    const denied = await orchCall(a, roToken, "pr_create", { base: "main", title: "Nope" });
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe("caller_read_only");
+  });
+});

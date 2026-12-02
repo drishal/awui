@@ -115,6 +115,7 @@ herdr: true
 #   dailyBotInvocationsMax: null # room runs plus delegated tasks per UTC day before new work stops
 #   allowedModels: [pi/local2/**] # canonical harness/provider/id globs; [] allows none
 #   deniedModels: [pi/local2/huge] # denied wins; * stays in a segment, ** crosses /
+#   prTools: ask               # ask: pr_create and ci_rerun raise an approval card first; auto: they act at once
 
 # Tool cards from a small decision model (the optional normalizer): off by default,
 # managed in Settings → Tool cards, which is also where its keys go. When on, a

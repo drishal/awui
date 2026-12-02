@@ -142,6 +142,7 @@ export function orchestrationLimits(c: UserConfig | undefined): OrchestrationLim
     callsPerMinute: o?.callsPerMinute ?? DEFAULT_ORCHESTRATION_LIMITS.callsPerMinute,
     dailyBotCostMax: o?.dailyBotCostMax ?? DEFAULT_ORCHESTRATION_LIMITS.dailyBotCostMax,
     dailyBotInvocationsMax: o?.dailyBotInvocationsMax ?? DEFAULT_ORCHESTRATION_LIMITS.dailyBotInvocationsMax,
+    prTools: o?.prTools ?? DEFAULT_ORCHESTRATION_LIMITS.prTools,
   };
 }
 

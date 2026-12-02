@@ -784,6 +784,14 @@ export async function createApp(deps: AppDeps) {
     log(`orchestration: could not open the review ledger: ${errorMessage(error)}`);
     return undefined;
   });
+  // The PR watch store opens asynchronously (just below the orchestrator); the PR tools read it
+  // through this lazy ref, so a watch call before the open completes answers "not wired" rather
+  // than racing the store. A test's injected store is used directly.
+  const injectedWatches = deps.prWatches;
+  let prWatchesReady: PrWatches | undefined;
+  void (prWatchesPromise as Promise<PrWatches>).then((store) => {
+    prWatchesReady = store;
+  });
   const orchestration = new Orchestrator({
     chats: manager,
     registry,
@@ -814,6 +822,9 @@ export async function createApp(deps: AppDeps) {
     modelPolicy,
     budgetNotes: claimBudgetLine,
     ...(deps.orchestrationPeers ? { peers: deps.orchestrationPeers } : {}),
+    // The PR watches resolve asynchronously (just below); the tool reads them lazily, so a
+    // watch call before the open completes says so rather than racing the store.
+    ...(injectedWatches ? { prWatches: () => injectedWatches } : { prWatches: () => prWatchesReady }),
     heartbeats,
     log,
   });

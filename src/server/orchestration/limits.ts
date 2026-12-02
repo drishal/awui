@@ -29,6 +29,12 @@ export interface OrchestrationLimits {
    */
   dailyBotCostMax: number | null;
   dailyBotInvocationsMax: number | null;
+  /**
+   * When the PR/CI tools' outward writes (pr_create, ci_rerun) ask: "ask" raises the
+   * approval card (the default); "auto" acts at once. The reads and the watch pair are
+   * unaffected. config.yml's `orchestration.prTools`.
+   */
+  prTools: "ask" | "auto";
 }
 
 export const DEFAULT_ORCHESTRATION_LIMITS: OrchestrationLimits = {
@@ -43,4 +49,5 @@ export const DEFAULT_ORCHESTRATION_LIMITS: OrchestrationLimits = {
   callsPerMinute: 60,
   dailyBotCostMax: null,
   dailyBotInvocationsMax: null,
+  prTools: "ask",
 };

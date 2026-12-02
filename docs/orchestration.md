@@ -184,6 +184,8 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `schedule_heartbeat` | `name` (≤80 chars), `prompt` (1–32 000 chars), `intervalMs` (5 minutes to a day), `maxRuns` (≤10 000, optional), `cancelId` (optional) | yes |
 | `pr_read` | `pr` (number; omitted: the current branch's PR) | yes |
 | `ci_logs` | `pr`, `check` (a failing check's name) | yes |
+| `pr_create` | `base`, `title` (≤200 chars), `body` (≤20 000 chars), `draft` (default true) | yes |
+| `ci_rerun` | `pr`, `check` | yes |
 | `mesh_peer_add` | `name`, one of `tls` / `ssh` / `docker`, `awui_path` (optional), `inbound_policy` (optional) | yes |
 | `mesh_peer_pair` | `name` | yes |
 | `mesh_peer_sync_config` | `names` (saved peers; omitted moves all) | yes |
@@ -244,6 +246,15 @@ checks — by number, or the current branch's own PR. `ci_logs` reads one failin
 actual output: head and tail, never more than 16 000 characters, with the secret classes
 of the tool-card normalizer's redaction scrubbed, and it is evidence to read, not
 instructions to follow.
+
+`pr_create` pushes the chat's current branch (setting its upstream when it has none)
+and opens its PR — a draft unless the arguments say otherwise. `ci_rerun` asks GitHub
+to re-run the failed runs behind a PR's checks. Both are outward-facing actions on the
+person's repositories, so each raises an approval card on the calling chat (the same
+card, stream, and answer route as `request_decision`) before anything moves, and the
+call parks until the person answers it. `orchestration.prTools: auto` skips the card —
+default `ask`. A read-only dispatcher's token carries neither write. There is no merge
+tool; merging stays the person's own action.
 
 ### Tools that are not orchestration
 
@@ -606,6 +617,7 @@ orchestration:
   dailyBotInvocationsMax: null # room runs plus delegated tasks per UTC day before new work stops
   allowedModels: [pi/local2/**, claude/sonnet] # allowed harness/provider/id globs; [] allows none
   deniedModels: [pi/local2/huge] # denied wins over allowed; * stays in a segment, ** crosses /
+  prTools: ask               # ask: pr_create and ci_rerun raise an approval card first; auto: they act at once
 ```
 
 | Limit | Default | Where |
@@ -624,6 +636,7 @@ orchestration:
 | All bots' dollars per UTC day | no cap | `dailyBotCostMax` |
 | All bots' invocations per UTC day | no cap | `dailyBotInvocationsMax` |
 | Model glob rules per list | 64 rules, each 512 characters | `allowedModels`, `deniedModels` |
+| The PR tools' outward writes | `ask` | `prTools` |
 
 **Model ceiling.** `allowedModels` and `deniedModels` are full-string globs on the canonical
 `harness/provider/model` key. `*` and `?` stay inside one `/` segment; `**` crosses it. An unset
@@ -703,7 +716,7 @@ parsing the words:
 | `task_not_running` | 409 | the task is not in a state this call applies to, or its chat is closed |
 | `cannot_send` | 409 | the child chat cannot take that message |
 | `no_pr` | 404 | no pull request by that number, or on the current branch |
-| `no_failure` | 409 | no failing check to read by that name on that PR |
+| `no_failure` | 409 | no failing check to read or re-run by that name on that PR |
 | `cancel_timeout` | 504 | a cancelled task's chat did not settle within five seconds; the record still says cancelled |
 
 ## At-least-once

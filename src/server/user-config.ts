@@ -355,6 +355,7 @@ const schema = z
         /** Optional full `harness/model` glob lists; denial wins, and an allowlist is an outer ceiling. */
         allowedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
         deniedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
+        prTools: z.enum(["ask", "auto"]).optional(),
       })
       .strict()
       .optional(),

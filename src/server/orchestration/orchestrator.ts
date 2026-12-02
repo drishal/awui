@@ -56,6 +56,8 @@ import {
   routineProposeSchema,
   prReadSchema,
   ciLogsSchema,
+  prCreateSchema,
+  ciRerunSchema,
   MAX_DELEGATE_BRIEF_CHARS,
   READ_ONLY_CALLER_TOOLS,
   budgetLine,
@@ -79,7 +81,9 @@ import {
   type RoutineProposal,
 } from "./routine-propose.js";
 import type { OrchestrationLimits } from "./limits.js";
-import { failingChecks, failingLog, prReadText, readPullRequest } from "./pr-tools.js";
+import { failingChecks, failingLog, prReadText, readPullRequest, rerunFailed, resolvePullRequest, watchSummary } from "./pr-tools.js";
+import { pushBranch, createPullRequest } from "../github.js";
+import { checkRunId } from "../pr-watches.js";
 import { MEM_REQUEST_PREFIX, looksSecret, type MemoryProposal } from "../boards/bot-memory.js";
 import { checkSpend, emptySpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "../boards/budgets.js";
 import { botChatContract } from "../boards/context.js";
@@ -118,6 +122,22 @@ const CANCEL_SETTLE_MS = 5_000;
  */
 const MESH_PAIR_REQUEST_PREFIX = "dc-mesh-pair-";
 
+/**
+ * The request id of a PR tool's approval card (pr_create, ci_rerun). It carries the same
+ * `dc-` prefix the ordinary answer route takes, and its own tail so it can never collide
+ * with a StoredDecision's hex id; the answer route falls through to `answerPrApproval`.
+ */
+const PR_REQUEST_PREFIX = "dc-pr-";
+
+/** One PR approval card in flight, and the person's verdict once given. */
+interface PrApprovalPending {
+  chatId: string;
+  answer: InteractionAnswer | null;
+  wake: (() => void) | null;
+}
+
+/** What a declined or unanswered card answers: nothing was pushed, nothing re-run. */
+const PR_DECLINED: ToolOutput = { text: "The person declined; nothing was pushed, re-run, or created.", data: { state: "declined" } };
 /** The one sentence a refused secret gets: the card, the notice, and the bot's own answer all say it. */
 const MEMORY_SECRET_REFUSAL = "That looks like a credential: memory never stores secrets — use your keychain or password manager instead";
 
@@ -350,6 +370,10 @@ export class Orchestrator {
         return this.prRead(caller, prReadSchema.parse(args));
       case "ci_logs":
         return this.ciLogs(caller, ciLogsSchema.parse(args));
+      case "pr_create":
+        return this.prCreate(caller, prCreateSchema.parse(args));
+      case "ci_rerun":
+        return this.ciRerun(caller, ciRerunSchema.parse(args));
       case "request_decision":
         return this.requestDecision(caller, requestDecisionSchema.parse(args));
       case "memory_propose":
@@ -425,6 +449,90 @@ export class Orchestrator {
     }
     const log = await failingLog(caller.workspace, named[0] ?? null);
     return { text: `${named[0]?.name}: ${log}`, data: { pr: read.number, check: named[0]?.name ?? null, log } };
+  }
+
+  /**
+   * pr_create: push this chat's branch and open its draft PR, but only after the person
+   * approves the card. The card carries the base, title, and body verbatim (bounded), so
+   * the person approves exactly what will be sent; the answer route is the ordinary one.
+   */
+  private async prCreate(caller: Chat, args: { base: string; title: string; body?: string; draft?: boolean }): Promise<ToolOutput> {
+    const approved = await this.prApproval(caller, "Create the pull request?", `Push this chat's current branch and open a ${args.draft === false ? "ready-for-review" : "draft"} PR against "${args.base}".`, [
+      `Title: ${args.title}`,
+      args.body === undefined ? "No description." : `Description:\n${args.body}`,
+    ]);
+    if (!approved) return PR_DECLINED;
+    await pushBranch(caller.workspace);
+    const draft = args.draft !== false;
+    const created = await createPullRequest(caller.workspace, args.base, args.title, args.body ?? "", draft);
+    const text = [`Created ${created.url}${draft ? " (draft)" : ""}.`, "A person opens or merges it; there is no merge tool."];
+    return { text: text.join(" "), data: { ...created, draft } };
+  }
+
+  /** ci_rerun: GitHub's own re-run of the failed checks, behind the same approval card. */
+  private async ciRerun(caller: Chat, args: { pr?: number; check?: string }): Promise<ToolOutput> {
+    const read = await readPullRequest(caller.workspace, args.pr);
+    const failing = failingChecks(read.checks);
+    if (failing.length === 0) throw denial(409, "no_failure", `#${read.number} has no reported failing checks to re-run`);
+    const target = args.check === undefined ? failing : failing.filter((check) => check.name === args.check);
+    if (target.length === 0) throw denial(409, "no_failure", `Check "${args.check}" has not failed on #${read.number}`);
+    const approved = await this.prApproval(caller, "Re-run the failed checks?", `GitHub re-runs ${target.length === 1 ? `"${target[0]?.name}"` : `${target.length} failed checks`} on #${read.number}.`, [read.url]);
+    if (!approved) return PR_DECLINED;
+    // One re-run per failed check's own run; a check whose link names no run has nothing to
+    // re-run and is reported, never silently skipped.
+    const lines: string[] = [];
+    for (const check of target) {
+      const runId = checkRunId(check.link);
+      if (runId === null) lines.push(`${check.name}: no downloadable run to re-run`);
+      else {
+        await rerunFailed(caller.workspace, runId);
+        lines.push(`${check.name}: re-run started`);
+      }
+    }
+    return { text: `Re-run requested on #${read.number}:\n${lines.join("\n")}`, data: { pr: read.number, reruns: lines } };
+  }
+
+  /**
+   * The approval card pr_create and ci_rerun raise: a confirm through the same
+   * `dc-` gate request_decision uses, so the card, stream, and answer route are the
+   * person's ordinary ones. `auto` skips the ask; the answer rides the tool's output.
+   */
+  private async prApproval(caller: Chat, question: string, message: string, detailLines: string[]): Promise<boolean> {
+    if (this.limits.prTools === "auto") return true;
+    const requestId = `${PR_REQUEST_PREFIX}${randomBytes(8).toString("hex")}`;
+    const pending: PrApprovalPending = { chatId: caller.chatId, answer: null, wake: null };
+    this.prApprovals.set(requestId, pending);
+    try {
+      // Registered chats carry the gate already; a direct run needs it installed before
+      // the card exists, or the person's answer would have no route into this wait.
+      this.installGate(caller);
+      caller.addPendingDecision({ id: requestId, kind: "confirm", title: question, message: [message, ...detailLines].join("\n\n").slice(0, 2_000), createdAt: Date.now() });
+      await this.waitForPrApproval(pending);
+    } finally {
+      this.prApprovals.delete(requestId);
+    }
+    if (pending.answer === null) caller.cancelPendingDecision(requestId);
+    // A confirm's Approve is the only affirmative; every other answer kind declines.
+    return pending.answer !== null && pending.answer.kind === "confirm" && pending.answer.confirmed === true;
+  }
+
+  /** Park until the card is answered, or the cap passes. No timer survives the answer. */
+  private waitForPrApproval(pending: PrApprovalPending): Promise<void> {
+    if (pending.answer !== null) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        pending.wake = null;
+        resolve();
+      };
+      pending.wake = () => {
+        if (pending.answer !== null) done();
+      };
+      const timer = setTimeout(done, DEFAULT_WAIT_MS);
+      timer.unref?.();
+      // The card can have been answered between the first check and this registration.
+      pending.wake();
+    });
   }
 
 
@@ -960,6 +1068,8 @@ export class Orchestrator {
    * be pinned by an answer nobody gave.
    */
   private readonly meshPairs = new Map<string, MeshPairPending>();
+  /** PR approval cards in flight (pr_create, ci_rerun), by request id. */
+  private readonly prApprovals = new Map<string, PrApprovalPending>();
 
   /**
    * `request_decision`: a delegated worker parks until the person answers an explicit decision.
@@ -1608,18 +1718,37 @@ export class Orchestrator {
     await this.decisionStore.write(this.decisions);
   }
 
-  /** Install the decision and memory gates on a chat the manager registered (a resumed thread answers through them too). */
+  /** Install the decision, PR-approval, and memory gates on a chat the manager registered. */
   private installGate(chat: Chat): void {
-    // A pairing card is answered first — its pin is this orchestrator's own business, not a
-    // StoredDecision's — and everything else falls through to the decisions' gate unchanged.
+    // A pairing card and a PR approval card are answered first — each pin or push is this
+    // orchestrator's own business, not a StoredDecision's — and everything else falls through
+    // to the decisions' gate unchanged.
     chat.decisionGate = (requestId, outcome, answer, reason) =>
-      this.answerMeshPair(chat, requestId, answer) || this.answerGate(chat, requestId, outcome, answer, reason);
+      this.answerMeshPair(chat, requestId, answer) || this.answerPrApproval(chat, requestId, answer) || this.answerGate(chat, requestId, outcome, answer, reason);
     // A Remember-this card belongs to the bot whose thread raised it; a harness question is
     // never routed here (chat.answer only calls this for `mem-` ids).
     chat.memoryGate = (requestId, outcome, answer) => this.answerMemory(chat, requestId, answer, outcome);
     // A routine card is the same kind of question on the same route: only the chat that raised
     // it answers, and only that answer creates the routine.
     chat.routineGate = (requestId, outcome, answer) => this.answerRoutine(chat, requestId, answer, outcome);
+  }
+
+  /**
+   * The gate one PR tool's approval card answers: the person's Approve or Deny through the
+   * ordinary request route wakes the parked pr_create or ci_rerun call. Only the chat that
+   * raised the card may answer it, and only the first answer counts; anything else falls
+   * through so the mesh pair's gate (or the decisions' own) says what happened.
+   */
+  private answerPrApproval(chat: Chat, requestId: string, answer: InteractionAnswer): boolean {
+    if (!requestId.startsWith(PR_REQUEST_PREFIX)) return false;
+    const pending = this.prApprovals.get(requestId);
+    if (!pending || pending.answer !== null) return false;
+    // Matched by chat id only: the card is raised on the caller's own live chat.
+    if (pending.chatId !== chat.chatId) return false;
+    // Deny and dismiss are the same refusal: neither pushes anything.
+    pending.answer = answer;
+    pending.wake?.();
+    return true;
   }
 
   /**
