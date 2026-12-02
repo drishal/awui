@@ -217,7 +217,7 @@ import { git } from "./git.js";
 import { commitStaged, GitActionError, stageFiles, unstageFiles } from "./git-actions.js";
 import { runCommand, runShellCommand } from "./run-command.js";
 import { PrWatches, readPrSnapshot, repairPrompt, clipRepairLog } from "./pr-watches.js";
-import type { RunResult, WorktreeInfo } from "../shared/protocol.js";
+import type { PermissionModeInfo, RunResult, WorktreeInfo } from "../shared/protocol.js";
 
 /** A setup command's limits: a real install can take minutes, and its output is read in a dialog. */
 const SETUP_TIMEOUT_MS = 5 * 60_000;
@@ -2248,7 +2248,10 @@ export async function createApp(deps: AppDeps) {
     // A cold probe spawns the harness in the project: evaluate its .envrc off the event loop first.
     await prepareSpawnEnv(ws.path);
     try {
-      res.json(await modelCatalog.get(adapter, ws.path, req.query.refresh === "1"));
+      const catalog = await modelCatalog.get(adapter, ws.path, req.query.refresh === "1");
+      // The permission modes a fresh chat could start in, so the start screen can offer them before any child exists.
+      const permissionModes = (await adapter.listPermissionModes?.().catch(() => [] as PermissionModeInfo[])) ?? [];
+      res.json({ ...catalog, ...(permissionModes.length > 0 ? { permissionModes, defaultPermissionMode: (permissionModes.find((m) => m.isDefault) ?? permissionModes[0])?.id } : {}) });
     } catch (error) {
       throw new ChatError(502, "models_unavailable", `${adapter.displayName} could not list its models: ${errorMessage(error)}`);
     }

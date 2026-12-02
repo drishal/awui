@@ -107,7 +107,7 @@ const POLICIES: Record<string, CodexPolicy> = {
 
 const PERMISSION_MODES: PermissionModeInfo[] = [
   { id: "read-only", label: "Read only", description: "Reads and searches; asks before any command, and edits are refused" },
-  { id: "auto", label: "Auto", description: "Edits files in the workspace and asks before commands or network access" },
+  { id: "auto", label: "Auto", description: "Edits files in the workspace and asks before commands or network access", isDefault: true },
   { id: "full-access", label: "Full access", description: "Runs anything without asking, anywhere on this machine", caution: true },
 ];
 

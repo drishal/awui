@@ -192,7 +192,7 @@ const FENCED_THOUGHT = [
   "Either form works.",
 ].join("\n");
 const FAKE_PERMISSION_MODES: PermissionModeInfo[] = [
-  { id: "default", label: "Ask first", description: "Asks before edits and commands" },
+  { id: "default", label: "Ask first", description: "Asks before edits and commands", isDefault: true },
   { id: "acceptEdits", label: "Accept edits", description: "Edits files without asking; asks before commands" },
   { id: "bypass", label: "Bypass", description: "Runs everything without asking", caution: true },
 ];

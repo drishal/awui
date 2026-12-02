@@ -473,6 +473,8 @@ export interface PermissionModeInfo {
   description: string;
   /** Nothing is asked or checked in this mode: clients mark it while it is on. */
   caution?: boolean;
+  /** The mode a fresh chat starts in, when that is not the first one listed (Codex starts in Auto). */
+  isDefault?: boolean;
 }
 
 /** A conversation's primary-agent role (OpenCode's Build, Plan, or a plugin primary). */

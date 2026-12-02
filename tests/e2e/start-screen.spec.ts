@@ -1,6 +1,6 @@
 // The start screen: the main pane with no chat — one question, a box, and the
 // agent and folder chips. Nothing spawns until a send.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
 const box = "Message";
@@ -219,6 +219,96 @@ test("words typed on a new tab's start screen are still there when its tab is sh
   await page.getByRole("textbox", { name: box }).press("Enter");
   await expect(page.getByTestId("user-prompt")).toHaveText(["words I have not sent"]);
   await expect(tabs(page)).toHaveCount(before);
+});
+
+/** What a menu shows on each frame for `ms`: its box and the crop and offset still on it. */
+const watchMenu = (page: Page, selector: string, ms: number) =>
+  page.evaluate(
+    ([sel, span]) =>
+      new Promise<{ left: number; bottom: number; moved: number; cropped: number }[]>((done) => {
+        const frames: { left: number; bottom: number; moved: number; cropped: number }[] = [];
+        const t0 = performance.now();
+        const tick = () => {
+          const el = document.querySelector(sel as string);
+          if (el) {
+            const r = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const matrix = style.transform === "none" ? null : new DOMMatrixReadOnly(style.transform);
+            const crop = /inset\((-?[\d.]+)px/.exec(style.clipPath);
+            frames.push({ left: r.left, bottom: r.bottom, moved: matrix ? Math.abs(matrix.m41) + Math.abs(matrix.m42) : 0, cropped: crop ? Math.max(0, Number(crop[1])) : 0 });
+          }
+          if (performance.now() - t0 < (span as number)) requestAnimationFrame(tick);
+          else done(frames);
+        };
+        tick();
+      }),
+    [selector, ms] as const,
+  );
+
+test("the agent, model, permission and folder menus open above their chips on one left edge", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  const card = page.locator(".composer-card");
+  const chips = [
+    ["Agent for this chat", ".harness-menu:not(.permission-menu)"],
+    ["Model", ".model-pop"],
+    ["Permissions: Ask first", ".permission-menu"],
+    ["Folder: alpha", ".folder-menu"],
+  ] as const;
+  for (const [name, menu] of chips) {
+    const chip = name === "Model" ? card.getByTestId("model-picker") : card.getByRole("button", { name: new RegExp(`^${name}`) });
+    await chip.click();
+    const pop = page.locator(menu);
+    await expect(pop).toBeVisible();
+    // Let the open settle, then compare the boxes: the menu's left edge is the chip's less 4px, and it ends above the chip.
+    await expect.poll(async () => (await pop.evaluate((el) => (el as HTMLElement).dataset.morph !== undefined ? getComputedStyle(el).transform : "none"))).toBe("none");
+    const [c, m] = [(await chip.boundingBox())!, (await pop.boundingBox())!];
+    expect(Math.abs(m.x - (c.x - 4)), name).toBeLessThanOrEqual(1.5);
+    expect(m.y + m.height, name).toBeLessThanOrEqual(c.y);
+    await page.keyboard.press("Escape");
+    await expect(pop).toHaveCount(0);
+  }
+});
+
+test("a composer menu drifts back toward its chip as it closes, and the next one comes out of the one it replaces", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  const card = page.locator(".composer-card");
+  await card.getByTestId("model-picker").click();
+  await expect(page.locator(".model-pop")).toBeVisible();
+  await page.waitForTimeout(300);
+  // Closing is not only a fade: some frame shows the panel offset toward its chip (its text never cropped).
+  const leaving = watchMenu(page, ".model-pop", 400);
+  await page.keyboard.press("Escape");
+  const closing = await leaving;
+  expect(Math.max(...closing.map((f) => f.cropped + f.moved))).toBeGreaterThan(4);
+
+  // Choosing another chip while one is open: the new menu's first frame is where the old one stood, and it arrives at its own place.
+  await card.getByTestId("model-picker").click();
+  await expect(page.locator(".model-pop")).toBeVisible();
+  await page.waitForTimeout(300);
+  const arriving = watchMenu(page, ".permission-menu:not(.is-leaving)", 450);
+  await card.getByRole("button", { name: /^Permissions/ }).click();
+  const frames = await arriving;
+  expect(frames.length).toBeGreaterThan(2);
+  const final = frames[frames.length - 1]!;
+  expect(Math.abs(frames[0]!.left - final.left)).toBeGreaterThan(20);
+  expect(Math.abs(final.left - frames[frames.length - 2]!.left)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".model-pop")).toHaveCount(0);
+});
+
+test("the start screen offers the harness's permission modes, and the pick is where the new chat starts", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  const chip = page.locator(".composer-card").getByRole("button", { name: /^Permissions: Ask first/ });
+  await expect(chip).toBeVisible();
+  await chip.click();
+  await page.getByRole("option", { name: "Accept edits" }).click();
+  await expect(page.locator(".composer-card").getByRole("button", { name: /^Permissions: Accept edits/ })).toBeVisible();
+  await page.getByRole("textbox", { name: box }).fill("start in accept edits");
+  await page.getByRole("textbox", { name: box }).press("Enter");
+  await expect(page.getByTestId("user-prompt")).toHaveText(["start in accept edits"]);
+  await expect(page.getByTestId("permission-picker")).toHaveAttribute("data-mode", "acceptEdits");
 });
 
 test("a project's + opens its start screen in a new tab, without replacing the shown history", async ({ page }) => {

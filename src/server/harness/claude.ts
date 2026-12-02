@@ -127,7 +127,7 @@ function toolsMcpArgs(toolEnv: NodeJS.ProcessEnv | undefined): string[] {
 
 /** Claude Code's permission modes, in the order its own Shift+Tab cycle and docs give them. */
 const PERMISSION_MODES: PermissionModeInfo[] = [
-  { id: "default", label: "Ask first", description: "Asks before edits and commands your rules do not allow" },
+  { id: "default", label: "Ask first", description: "Asks before edits and commands your rules do not allow", isDefault: true },
   { id: "acceptEdits", label: "Accept edits", description: "Makes file edits without asking; still asks before most commands" },
   { id: "plan", label: "Plan", description: "Researches and plans; changes nothing" },
   { id: "auto", label: "Auto", description: "A safety check approves routine actions and stops risky ones" },

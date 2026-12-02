@@ -42,7 +42,7 @@ import type {
   RoomInfo,
   BotProfile,
   PinnedPageView,
-  AgentInfo, ModelInfo,
+  AgentInfo, ModelInfo, PermissionModeInfo,
   ProjectSession,
   PushNote,
   RotateResult,
@@ -1090,12 +1090,16 @@ export function App() {
   // Primary roles, not worker-agent ids. A null selection deliberately means OpenCode's default.
   const [startAgents, setStartAgents] = useState<AgentInfo[]>([]);
   const [startAgent, setStartAgent] = useState<string | null>(null);
+  // The permission modes a fresh chat could start in, the harness's own default, and the pick here (null = the default).
+  const [startModes, setStartModes] = useState<PermissionModeInfo[]>([]);
+  const [startModeDefault, setStartModeDefault] = useState<string | null>(null);
+  const [startPermission, setStartPermission] = useState<string | null>(null);
   const modelFetch = useRef(0);
   const modelsKey = useRef<string | null>(null);
   const loadStartModels = async (forHarness: string, forWs: WorkspaceInfo, refresh = false): Promise<ModelInfo[]> => {
     const seq = ++modelFetch.current;
     try {
-      const { models, defaultModel, thinkingLevels, agents } = await api<{ models: ModelInfo[]; agents?: AgentInfo[]; defaultModel?: { model: string; thinkingLevel: string | null } | null; thinkingLevels?: string[] }>(`/api/harnesses/${encodeURIComponent(forHarness)}/models?workspaceId=${encodeURIComponent(forWs.id)}${refresh ? "&refresh=1" : ""}`);
+      const { models, defaultModel, thinkingLevels, agents, permissionModes, defaultPermissionMode } = await api<{ models: ModelInfo[]; agents?: AgentInfo[]; defaultModel?: { model: string; thinkingLevel: string | null } | null; thinkingLevels?: string[]; permissionModes?: PermissionModeInfo[]; defaultPermissionMode?: string }>(`/api/harnesses/${encodeURIComponent(forHarness)}/models?workspaceId=${encodeURIComponent(forWs.id)}${refresh ? "&refresh=1" : ""}`);
       if (seq === modelFetch.current) {
         setStartModels(models);
         // Only a default that names a model the list actually offers is shown; anything else is no better than "Default model".
@@ -1108,6 +1112,9 @@ export function App() {
         const roles = agents ?? [];
         setStartAgents(roles);
         setStartAgent((picked) => picked && roles.some((a) => a.id === picked) ? picked : null);
+        setStartModes(permissionModes ?? []);
+        setStartModeDefault(defaultPermissionMode ?? null);
+        setStartPermission((picked) => (picked && permissionModes?.some((m) => m.id === picked) ? picked : null));
       }
       return models;
     } catch {
@@ -1116,6 +1123,7 @@ export function App() {
         setStartDefault(null);
         setStartAgents([]);
         setStartLevels([]);
+        setStartModes([]);
       }
       return [];
     }
@@ -1131,6 +1139,8 @@ export function App() {
       setStartAgents([]);
       setStartAgent(null);
       setStartThinking("");
+      setStartModes([]);
+      setStartPermission(null);
       return;
     }
     // Another harness or folder: the list on screen belongs to the old one, so drop it (and the
@@ -1145,6 +1155,8 @@ export function App() {
       setStartAgents([]);
       setStartAgent(null);
       setStartThinking("");
+      setStartModes([]);
+      setStartPermission(null);
     }
     void loadStartModels(harnessId, workspace);
   }, [chatId, harnessId, workspace?.id]);
@@ -1184,6 +1196,8 @@ export function App() {
       // An empty pick from the creation chip is the harness default: send no agent override.
       if (startAgent) body.agent = startAgent;
       const snapshot = await api<ChatSnapshot>("/api/chats", { body, idempotencyKey: keys.create });
+      // The permission pick applies to the chat just made, before its first prompt runs; a refusal leaves the harness's own mode.
+      if (startPermission && startPermission !== startModeDefault) await api(`/api/chats/${snapshot.chatId}/config`, { method: "PATCH", body: { permissionMode: startPermission } }).catch(() => undefined);
       // A create is never undone by the user going elsewhere while it ran (a tab
       // switch, another open): the chat keeps its tab and its prompt, landing in
       // the background below. startingRef already guarantees one create at a time,
@@ -1212,6 +1226,7 @@ export function App() {
       setStartModel(null);
       setStartAgent(null);
       setStartThinking("");
+      setStartPermission(null);
       if (token !== nav.current) {
         // The user went elsewhere while the harness spawned: the chat keeps its tab —
         // the draft that sent it, else a background one after the view — and does not
@@ -3307,6 +3322,9 @@ export function App() {
                 agents={startAgents}
                 agent={startAgent}
                 onAgent={setStartAgent}
+                permissionModes={startModes}
+                permission={startPermission ?? startModeDefault}
+                onPermission={setStartPermission}
                 workspace={projectScoped(boot?.harnesses ?? [], harnessId ?? "") ? workspace : null}
                 recent={recent}
                 onPickFolder={() => {
