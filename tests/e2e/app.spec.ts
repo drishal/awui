@@ -2547,7 +2547,7 @@ test("an opened thought's prose fills the row, not a narrow measure", async ({ p
   expect(await size(body.locator("ol > li").first())).toBe(await size(thought.locator(".drow-head").first()));
 });
 
-test("opening a thought fills its text down under the row: the words hold still while the edge uncovers them", async ({ page }) => {
+test("opening a thought springs open and its text fills in down the moving edge, which is soft until it lands", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "widethought");
@@ -2576,10 +2576,13 @@ test("opening a thought fills its text down under the row: the words hold still 
   );
   const growing = frames.filter((f) => f.edge > 1);
   expect(growing.length, "the edge is seen on the way down").toBeGreaterThan(3);
-  expect(growing[growing.length - 1]!.edge, "it grows").toBeGreaterThan(growing[0]!.edge + 20);
-  // The head does not move (the card is settled), so the first line's top must hold still the whole way.
+  const final = frames[frames.length - 1]!.edge;
+  expect(growing[0]!.edge, "it starts below the body's height").toBeLessThan(final - 20);
+  expect(Math.max(...growing.map((f) => f.edge)), "the spring runs a little past the body, then settles back").toBeGreaterThan(final + 0.5);
+  // The first line comes down with the edge, never jumping back up.
   const tops = growing.map((f) => f.top);
-  expect(Math.max(...tops) - Math.min(...tops), "the words do not ride down with the edge").toBeLessThan(1.5);
+  expect(tops[tops.length - 1]!, "the words arrive from above").toBeGreaterThan(tops[0]!);
+  expect(growing.some((f) => f.mask !== "none"), "the edge is soft while it moves").toBe(true);
   expect(frames[frames.length - 1]!.mask, "the soft edge is gone once it has landed").toBe("none");
 });
 
