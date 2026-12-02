@@ -57,7 +57,7 @@ import { DiffBadge, ToolBody } from "./ToolBody.js";
 import { OutputPanel } from "./OutputPanel.js";
 import { FileLink } from "./FileLink.js";
 import { HtmlRenderFrame } from "./HtmlRenderFrame.js";
-import { Collapse } from "./Collapse.js";
+import { Collapse, firstGlyph } from "./Collapse.js";
 import { CopyButton } from "./CopyButton.js";
 import { AgentsCard, ChatIdContext } from "./Subagents.js";
 import { ImageViewer, imageSize } from "./ImageViewer.js";
@@ -115,6 +115,9 @@ function DisclosureRow({
   // Nobody has touched it: follows `autoOpen` (a thought that is streaming), unless a click said otherwise.
   const [open, setOpen] = useRowOpen(rowId, autoOpen ?? defaultOpen);
   const expandable = children !== undefined && children !== null && children !== false;
+  // Where the folded preview's words were, read as the row opens: the body's first line expands down from there.
+  const preview = useRef<HTMLSpanElement>(null);
+  const from = useRef<DOMRect | null>(null);
   return (
     <div className={`drow drow-disclosure${open ? " is-open" : ""}${tone ? ` tone-${tone}` : ""}`} data-testid={testId}>
       <button
@@ -122,7 +125,10 @@ function DisclosureRow({
         className="drow-head process-row-head"
         aria-expanded={expandable ? open : undefined}
         disabled={!expandable}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          from.current = !open && hideSummaryWhenOpen ? firstGlyph(preview.current) : null;
+          setOpen(!open);
+        }}
       >
         <span className="drow-lead">
           <span className="drow-icon">{icon}</span>
@@ -131,7 +137,7 @@ function DisclosureRow({
         {summary && !(open && hideSummaryWhenOpen) ? (
           <>
             <Dot />
-            <span className="drow-summary">{summary}</span>
+            <span className="drow-summary" ref={preview}>{summary}</span>
           </>
         ) : null}
         {after ? <span className="drow-after">{after}</span> : null}
@@ -139,7 +145,7 @@ function DisclosureRow({
         {expandable ? <IconChevronDown size={14} className="drow-chevron" aria-hidden="true" /> : null}
       </button>
       {expandable ? (
-        <Collapse open={open} unfurl fill>
+        <Collapse open={open} unfurl fill from={hideSummaryWhenOpen ? from : undefined}>
           <div className="drow-body">{children}</div>
         </Collapse>
       ) : null}

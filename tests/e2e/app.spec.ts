@@ -2547,7 +2547,7 @@ test("an opened thought's prose fills the row, not a narrow measure", async ({ p
   expect(await size(body.locator("ol > li").first())).toBe(await size(thought.locator(".drow-head").first()));
 });
 
-test("opening a thought springs open and its text fills in down the moving edge, which is soft until it lands", async ({ page }) => {
+test("opening a thought expands its folded line down into the paragraph, on the spring, under a soft edge", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "widethought");
@@ -2556,19 +2556,34 @@ test("opening a thought springs open and its text fills in down the moving edge,
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   await expect(card.locator(":scope > .collapse.is-unfurl.is-settled")).toHaveCount(1);
   const thought = card.getByTestId("thought-row").first();
-  await expect(thought.locator(".drow-head").first()).toBeVisible();
-  // Press the row in the page and sample every frame: the edge's height, and where the first line of words sits.
-  const frames = await thought.evaluate(
+  await expect(thought.locator(".drow-summary")).toBeVisible();
+  // Press the row in the page and sample every frame: the edge's height, and where the words' first glyph is drawn.
+  const { preview, frames } = await thought.evaluate(
     (row) =>
-      new Promise<Array<{ edge: number; top: number; mask: string }>>((resolve) => {
-        const out: Array<{ edge: number; top: number; mask: string }> = [];
+      new Promise<{ preview: { x: number; y: number }; frames: Array<{ edge: number; x: number; y: number; mask: string; gliding: boolean }> }>((resolve) => {
+        const glyph = (root: Element | null) => {
+          if (!root) return null;
+          const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+            const at = (node.textContent ?? "").search(/\S/);
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + 1);
+            const box = range.getBoundingClientRect();
+            return { x: box.left, y: box.top };
+          }
+          return null;
+        };
+        const preview = glyph(row.querySelector(".drow-summary"))!;
+        const frames: Array<{ edge: number; x: number; y: number; mask: string; gliding: boolean }> = [];
         row.querySelector<HTMLElement>(".drow-head")!.click();
         const tick = () => {
           const fold = row.querySelector<HTMLElement>(".collapse");
-          const first = row.querySelector<HTMLElement>(".thought-body li, .thought-body p");
-          if (fold && first) out.push({ edge: fold.getBoundingClientRect().height, top: first.getBoundingClientRect().top, mask: getComputedStyle(fold).maskImage });
-          if (out.length > 5 && fold?.classList.contains("is-settled")) return resolve(out);
-          if (out.length > 200) return resolve(out);
+          const at = glyph(row.querySelector(".thought-body"));
+          if (fold && at) frames.push({ edge: fold.getBoundingClientRect().height, ...at, mask: getComputedStyle(fold).maskImage, gliding: fold.classList.contains("is-from") });
+          if (frames.length > 5 && fold?.classList.contains("is-settled")) return resolve({ preview, frames });
+          if (frames.length > 200) return resolve({ preview, frames });
           requestAnimationFrame(tick);
         };
         tick();
@@ -2576,14 +2591,19 @@ test("opening a thought springs open and its text fills in down the moving edge,
   );
   const growing = frames.filter((f) => f.edge > 1);
   expect(growing.length, "the edge is seen on the way down").toBeGreaterThan(3);
-  const final = frames[frames.length - 1]!.edge;
-  expect(growing[0]!.edge, "it starts below the body's height").toBeLessThan(final - 20);
-  expect(Math.max(...growing.map((f) => f.edge)), "the spring runs a little past the body, then settles back").toBeGreaterThan(final + 0.5);
-  // The first line comes down with the edge, never jumping back up.
-  const tops = growing.map((f) => f.top);
-  expect(tops[tops.length - 1]!, "the words arrive from above").toBeGreaterThan(tops[0]!);
+  const last = frames[frames.length - 1]!;
+  expect(growing[0]!.edge, "it starts below the body's height").toBeLessThan(last.edge - 20);
+  expect(Math.max(...growing.map((f) => f.edge)), "the spring runs a little past the body, then settles back").toBeGreaterThan(last.edge + 0.5);
+  // The words start where the folded line drew them and travel down into the paragraph's place.
+  // (The first frame sampled is a frame into the spring, so it is nearer the preview than the paragraph, not on it.)
+  const first = frames.find((f) => f.gliding)!;
+  expect(first, "the line glides").toBeTruthy();
+  expect(Math.abs(first.x - preview.x), "the first line starts at the preview's words").toBeLessThan(Math.abs(first.x - last.x));
+  expect(Math.abs(first.y - preview.y), "on the preview's line").toBeLessThan(Math.abs(first.y - last.y));
+  expect(last.y, "and comes down into the body").toBeGreaterThan(first.y + 10);
+  expect(last.x, "under the row's title").toBeLessThan(first.x - 20);
   expect(growing.some((f) => f.mask !== "none"), "the edge is soft while it moves").toBe(true);
-  expect(frames[frames.length - 1]!.mask, "the soft edge is gone once it has landed").toBe("none");
+  expect(last.mask, "the soft edge is gone once it has landed").toBe("none");
 });
 
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {

@@ -369,6 +369,8 @@ test.describe("shared look in config.yml", () => {
     expect(await thought.locator(".drow-icon svg").evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
     await thought.locator(".drow-head").click();
     await expect(thought.locator(".thought-body")).toBeVisible();
+    // The folded line glides down into the body as it opens: measure where it lands, not a frame of the glide.
+    await expect(thought.locator(".collapse.is-settled")).toHaveCount(1);
     const textBody = await thought.locator(".thought-body").boundingBox();
     expect(Math.abs((textBody?.x ?? 0) - thoughtTitle.x)).toBeLessThanOrEqual(1);
     // And on the next page load.

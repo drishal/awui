@@ -419,6 +419,39 @@
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fill-fade)), transparent);
 }
 
+/* A thought's folded line expanding into its body (Collapse.tsx's `from`): the body's first line starts in the row
+   above, where the preview was, and glides down into place. The body may show above the edge for that, so the mask
+   reaches up by --fill-rise (no-clip lets it paint outside the box) and a clip-path holds the edge below and the row's
+   sides. The line is already at full strength when the preview goes, so the rows' fade-in and the 10px ride are off. */
+@property --fill-rise {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.collapse.is-unfurl.is-fill.is-from {
+  /* For the glide it overlaps the row above; a click there belongs to the row. */
+  pointer-events: none;
+  opacity: 1;
+  transition: none;
+  mask-size: 100% calc(100% + var(--fill-rise));
+  mask-position: 0 calc(-1 * var(--fill-rise));
+  mask-repeat: no-repeat;
+  mask-clip: no-clip;
+  /* The mask no longer bounds the body (no-clip), so the clip does: the edge below and the row's sides, open above. */
+  clip-path: inset(calc(-1 * var(--fill-rise)) 0 0 0);
+}
+
+.collapse.is-unfurl.is-fill.is-from > .collapse-inner {
+  overflow: visible;
+}
+
+.collapse.is-unfurl.is-fill.is-from > .collapse-inner > *,
+.collapse.is-unfurl.is-fill.is-from.is-open > .collapse-inner > * {
+  transform: none;
+  transition: none;
+}
+
 /* Done growing: a focus ring or a shadow at the edge is no longer clipped. */
 .collapse.is-settled > .collapse-inner {
   overflow: visible;

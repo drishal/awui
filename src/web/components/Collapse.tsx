@@ -37,11 +37,31 @@ function timeOf(el: Element, name: string, fallback: number): number {
 /** How far the soft edge reaches into the text as it fills down (px): wide while the edge starts, gone as it lands. */
 const FILL_FADE = 26;
 
+/** The box of the first visible character under `root` (a text's first glyph), or null when it has no text. */
+export function firstGlyph(root: Element | null): DOMRect | null {
+  if (!root) return null;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const text = node.textContent ?? "";
+    const at = text.search(/\S/);
+    if (at < 0) continue;
+    const range = document.createRange();
+    range.setStart(node, at);
+    range.setEnd(node, at + 1);
+    const box = range.getBoundingClientRect();
+    if (box.width > 0 || box.height > 0) return box;
+  }
+  return null;
+}
+
 /**
  * `unfurl`: a tool card's body, which unfurls on the spring instead of growing on grid rows (motion.css).
  * `fill` (with `unfurl`): a small disclosure's text also fades in along the moving edge (a thought, a notice).
+ * `from`: where the body's words were drawn folded (the first glyph of a thought's one-line preview, read before the
+ * row opened). The body's first line starts there and glides down into place on the spring while the rest unrolls
+ * under the edge, so the folded line itself reads as expanding down into the paragraph.
  */
-export function Collapse({ open, unfurl = false, fill = false, children }: { open: boolean; unfurl?: boolean; fill?: boolean; children: ReactNode }) {
+export function Collapse({ open, unfurl = false, fill = false, from, children }: { open: boolean; unfurl?: boolean; fill?: boolean; from?: { current: DOMRect | null } | undefined; children: ReactNode }) {
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState(open);
   // Open and done growing: the content may spill (a focus ring, a code block's shadow) instead of being clipped.
@@ -72,12 +92,36 @@ export function Collapse({ open, unfurl = false, fill = false, children }: { ope
     const grow = el.animate([{ height: "0px" }, { height: `${height}px` }], { duration, easing });
     // The edge's fade closes up on a plain ease-out (a spring's overshoot would reach a negative length), over the same clock.
     const fade = fill ? el.animate([{ "--fill-fade": `${FILL_FADE}px` }, { "--fill-fade": "0px" }], { duration, easing: "ease-out" }) : null;
+    // The folded line expands into the body: its first glyph starts where the preview's was, then rides the spring home.
+    const start = fill ? (from?.current ?? null) : null;
+    if (from) from.current = null;
+    const body = el.firstElementChild?.firstElementChild as HTMLElement | null | undefined;
+    let line: Animation | null = null;
+    if (start && body) {
+      // is-from lifts the clip above the edge (the line starts in the row above) and the CSS ride, so the box read here
+      // is the glyph's resting place, not one 10px up.
+      el.classList.add("is-from");
+      const end = firstGlyph(body);
+      const dx = end ? start.left - end.left : 0;
+      const dy = end ? start.top - end.top : 0;
+      if (end && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+        el.style.setProperty("--fill-rise", `${Math.ceil(Math.max(0, -dy) + start.height)}px`);
+        line = body.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration, easing });
+        line.finished.then(lift, () => undefined);
+      } else lift();
+    }
+    function lift() {
+      el?.classList.remove("is-from");
+      el?.style.removeProperty("--fill-rise");
+    }
     // Shut again mid-grow: the shrink takes over from the rows' transition.
     return () => {
       grow.cancel();
       fade?.cancel();
+      line?.cancel();
+      lift();
     };
-  }, [unfurl, fill, expanded]);
+  }, [unfurl, fill, expanded, from]);
 
   useLayoutEffect(() => {
     if (open) {
