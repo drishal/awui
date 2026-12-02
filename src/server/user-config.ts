@@ -352,6 +352,9 @@ const schema = z
         callsPerMinute: z.number().int().min(1).max(6000).optional(),
         dailyBotCostMax: z.number().nonnegative().nullable().optional(),
         dailyBotInvocationsMax: z.number().int().nonnegative().nullable().optional(),
+        /** Optional full `harness/model` glob lists; denial wins, and an allowlist is an outer ceiling. */
+        allowedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
+        deniedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
       })
       .strict()
       .optional(),

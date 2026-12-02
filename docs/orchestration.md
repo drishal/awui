@@ -591,6 +591,8 @@ orchestration:
   callsPerMinute: 60        # tool calls one chat may make in a minute
   dailyBotCostMax: null       # dollars all bots may spend per UTC day before new work stops
   dailyBotInvocationsMax: null # room runs plus delegated tasks per UTC day before new work stops
+  allowedModels: [pi/local2/**, claude/sonnet] # allowed harness/provider/id globs; [] allows none
+  deniedModels: [pi/local2/huge] # denied wins over allowed; * stays in a segment, ** crosses /
 ```
 
 | Limit | Default | Where |
@@ -608,6 +610,16 @@ orchestration:
 | Wake prompts per parent per hour | 20 | `maxWakesPerHour` |
 | All bots' dollars per UTC day | no cap | `dailyBotCostMax` |
 | All bots' invocations per UTC day | no cap | `dailyBotInvocationsMax` |
+| Model glob rules per list | 64 rules, each 512 characters | `allowedModels`, `deniedModels` |
+
+**Model ceiling.** `allowedModels` and `deniedModels` are full-string globs on the canonical
+`harness/provider/model` key. `*` and `?` stay inside one `/` segment; `**` crosses it. An unset
+allowlist permits all models, an empty one none. Denial always wins. A bare harness resolves its
+actual default model through the catalog before it is judged. Both `delegate_task` and
+`resident_agent` answer `model_not_allowed` (403) with the bounded allowed alternatives before any
+chat is started. A named bot or shared profile is refused at use time, including a reopen after a
+policy change, never silently swapped to another model. No per-model hint text is interpreted.
+
 
 **Spend caps.** Beside the delegation counts above, three budgets stop new bot work without
 touching work already running: a bot's own `maxCost` (dollars, USD) and `maxInvocations` on the
@@ -666,6 +678,7 @@ parsing the words:
 | `not_your_bot` | 403 | `routine_propose` named a bot other than the caller's own |
 | `delegated_caller` | 403 | a delegated worker may not schedule a heartbeat; the chat that delegated it can |
 | `mode_escalation_denied` | 403 | a permission mode broader than the caller's own |
+| `model_not_allowed` | 403 | the target model is denied or outside `allowedModels`; alternatives are named |
 | `max_depth` | 429 | the caller is already as deep as delegation goes |
 | `too_many_tasks` | 429 | a per-chat, per-server, or depth cap |
 | `too_many_proposals` | 429 | three routine proposals already wait on this chat's answer |

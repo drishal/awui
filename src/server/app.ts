@@ -175,8 +175,9 @@ import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
 import { readAwuiConfig, writeAwuiConfig } from "./awui-settings.js";
 import { breakdownRules, readUserConfig, uiSettings } from "./user-config.js";
-import { agentProfiles } from "./config.js";
+import { agentProfiles, orchestrationModelPolicy } from "./config.js";
 import { gatherMcpInventory } from "./mcp-inventory.js";
+import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { HerdrError, type Herdr } from "./herdr.js";
 import type { DeviceHost } from "./device-host.js";
 import { SessionMarks } from "./session-marks.js";
@@ -325,6 +326,8 @@ export interface AppDeps {
   projectConfigTrust?: ProjectConfigTrust;
   /** The orchestration surface's bounds, read at each use; config.yml's `orchestration:` (none: the defaults). */
   orchestrationLimits?: () => OrchestrationLimits;
+  /** The model allow/deny policy, read at each use; absent enforces no restriction. */
+  orchestrationModelPolicy?: () => ModelPolicy;
   /** How long a handoff's briefing writer may run before the summary from code goes instead (default 120 s; tests shorten it). */
   handoffWriterTimeoutMs?: number;
   /** How long a repeat of a handoff request with the same Idempotency-Key waits for the first (default a writer's timeout and a little more). */
@@ -772,6 +775,7 @@ export async function createApp(deps: AppDeps) {
   // Delegated tasks: one record store in the state folder, shared by every chat in this process.
   // The limits come from config.yml, read at each use, so a changed number needs no restart.
   const orchestrationLimits = deps.orchestrationLimits ?? (() => DEFAULT_ORCHESTRATION_LIMITS);
+  const modelPolicy = deps.orchestrationModelPolicy ?? (() => orchestrationModelPolicy(userConfig()));
   // Review-gated integration (review.ts): finished isolated workers are recorded here for a
   // person's review; the apply is races.ts's own head-checked patch. Created before the
   // orchestrator, which hands it the finished isolated workers and reads the decisions back.
@@ -807,6 +811,7 @@ export async function createApp(deps: AppDeps) {
     profiles: deps.configDir === undefined ? undefined : () => agentProfiles(userConfig()),
     modelCatalog,
     limits: orchestrationLimits,
+    modelPolicy,
     budgetNotes: claimBudgetLine,
     ...(deps.orchestrationPeers ? { peers: deps.orchestrationPeers } : {}),
     heartbeats,

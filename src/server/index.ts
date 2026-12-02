@@ -10,8 +10,9 @@ import { createApp, RECENT_SESSIONS_PER_HARNESS } from "./app.js";
 import { ChatManager } from "./chats/manager.js";
 import { ModelCatalog } from "./model-catalog.js";
 import { RoomManager } from "./boards/manager.js";
-import { ConfigError, loadConfig, migrateStateDir, orchestrationLimits } from "./config.js";
+import { ConfigError, loadConfig, migrateStateDir, orchestrationLimits, orchestrationModelPolicy } from "./config.js";
 import type { OrchestrationLimits } from "./orchestration/limits.js";
+import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { liveOmpChildren } from "./harness/omp.js";
 import { HarnessRegistry } from "./harness/registry.js";
 import { hashPassword, loadCredentials, PasswordAuth } from "./auth.js";
@@ -136,19 +137,29 @@ function meshSetting(dir: string | null, initial: UserConfig | undefined): () =>
  * the wall clock, the call and wake budgets) and its on/off switch apply without a restart, the way
  * `herdr` does. A file broken since startup keeps the last good answer.
  */
-function orchestrationSetting(dir: string | null, initial: UserConfig | undefined): () => OrchestrationLimits {
+interface OrchestrationSetting {
+  (): OrchestrationLimits;
+  modelPolicy(): ModelPolicy;
+}
+function orchestrationSetting(dir: string | null, initial: UserConfig | undefined): OrchestrationSetting {
   let limits = orchestrationLimits(initial);
-  let at = Date.now();
-  return () => {
-    if (Date.now() - at < 2000) return limits;
-    at = Date.now();
-    try {
-      limits = orchestrationLimits(readUserConfig(dir)?.config);
-    } catch {
-      // Startup logged the file's problems, and the last good answer is better than none.
+  let policy = orchestrationModelPolicy(initial);
+  let at = 0;
+  const reload = () => {
+    if (Date.now() - at >= 2000) {
+      at = Date.now();
+      try {
+        const config = readUserConfig(dir)?.config;
+        limits = orchestrationLimits(config);
+        policy = orchestrationModelPolicy(config);
+      } catch {
+        // Startup logged the file's problems, and the last good answer is better than none.
+      }
     }
-    return limits;
   };
+  const effective = () => { reload(); return limits; };
+  effective.modelPolicy = () => { reload(); return policy; };
+  return effective;
 }
 
 async function main(): Promise<void> {
@@ -537,6 +548,7 @@ async function main(): Promise<void> {
     stateDir: config.stateDir,
     invites: new InviteStore(invitesFileOf(config.stateDir)),
     orchestrationLimits: orchLimits,
+    orchestrationModelPolicy: orchLimits.modelPolicy,
     orchestrationPeers: {
       manager: meshPeers,
       enabled: () => meshEnabled(userNow(), process.env),

@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { configDir, configEnv, launchSettings, migrateConfigDir, readUserConfig, uiSettings, UserConfigError } from "../../src/server/user-config.js";
-import { claudeSettings, orchestrationLimits } from "../../src/server/config.js";
+import { claudeSettings, orchestrationLimits, orchestrationModelPolicy } from "../../src/server/config.js";
 import { DEFAULT_ORCHESTRATION_LIMITS } from "../../src/server/orchestration/limits.js";
 import { tempDir } from "../helpers/app.js";
 
@@ -133,6 +133,18 @@ herdr_socket: ~/run/herdr.sock
     expect(() => readUserConfig(folder("orchestration:\n  maxChildrenPerChat: 0\n"))).toThrow(/orchestration\.maxChildrenPerChat/);
     expect(() => readUserConfig(folder("orchestration:\n  taskWallClockMs: 1000\n"))).toThrow(/orchestration\.taskWallClockMs/);
     expect(() => readUserConfig(folder("orchestration:\n  tasksPerChat: 4\n"))).toThrow(/orchestration/);
+
+
+  });
+
+  it("reads optional model allowlists, refusing malformed rules without guessing", () => {
+    const read = readUserConfig(folder("orchestration:\n  allowedModels: [pi/local2/**, claude/sonnet]\n  deniedModels: [pi/local2/huge]\n"));
+    expect(read?.config.orchestration).toMatchObject({ allowedModels: ["pi/local2/**", "claude/sonnet"], deniedModels: ["pi/local2/huge"] });
+    expect(orchestrationModelPolicy(read?.config)).toEqual({ allowedModels: ["pi/local2/**", "claude/sonnet"], deniedModels: ["pi/local2/huge"] });
+    expect(orchestrationModelPolicy(undefined)).toEqual({});
+    expect(orchestrationModelPolicy(readUserConfig(folder("orchestration: {}\n"))?.config)).toEqual({});
+    expect(() => readUserConfig(folder("orchestration:\n  allowedModels: [pi]\n"))).toThrow(/allowedModels/);
+    expect(() => readUserConfig(folder("orchestration:\n  deniedModels: [pi/model with space]\n"))).toThrow(/deniedModels/);
   });
 
   it("names the bad key instead of guessing", () => {

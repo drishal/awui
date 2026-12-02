@@ -566,6 +566,62 @@ describe("thread_read", () => {
     expect((whole.body.data as { truncated: boolean }).truncated).toBe(false);
   });
 
+  it("enforces configured model rules for delegates and new resident profiles", async () => {
+    const folder = tempDir("awui-model-policies-");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "config.yml"), "orchestration:\n  allowedModels: [fake/fake/echo]\n  deniedModels: [fake/fake/slow]\n");
+    const app = await makeTestApp({ configDir: folder });
+    t = app;
+    const a = await signedIn(app);
+    const ws = (await a.post("/api/workspaces/open").send({ path: app.project })).body as WorkspaceInfo;
+    const bot = await makeBot(a, { name: "Slow reviewer", model: "fake/slow" });
+    const chat = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const token = tokenOf(app, chat.chatId);
+    const before = app.manager.list().length;
+
+    const refused = await call(a, token, "delegate_task", { brief: "do not start this model", harness: "fake", model: "fake/slow" });
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe("model_not_allowed");
+    expect(refused.body.message).toContain("Allowed alternatives: fake/fake/echo");
+    expect(app.manager.list()).toHaveLength(before);
+    await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: bot.id });
+
+    const resident = await call(a, token, "resident_agent", { name: "slow-resident", profile: bot.id, prompt: "do not open" });
+    expect(resident.status).toBe(403);
+    expect(resident.body.code).toBe("model_not_allowed");
+    expect(app.manager.list()).toHaveLength(before + 1);
+    // Let the first use settle, so the next reaches the policy check rather than the busy guard.
+    writeFileSync(path.join(folder, "config.yml"), "");
+    const opened = await call(a, token, "resident_agent", { name: "existing-slow", profile: bot.id, prompt: "open while unrestricted" });
+    expect(opened.status).toBe(200);
+    if (opened.status === 200) await waitUntil(() => app.manager.list().find((item) => item.nativeId === opened.body.data.nativeId)?.status === "idle");
+    writeFileSync(path.join(folder, "config.yml"), "orchestration:\n  deniedModels: [fake/fake/slow]\n");
+    const reopened = await call(a, token, "resident_agent", { name: "existing-slow", prompt: "must not run now" });
+    expect(reopened.status).toBe(403);
+    expect(reopened.body.code).toBe("model_not_allowed");
+    expect(reopened.body.message).toContain("fake/slow");
+
+    const started = await call(a, token, "delegate_task", { brief: "this model is permitted", model: "fake/fake/echo" });
+    expect(started.status).toBe(200);
+    expect(app.manager.get(started.body.data.childChatId).snapshot().config.model).toBe("fake/echo");
+    await call(a, token, "thread_wait", { taskIds: [started.body.data.taskId], waitMs: 15_000 });
+  });
+
+  it("resolves a bare harness default before enforcing denied model globs", async () => {
+    const folder = tempDir("awui-default-policy-");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "config.yml"), "orchestration:\n  deniedModels: [fake/fake/slow]\n");
+    const app = await makeTestApp({ configDir: folder });
+    t = app;
+    const a = await signedIn(app);
+    const ws = (await a.post("/api/workspaces/open").send({ path: app.project })).body as WorkspaceInfo;
+    const chat = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const token = tokenOf(app, chat.chatId);
+    const bare = await call(a, token, "delegate_task", { brief: "default fake echo only" });
+    expect(bare.status).toBe(200);
+    await call(a, token, "thread_wait", { taskIds: [bare.body.data.taskId], waitMs: 15_000 });
+  });
+
   it("lists shared profiles and applies the chosen model and thinking to its child", async () => {
     const folder = tempDir("awui-shared-profiles-");
     mkdirSync(folder, { recursive: true });

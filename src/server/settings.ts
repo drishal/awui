@@ -103,6 +103,8 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
     herdr: c.herdr ?? true,
     desktopBackground: c.desktop_background ?? true,
     orchestrationEnabled: c.orchestration?.enabled ?? true,
+    orchestrationAllowedModels: c.orchestration?.allowedModels ?? [],
+    orchestrationDeniedModels: c.orchestration?.deniedModels ?? [],
     // The values never leave the server: a device learns which variables an entry sets, not their secrets.
     acpAgents: (c.harnesses?.acp ?? []).map((entry) => ({
       id: entry.id,
@@ -312,6 +314,8 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   const auth = doc.getIn(["auth"]) as { items?: unknown[] } | undefined;
   if (auth && Array.isArray(auth.items) && auth.items.length === 0) doc.deleteIn(["auth"]);
   // On is the default: the switch saves as no key at all, and the block goes when nothing else is in it.
+  if (patch.orchestrationAllowedModels !== undefined) set(["orchestration", "allowedModels"], patch.orchestrationAllowedModels);
+  if (patch.orchestrationDeniedModels !== undefined) set(["orchestration", "deniedModels"], patch.orchestrationDeniedModels);
   if (patch.orchestrationEnabled !== undefined) {
     if (patch.orchestrationEnabled) doc.deleteIn(["orchestration", "enabled"]);
     else doc.setIn(["orchestration", "enabled"], false);

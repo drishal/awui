@@ -241,6 +241,8 @@ interface Draft {
   showStatusBar: boolean;
   herdr: boolean;
   orchestrationEnabled: boolean;
+  orchestrationAllowedModels: string;
+  orchestrationDeniedModels: string;
   desktopBackground: boolean;
   /** config.yml's `harnesses.acp` entries as the form edits them (args and env one per line). */
   acpAgents: AcpAgentRow[];
@@ -288,6 +290,8 @@ function draftOf(v: ServerSettingsValues): Draft {
     showStatusBar: v.showStatusBar,
     herdr: v.herdr,
     orchestrationEnabled: v.orchestrationEnabled,
+    orchestrationAllowedModels: v.orchestrationAllowedModels.join("\n"),
+    orchestrationDeniedModels: v.orchestrationDeniedModels.join("\n"),
     desktopBackground: v.desktopBackground,
     acpAgents: acpRowsOf(v.acpAgents),
     agentProfiles: agentProfileRowsOf(v.agentProfiles),
@@ -342,6 +346,8 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (d.showStatusBar !== v.showStatusBar) p.showStatusBar = d.showStatusBar;
   if (d.herdr !== v.herdr) p.herdr = d.herdr;
   if (d.orchestrationEnabled !== v.orchestrationEnabled) p.orchestrationEnabled = d.orchestrationEnabled;
+  if (!same(lines(d.orchestrationAllowedModels), v.orchestrationAllowedModels)) p.orchestrationAllowedModels = lines(d.orchestrationAllowedModels);
+  if (!same(lines(d.orchestrationDeniedModels), v.orchestrationDeniedModels)) p.orchestrationDeniedModels = lines(d.orchestrationDeniedModels);
   if (d.desktopBackground !== v.desktopBackground) p.desktopBackground = d.desktopBackground;
   // ACP agents compare as the form holds them: the argument and env lines are its own spelling.
   if (JSON.stringify(d.acpAgents) !== JSON.stringify(acpRowsOf(v.acpAgents))) p.acpAgents = acpPatchOf(d.acpAgents);
@@ -1261,6 +1267,12 @@ export function SettingsDialog({
                   <Switch label="Agents delegate to other agents" checked={draft.orchestrationEnabled} disabled={!editable} onChange={(orchestrationEnabled) => update({ orchestrationEnabled })} />
                 </FormRow>
               </div>
+              <FormRow row="allowed-models" hidden={!shows("agents", "allowed-models")} label="Allowed delegation models" desc="Optional, one full harness/model glob per line. Empty allows every harness and model. More specific modes cannot widen this ceiling." stack>
+                <textarea className="input" aria-label="Allowed delegation models" rows={3} disabled={!editable} placeholder="pi/local2/**" value={draft.orchestrationAllowedModels} onChange={(e) => update({ orchestrationAllowedModels: e.target.value })} />
+              </FormRow>
+              <FormRow row="denied-models" hidden={!shows("agents", "denied-models")} label="Denied delegation models" desc="Optional, one harness/model glob per line. Denial always wins, including over an allowed pattern." stack>
+                <textarea className="input" aria-label="Denied delegation models" rows={3} disabled={!editable} placeholder="claude/opus" value={draft.orchestrationDeniedModels} onChange={(e) => update({ orchestrationDeniedModels: e.target.value })} />
+              </FormRow>
               <div className="form-card">
                 <div className="form-row is-stack" data-settings-row="agent-profiles" hidden={!shows("agents", "agent-profiles")}>
                   <span className="form-row-text">

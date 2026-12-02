@@ -247,6 +247,7 @@ export const ORCH_DENIAL_CODES = [
   "budget_exceeded",
   "caller_read_only",
   "delegated_caller",
+  "model_not_allowed",
   "unknown_harness",
   "harness_unavailable",
   "workspace_unsupported",

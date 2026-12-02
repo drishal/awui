@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { configDir, launchSettings, THEME_FILE, type UserConfig } from "./user-config.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "./orchestration/limits.js";
+import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { expandHome as expandTilde } from "../shared/desktop.js";
 import { defaultStateDir } from "./platform-win.js";
 
@@ -33,6 +34,8 @@ export interface ServerConfig {
   acp: AcpAgentConfig[];
   launch: ReturnType<typeof launchSettings>;
   /** The orchestration surface's bounds: config.yml's `orchestration:` over the defaults (orchestrationLimits). */
+  /** Optional model allow/deny policy for agent orchestration; no restrictions by default. */
+  modelPolicy: ModelPolicy;
   orchestration: OrchestrationLimits;
   /** config.yml's `claude:` block: what a delegated Claude child is spawned with beyond the defaults. */
   claude: ClaudeSettings;
@@ -142,6 +145,11 @@ export function orchestrationLimits(c: UserConfig | undefined): OrchestrationLim
   };
 }
 
+/** Model admission is independent of orchestration's task and spend limits; omitted lists restrict nothing. */
+export function orchestrationModelPolicy(c: UserConfig | undefined): ModelPolicy {
+  const o = c?.orchestration;
+  return { ...(o?.allowedModels !== undefined ? { allowedModels: o.allowedModels } : {}), ...(o?.deniedModels !== undefined ? { deniedModels: o.deniedModels } : {}) };
+}
 /** Claude Code's own settings, as config.yml's `claude:` block states them. */
 export interface ClaudeSettings {
   /**
@@ -277,6 +285,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, file?: UserConf
     acp,
     launch: launchSettings(file, env, home),
     orchestration: orchestrationLimits(file),
+    modelPolicy: orchestrationModelPolicy(file),
     claude: claudeSettings(file),
     settleAfterDays: file?.settle_after_days ?? 0,
     hibernateAfterMinutes: file?.hibernate_after_minutes ?? 0,

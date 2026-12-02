@@ -26,6 +26,7 @@ import type { WorktreeService } from "../worktrees.js";
 import type { Workspaces } from "../workspaces.js";
 import type { AgentStatuses } from "../agent-status.js";
 import type { ModelCatalog } from "../model-catalog.js";
+import { modelAllowed, modelRefusal, type ModelPolicy } from "./model-policy.js";
 import { readPage } from "./read.js";
 import { PlanStore, type PlanRecord } from "./plan-store.js";
 import type { z } from "zod";
@@ -193,6 +194,8 @@ export interface OrchestratorDeps {
   profiles?: () => AgentProfileConfig[];
   /** The same project catalogs the start screen serves, shared with list_profiles. */
   modelCatalog?: ModelCatalog;
+  /** The config's effective model allow/deny rules, read at each use. Absent enforces no restriction. */
+  modelPolicy?: () => ModelPolicy;
   /**
    * Tag a resident's session with its bound bot (marks.setBot, first tag wins), so the thread
    * shows under that bot in Team. Absent leaves resident sessions untagged.
@@ -443,9 +446,18 @@ export class Orchestrator {
     if (existing && !this.residents.owns(existing, caller)) throw denial(403, "not_your_task", `Resident ${args.name} belongs to another chat`);
     let chat: Chat;
     if (existing) {
+      const workspace = await this.deps.workspaces.get(existing.workspaceId);
       const harness = registry.get(existing.harnessId);
       if (!harness) throw denial(422, "harness_unavailable", `Resident ${args.name}'s harness is not installed`);
-      const workspace = await this.deps.workspaces.get(existing.workspaceId);
+      if (existing.profile) {
+        const profile = await this.findProfile(existing.profile);
+        if (profile.harnessId === existing.harnessId) {
+          if (profile.model) this.checkModel({ id: profile.harnessId }, profile.model, profile.name);
+          else await this.checkDefaultTarget(existing.harnessId, workspace, profile.name);
+        }
+      } else {
+        await this.checkDefaultTarget(existing.harnessId, workspace);
+      }
       chat = await this.deps.chats.resume(harness, workspace, existing.nativeId);
     } else {
       if (!args.prompt) throw denial(422, "invalid_request", `Resident ${args.name} is not known; prompt is required on first use`);
@@ -456,6 +468,8 @@ export class Orchestrator {
       const ws = args.workspaceId ? await this.deps.workspaces.get(args.workspaceId) : caller.workspace;
       const problem = harness.workspaceProblem(ws.path);
       if (problem) throw denial(422, "workspace_unsupported", problem);
+      if (profile?.model) this.checkModel({ id: harnessId }, profile.model, profile.name);
+      else await this.checkDefaultTarget(harnessId, ws, profile?.name);
       const permission = this.permissionModeFor(caller, harness, undefined, profile?.permissionMode ?? undefined);
       chat = await this.deps.chats.create(harness, ws);
       if (!chat.nativeId) {
@@ -2149,6 +2163,7 @@ export class Orchestrator {
     const harnessId = args.harness ?? bot?.harnessId ?? caller.adapter.id;
     const model = args.model ?? bot?.model ?? undefined;
     const thinkingLevel = args.thinkingLevel ?? bot?.thinkingLevel ?? undefined;
+    this.checkModel({ id: harnessId }, model, bot?.name);
     // A peer task's child chat is a relay to another machine, so installed, available, and
     // workspace are the worker's to judge; here the task is only a record plus that relay.
     const peer = peerName === undefined ? null : { name: peerName, harness: harnessId, cwd: args.peerCwd ?? "" };
@@ -2256,6 +2271,7 @@ export class Orchestrator {
     // ask again here, where nothing can interleave before the record is added.
     const again = this.repeatOf(caller, args.clientRequestId);
     if (again) return this.delegateOutput(again);
+    if (model === undefined) await this.checkDefaultTarget(harnessId, workspace, bot?.name);
     this.checkRoom(caller, depth);
     if (peerName !== undefined) this.checkPeerTask(caller, peerName, args);
     // A budget is asked again here, beside the other cheap refusals: the first check ran before several
@@ -2921,6 +2937,22 @@ export class Orchestrator {
 
   private context(caller: Chat): ToolContext {
     return { chat: caller, registry: this.deps.registry, workspaces: this.deps.workspaces, boards: this.deps.boards, profiles: this.deps.profiles, modelCatalog: this.deps.modelCatalog };
+  }
+
+  /** An explicit model never needs the catalog; glob matching decides it before any child is created. */
+  private checkModel(harness: { id: string }, model: string | undefined, source?: string): void {
+    const policy = this.deps.modelPolicy?.() ?? {};
+    if (!modelAllowed(policy, harness.id, model)) throw denial(403, "model_not_allowed", modelRefusal(policy, harness.id, model, source));
+  }
+  /** Enforce a default target only when a policy names that harness; the catalog gives its real default. */
+  private async checkDefaultTarget(harnessId: string, workspace: WorkspaceInfo, source?: string): Promise<void> {
+    const policy = this.deps.modelPolicy?.() ?? {};
+    const touchesDefault = [...(policy.allowedModels ?? []), ...(policy.deniedModels ?? [])].some((rule) => rule.startsWith(`${harnessId}/`) || rule.startsWith("*/") || rule.startsWith("**/"));
+    if (!touchesDefault) return;
+    const harness = this.deps.registry.get(harnessId);
+    const fallback = harness?.defaultModel ? await harness.defaultModel(workspace.path).catch(() => null) : null;
+    const model = harness && this.deps.modelCatalog ? (await this.deps.modelCatalog.get(harness, workspace.path).catch(() => null))?.defaultModel?.model ?? fallback?.model ?? undefined : fallback?.model ?? undefined;
+    if (!modelAllowed(policy, harnessId, model)) throw denial(403, "model_not_allowed", modelRefusal(policy, harnessId, model, source));
   }
 
   private budgetOf(caller: Chat): string {

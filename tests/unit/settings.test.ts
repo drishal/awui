@@ -57,6 +57,8 @@ describe("settings", () => {
       herdr: true,
       desktopBackground: true,
       orchestrationEnabled: true,
+      orchestrationAllowedModels: [],
+      orchestrationDeniedModels: [],
       agentProfiles: [],
       acpAgents: [],
       // The tool-card normalizer's defaults: off, the local backend, nothing to send to yet.
@@ -160,6 +162,18 @@ describe("settings", () => {
     writeSettings(bare.ctx, { orchestrationEnabled: true });
     expect(readFileSync(bare.file, "utf8")).not.toContain("orchestration");
   });
+  it("round-trips model allowlists without restarting or dropping the enabled setting", () => {
+    const { ctx, file } = setup(`${FILE}orchestration:\n  enabled: false\n`);
+    const saved = writeSettings(ctx, { orchestrationAllowedModels: ["pi/local2/**", "claude/sonnet"], orchestrationDeniedModels: ["pi/local2/huge"] });
+    expect(saved.values).toMatchObject({ orchestrationEnabled: false, orchestrationAllowedModels: ["pi/local2/**", "claude/sonnet"], orchestrationDeniedModels: ["pi/local2/huge"] });
+    expect(saved.restartPending).toEqual([]);
+    expect(readFileSync(file, "utf8")).toContain("orchestration:\n  enabled: false\n  allowedModels:\n    - pi/local2/**\n    - claude/sonnet\n  deniedModels:\n    - pi/local2/huge");
+    expect(writeSettings(ctx, { orchestrationAllowedModels: [], orchestrationDeniedModels: [] }).values.orchestrationAllowedModels).toEqual([]);
+    expect(readFileSync(file, "utf8")).not.toContain("Models");
+    expect(readFileSync(file, "utf8")).toContain("enabled: false");
+    // Clearing lists does not implicitly turn delegation on or remove the user's other switch.
+  });
+
 
   it("keeps the password write-only and refuses to listen beyond this machine without a login", () => {
     const { ctx, file } = setup(FILE);

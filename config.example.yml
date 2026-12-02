@@ -100,7 +100,7 @@ herdr: true
 # Agents delegating work to other agents: a chat's agent can hand a task to
 # another agent chat, watch it, stop it, and read the result back. Read again
 # every couple of seconds, so a change needs no restart; the Settings dialog
-# shows only the on/off switch. docs/orchestration.md says what each one does.
+# edits the on/off switch and model lists, not the numbers. docs/orchestration.md says what each one does.
 # orchestration:
 #   enabled: true            # false: no agent is given the tools at all
 #   maxChildrenPerChat: 4    # tasks one chat may run at once
@@ -113,6 +113,8 @@ herdr: true
 #   callsPerMinute: 60       # tool calls one chat may make in a minute
 #   dailyBotCostMax: null      # dollars all bots may spend per UTC day before new work stops
 #   dailyBotInvocationsMax: null # room runs plus delegated tasks per UTC day before new work stops
+#   allowedModels: [pi/local2/**] # canonical harness/provider/id globs; [] allows none
+#   deniedModels: [pi/local2/huge] # denied wins; * stays in a segment, ** crosses /
 
 # Tool cards from a small decision model (the optional normalizer): off by default,
 # managed in Settings → Tool cards, which is also where its keys go. When on, a

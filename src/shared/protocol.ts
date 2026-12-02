@@ -2553,6 +2553,9 @@ export interface ServerSettingsValues {
   herdr: boolean;
   /** Agents may delegate work to other agent chats (config.yml's `orchestration.enabled`). */
   orchestrationEnabled: boolean;
+  /** Full `harness/model` glob lists for agent orchestration. Empty allowedModels means no allowlist. */
+  orchestrationAllowedModels: string[];
+  orchestrationDeniedModels: string[];
   /** The desktop app: closing its window hides it to the tray (notes keep coming) instead of quitting. */
   desktopBackground: boolean;
   /** config.yml's own ACP agents, as the Settings dialog lists them (environment values never leave the server). */
@@ -2809,6 +2812,8 @@ export const settingsPatchSchema = z
     showStatusBar: z.boolean().optional(),
     herdr: z.boolean().optional(),
     orchestrationEnabled: z.boolean().optional(),
+    orchestrationAllowedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
+    orchestrationDeniedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
     desktopBackground: z.boolean().optional(),
     /** The whole list, in order: what is missing is removed. A blank env value keeps the stored one. */
     acpAgents: z.array(acpAgentPatchSchema).max(16).optional(),
