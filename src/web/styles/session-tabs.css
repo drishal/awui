@@ -37,11 +37,15 @@
   /* One width for the harness dot, the working ring, the asking dot and a room's glyph, so a tab that starts
      or stops a run keeps its title's left edge. */
   --tab-mark-slot: 13px;
+  --tab-w: 220px;
   display: flex;
   align-items: center;
   gap: 7px;
   flex: 0 1 auto;
-  width: max-content; min-width: 120px; max-width: min(420px, 46vw);
+  /* One width for every tab, like a browser's: a long title ends in an ellipsis (the full name is the tab's tooltip)
+     and a short one leaves room, so the strip reads as even steps. A crowded strip shrinks them all together down to
+     the floor, then scrolls. */
+  width: var(--tab-w); min-width: 120px; max-width: min(var(--tab-w), 46vw);
   /* A definite height, so no state's content can change it: the strip stretches the tabs to its own, and
      nothing here adds a block padding or a border on hover or on the shown tab. */
   height: var(--tab-h);

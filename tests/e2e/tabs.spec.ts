@@ -99,13 +99,19 @@ test("a new tab closes like any other, and the start screen comes back when the 
   await expect(page.getByRole("heading", { name: /^What should .* (do in|work on)/ })).toBeVisible();
 });
 
-test("a single tab grows enough to show its session title", async ({ page }) => {
+test("tabs are one width whatever their titles, and a long title keeps its full name as a tooltip", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await sendAndWait(page, "a single long tab title stays readable");
-  await expect(tabs(page)).toHaveCount(1);
-  // There is plenty of strip left: a short-enough session title must not be truncated into indistinguishable dots.
-  await expect.poll(() => tab(page, "a single long tab title stays readable").locator(".session-tab-title").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await sendAndWait(page, "short");
+  await newChat(page);
+  await sendAndWait(page, "a much longer session title that cannot possibly fit in one tab of the strip");
+  await expect(tabs(page)).toHaveCount(2);
+  const short = (await tab(page, "short").boundingBox())!.width;
+  const long = (await tab(page, "a much longer session title").boundingBox())!.width;
+  // Even steps, not a strip of whatever each title happens to measure.
+  expect(Math.abs(short - long)).toBeLessThanOrEqual(1);
+  expect(long).toBeCloseTo(220, 0);
+  await expect(tab(page, "a much longer session title")).toHaveAttribute("title", /a much longer session title that cannot possibly fit/);
 });
 
 test("a sidebar click shows a session in the current tab, Ctrl-click in a new one, an open one is switched to", async ({ page }) => {

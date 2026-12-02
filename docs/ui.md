@@ -138,7 +138,7 @@ a literal colour.
   `data-density="compact"` on `<html>`, and `tokens.css` overrides them there,
   for a fine pointer only (touch keeps the comfortable sizes). Use a token, not
   a literal, for a new row height or gap.
-- **Session tabs:** a tab's box answers to its title alone. Hover, focus, the shown tab, a running ring and
+- **Session tabs:** every unpinned tab is one width (`--tab-w`, 220 px, shrinking together to a 120 px floor before the strip scrolls); a long title ends in an ellipsis and the tab's tooltip names it in full. A tab's box answers to nothing else. Hover, focus, the shown tab, a running ring and
   the unread dot only repaint it. Two slots are reserved in every state — the ✕'s (`--tab-close-slot`: 20 px
   with its 6 px inset and 7 px gap, 28 px on a coarse pointer) and a 13 px leading mark slot
   (`--tab-mark-slot`, one width for the harness dot, the working ring, the asking dot and a room's glyph) — so
