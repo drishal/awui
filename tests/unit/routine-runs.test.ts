@@ -1,7 +1,7 @@
 // A routine's run history (routine-runs.ts): a record per run, its verdict, the
 // session it opened (which the session lists leave out), and the caps that keep the
 // file small however often a routine runs.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -91,15 +91,22 @@ describe("a routine's run history", () => {
         JSON.stringify([
           { id: "a", routineId: "r1", name: "Nightly", startedAt: 1000, endedAt: 2000, outcome: "posted", detail: "ok", chatId: "c1", sessionId: "fake:s1" },
           { id: "b", routineId: "r1", outcome: "nonsense" },
-          { id: "c", routineId: "r1", startedAt: 1000, outcome: "launched" },
+          { id: "c", routineId: "r1", name: "Nightly", startedAt: 1000, endedAt: null, outcome: "launched", detail: null, chatId: "c1", sessionId: "fake:s2" },
           "junk",
         ]),
       );
       const runs = await RoutineRuns.open(dir);
       expect(runs.list().map((run) => run.id)).toEqual(["c", "a"]);
-      expect(runs.list()[1]).toMatchObject({ chatId: "c1", sessionId: "fake:s1", detail: "ok" });
-      // A run's session is remembered as the routine's, and so is one listed beside the runs.
+      expect(runs.list()[0]).toMatchObject({ outcome: "failed", detail: "stopped by a restart; nothing was approved", sessionId: "fake:s2" });
+      expect(runs.list()[0]?.endedAt).not.toBeNull();
+      expect(runs.list()[1]).toMatchObject({ chatId: "c1", sessionId: "fake:s1", outcome: "posted", detail: "ok" });
+      // A run's session is remembered as the routine's, including the interrupted one,
+      // and so is one listed beside the runs.
       expect(runs.ownsSession("fake:s1")).toBe(true);
+      expect(runs.ownsSession("fake:s2")).toBe(true);
+      const stored = JSON.parse(readFileSync(path.join(dir, "routine-runs.json"), "utf8")) as { runs: Array<{ id: string; outcome: string; detail: string }>; hidden: string[] };
+      expect(stored.runs.find((run) => run.id === "c")).toMatchObject({ outcome: "failed", detail: "stopped by a restart; nothing was approved" });
+      expect(stored.hidden).toContain("fake:s2");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

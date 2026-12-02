@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Routine, RoutineRun, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { runRoutine } from "../../src/server/routine-runner.js";
 import { RoutineRuns } from "../../src/server/routine-runs.js";
+import { FakeAdapter } from "../../src/server/harness/fake.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
@@ -71,6 +72,21 @@ describe("running a routine", () => {
     expect(detail).toBeNull();
     expect(chat?.snapshot().workspace.id).toBe(ws.id);
     expect(t.manager.list()).toHaveLength(1);
+  });
+
+  it("records a late session while the run still waits", async () => {
+    const late = new FakeAdapter({ id: "fake-late", lateSessionId: true, chunkDelayMs: 2 });
+    t = await makeTestApp({ extraHarnesses: [late] });
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as WorkspaceInfo;
+    const runs = RoutineRuns.inMemory();
+    const { chat } = await runRoutine({ ...routineFor(ws, "", "ask"), harnessId: "fake-late" }, ws, late, t.manager, { runs });
+    expect(chat).not.toBeNull();
+    await until(() => runs.list("r1")[0]?.sessionId !== null);
+    const run = runs.list("r1")[0]!;
+    expect(runs.list("r1")[0]).toMatchObject({ outcome: "launched", endedAt: null });
+    expect(runs.ownsSession(run.sessionId!)).toBe(true);
+    expect(chat?.sessionId).toBe(run.sessionId);
   });
 
   it("records a posted run with what the agent said, and posts one note", async () => {

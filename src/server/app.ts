@@ -527,7 +527,7 @@ export async function createApp(deps: AppDeps) {
       })
       .catch(() => undefined);
   };
-  // A pending record (no native session yet) becomes durable on its first assignment.
+  // Routine ownership, bot tags, and pending side records become durable on assignment.
   manager.onSessionOfChat = (chat) => {
     const sessionId = chat.sessionId;
     if (!sessionId) return;
@@ -535,6 +535,7 @@ export async function createApp(deps: AppDeps) {
     // chat did (on its first prompt, on most harnesses), and this hook runs for both the case
     // where it was already there at registration and the one where it arrived later. First tag
     // wins, so a re-tag can never move work to another bot.
+    if (routineRuns.ownsChat(chat.chatId)) void marks.setOrigin(sessionId, "routine").catch((error: unknown) => log(`routine mark for ${sessionId}: ${errorMessage(error)}`));
     if (chat.bot) void marks.setBot(sessionId, chat.bot.id).catch((error: unknown) => log(`bot tag for ${sessionId}: ${errorMessage(error)}`));
     const side = chat.side;
     if (!side) return;

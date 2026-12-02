@@ -215,11 +215,15 @@ export async function runRoutine(routine: Routine, workspace: WorkspaceInfo, ada
     if (bot.harnessId !== adapter.id) return fail(`"${bot.name}" runs on ${bot.harnessId}; the routine names ${adapter.id} (re-save it on the bot's harness)`);
   }
   const run = await runs.start(routine);
-  // Stamped before registration, like a chat the person starts as a bot: a harness that names
-  // its session at open tags it as it appears, and a late native id tags it on arrival.
+  // The initial attach claims a harness-assigned session; the callback below handles a late one.
   const memory = bot ? (await hooks.memoryText?.(bot.id).catch(() => "") ?? "") : "";
   const chat = await manager.create(adapter, workspace, undefined, bot ? { bot: { id: bot.id, contract: botChatContract(bot, memory), dispatcher: bot.dispatcher } } : undefined);
-  await runs.attach(run.id, chat.chatId);
+  await runs.attach(run.id, chat.chatId, chat.sessionId);
+  // A harness can assign its session on the first prompt. Persist the ownership then,
+  // not only at settle: a restart must still hide it and close this run as failed.
+  chat.onSession = (active) => {
+    if (active.sessionId) void runs.attach(run.id, active.chatId, active.sessionId).catch(() => undefined);
+  };
   const config = botStartConfig(bot, adapter);
   if (Object.keys(config).length > 0) {
     try {

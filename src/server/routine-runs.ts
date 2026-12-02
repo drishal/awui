@@ -1,10 +1,11 @@
 // A routine's run history, in $XDG_STATE_HOME/awui/routine-runs.json: what each run
 // came to (an answer worth posting, a quiet run, a failure, or a precheck's skip) so
 // the list can say it after the chat it opened is gone. One entry is written when the
-// run starts and rewritten when it ends, so a server killed mid-run leaves a record
-// that says "launched"; a run's session is also how the session list knows a session
-// belongs to a routine rather than to the user (it is not shown among the user's). The
-// sessions are kept after their run is pruned or its routine deleted, so a deleted
+// run starts and rewritten when it ends. A process killed mid-run leaves a record,
+// which startup closes failed because its harness child and request died with it.
+// Each run's session is recorded as soon as the harness names one. It belongs to the
+// routine, not the user, so the session list leaves it out even before the verdict.
+// Sessions are kept after their run is pruned or its routine deleted, so a deleted
 // routine does not pour a year of nights back into the sidebar.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -63,11 +64,21 @@ export class RoutineRuns {
     // A bare array is what this file held before the hidden sessions were kept beside the runs.
     const runs = Array.isArray(raw) ? raw : isObj(raw) ? raw.runs : null;
     if (Array.isArray(runs)) store.runs = runs.map(clean).filter((r): r is RoutineRun => r !== null);
+    for (const run of store.runs) {
+      // Fail closed on restart, however far the run got. Its harness child and its
+      // unanswered approval died with the process, so no approval can be claimed.
+      if (run.endedAt === null) {
+        run.outcome = "failed";
+        run.detail = "stopped by a restart; nothing was approved";
+        run.endedAt = Date.now();
+      }
+    }
     store.runs = store.runs.slice(-MAX_RUNS);
+    for (const run of store.runs) if (run.sessionId) store.remember(run.sessionId, run.startedAt);
     if (isObj(raw) && Array.isArray(raw.hidden)) {
       for (const value of raw.hidden) if (typeof value === "string" && value) store.remember(value, 0);
     }
-    for (const run of store.runs) if (run.sessionId) store.remember(run.sessionId, run.startedAt);
+    await store.persist();
     return store;
   }
 
@@ -80,11 +91,14 @@ export class RoutineRuns {
     return run;
   }
 
-  /** The chat a going run opened, recorded while it runs so the list can offer to open it. */
-  async attach(id: string, chatId: string): Promise<void> {
+  /** The chat and session a going run has, recorded while it runs for history and ownership. */
+  async attach(id: string, chatId: string, sessionId: string | null = null): Promise<void> {
     const run = this.runs.find((r) => r.id === id);
-    if (!run || run.chatId === chatId) return;
+    if (!run || (run.chatId === chatId && run.sessionId === sessionId)) return;
     run.chatId = chatId;
+    run.sessionId = sessionOf(sessionId);
+    // A late harness-assigned id still hides the session before a later verdict.
+    if (run.sessionId) this.remember(run.sessionId, run.startedAt);
     await this.persist();
   }
 
