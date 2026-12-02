@@ -27,6 +27,7 @@ import { TEXT_SCALES } from "./Sidebar.js";
 import { IconPlus, IconRefresh, IconX } from "../icons.js";
 import { InvitationsPanel } from "./InvitationsPanel.js";
 import { PeersPanel } from "./PeersPanel.js";
+import { ConnectorsPanel } from "./ConnectorsPanel.js";
 import type { NotifyState } from "../notify.js";
 import { chime, chimeOn, setChime } from "../attention.js";
 import { fluidEffectsOn, setFluidEffects } from "../capillary.js";
@@ -67,6 +68,7 @@ const SECTIONS = [
   { id: "normalizer", label: "Tool cards" },
   { id: "agents", label: "Agents" },
   { id: "acp", label: "ACP agents" },
+  { id: "connectors", label: "Connectors" },
   { id: "desktop", label: "Desktop app" },
   { id: "network", label: "Network and sign-in" },
   { id: "access", label: "Folders and access" },
@@ -473,6 +475,8 @@ export function SettingsDialog({
   // What each row says, read from the page itself (every row carries data-settings-row), so the
   // search cannot drift from the rows on screen. Rows a search hides stay in the page to be read.
   const [index, setIndex] = useState<SettingsSectionText[]>([]);
+  /** A section whose rows arrive after its own read (Connectors) asks for the index again when they land. */
+  const [lateRows, setLateRows] = useState(0);
 
   useEffect(() => {
     void api<ServerSettings>("/api/settings")
@@ -499,7 +503,7 @@ export function SettingsDialog({
         };
       }),
     );
-  }, [draft !== null, server !== null, awui?.rows.length]);
+  }, [draft !== null, server !== null, awui?.rows.length, lateRows]);
 
   const editable = Boolean(server?.editable && server.writable);
   const patch = server && draft ? patchOf(draft, server.values) : {};
@@ -721,8 +725,8 @@ export function SettingsDialog({
   };
 
   // A section exists once it has something to show: the server's form once it loaded, the awui
-  // harness's own when the harness is registered. Invitations need only their own list.
-  const sections = SECTIONS.filter((s) => (s.id === "device" ? true : s.id === "invites" || s.id === "peers" ? true : s.id === "awui" ? awui !== null : draft !== null));
+  // harness's own when the harness is registered. Invitations, Peers, and Connectors need only their own reads.
+  const sections = SECTIONS.filter((s) => (s.id === "device" || s.id === "invites" || s.id === "peers" || s.id === "connectors" ? true : s.id === "awui" ? awui !== null : draft !== null));
   const current = sections.find((s) => s.id === active)?.id ?? "device";
   const currentLabel = SECTIONS.find((s) => s.id === current)?.label ?? "";
   const matches = useMemo(() => matchSettings(index, query), [index, query]);
@@ -1513,6 +1517,8 @@ export function SettingsDialog({
             ) : null}
           </section>
         ) : null}
+        {/* Read-only, and outside the form: it has nothing to save. It asks for the search index again once its rows arrive. */}
+        <ConnectorsPanel current={current} onLoaded={() => setLateRows((n) => n + 1)} />
       </div>
 
       {/* The bar under both panes: what the form's state says, and the one Save for the section that is open. */}
@@ -1536,7 +1542,7 @@ export function SettingsDialog({
         ) : null}
         <div className="settings-bar-row">
           <span className="settings-version">awui v{version}</span>
-          {current === "invites" || current === "peers" ? null : current === "awui" && awui ? (
+          {current === "invites" || current === "peers" || current === "connectors" ? null : current === "awui" && awui ? (
             <>
               <span className="settings-foot-state" role="status">
                 {awui.busy ? "Saving…" : awuiFace === "failed" ? "Couldn't save." : awui.saved ? "Saved." : ""}
