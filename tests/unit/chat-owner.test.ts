@@ -1,7 +1,7 @@
 // The internal-owner seam: Board's rooms will drive harness sessions through
 // ChatManager like any chat, marked so ordinary surfaces can keep them out.
 // These tests pin the seam itself — the owner lands on the chat, an owned chat
-// takes no ordinary checkpoints and no render token, and the settle wait an
+// takes no ordinary checkpoints and no orchestration token (a room keeps render, for its page), and the settle wait an
 // internal caller holds on is public. Ordinary chats are unchanged.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,12 +32,14 @@ describe("internal chat ownership (the Board seam)", () => {
     await manager.shutdown();
   });
 
-  it("gives an owned chat no ordinary checkpoints and no render token; an ordinary chat gets both", async () => {
+  it("gives an owned room chat no ordinary checkpoints and no orchestration, only the render token its page needs; an ordinary chat gets all of them", async () => {
     const manager = managerWithCheckpoints();
     const owned = await manager.create(new FakeAdapter(), workspace, owner);
     const ordinary = await manager.create(new FakeAdapter(), workspace);
     expect(owned.checkpoints).toBeUndefined();
-    expect(owned.render).toBeUndefined();
+    // A room publishes its own page through render; delegating or peer tools stay off.
+    expect(owned.render).toMatchObject({ baseUrl: "http://127.0.0.1:4799" });
+    expect(owned.orchestration).toBeUndefined();
     expect(ordinary.checkpoints).toBeDefined();
     expect(ordinary.render).toMatchObject({ baseUrl: "http://127.0.0.1:4799" });
     await manager.shutdown();
