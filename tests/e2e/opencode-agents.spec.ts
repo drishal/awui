@@ -780,7 +780,7 @@ test("a narrow side pane keeps model and effort popups inside the viewport", asy
   await page.getByRole("textbox", { name: "Message" }).fill("right chat for a side-pane clipping fixture");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByTestId("chat-status")).toHaveText("Idle");
-  await page.locator('.session[title="side-pane clipping fixture · alpha"]').click();
+  await page.locator('.session[aria-description="side-pane clipping fixture · alpha"]').click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("side-pane clipping fixture");
   await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
   const side = page.getByRole("region", { name: "Chat beside" });
