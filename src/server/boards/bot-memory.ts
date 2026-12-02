@@ -160,10 +160,15 @@ export class BotMemoryStore {
   }
 
   /** Unserialized read: call only inside the bot's chain (or before any write of this bot). */
+  /** Unserialized read: call only inside the bot's chain (or before any write of this bot). */
   private async readNow(botId: string): Promise<BotMemory> {
     const raw = await readJson(this.file(botId));
     const memory = cleanMemory(raw ?? {});
-    if (raw !== null) this.memos.set(botId, memory);
+    // The empty result is cached too: bots without memory are the common case, and
+    // listBots/getBot would otherwise hit the disk for every one of them on every call.
+    // Every write goes through writeMemory, which refreshes the cache, so it cannot
+    // go stale behind this process's own writes.
+    this.memos.set(botId, memory);
     return { rules: [...memory.rules], preferences: [...memory.preferences], worklog: [...memory.worklog] };
   }
 
