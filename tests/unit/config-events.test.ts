@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConfigError, loadConfig, migrateStateDir } from "../../src/server/config.js";
-import { boundText, extensionMessage, historyToItems, NO_RESULT_TEXT, normalizeAgentEvent, outputDiffStat, piTodos, stringifyArgs, toolCategory, toolPaths, toolSummary } from "../../src/server/harness/agent-events.js";
+import { boundText, extensionMessage, historyToItems, NO_RESULT_TEXT, normalizeAgentEvent, outputDiffStat, piTodos, recallMarkdown, stringifyArgs, toolCategory, toolPaths, toolSummary } from "../../src/server/harness/agent-events.js";
 import { buildOmpEnv } from "../../src/server/harness/omp.js";
 
 describe("the state folder", () => {
@@ -302,15 +302,47 @@ describe("extension messages", () => {
       title: "Memory",
       text: "Your memory book: notes about the user and this project.",
       detail: "Your memory book: notes about the user and this project.\n- prefers tabs",
+      detailFormat: "markdown",
     });
     // No envelope: the customType names it.
     expect(extensionMessage("book-recall", "plain words\nmore")).toEqual({ title: "Book recall", text: "plain words", detail: "plain words\nmore" });
     expect(extensionMessage("x", "  ")).toBeNull();
   });
 
+  it("draws the recall's bracketed headings and chapter paths as Markdown", () => {
+    const text = [
+      "Chapters:",
+      "- user/: preferences (read \"user/<name>.md\")",
+      "- projects/x/journal.md — digests [a, b]",
+      "",
+      "Recent sessions in this project (journal):",
+      "[2026-11-27 · one]",
+      "- did a thing",
+      "[2026-11-28 · two *x*]",
+      "- did another",
+    ].join("\n");
+    expect(recallMarkdown(text)).toBe(
+      [
+        "Chapters:",
+        "- `user/`: preferences (read \"user/<name>.md\")",
+        "- `projects/x/journal.md` — digests [a, b]",
+        "",
+        "Recent sessions in this project (journal):",
+        "",
+        "**2026-11-27 · one**",
+        "",
+        "- did a thing",
+        "",
+        "**2026-11-28 · two \\*x\\***",
+        "",
+        "- did another",
+      ].join("\n"),
+    );
+  });
+
   it("reaches the chat the same way live and from history", () => {
     const live = normalizeAgentEvent({ type: "message_start", message: { role: "custom", customType: "book-recall", display: true, content: recall } }, "agent_settled");
-    expect(live).toEqual([{ type: "notice", level: "info", title: "Memory", text: "Your memory book: notes about the user and this project.", detail: expect.stringContaining("- prefers tabs") }]);
+    expect(live).toEqual([{ type: "notice", level: "info", title: "Memory", text: "Your memory book: notes about the user and this project.", detail: expect.stringContaining("- prefers tabs"), detailFormat: "markdown" }]);
     const stored = historyToItems([{ role: "custom", customType: "book-recall", display: true, content: recall, timestamp: 1 }]);
     expect(stored[0]).toMatchObject({ kind: "notice", title: "Memory", detail: expect.not.stringContaining("<memory>") });
     // A hidden one (display: false) stays out of the chat.

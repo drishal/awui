@@ -983,13 +983,15 @@
 }
 
 .thought-body {
-  --chat-code: calc(13px * var(--chat-scale));
+  --chat-code: calc(12px * var(--chat-scale));
   margin: 0;
   max-height: min(360px, max(200px, 60dvh));
   overflow-y: auto;
   overscroll-behavior-y: auto;
   color: var(--text-2);
-  font-size: var(--chat-font);
+  /* The folded row's preview is --chat-small, and the words keep that size when the row opens: opening a thought
+     must not make its text jump a size larger. A MoA notice's Markdown is the same size. */
+  font-size: var(--chat-small);
   line-height: 1.62;
 }
 

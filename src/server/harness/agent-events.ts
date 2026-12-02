@@ -83,7 +83,7 @@ export function forkCutIndex(messages: unknown[], throughTurns: number): number 
  * message's customType) as the label, its first line as the summary, and the
  * inner text behind a disclosure.
  */
-export function extensionMessage(customType: unknown, content: unknown): { title: string; text: string; detail: string } | null {
+export function extensionMessage(customType: unknown, content: unknown): { title: string; text: string; detail: string; detailFormat?: "markdown" } | null {
   const raw = textOf(content).trim();
   if (!raw) return null;
   const envelope = /^<([A-Za-z][\w-]*)(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/\1>$/.exec(raw);
@@ -91,7 +91,29 @@ export function extensionMessage(customType: unknown, content: unknown): { title
   const label = envelope ? (envelope[1] as string) : typeof customType === "string" && customType ? customType : "Extension";
   const title = label.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
   const first = inner.split("\n").find((l) => l.trim()) ?? "";
+  // pi-book's recall is a Markdown book's table of contents (bullets, paths, bracketed headings): drawn as Markdown it wraps
+  // its prose and reads as a list, where verbatim text scrolled sideways and cut its first sentence off.
+  if (envelope && label === "memory") return { title, text: first.trim().slice(0, 160), detail: recallMarkdown(inner), detailFormat: "markdown" };
   return { title, text: first.trim().slice(0, 160), detail: inner };
+}
+
+/**
+ * pi-book's recall text as Markdown that renders as it reads. The recall is Markdown-shaped but not Markdown: a
+ * bracketed `[heading]` line directly under a bullet would be taken for that bullet's continuation, so each becomes a bold
+ * line after a blank one, and the chapter paths that open a bullet become code (the one thing a reader copies from it).
+ */
+export function recallMarkdown(text: string): string {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const head = /^\[(.+)\]$/.exec(line);
+    if (head) {
+      if (out.length > 0 && out[out.length - 1] !== "") out.push("");
+      out.push(`**${(head[1] as string).replace(/\*/g, "\\*")}**`, "");
+      continue;
+    }
+    out.push(line.replace(/^- ([\w.-]+(?:\/[\w.-]*)+)/, "- `$1`"));
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
 export function commandOutputEvents(command: string, output: string): HarnessEvent[] {

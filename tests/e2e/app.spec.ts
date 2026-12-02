@@ -2542,6 +2542,9 @@ test("an opened thought's prose fills the row, not a narrow measure", async ({ p
   const [list, whole] = [await body.locator("ol > li").first().boundingBox(), await body.boundingBox()];
   expect(whole!.width, "the column is wide enough that a narrow measure would show").toBeGreaterThan(700);
   expect(list!.width, "the list item spans the thought's width").toBeGreaterThan(whole!.width - 40);
+  // Opening a row must not make its words a size larger than the folded row's preview.
+  const size = (l: ReturnType<typeof page.locator>) => l.evaluate((el) => getComputedStyle(el).fontSize);
+  expect(await size(body.locator("ol > li").first())).toBe(await size(thought.locator(".drow-head").first()));
 });
 
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {
@@ -2667,7 +2670,8 @@ test("an extension's message (a memory recall) shows as a labelled row, not its 
   expect(new Set(centres).size).toBe(1);
   await row.getByRole("button").first().click();
   await expect(row).toContainText("Your memory book: notes about the user.");
-  await expect(row).toContainText("- prefers tabs over spaces");
+  // Its text is Markdown: the line is a list item, not a hyphen in preformatted text.
+  await expect(row.getByRole("listitem")).toHaveText("prefers tabs over spaces");
 });
 
 test("a MoA reference's advice opens as formatted Markdown under its model", async ({ page }) => {
