@@ -116,6 +116,11 @@ describe("bounded expiring guest links", () => {
     const answer = await guest.post(`/api/chats/${chatId}/requests/some-request`).send({ answer: { kind: "confirm", confirmed: true } });
     expect(answer.status).toBe(401);
     expect(answer.body.code).toBe("guest_required");
+    // The room's own answer route answers a chat's cards too, so it is pinned the same way: the 401 comes
+    // before the room and the request are looked up, on a made-up id as much as a real one.
+    const roomAnswer = await guest.post("/api/rooms/some-room/requests/some-request/answer").send({ answer: { kind: "confirm", confirmed: true } });
+    expect(roomAnswer.status).toBe(401);
+    expect(roomAnswer.body.code).toBe("guest_required");
   });
 
   it("refuses every owner route to a request that carries no session at all", async () => {
