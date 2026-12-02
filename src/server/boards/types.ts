@@ -36,6 +36,7 @@ import type {
   RoomTurnView,
   WorkspaceInfo,
 } from "../../shared/protocol.js";
+import type { PinnedPages } from "../pinned-pages.js";
 import type { ChatOwner, Chat } from "../chats/chat.js";
 import type { ChatManager } from "../chats/manager.js";
 import type { HarnessRegistry } from "../harness/registry.js";
@@ -277,6 +278,8 @@ export interface BotSessionPool {
 // ---- the manager (manager.ts implements; what app.ts, index.ts, and tests see) --
 
 export interface BoardDeps {
+  /** Team pages this room may update once its pages are pinned. */
+  pages?: PinnedPages;
   registry: HarnessRegistry;
   workspaces: Workspaces;
   chats: ChatManager;

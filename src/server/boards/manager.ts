@@ -45,6 +45,7 @@ import { checkSpend, emptySpend, foldUsage, foldInto, raiseOrStop, startOfDayUtc
 import { BotSessionPoolImpl } from "./sessions.js";
 import { BotMemoryStore, type MemoryProposal, type RowOpResult } from "./bot-memory.js";
 import { noteRoom } from "../overview-events.js";
+import { PinnedPages } from "../pinned-pages.js";
 import type {
   BoardDeps,
   BoardManager,
@@ -151,11 +152,17 @@ export class RoomManager implements BoardManager {
 
   constructor(deps: BoardDeps) {
     this.deps = deps;
+    this.deps.pages ??= PinnedPages.open(deps.stateDir);
     const log = deps.log ?? (() => undefined);
     this.store = new BoardStoreImpl({ dir: path.join(deps.stateDir, "boards"), log });
     this.pool = new BotSessionPoolImpl({ registry: deps.registry, chats: deps.chats, workspaces: deps.workspaces, log });
     // Per-bot memory lives beside the boards store, one file per bot; lazy, so routes work before start.
     this.memory = BotMemoryStore.lazy(deps.stateDir);
+  }
+
+  /** The same page store is injected into the HTTP app after this manager is built. */
+  get pageStore(): PinnedPages {
+    return this.deps.pages ?? (this.deps.pages = PinnedPages.open(this.deps.stateDir));
   }
 
   // ---- lifecycle ------------------------------------------------------------
@@ -1171,7 +1178,9 @@ export class RoomManager implements BoardManager {
         this.turnTimers.set(roomId, timer);
         let state: RoomTurnState;
         try {
-          const runner = new TurnRunner(this.host(room, active, budget, generation, workspace));
+          const runner = new TurnRunner(this.host(room, active, budget, generation, workspace), this.deps.pages ? async (pages) => {
+            for (const page of pages) await this.deps.pages?.add({ kind: "room", id: room.id }, page.ref, "room", page.at).catch((error: unknown) => this.deps.log?.(`boards: a page version could not be saved: ${errorMessage(error)}`));
+          } : undefined);
           state = await runner.run();
         } catch (error) {
           await this.append(roomId, [{ kind: "notice", id: randomUUID(), at: Date.now(), turnId: active.view.id, level: "error", text: `The turn failed: ${errorMessage(error)}` }]).catch(() => undefined);

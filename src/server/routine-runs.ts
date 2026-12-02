@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Routine, RoutineOutcome, RoutineRun } from "../shared/protocol.js";
+import { Routines } from "./routines.js";
 import { runDetail } from "./routines.js";
 import { isObj, readJson, writeJson } from "./state-file.js";
 
@@ -52,14 +53,17 @@ export class RoutineRuns {
   /** Sessions a routine opened, oldest first: hidden even after their run record is gone. */
   private hidden = new Map<string, number>();
 
-  private constructor(private readonly file: string | null) {}
-
-  static inMemory(): RoutineRuns {
-    return new RoutineRuns(null);
+  private constructor(private readonly file: string | null, private readonly routineCatalog: Routines) {}
+  get routines(): Routines {
+    return this.routineCatalog;
   }
 
-  static async open(stateDir: string): Promise<RoutineRuns> {
-    const store = new RoutineRuns(path.join(stateDir, "routine-runs.json"));
+  static inMemory(routines?: Routines): RoutineRuns {
+    return new RoutineRuns(null, routines ?? Routines.inMemory());
+  }
+
+  static async open(stateDir: string, routines?: Routines): Promise<RoutineRuns> {
+    const store = new RoutineRuns(path.join(stateDir, "routine-runs.json"), routines ?? Routines.inMemory());
     const raw = await readJson(store.file);
     // A bare array is what this file held before the hidden sessions were kept beside the runs.
     const runs = Array.isArray(raw) ? raw : isObj(raw) ? raw.runs : null;
@@ -128,7 +132,11 @@ export class RoutineRuns {
     return out;
   }
 
-  /** Whether this session was opened by a routine: such a session is not listed among the user's own. */
+  /** The routine behind a live chat's next render call; ordinary chats have none. */
+  routineForChat(chatId: string): Routine | null {
+    const run = [...this.runs].reverse().find((row) => row.chatId === chatId);
+    return run ? this.routineCatalog.get(run.routineId) ?? null : null;
+  }
   ownsSession(sessionId: string): boolean {
     return this.hidden.has(sessionId) || this.runs.some((run) => run.sessionId === sessionId);
   }

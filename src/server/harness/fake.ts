@@ -65,7 +65,7 @@
 //   "consult-fail"  a consultant whose run fails
 //   "consult-ask"   a consultant whose harness raises a confirm request
 //   "roomtwice"     a short answer naming the bot, so two addressed bots differ
-//   "roomwork"      a thought, a read and a command, then a reply with its own thinking (a run as a chat turn)
+//   "roomwork"      a thought, a rendered page, a read and a command, then a reply with its own thinking (a run as a chat turn)
 //   "priced"        every call is priced ($0.014 each), so a turn's spend shows (atui's Σ line)
 //   "usagevary"     different token counts per model, and a null cost for fake/slow
 import { randomUUID } from "node:crypto";
@@ -1151,10 +1151,10 @@ class FakeLiveChat implements LiveChat {
         const plan = "## Plan\n\n1. Read `src/app.ts`\n2. Split the handler\n3. Add a test\n4. Run the suite\n5. Update the README\n6. Check the build\n7. Tidy the imports\n8. Write the commit\n9. Push it\n10. Tell the user";
         await this.call({ name: "ExitPlanMode", args: { plan }, output: "User has approved your plan." }, signal);
       }
-      if (/\brender\b|\bhtmlrender\b/i.test(text)) await this.render(signal);
+      if (/\brender\b|\bhtmlrender\b/i.test(text)) await this.render(signal, { second: /\bsecondreport\b/i.test(text), title: "Second report" });
       // The same page through omp's `write xd://render_html` device, whose result keeps
       // the tool's text only: the reference rides that text's last line instead of details.
-      if (/\bxdrender\b/i.test(text)) await this.render(signal, true);
+      if (/\bxdrender\b/i.test(text)) await this.render(signal, { device: true });
       if (/\bdelegate\b/i.test(text)) await this.delegate(signal, text);
       if (/\bratelimit\b/i.test(text)) {
         // A stop on a usage limit, worded as Claude Code words it (the reset as an epoch after "|").
@@ -1227,6 +1227,7 @@ class FakeLiveChat implements LiveChat {
     if (/\broomwork\b/i.test(task)) {
       // A run with work before its reply, so a room shows the chat's fold over the answer.
       await this.think(`Looking at what ${name} was asked before answering.`, signal);
+      await this.render(signal);
       await this.call({ name: "read", args: { path: "README.md" }, output: "# Fake README\nhello" }, signal);
       await this.call({ name: "bash", args: { command: "git log --oneline -3" }, output: "a1b2c3d first\nd4e5f6a second\n0a1b2c3 third" }, signal);
       await this.reply(`${name} (@${handle}) read the README and the last three commits; nothing blocks the plan.`, signal);
@@ -1634,8 +1635,8 @@ class FakeLiveChat implements LiveChat {
    * comes back in the result's details, exactly as the pi/omp extension does.
    * Without an endpoint the call still completes, with a noting output.
    */
-  private async render(signal: AbortSignal, device = false): Promise<void> {
-    const title = "Fake report";
+  private async render(signal: AbortSignal, options: { device?: boolean; second?: boolean; title?: string } = {}): Promise<void> {
+    const title = options.second ? options.title ?? "Second report" : "Fake report";
     const html = `<!doctype html><html><head><style>body{font-family:var(--font-sans)}h1{color:var(--accent)}</style></head><body><h1>${title}</h1><p>Rendered by the fake harness.</p></body></html>`;
     const height = 160;
     let output = "Rendered (no endpoint; page not stored)";
@@ -1661,7 +1662,7 @@ class FakeLiveChat implements LiveChat {
         output = `Render failed: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
-    if (device) {
+    if (options.device) {
       const marked = page ? `${output}\nawui-html-render: ${JSON.stringify({ id: page.id, title, height })}` : output;
       await this.call({ name: "write", args: { path: "xd://render_html", content: JSON.stringify({ html, title, height }) }, output: marked }, signal);
       return;

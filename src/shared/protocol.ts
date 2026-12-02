@@ -795,6 +795,30 @@ export interface HtmlRenderRef {
   heights?: Array<readonly [width: number, height: number]>;
 }
 
+/** A bot or room with pinned pages. A title names the pin whose later renders extend it. */
+export const pageOwnerSchema = z.discriminatedUnion("kind", [z.object({ kind: z.literal("bot"), id: z.string().min(1).max(64) }), z.object({ kind: z.literal("room"), id: z.string().min(1).max(64) })]);
+export type PageOwner = z.infer<typeof pageOwnerSchema>;
+export const PAGE_MAX_PINS = 12;
+export const PAGE_MAX_VERSIONS = 20;
+export interface PageVersionRef extends HtmlRenderRef {
+  /** The page or routine output that added this version. */
+  source: "chat" | "routine" | "room";
+  at: number;
+}
+export interface PinnedPage {
+  owner: PageOwner;
+  /** The first render id: the pin's stable identity, not the version currently shown. */
+  renderId: string;
+  title: string;
+  versions: PageVersionRef[];
+  createdAt: number;
+  updatedAt: number;
+}
+export interface PinnedPageView extends PinnedPage {
+  /** Only live guest links; their plaintext tokens are never returned again. */
+  guests: Array<{ id: string; expiresAt: number; claimed: boolean }>;
+}
+export const pinPageSchema = z.object({ owner: pageOwnerSchema, chatId: z.string().min(1).max(128), renderId: z.string().regex(/^[0-9a-f]{32}$/) });
 /**
  * One value a sniffer read out of a tool's output, kept as a proposal rather
  * than as a decision: "12" for `passed`, "1.2m" for `duration_ms`, the first

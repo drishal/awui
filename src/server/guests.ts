@@ -1,8 +1,9 @@
-// Expiring single-chat guests: owners intentionally share one normal chat.
-// Guests read a limited text projection and propose input; only a real owner can send it.
+// Expiring guests for one chat, or one page pinned in Team. Chat guests propose
+// input for owner review; page guests only read the pinned page's stored documents.
 // State stores SHA-256 of invitation+client keys and bounded pending texts, never loaded user credentials.
 import { createHash, randomBytes } from "node:crypto";
-import type { ChatItem, WorkspaceInfo } from "../shared/protocol.js";
+import type { ChatItem, PageOwner, WorkspaceInfo } from "../shared/protocol.js";
+import { pageOwnerSchema } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import { isObj, readJson, writeJsonChecked } from "./state-file.js";
 
@@ -11,12 +12,9 @@ const MAX_GUESTS = 32;
 const MAX_MESSAGES = 32;
 const MAX_TEXT = 4_000;
 
-export interface GuestTarget {
-  harnessId: string;
-  nativeId: string;
-  workspace: WorkspaceInfo;
-  title: string;
-}
+export type GuestTarget =
+  | { kind?: "chat"; harnessId: string; nativeId: string; workspace: WorkspaceInfo; title: string }
+  | { kind: "page"; owner: PageOwner; renderId: string; title: string };
 
 export interface GuestView {
   id: string;
@@ -25,6 +23,7 @@ export interface GuestView {
   workspaceName: string;
   expiresAt: number;
   browserSession: "bound" | "unused";
+  page?: { owner: PageOwner; renderId: string };
   pending: Array<{ id: string; text: string; at: number }>;
 }
 
@@ -54,12 +53,18 @@ function wireGuest(raw: unknown): GuestRecord | null {
   if (typeof raw.tokenHash !== "string" || (raw.browserHash !== null && typeof raw.browserHash !== "string")) return null;
   if (typeof raw.createdAt !== "number" || typeof raw.expiresAt !== "number") return null;
   if (raw.revokedAt !== null && typeof raw.revokedAt !== "number") return null;
-  if (!isObj(raw.target) || !isObj(raw.target.workspace)) return null;
   const target = raw.target as Record<string, unknown>;
-  const ws = target.workspace as Record<string, unknown>;
-  if (typeof target.harnessId !== "string" || typeof target.nativeId !== "string" || typeof target.title !== "string") return null;
-  if (typeof ws.id !== "string" || typeof ws.path !== "string" || typeof ws.name !== "string") return null;
-  const targetInfo: GuestTarget = { harnessId: target.harnessId, nativeId: target.nativeId, title: target.title, workspace: { id: ws.id, path: ws.path, name: ws.name } };
+  let targetInfo: GuestTarget;
+  if (target.kind === "page") {
+    const owner = pageOwnerSchema.safeParse(target.owner);
+    if (!owner.success || typeof target.title !== "string" || typeof target.renderId !== "string" || !/^[0-9a-f]{32}$/.test(target.renderId)) return null;
+    targetInfo = { kind: "page", owner: owner.data, renderId: typeof target.renderId === "string" ? target.renderId : "", title: target.title };
+  } else {
+    if (!isObj(target.workspace) || typeof target.harnessId !== "string" || typeof target.nativeId !== "string" || typeof target.title !== "string") return null;
+    const ws = target.workspace as Record<string, unknown>;
+    if (typeof ws.id !== "string" || typeof ws.path !== "string" || typeof ws.name !== "string") return null;
+    targetInfo = { harnessId: target.harnessId, nativeId: target.nativeId, title: target.title, workspace: { id: ws.id, path: ws.path, name: ws.name } };
+  }
   const messages = Array.isArray(raw.messages) ? raw.messages.filter((m): m is PendingMessage => isObj(m) && typeof m.id === "string" && typeof m.text === "string" && m.text.length <= MAX_TEXT && typeof m.at === "number" && typeof m.clientId === "string" && typeof m.state === "string" && ["queued", "sending", "sent", "dismissed"].includes(m.state)) : [];
   const createdAt = raw.createdAt;
   const expiresAt = raw.expiresAt;
@@ -186,7 +191,25 @@ export class GuestStore {
   async list(harnessId?: string, nativeId?: string): Promise<GuestView[]> {
     await this.ready;
     this.prune();
-    return [...this.records.values()].filter((record) => (!harnessId || record.target.harnessId === harnessId) && (!nativeId || record.target.nativeId === nativeId)).map((r) => this.view(r));
+    return [...this.records.values()].filter((record) => {
+      if (record.target.kind === "page") return false;
+      return (!harnessId || record.target.harnessId === harnessId) && (!nativeId || record.target.nativeId === nativeId);
+    }).map((r) => this.view(r));
+  }
+
+  async listForPage(owner: PageOwner, renderId: string): Promise<GuestView[]> {
+    await this.ready;
+    this.prune();
+    return [...this.records.values()].filter((record) => record.target.kind === "page" && record.target.owner.kind === owner.kind && record.target.owner.id === owner.id && record.target.renderId === renderId).map((r) => this.view(r));
+  }
+
+  async listForOwner(owner: PageOwner): Promise<Array<GuestView & { page: { owner: PageOwner; renderId: string } }>> {
+    await this.ready;
+    this.prune();
+    return [...this.records.values()].flatMap((record) => {
+      if (record.target.kind !== "page" || record.target.owner.kind !== owner.kind || record.target.owner.id !== owner.id) return [];
+      return [{ ...this.view(record), page: { owner, renderId: record.target.renderId } }];
+    });
   }
 
   /**
@@ -205,7 +228,9 @@ export class GuestStore {
   }
 
   private view(record: GuestRecord): GuestView {
-    return { id: record.id, title: record.target.title, harnessId: record.target.harnessId, workspaceName: record.target.workspace.name, expiresAt: record.expiresAt, browserSession: record.browserHash ? "bound" : "unused", pending: record.messages.filter((m) => m.state === "queued").map(({ id, text, at }) => ({ id, text, at })) };
+    const target = record.target;
+    const page = target.kind === "page";
+    return { id: record.id, title: target.title, harnessId: page ? "page" : target.harnessId, workspaceName: page ? "" : target.workspace.name, expiresAt: record.expiresAt, browserSession: record.browserHash ? "bound" : "unused", ...(page ? { page: { owner: target.owner, renderId: target.renderId } } : {}), pending: record.messages.filter((m) => m.state === "queued").map(({ id, text, at }) => ({ id, text, at })) };
   }
 
   private save(): Promise<void> {

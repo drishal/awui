@@ -19,6 +19,7 @@ import { hashPassword, loadCredentials, PasswordAuth } from "./auth.js";
 import { cachedLanHosts, sampleLanHosts } from "./network.js";
 import { loadOrCreateSecret, Security } from "./security.js";
 import { GuestStore } from "./guests.js";
+
 import { InviteStore, invitesFileOf } from "./grants.js";
 import { bindFoldStores, flushFoldStores } from "./harness/jsonl.js";
 import { embeddedVersion, extractEmbeddedExtensions, isEmbedded } from "./embedded.js";
@@ -365,7 +366,7 @@ async function main(): Promise<void> {
   const resumeIntents = await ResumeIntents.open(config.stateDir);
   const handovers = await Handovers.open(config.stateDir);
   const routines = await Routines.open(config.stateDir);
-  const routineRuns = await RoutineRuns.open(config.stateDir);
+  const routineRuns = await RoutineRuns.open(config.stateDir, routines);
   // Side chats' records: which parent session each child belongs to, so a reopened parent finds
   // its children again and every ordinary list keeps a discarded one hidden.
   const sideChats = await SideChats.open(config.stateDir);
@@ -545,6 +546,7 @@ async function main(): Promise<void> {
     boards,
     checkpointsDir: path.join(config.stateDir, "checkpoints"),
     guests: new GuestStore(path.join(config.stateDir, "guest-sessions.json")),
+    pages: boards.pageStore,
     stateDir: config.stateDir,
     invites: new InviteStore(invitesFileOf(config.stateDir)),
     orchestrationLimits: orchLimits,

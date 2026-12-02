@@ -15,7 +15,7 @@
 //  settings.manage  Read and change settings, restart the server, manage providers and ACP agents.
 //  workspaces.manage Open workspaces, browse the host filesystem, manage worktrees and terminals.
 //  routines.manage  Create, change, run, and delete routines and their webhooks.
-//  boards.manage    Manage board bots, rooms, members, and their queues.
+//  boards.manage    Manage board bots, rooms, members, their queues, and their page pins and page guest links.
 //
 // Everything an invitation does not name is refused with 403 `missing_grant`,
 // which names the grant so the invite UI can say what is missing.

@@ -41,6 +41,7 @@ import type { TermHost } from "../../src/server/mesh/terms.js";
 import type { PeerManager } from "../../src/server/mesh/manager.js";
 import type { MeshConfig } from "../../src/server/user-config.js";
 import { Notifier } from "../../src/server/notify.js";
+import { PinnedPages } from "../../src/server/pinned-pages.js";
 export const USER = "alice";
 export const PASS = "correct horse battery";
 
@@ -189,6 +190,7 @@ export async function makeTestApp(options: {
   });
   const manager = new ChatManager();
   const stateDir = path.join(root, ".state");
+  const pages = PinnedPages.open(stateDir);
   const sideChats = options.sideChats ?? (await SideChats.open(stateDir));
   const marks = options.marks ?? SessionMarks.inMemory();
   const terminals = options.withTerminal ? new TerminalManager() : undefined;
@@ -199,6 +201,7 @@ export async function makeTestApp(options: {
     chats: manager,
     stateDir,
     log: () => undefined,
+    pages,
     // Tests with custom orchestration limits get the same daily caps a config.yml change would give.
     dailyBudgets: () => ({ maxCost: orchLimits.dailyBotCostMax, maxInvocations: orchLimits.dailyBotInvocationsMax }),
     notify: (note) => {
@@ -275,6 +278,7 @@ export async function makeTestApp(options: {
     // Nothing samples the machine in a test: the app under test gets a quiet monitor.
     pressure: new PressureMonitor(),
     stateDir,
+    pages,
     secondOpinions: await SecondOpinions.open(stateDir),
     sideChats,
     marks,

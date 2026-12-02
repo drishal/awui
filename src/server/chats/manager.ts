@@ -189,6 +189,12 @@ export class ChatManager {
     }
     return undefined;
   }
+  /** Render alone for a Board-owned room: its other orchestration tools stay off. */
+  private renderTools(adapter: HarnessAdapter): { render?: ChatTools; orchestration?: ChatTools } | undefined {
+    if (!this.render || !adapter.capabilities.supportsHtmlRender) return undefined;
+    const token = randomBytes(16).toString("hex");
+    return { render: { token, env: { AWUI_RENDER_TOKEN: token, AWUI_RENDER_URL: `${this.render.baseUrl}/api/render` } } };
+  }
 
   /**
    * Tokens minted for a child that is still starting. The child's bridge fetches the tool catalogue
@@ -343,10 +349,9 @@ export class ChatManager {
   async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: BotAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
-    // A board-owned chat gets neither token: a room's scope for these tools is its own question. A bare chat (a
-    // handoff's writer) neither: it must not be able to call delegate_task or publish a page. A side chat is the
-    // same: a Read-only badge it could delegate_task around would be a lie.
-    const tools = owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter, { dispatcher: spawn?.bot?.dispatcher === true });
+    // A bare or side chat gets neither tool family. A Board room gets render only;
+    // no orchestration or peer-owned token changes hands.
+    const tools = owner?.kind === "room" ? this.renderTools(adapter) : owner || spawn?.bare || spawn?.side ? undefined : this.toolsFor(adapter, { dispatcher: spawn?.bot?.dispatcher === true });
     // Read-only is a harness's own mode, so only an adapter that declares it is ever opened with it.
     const readOnly = (spawn?.readOnly === true || spawn?.side?.readOnly === true) && adapter.capabilities.supportsReadOnlyOpen;
     let live;
@@ -416,7 +421,7 @@ export class ChatManager {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     const open = (async () => {
-      // A board-owned chat gets neither token: a room's scope for these tools is its own question. A side
+      // A Board room receives render only; a side
       // chat gets neither either: the read-only badge it carries must hold when the chat is reopened.
       // The store knows a session is a side chat's even when this call did not carry its attachment: such a
       // resume gets no tools either, so a reopen cannot quietly make a read-only side chat full-capability.
@@ -425,7 +430,7 @@ export class ChatManager {
       // live chat, but the tag, the per-send contract, and the dispatcher flag must survive so a dispatcher
       // bot's thread is re-armed with the orchestration tools it was spawned with.
       const bot = options?.bot ?? await this.botForSession?.(`${adapter.id}:${nativeId}`);
-      const tools = owner || options?.bare || side ? undefined : this.toolsFor(adapter, { dispatcher: bot?.dispatcher === true });
+      const tools = owner?.kind === "room" ? this.renderTools(adapter) : owner || options?.bare || side ? undefined : this.toolsFor(adapter, { dispatcher: bot?.dispatcher === true });
       // A resume is a chat restart, so its orchestration token is minted afresh with a new lifetime.
       // A delegated child's session is still one (the orchestrator's record names it), so the child
       // respawns the way it was spawned.

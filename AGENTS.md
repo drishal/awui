@@ -143,6 +143,7 @@ src/server/
   harness/render-extension.ts The render_html and orchestration extensions' files, the -e args that load them (Pi/omp), and the orchestration MCP server's file.
   harness/render-token.ts     render and orchestration tool names (MCP names from the catalogue); a render result's details.htmlRender → HtmlRenderRef, spoof-guarded.
   html-render.ts              Agent-rendered pages under the state folder, addressed by id, one owner chat each.
+  pinned-pages.ts            Team page pins (bot or room), bounded versions, state-folder persistence; guests.ts also carries page-only links.
   harness/handoff.ts          Cross-harness handoff: portable seed transcript and the briefing prompt.
   harness/deferred.ts         Resume-without-waiting: show the file's transcript while the harness starts.
   checkpoints.ts             Per-prompt work-tree snapshots in a shadow git repo; turn undo.
@@ -189,7 +190,7 @@ src/server/
                               viewer's confinement), for the review panel's "written by the agent" marks.
   second-opinions.ts          One turn sent to another harness, recorded per chat in the state folder (bounded), plus the
                               reply's opening words read back from that chat each time it is listed.
-  guests.ts                   Expiring single-chat guest links: SHA-256-hashed token and browser binding, one
+  guests.ts                   Expiring guest links (one chat or one pinned page), SHA-256-hashed token and browser binding, one
                               browser per link, a text-only history, and an owner-reviewed message queue; the web
                               view is `src/web/guest-view.tsx` (standalone /guest/:token, outside the app shell).
   device-host.ts              Device hosts (G13's interface): an emulator/simulator farm a future terminal surface
@@ -445,7 +446,7 @@ if every test passes.
   once its consultation result comes back), `consult-bad`, `consult-unknown`,
   `consult-self`, `consult-dup` (malformed, off-allowlist, self, repeated),
   `consult-slow`, `consult-fail`, `consult-ask` (an approval raised inside a
-  consultant), `roomtwice` (distinguishable output per member), `roomwork` (a thought and two calls before the reply), `priced`
+  consultant), `roomtwice` (distinguishable output per member), `roomwork` (a thought, a rendered page, a read and a command before the reply), `priced`
   (every call priced, so a turn's spend can be told from the running total), `usagevary`
   (different token counts, one call unpriced), and `coldcache` (a 260k-token session whose
   prompt cache expired half an hour ago, for the composer's cold-resume hint). Add a word there when a

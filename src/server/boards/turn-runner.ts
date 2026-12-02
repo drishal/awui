@@ -3,7 +3,7 @@
 // coordinates; the parser, context builder, budget, and session pool are pure or
 // narrow, so every routing decision stays server-side and reviewable here.
 import { randomUUID } from "node:crypto";
-import type { ChatItem, InteractionRequest, RoomEvent, RoomPendingRequest, RoomRecord, RoomTurnState, WorkspaceInfo } from "../../shared/protocol.js";
+import type { ChatItem, HtmlRenderRef, InteractionRequest, RoomEvent, RoomPendingRequest, RoomRecord, RoomTurnState, WorkspaceInfo } from "../../shared/protocol.js";
 import { errorMessage } from "../chats/chat.js";
 import { authorizeConsultRequests, normalizeHandle, parseControlDocument } from "./consult.js";
 import { buildInvocationPrompt, type BuiltPrompt, type ContextConsultResult } from "./context.js";
@@ -35,6 +35,7 @@ export interface TurnRunnerHost {
   updateTurn(state: RoomTurnState, stopReason?: string): Promise<void>;
   persistNative(memberId: string, native: { harnessId: string; nativeId: string }): Promise<void>;
   advanceDelivered(memberId: string, seq: number): Promise<void>;
+
   invoke(req: BotInvokeRequest, sink: BotEventSink): Promise<BotRunHandle>;
   /** A run's place in the room's order, taken before its opening record so the settled one keeps it. */
   reserveSeq(): Promise<number>;
@@ -54,8 +55,14 @@ function answerText(result: BotRunResult): string {
 }
 
 export class TurnRunner {
-  constructor(private readonly host: TurnRunnerHost) {}
+  constructor(private readonly host: TurnRunnerHost, private readonly collectPages?: (pages: Array<{ ref: HtmlRenderRef; at: number }>) => Promise<void> | void) {}
 
+  /** Only a settled run record is collected: the page was saved, then the room transcript was persisted. */
+  async recordPages(record: RecordDraft): Promise<void> {
+    if (record.kind !== "bot_run") return;
+    const pages = record.items.flatMap((item) => item.kind === "tool" && item.htmlRender ? [{ ref: item.htmlRender, at: record.at }] : []);
+    if (pages.length > 0) await this.collectPages?.(pages);
+  }
   async run(): Promise<RoomTurnState> {
     const { host } = this;
     await host.updateTurn("running");
@@ -117,10 +124,12 @@ export class TurnRunner {
     if (parsed.kind === "consult" && ran.draft.kind === "bot_run") {
       // The control document is not an answer: it is recorded without its text, and never shown.
       await host.append([{ ...ran.draft, seq: ran.seq, items: ran.draft.items.filter((item) => item.kind !== "assistant") }]);
+      await this.recordPages(ran.draft);
       await this.runConsultations(member, bot, parsed.requests, ran.invocationId);
       return;
     }
     await host.append([{ ...ran.draft, seq: ran.seq }]);
+      await this.recordPages(ran.draft);
     this.emitAssistantItems(ran.result.items, ran.invocationId);
     if (parsed.kind === "invalid") await this.notice("warning", `@${member.handle}'s consultation request was not run: ${parsed.reason}`);
   }
@@ -320,6 +329,7 @@ export class TurnRunner {
       if (!host.isCurrent()) return;
       const ran = await this.invokeOnce({ member: target, bot: targetBot, built, bufferText: false, depth: 1, consultOf: consultationId });
       await host.append([{ ...ran.draft, seq: ran.seq }]);
+      await this.recordPages(ran.draft);
       const outcome = ran.result.status === "done" ? "answered" : "failed";
       await host.append([{ ...base, outcome, ...(ran.result.error ? { reason: ran.result.error } : {}) }]);
       results.push({
@@ -355,6 +365,7 @@ export class TurnRunner {
     if (!host.isCurrent()) return;
     const final = await this.invokeOnce({ member: from, bot: fromBot, built, bufferText: false, depth: 1 });
     await host.append([{ ...final.draft, seq: final.seq }]);
+    await this.recordPages(final.draft);
     await host.updateTurn(host.active.view.state);
   }
 

@@ -138,6 +138,10 @@ import {
   type SessionsOverview,
   type SessionSummary,
   type WorkspaceInfo,
+  pinPageSchema,
+  pageOwnerSchema,
+  type PageOwner,
+  type PinnedPage,
 } from "../shared/protocol.js";
 import { approvalAnswers } from "../shared/approval.js";
 import { ChatError, errorMessage, sideStatusOf, type Chat, type SideAttachment } from "./chats/chat.js";
@@ -151,6 +155,7 @@ import { botStartConfig } from "./boards/bot-start.js";
 import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
 import { interactionFormDocument } from "../shared/interaction-form.js";
+import { PinnedPages } from "./pinned-pages.js";
 import { HarnessMarkStore, markRevision, markUrl } from "./harness-marks.js";
 import { ACP_AGENT_ID } from "../shared/protocol.js";
 import type { Scheme } from "../shared/theme-scheme.js";
@@ -270,8 +275,10 @@ export interface AppDeps {
   budgetNotes?: BudgetNotes;
   /** Limited-session invitations (grants.ts); in memory when absent. */
   invites?: InviteStore;
-  /** Expiring single-chat guest invitations and owner-reviewed queue; separate from native transcripts. */
+  /** Expiring guest invitations, including the read-only page target. */
   guests?: GuestStore;
+  /** Team page pins and their bounded version lists. Shared with the room runner. */
+  pages?: PinnedPages;
   heartbeatMs?: number;
   /** Pinned and archived sessions; in memory when absent. */
   marks?: SessionMarks;
@@ -362,6 +369,22 @@ const RENDER_GONE_PAGE =
 
 function body<T>(schema: ZodType<T>, req: Request): T {
   return schema.parse(req.body ?? {});
+}
+
+/** A route's bot or room id, shape-checked before an owner lookup. */
+function pageOwnerOf(req: Request): PageOwner {
+  return pageOwnerSchema.parse({ kind: req.params.kind, id: req.params.ownerId });
+}
+
+/** Stored documents stay in an opaque-origin frame, under either an owner or a guest. */
+function sendPageDocument(res: Response, html: string | null): void {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'self'; sandbox allow-scripts allow-forms");
+  if (html === null) {
+    res.status(404).setHeader("Cache-Control", "no-store").type("html").send(RENDER_GONE_PAGE);
+    return;
+  }
+  res.setHeader("Content-Type", "text/html; charset=utf-8").setHeader("Cache-Control", "private, max-age=31536000, immutable").send(html);
 }
 
 /**
@@ -457,9 +480,9 @@ export async function createApp(deps: AppDeps) {
   const order = deps.order ?? SessionOrder.inMemory();
   const prompts = deps.prompts ?? SavedPrompts.inMemory();
   const agentPresets = deps.agentPresets ?? AgentPresets.inMemory();
-  const routines = deps.routines ?? Routines.inMemory();
+  const routines = deps.routines ?? deps.routineRuns?.routines ?? Routines.inMemory();
   const heartbeats = deps.heartbeats ?? Heartbeats.inMemory();
-  const routineRuns = deps.routineRuns ?? RoutineRuns.inMemory();
+  const routineRuns = deps.routineRuns ?? RoutineRuns.inMemory(routines);
   const resumeIntents = deps.resumeIntents ?? ResumeIntents.inMemory();
   const handovers = deps.handovers ?? Handovers.inMemory();
   // The manager's own resume refuses a handed session (H2): every side path — a PR
@@ -745,6 +768,7 @@ export async function createApp(deps: AppDeps) {
   // is kept, and a failed save is logged rather than left to reject unattended.
   const invites = deps.invites ?? new InviteStore(deps.stateDir ? invitesFileOf(deps.stateDir) : null, log);
   const guests = deps.guests ?? new GuestStore(deps.stateDir ? `${deps.stateDir}/guest-sessions.json` : null);
+  const pages = deps.pages ?? PinnedPages.open(deps.stateDir ?? null);
   // The store reads its file once, at construction; the first request awaits that read
   // (express 5 runs async middlewares), so no gate resolves before the list is loaded.
   const grantsOf: GrantsOfFn = async (req, res) => {
@@ -890,7 +914,26 @@ export async function createApp(deps: AppDeps) {
       strictTransportSecurity: false,
     })(req, res, next);
   });
+  /** Page guests get their own small API; chat history and a composer stay closed. */
+  const pageTarget = async (req: Request, res: Response): Promise<PinnedPage> => {
+    const key = security.guestBrowserKey(req, res.locals.authority as string);
+    if (!key) throw new ChatError(401, "guest_required", "No active guest session admitted");
+    const guest = await guests.session(key);
+    const target = await guests.target(guest.id);
+    if (target.kind !== "page") throw new ChatError(403, "wrong_guest", "This guest link opens a chat, not a pinned page");
+    return pages.view(target.owner, guests, target.renderId).catch(() => {
+      throw new ChatError(410, "guest_expired", "This page was unpinned; its guest link has been revoked");
+    });
+  };
   app.use(security.trust);
+  app.post("/api/page-guest/redeem", express.json({ limit: "8kb" }), async (req, res) => {
+    const token = typeof req.body?.token === "string" ? req.body.token : "";
+    const old = security.guestBrowserKey(req, res.locals.authority as string) ?? undefined;
+    const active = await guests.redeem(token, old);
+    if (!active.view.page) throw new ChatError(403, "wrong_guest", "This guest link opens a chat");
+    res.setHeader("Set-Cookie", security.issueGuestCookie(res.locals.authority as string, res.locals.hostKind === "remote", active.browserKey));
+    res.json({ guest: active.view });
+  });
 
   app.get("/api/health", (_req, res) => {
     // The pressure state rides here (no auth needed, nothing secret): `awui doctor` reads
@@ -927,10 +970,15 @@ export async function createApp(deps: AppDeps) {
     const token = req.get("x-awui-render-token") ?? "";
     const chat = token !== "" ? manager.chatForRenderToken(token) : undefined;
     if (!chat) throw new ChatError(403, "bad_render_token", "Not a live chat's render token");
-    // Board-owned chats are never given a render token, and must not get one through this route either.
-    if (chat.owner) throw new ChatError(403, "bad_render_token", "Not a live chat's render token");
+    // A room's child may publish: its valid chat-scoped token saves the page,
+    // and its projected run record decides whether a pinned room receives it.
+    if (chat.owner && chat.owner.kind !== "room") throw new ChatError(403, "bad_render_token", "Not a live chat's render token");
     const html = typeof req.body?.html === "string" ? req.body.html : "";
     const saved = await saveHtmlRender(stateDir, { html, title: req.body?.title, height: req.body?.height });
+    // Only an existing pin receives this new document; rendering never silently creates one.
+    const routine = routineRuns.routineForChat(chat.chatId);
+    const botId = routine?.botId ?? (routine ? null : chat.bot?.id);
+    if (saved && botId) await pages.add({ kind: "bot", id: botId }, saved, routine ? "routine" : "chat", Date.now(), true).catch((error: unknown) => log(`page version: ${errorMessage(error)}`));
     if (!saved) throw new ChatError(400, "bad_render", "Empty or oversized HTML document");
     res.json({ id: saved.id, url: `/api/chats/${chat.chatId}/html-render/${saved.id}` });
   });
@@ -1174,6 +1222,21 @@ export async function createApp(deps: AppDeps) {
   // `/api` auth gate (the visitor's own routes below must), so the owner ones (list, create, send,
   // dismiss, revoke: everything under /api/guests but redeem) are signed in here: a request with
   // no cookie at all resolves to "full access" in grantsOf and would otherwise pass.
+  // Page-only routes are beside the chat guest's: the global gate must not keep a
+  // redeemed page browser out before its own target check, and no owner route gets it.
+  app.get("/api/page-guest", async (req, res) => {
+    const key = security.guestBrowserKey(req, res.locals.authority as string);
+    if (!key) throw new ChatError(401, "guest_required", "No active guest session admitted");
+    const page = await pageTarget(req, res);
+    res.json({ title: page.title, expiresAt: (await guests.session(key)).expiresAt, page });
+  });
+  app.get("/api/page-guest/document/:renderId", async (req, res) => {
+    const page = await pageTarget(req, res);
+    const version = page.versions.find((row) => row.id === req.params.renderId);
+    if (!version || !deps.stateDir) throw new ChatError(404, "page_not_found", "That version does not belong to this shared page");
+    res.setHeader("Cache-Control", "no-store");
+    sendPageDocument(res, (await readHtmlRender(deps.stateDir, version.id)) ?? null);
+  });
   app.use("/api/guests", (req, res, next) => (req.path === "/redeem" ? next() : security.requireAuth(req, res, next)));
 
   app.get("/api/guests/:harnessId/:nativeId", requireGrant("chat.read"), async (req, res) => {
@@ -1212,6 +1275,7 @@ export async function createApp(deps: AppDeps) {
     if (!id) throw new ChatError(401, "guest_required", "No active guest session admitted");
     const guest = await guests.session(id);
     const info = await guests.target(guest.id);
+    if (info.kind === "page") throw new ChatError(403, "page_read_only", "A pinned-page link opens only that page");
     const adapter = registry.get(info.harnessId);
     if (!adapter) throw new ChatError(404, "unknown_harness", "No such harness");
     const workspace = await workspaces.get(info.workspace.id);
@@ -1227,6 +1291,7 @@ export async function createApp(deps: AppDeps) {
     const id = security.guestBrowserKey(req, res.locals.authority as string);
     if (!id) throw new ChatError(401, "guest_required", "No active guest session admitted");
     if (typeof req.body?.text !== "string" || typeof req.body.requestId !== "string") throw new ChatError(400, "invalid_request", "Guest needs bounded text and a retry id");
+    if ((await guests.session(id)).page) throw new ChatError(403, "page_read_only", "A pinned-page link has no message box");
     await guests.offer(id, req.body.requestId, req.body.text);
     res.status(202).json({ accepted: "owner_review" });
   });
@@ -1234,6 +1299,7 @@ export async function createApp(deps: AppDeps) {
     const text = await guests.claim(req.params.id, req.params.messageId);
     if (text === null) throw new ChatError(404, "guest_message_missing", "No queued guest message to release");
     const ref = await guests.target(req.params.id);
+    if (ref.kind === "page") throw new ChatError(403, "page_read_only", "A pinned-page link has no messages to release");
     await workspaces.get(ref.workspace.id);
     try {
       // A handed-over session is refused inside the resume, and the message goes back to
@@ -1253,6 +1319,7 @@ export async function createApp(deps: AppDeps) {
     res.json({ ok: true });
   });
   app.delete("/api/guests/:id", requireGrant("chat.write"), async (req, res) => {
+    if ((await guests.target(req.params.id)).kind === "page") throw new ChatError(403, "page_read_only", "Revoke a pinned-page link from its Team page");
     if (!(await guests.revoke(req.params.id))) throw new ChatError(404, "guest_not_found", "No active guest invitation is available to revoke");
     res.json({ ok: true });
   });
@@ -2702,6 +2769,48 @@ export async function createApp(deps: AppDeps) {
     return deps.boards;
   };
 
+  // A rendered page becomes a Team pin only from the chat whose transcript owns it.
+  // Its immutable stored document and original chat stay intact; the pin is the inverse-able state.
+  app.get("/api/team-pages/:kind/:ownerId", requireGrant("chat.read"), async (req, res) => {
+    const owner = pageOwnerOf(req);
+    if (owner.kind === "bot") await board().getBot(owner.id);
+    else await board().roomSnapshot(owner.id);
+    res.json({ pages: await pages.forOwner(owner, guests) });
+  });
+  app.post("/api/pages", requireGrant("boards.manage"), express.json({ limit: "8kb" }), async (req, res) => {
+    const input = body(pinPageSchema, req);
+    if (input.owner.kind === "bot") await board().getBot(input.owner.id);
+    else await board().roomSnapshot(input.owner.id);
+    const chat = manager.get(input.chatId);
+    if (chat.owner || chat.side || chat.purpose || routineRuns.ownsChat(chat.chatId)) throw new ChatError(403, "page_source_private", "Pin a page from an ordinary bot chat, not an internal room or routine session");
+    const ref = chat.snapshot().items.find((item) => item.kind === "tool" && item.htmlRender?.id === input.renderId);
+    if (!ref || ref.kind !== "tool" || !ref.htmlRender || !deps.stateDir) throw new ChatError(404, "page_not_found", "That page does not belong to this chat");
+    if ((await readHtmlRender(deps.stateDir, ref.htmlRender.id)) === null) throw new ChatError(404, "page_not_found", "The page is no longer stored");
+    res.status(201).json(await pages.pin(input.owner, ref.htmlRender, guests));
+  });
+  app.delete("/api/pages/:kind/:ownerId/:renderId", requireGrant("boards.manage"), async (req, res) => {
+    const owner = pageOwnerOf(req);
+    if (!(await pages.unpin(owner, req.params.renderId))) throw new ChatError(404, "page_not_pinned", "That page is not pinned here");
+    for (const link of await guests.listForPage(owner, req.params.renderId)) await guests.revoke(link.id);
+    res.json({ ok: true });
+  });
+  app.get("/api/pages/:kind/:ownerId/document/:renderId", requireGrant("chat.read"), async (req, res) => {
+    const page = pages.list(pageOwnerOf(req), req.params.renderId);
+    if (!page.versions.some((version) => version.id === req.params.renderId) || !deps.stateDir) throw new ChatError(404, "page_not_found", "That version does not belong to this pin");
+    sendPageDocument(res, (await readHtmlRender(deps.stateDir, req.params.renderId)) ?? null);
+  });
+  app.post("/api/pages/:kind/:ownerId/:renderId/guests", requireGrant("boards.manage"), express.json({ limit: "8kb" }), async (req, res) => {
+    const owner = pageOwnerOf(req);
+    const page = await pages.view(owner, guests, req.params.renderId);
+    const out = await guests.create({ kind: "page", owner, renderId: req.params.renderId, title: page.title });
+    res.status(201).json({ guest: out.record, url: `/page-guest/${out.token}` });
+  });
+  app.delete("/api/pages/:kind/:ownerId/:renderId/guests/:guestId", requireGrant("boards.manage"), async (req, res) => {
+    const owner = pageOwnerOf(req);
+    const link = (await guests.listForPage(owner, req.params.renderId)).find((row) => row.id === req.params.guestId);
+    if (!link || !(await guests.revoke(link.id))) throw new ChatError(404, "guest_not_found", "No active page guest link can be revoked");
+    res.json({ ok: true });
+  });
   app.get("/api/bots", requireGrant("chat.read"), async (_req, res) => {
     res.json(await board().listBots());
   });
