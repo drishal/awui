@@ -111,6 +111,8 @@ herdr: true
 #   wakeParents: true        # wake the parent's agent with a finished child's result
 #   maxWakesPerHour: 20      # wake prompts one parent may receive in an hour
 #   callsPerMinute: 60       # tool calls one chat may make in a minute
+#   dailyBotCostMax: null      # dollars all bots may spend per UTC day before new work stops
+#   dailyBotInvocationsMax: null # room runs plus delegated tasks per UTC day before new work stops
 
 # Tool cards from a small decision model (the optional normalizer): off by default,
 # managed in Settings → Tool cards, which is also where its keys go. When on, a

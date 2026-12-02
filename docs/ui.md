@@ -227,8 +227,10 @@ a literal colour.
   with their threads from every harness, then the rooms, and it is a view mode, not a home screen. It belongs to
   the Awui scope alone, because that is the scope Board lives in; `effectiveSidebarView` draws Recent in any other
   scope without overwriting the saved choice, so returning to Awui shows Team again (`team.ts` builds the model
-  and the card's words — the harness's capability, the mode, the spend — and `TeamList.tsx` draws it with the
-  ordinary row classes). A card carries one action under its words: **Start a task** hands the profile's id
+  and the card's words — the harness's capability, the mode, the spend, each thread's own
+  spend line with its live delegated-child count — and `TeamList.tsx` draws it with the
+  ordinary row classes). When the Awui harness has no usable model, the empty state says so
+  with a link to Settings → Awui. A card carries one action under its words: **Start a task** hands the profile's id
   back to `App.tsx`, which owns scopes and projects, so the card never picks a harness or a folder itself; it
   is a plain 16 px text row at every width, in the words' left column (`--text-2`, `--text` under the pointer
   or the focus), never a hover-only reveal, and 32 px tall under a thumb. Recent, the default, is one

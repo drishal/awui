@@ -197,8 +197,9 @@ previous line, and a chat the harness has not named yet answers `no_session`.
 
 `list_profiles` lists the project's saved bot profiles and one entry per installed
 harness at its default model — `{ id, source, name, harnessId, harnessName, available,
-model, provider, thinkingLevel, permissionMode, role, note }` — with how many delegation
-levels and tasks are left. That line is the **delegation budget** and is worded for the model to repeat:
+model, provider, thinkingLevel, permissionMode, role, note, preferred }` — with how many delegation
+levels and tasks are left. The calling bot's preferred delegates come first, in the order it named
+them, marked `preferred` in the line the model reads. That line is the **delegation budget** and is worded for the model to repeat:
 "Delegation budget: 2 level(s) left; 4 more task(s) may run at once (a finished task frees its slot)."
 `task_status` and `thread_wait` end with the same line, so the figure is current at the moment a child
 finishes. The levels are `maxDepth` minus this chat's depth; the tasks are the smallest of `maxChildrenPerChat`
@@ -343,7 +344,8 @@ spawning a second child), and `writeScope` (see below).
 A child inherits the caller's permission mode. An explicit one must rank at or below the
 caller's own by the caller's own harness ordering (broadest last); a mode the caller does not
 have cannot be ranked and is never granted. A read-only harness (`awui`) can neither
-delegate nor host a child.
+delegate nor host a child — except through a dispatcher bot's thread, which may delegate to bots
+on any harness while its own write and exec tools stay denied.
 
 ## Write scopes
 
@@ -360,6 +362,10 @@ permission request against it, so a worker's edits stay inside its assignment.
   is judged as `notes.md` — traversal cannot sneak past the glob.
 - **With no globs**, the worker may write anywhere inside the project; a path resolving outside
   the project is still refused.
+- **A bot on a harness without permission modes** gets a write scope and worktree isolation by
+  default: delegating to one without naming either runs the child in its own managed checkout
+  with the whole worktree as its scope, and applying its work stays review-gated. A scope or
+  isolation the caller names still wins.
 - **A path is judged where it really lands.** The deepest part of it that exists is resolved
   through every symlink before the globs are matched, so a worker's own `ln -s / src/out` cannot
   carry a write out of the project under a name the scope allows; a link that stays inside is
@@ -532,6 +538,8 @@ orchestration:
   wakeParents: true         # wake a parent's agent with a finished child's result
   maxWakesPerHour: 20       # wake prompts one parent may receive in an hour
   callsPerMinute: 60        # tool calls one chat may make in a minute
+  dailyBotCostMax: null       # dollars all bots may spend per UTC day before new work stops
+  dailyBotInvocationsMax: null # room runs plus delegated tasks per UTC day before new work stops
 ```
 
 | Limit | Default | Where |
@@ -547,6 +555,18 @@ orchestration:
 | A task's wall clock | 45 minutes | `taskWallClockMs` |
 | Tool calls per chat per minute | 60 | `callsPerMinute` |
 | Wake prompts per parent per hour | 20 | `maxWakesPerHour` |
+| All bots' dollars per UTC day | no cap | `dailyBotCostMax` |
+| All bots' invocations per UTC day | no cap | `dailyBotInvocationsMax` |
+
+**Spend caps.** Beside the delegation counts above, three budgets stop new bot work without
+touching work already running: a bot's own `maxCost` (dollars, USD) and `maxInvocations`
+(room runs plus delegated tasks to it) on the bot profile, a room's `maxCost` beside its
+invocation budgets, and the daily all-bots caps above. A dollar cap never trips on unpriced
+usage — the invocation cap is what stops an unpriced harness — and every cap is unset (no cap)
+by default, so existing users are not blocked. A hit budget refuses the new delegation or room
+turn with one Needs-you line — *Budget hit … Raise budget or Stop* — while the running child
+or the active turn settles on its own. Routine budgets wait for a later phase; the runner
+already takes a `budgetGate` hook for them.
 
 A number out of range, or an unknown key in the block, stops the server with the key named, like
 every other setting.
