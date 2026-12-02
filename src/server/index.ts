@@ -44,7 +44,7 @@ import { SideChats } from "./side-chats.js";
 import { startDue } from "./routines-timer.js";
 import { startDueHeartbeats } from "./heartbeat-runner.js";
 import { Heartbeats } from "./heartbeats.js";
-import { failRoutineRun, resolveRoutineTarget, routineNote, runRoutine } from "./routine-runner.js";
+import { denyExpiredRoutineApprovals, failRoutineRun, resolveRoutineTarget, routineNote, runRoutine } from "./routine-runner.js";
 import type { RoutineOutcome } from "../shared/protocol.js";
 import { SessionOrder } from "./session-order.js";
 import { AgentPresets } from "./agent-presets.js";
@@ -423,6 +423,13 @@ async function main(): Promise<void> {
       Date.now(),
       (routine, error) => console.error(`awui: routine "${routine.name}" did not start: ${error instanceof Error ? error.message : String(error)}`),
     );
+    // Routine approvals never expire silently: a harness that gave up on its own timeout while
+    // the run still waits gets its fail-closed denial now (the run history records why when it
+    // settles), instead of a card that can never be answered.
+    for (const chat of manager.list()) {
+      if (chat.status === "disposed" || !routineRuns.ownsChat(chat.chatId)) continue;
+      void denyExpiredRoutineApprovals(chat).catch((error: unknown) => console.error(`awui: could not deny an expired routine approval: ${error instanceof Error ? error.message : String(error)}`));
+    }
     // Agent heartbeats sweep on the same tick: a beat whose target session is gone is
     // recorded skipped, so a vanished scheduler neither spins nor respawns itself.
     void startDueHeartbeats(heartbeats, registry, manager, Date.now(), (line) => console.log(`awui: heartbeat ${line}`), notifier).catch((error: unknown) => console.error(`awui: heartbeat sweep failed: ${error instanceof Error ? error.message : String(error)}`));

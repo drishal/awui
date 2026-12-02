@@ -8,7 +8,8 @@
 // A run is quiet: its chat is a session of the routine's, not one of the user's (the
 // session list leaves it out), and it posts one note only when the agent ended with
 // something to say (routine-runs.ts keeps the verdict, and the list shows it).
-import type { BotProfile, Routine, RoutineOutcome, RoutineRun, ChatItem, WorkspaceInfo } from "../shared/protocol.js";
+import type { BotProfile, InteractionAnswer, InteractionRequest, Routine, RoutineOutcome, RoutineRun, ChatItem, WorkspaceInfo } from "../shared/protocol.js";
+import { approvalAnswers, isApproval } from "../shared/approval.js";
 import { botChatContract } from "./boards/context.js";
 import type { Chat } from "./chats/chat.js";
 import type { ChatManager } from "./chats/manager.js";
@@ -103,12 +104,61 @@ export function routineNote(notifier: Notifier, routine: Routine, chat: Chat, te
   notifier.notify({ kind: "done", chatId: chat.chatId, sessionId: chat.sessionId, title: routine.name, body: text });
 }
 
+/** A timeout the user set on an approval, read as the run history words it. */
+export const DENIED_NO_ANSWER_PREFIX = "denied: no answer in";
+/**
+ * Fail a routine approval closed when the harness already gave up on its own timeout
+ * (`expiresAt` passed): deny it, never approve or drop it, and say how long it waited.
+ * Non-approvals are left for the person: only an approval has a fail-closed answer.
+ */
+export function expiredApprovalDenial(request: InteractionRequest, now: number): { answer: InteractionAnswer; reason: string } | null {
+  if (!isApproval(request)) return null;
+  if (typeof request.expiresAt !== "number" || request.expiresAt > now) return null;
+  if (typeof request.createdAt !== "number") return null;
+  const answers = approvalAnswers(request);
+  if (!answers) return null;
+  const mins = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
+  return { answer: answers.deny, reason: `${DENIED_NO_ANSWER_PREFIX} ${mins} min` };
+}
+/**
+ * Deny a routine chat's approvals the harness already gave up on. The transcript keeps the
+ * denial beside the question when the harness still takes it; when it already moved on the
+ * transcript keeps Cancelled, and either way the returned reasons are the run history's
+ * "denied: no answer in N min" line — never a silent drop.
+ */
+export async function denyExpiredRoutineApprovals(chat: Chat, now = Date.now()): Promise<string[]> {
+  const denied: string[] = [];
+  for (const request of chat.snapshot().pending) {
+    const found = expiredApprovalDenial(request, now);
+    if (!found) continue;
+    try {
+      chat.answer(request.id, found.answer, found.reason);
+    } catch {
+      // The harness already moved on: the transcript keeps Cancelled, the run history keeps why.
+    }
+    denied.push(found.reason);
+  }
+  return denied;
+}
+/** Timeout denials the transcript already carries, so the run history says them again. */
+export function transcriptDenials(chat: Chat): string[] {
+  const denied: string[] = [];
+  for (const item of chat.snapshot().items) {
+    if (item.kind === "request" && typeof item.denialReason === "string" && item.denialReason.startsWith(DENIED_NO_ANSWER_PREFIX) && !denied.includes(item.denialReason)) denied.push(item.denialReason);
+  }
+  return denied;
+}
 /** Record what the run came to, and post one note when it had something to say. */
 async function finish(run: RoutineRun, chat: Chat, routine: Routine, hooks: RoutineRunHooks): Promise<void> {
+  // Approvals the harness gave up on while the run settled are denied here, so expiry records
+  // "denied: no answer in N min" in the run history instead of dropping silently.
+  const expired = await denyExpiredRoutineApprovals(chat).catch(() => [] as string[]);
   const verdict = runVerdict(chat);
-  await hooks.runs?.finish(run.id, { outcome: verdict.outcome, detail: verdict.detail, chatId: chat.chatId, sessionId: chat.sessionId });
-  await hooks.markOutcome?.(routine.id, verdict.outcome, verdict.detail);
-  if (verdict.outcome === "posted" && verdict.detail) hooks.post?.(routine, chat, verdict.detail);
+  const denials = [...expired, ...transcriptDenials(chat).filter((reason) => !expired.includes(reason))];
+  const detail = runDetail([verdict.detail, ...denials].filter((part): part is string => part !== null).join("; ") || null);
+  await hooks.runs?.finish(run.id, { outcome: verdict.outcome, detail, chatId: chat.chatId, sessionId: chat.sessionId });
+  await hooks.markOutcome?.(routine.id, verdict.outcome, detail);
+  if (verdict.outcome === "posted" && detail) hooks.post?.(routine, chat, detail);
 }
 
 /** Wait for a launched run's chat to settle, then record and (maybe) post what it came to. */

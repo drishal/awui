@@ -107,6 +107,17 @@ describe("bounded expiring guest links", () => {
     expect(release.body.code).toBe("guest_required");
   });
 
+  it("never approves from a guest link: guest links stay read-only", async () => {
+    const { token, chatId } = await fixture();
+    const guest = request.agent(t!.server);
+    await guest.post("/api/guests/redeem").send({ token });
+    // Answering an approval is an owner route: the guest cookie is refused before any
+    // grant is read, so a guest link can propose text but never approve.
+    const answer = await guest.post(`/api/chats/${chatId}/requests/some-request`).send({ answer: { kind: "confirm", confirmed: true } });
+    expect(answer.status).toBe(401);
+    expect(answer.body.code).toBe("guest_required");
+  });
+
   it("refuses every owner route to a request that carries no session at all", async () => {
     // A password server reached from the LAN: with no cookie, grantsOf reads "full access", so only
     // requireAuth stands between a stranger and the owner's routes.

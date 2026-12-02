@@ -2298,7 +2298,9 @@ export async function createApp(deps: AppDeps) {
     );
     for (const chat of manager.list()) {
       if (chat.owner || chat.side || chat.purpose || chat.status === "disposed") continue;
-      if (routineRuns.ownsChat(chat.chatId)) continue;
+      // A routine's run stays out of the user's list while it works; an approval (or question)
+      // it raised waits in Needs you instead of expiring silently, so a waiting routine chat lists.
+      if (routineRuns.ownsChat(chat.chatId) && chat.pendingCount === 0) continue;
       if (chat.nativeId && hiddenOwned(chat.harnessId, chat.nativeId)) continue;
       const id = chat.sessionId ?? `${chat.harnessId}:live-${chat.chatId}`;
       if (sessions.has(id)) continue;

@@ -1,6 +1,7 @@
 // Deterministic in-process harness for tests and UI development. It never
 // touches the network or a model. Prompt text selects scripted behaviour:
 //   "tool"  run a fake tool          "ask"   raise a confirm request first
+//   "askexpiry" raise a confirm that already expires (for the routine-approval sweep)
 //   "fail"  end with an error        "slow"  stream many chunks
 //   "silent" end with an empty answer (a run with nothing to report)
 //   "quietrun" answer "QUIET: …" (a run that says in words that it has nothing to report)
@@ -788,7 +789,16 @@ class FakeLiveChat implements LiveChat {
       return;
     }
     try {
-      if (/\bask\b/i.test(text)) {
+      if (/\baskexpiry\b/i.test(text)) {
+        // A routine approval whose timeout already passed: the sweep must deny it
+        // fail-closed ("denied: no answer in N min") instead of dropping it silently.
+        const approved = await this.askExpires(signal);
+        if (!approved) {
+          this.emit({ type: "notice", level: "warning", text: "Fake tool denied" });
+          await this.reply(`Denied: ${text}`, signal);
+          return;
+        }
+      } else if (/\bask\b/i.test(text)) {
         // "ask twice" raises two requests at once (stacked approvals).
         const asks = /\btwice\b/i.test(text) ? [this.ask(signal, "bash"), this.ask(signal, "read")] : [this.ask(signal)];
         const approved = (await Promise.all(asks)).every(Boolean);
@@ -1704,6 +1714,36 @@ class FakeLiveChat implements LiveChat {
           title: `Allow tool: ${tool}`,
           message: tool === "bash" ? "npm test -- --watch=false" : tool === "write" ? `The fake agent wants to write unsafe-outside.ts` : "The fake agent wants to read README.md",
           createdAt: Date.now(),
+        },
+      });
+    });
+  }
+
+  /** Like ask, but the request already expired: the routine-approval sweep must deny it fail-closed. */
+  private askExpires(signal: AbortSignal): Promise<boolean> {
+    const id = randomUUID();
+    if (!this.requests) return Promise.resolve(true);
+    const createdAt = Date.now() - 10 * 60_000;
+    return new Promise<boolean>((resolve, reject) => {
+      const onAbort = () => {
+        if (this.pending.delete(id)) this.emit({ type: "request_cancelled", requestId: id, outcome: "cancelled" });
+        reject(new Aborted());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, (answer) => {
+        signal.removeEventListener("abort", onAbort);
+        if (answer === null) return reject(new Aborted());
+        resolve(answer.kind === "confirm" ? answer.confirmed : answer.kind === "select" && answer.value === "Approve");
+      });
+      this.emit({
+        type: "request",
+        request: {
+          id,
+          kind: "confirm",
+          title: "Allow tool: read",
+          message: "The fake agent wants to read README.md",
+          createdAt,
+          expiresAt: createdAt + 9 * 60_000,
         },
       });
     });
