@@ -227,6 +227,17 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   toast-stack.ts              The notice stack: order, the cap of three plus "+N", merging a chat's repeats, timers that hold while hovered (pure; ToastStack.tsx draws it).
   sidebar-filter.ts           The sidebar's filters: the quick chips (Running, Needs you, Today) and the hide menu (sleeping, default
                               branch, started by a routine or an agent): matching, counts, provenance text, and the narrowed overview.
+  session-state.ts, sidebar-view.ts, recent-view.ts, team.ts   The sidebar's pure models: a row's title, facts and state (its words are the button's
+                              `aria-description`, never a native title); which view lists sessions (Recent, Projects, Team) kept per browser; the flat
+                              Recent list and its sections; the Team mode (bots, their threads, rooms).
+  chapters.ts, turn-spy.ts    Conversation chapters from the genuine prompt turns, and which turn the viewport shows (one scroll listener, shared by the
+                              tick rail and the Active work panel's chapters card).
+  measure.ts, focus-trap.ts   Placement boxes read through a control's press scale (`boxOf`); what is focusable in one surface and how Tab wraps at its ends
+                              (the phone drawer's trap).
+  document-reader.ts, work-recap.ts, forecast.ts   Reading a project document beside the chat (safe GFM, outline, source); a Work recap built only from
+                              the server's tool facts; the usage report's seven-day runway and a limit window's pace.
+  stream-tail.ts, effort-spring.ts, capillary.ts, model-capabilities.ts   The streaming answer's unfinished Markdown marker (code never counts); the effort
+                              slider's liquid engine; the Appearance → Motion attribute the fluid styles read; what a model picker may say of a model.
   turn-markdown.ts            Copy turn as Markdown: the prompt, one line per tool call with the replies between, the answer (pure; no diffs or output, bounded; export.ts is the whole chat).
   find.ts                     Find in chat: matches and the folds to open (Conversation walks and paints the DOM).
   prompt-history.ts           ↑/↓ recall of a chat's sent prompts in the composer.

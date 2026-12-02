@@ -169,7 +169,7 @@ a literal colour.
   blocked agent's state is that fact and its comment is a note under it, so the row says `blocked ·
   waiting on CI`: the word takes `--row-warn` while the note and the project stay muted (`TagFact`),
   where the note alone used to read as a finished row.
-  The row's native `title` carries the whole of those words — the session's title, its fact, the project it
+  The row's `aria-description` (it has no native `title`: a second tooltip showed beside the hover card) carries the whole of those words — the session's title, its fact, the project it
   is out of and a branch that is not the trunk's, each bounded to 100 characters (`rowTitle` in
   `session-state.ts`) — because neither a compact suffix nor a title's ellipsis shows all of them.
   Touch keeps 44px on one line and 48px with its subline. Compact style and compact density keep their own values.

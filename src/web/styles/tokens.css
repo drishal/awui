@@ -573,7 +573,9 @@ h3,
   *,
   *::before,
   *::after,
-  *::backdrop {
+  *::backdrop,
+  *::-webkit-slider-thumb,
+  *::-moz-range-thumb {
     animation: none !important;
     transition: none !important;
   }

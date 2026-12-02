@@ -648,14 +648,6 @@
   white-space: nowrap;
 }
 
-.harness-row-meta {
-  margin-left: auto;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted-text);
-  white-space: nowrap;
-}
-
 /* The name and its chevron are one label: the chevron says "this opens a list" right beside the name, four
    pixels away, rather than at the row's far edge where it reads as a separate control. */
 .harness-label {

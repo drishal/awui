@@ -313,8 +313,6 @@
 .context-pie .context-arc { transition: stroke-dasharray var(--dur-spring) var(--spring), stroke-dashoffset var(--dur-spring) var(--spring); }
 .context-pie.tone-warn { color: var(--warn); }
 .context-pie.tone-danger { color: var(--danger); }
-.context-usage-bar { position: relative; height: 3px; margin: 2px 7px 6px; background: var(--surface-2); border-radius: 2px; }
-.context-usage-bar::after { display: block; width: var(--context-value); height: 100%; content: ""; border-radius: inherit; background: var(--accent); }
 /* The panel with nothing running says so once, in words, in a card of its own before the usage group: it is
    feedback, not an empty work group, and it must not hide inside a group that a person can fold away. It is not
    interactive, so no hover and no cursor; the sentence may wrap and the card grows with it. */

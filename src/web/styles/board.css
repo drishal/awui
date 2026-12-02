@@ -163,17 +163,6 @@
   background: var(--warn);
 }
 
-.room-empty-note {
-  padding: 4px 8px 8px;
-}
-
-.room-empty-note p {
-  margin: 0 0 8px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--muted-text);
-}
-
 .room-archived-toggle .show-more {
   display: inline-flex;
   align-items: center;
