@@ -1026,6 +1026,8 @@ export class Orchestrator {
     const readOnly = caller.adapter.capabilities.readOnlyHarness === true;
     if (args.kind === "worklog" && profile.autoAcceptWorklog === true && !readOnly) {
       const { change } = await this.deps.boards.applyMemoryRow(botId, { op: "add", kind: "worklog", text });
+      // The row is in the file now, and any open thread of this bot carries it on its next send.
+      await this.deps.chats.refreshBotContracts();
       return { text: `Saved to ${profile.name}'s work log (Undo in the bot editor's Memory tab).`, data: { botId, kind: args.kind, state: "applied", changeId: change.id } };
     }
     const proposal = await this.deps.boards.createMemoryProposal(botId, args.kind, text, caller.chatId, caller.sessionId);
@@ -1123,14 +1125,14 @@ export class Orchestrator {
           return;
         }
         void boards.applyMemoryRow(proposal.botId, { op: "add", kind: proposal.kind, text }).then(
-          () => boards.setMemoryProposalState(id, "applied").then(() => this.wakeMemoryWaiters(id)),
+          () => boards.setMemoryProposalState(id, "applied").then(() => this.wakeMemoryWaiters(id)).then(() => this.deps.chats.refreshBotContracts()),
           () => boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id)),
         );
         return;
       }
       if (answer.kind === "select" && answer.value === "Accept") {
         void boards.applyMemoryRow(proposal.botId, { op: "add", kind: proposal.kind, text: proposal.text }).then(
-          () => boards.setMemoryProposalState(id, "applied").then(() => this.wakeMemoryWaiters(id)),
+          () => boards.setMemoryProposalState(id, "applied").then(() => this.wakeMemoryWaiters(id)).then(() => this.deps.chats.refreshBotContracts()),
           () => boards.setMemoryProposalState(id, "declined").then(() => this.wakeMemoryWaiters(id)),
         );
         return;

@@ -2650,8 +2650,13 @@ export async function createApp(deps: AppDeps) {
   app.post("/api/bots", requireGrant("boards.manage"), async (req, res) => {
     res.status(201).json(await board().createBot(body(botCreateSchema, req)));
   });
+  // A profile change — instructions, tone, the memory toggle — reaches the threads that are already
+  // open: each send carries a contract built when the thread opened, and one frozen there would keep
+  // the old words forever.
   app.patch("/api/bots/:id", requireGrant("boards.manage"), async (req, res) => {
-    res.json(await board().patchBot(req.params.id, body(botPatchSchema, req)));
+    const bot = await board().patchBot(req.params.id, body(botPatchSchema, req));
+    await manager.refreshBotContracts();
+    res.json(bot);
   });
   // The sessions a bot started keep their `bot` tag after it is deleted: the tag is a fact
   // about the work, and the client words one whose profile is gone.
@@ -2660,6 +2665,8 @@ export async function createApp(deps: AppDeps) {
     const usedBy = routines.all().filter((routine) => routine.botId === req.params.id);
     if (usedBy.length > 0) throw new ChatError(409, "bot_in_use", `"${usedBy[0]?.name ?? "A routine"}" still runs as this bot; remove the bot from the routine first`);
     await board().deleteBot(req.params.id);
+    // Its threads keep the tag, and their next send says "Deleted bot" with no memory text.
+    await manager.refreshBotContracts();
     res.json({ ok: true });
   });
 
@@ -2669,31 +2676,42 @@ export async function createApp(deps: AppDeps) {
     res.json(await board().readMemory(req.params.id));
   });
   app.put("/api/bots/:id/memory", requireGrant("boards.manage"), async (req, res) => {
-    res.json(await board().saveMemory(req.params.id, body(botMemorySchema, req)));
+    const memory = await board().saveMemory(req.params.id, body(botMemorySchema, req));
+    await manager.refreshBotContracts();
+    res.json(memory);
   });
   // One-way import of a resident's notes into a bot's memory. The stores stay separate.
   app.post("/api/bots/:id/memory/import", requireGrant("boards.manage"), express.json({ limit: "32kb" }), async (req, res) => {
     const notes = Array.isArray((req.body as { notes?: unknown })?.notes) ? (req.body as { notes: Array<{ key: string; text: string }> }).notes : [];
-    res.json(await board().importResidentNotes(req.params.id, notes.filter((n) => typeof n?.key === "string" && typeof n?.text === "string")));
+    const report = await board().importResidentNotes(req.params.id, notes.filter((n) => typeof n?.key === "string" && typeof n?.text === "string"));
+    await manager.refreshBotContracts();
+    res.json(report);
   });
   // The global About you: user-edited only, shared by every bot's injection.
   app.get("/api/bot-memory/about", requireGrant("chat.read"), async (_req, res) => {
     res.json(await board().readAbout());
   });
   app.put("/api/bot-memory/about", requireGrant("boards.manage"), async (req, res) => {
-    res.json(await board().saveAbout(body(aboutYouSchema, req)));
+    const about = await board().saveAbout(body(aboutYouSchema, req));
+    // About you sits inside every bot's injection, so every open bot thread is re-stated.
+    await manager.refreshBotContracts();
+    res.json(about);
   });
 
   // One row change in the Memory tab; "Forget" is a delete here with Undo, never a model request.
   app.post("/api/bots/:id/memory/rows", requireGrant("boards.manage"), express.json({ limit: "32kb" }), async (req, res) => {
-    res.json(await board().applyMemoryRow(req.params.id, body(memoryRowOpSchema, req)));
+    const result = await board().applyMemoryRow(req.params.id, body(memoryRowOpSchema, req));
+    await manager.refreshBotContracts();
+    res.json(result);
   });
   // Every accepted change lands here, each undoable once.
   app.get("/api/bots/:id/memory/changes", requireGrant("chat.read"), async (req, res) => {
     res.json({ changes: await board().listMemoryChanges(req.params.id) });
   });
   app.post("/api/bots/:id/memory/changes/:changeId/undo", requireGrant("boards.manage"), async (req, res) => {
-    res.json(await board().undoMemoryChange(req.params.id, req.params.changeId));
+    const memory = await board().undoMemoryChange(req.params.id, req.params.changeId);
+    await manager.refreshBotContracts();
+    res.json(memory);
   });
 
   app.get("/api/rooms", requireGrant("chat.read"), async (_req, res) => {

@@ -131,6 +131,42 @@ describe("bot memory store", () => {
     await sendAndSettle(a, t, third.chatId, "hello a third time");
     expect(promptsOf(t, t.manager.get(third.chatId).sessionId as string).join("\n")).not.toContain("limericks");
   });
+  it("reaches a thread that is already open: a saved row, a Forget, and the toggle change its next send", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules: ["Always answer in haiku."], preferences: [], worklog: [] }).expect(200);
+    // One thread, opened before every change below: the contract is built once, so each write
+    // has to reach this same live chat or the person's Forget changes nothing they can see.
+    const chat = (await a.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id, botId: bot.id }).expect(201)).body as ChatSnapshot;
+    const sent = async (text: string): Promise<string> => {
+      await sendAndSettle(a, t as TestApp, chat.chatId, text);
+      const sessionId = t?.manager.get(chat.chatId).sessionId as string;
+      const prompts = promptsOf(t as TestApp, sessionId);
+      return String(prompts[prompts.length - 1]);
+    };
+    expect(await sent("hello")).toContain("Always answer in haiku.");
+    // A row added from the Memory tab lands in the next send of the thread that is already open.
+    await a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "add", kind: "rule", text: "Cite the failing test." }).expect(200);
+    const added = await sent("again");
+    expect(added).toContain("Cite the failing test.");
+    expect(added).toContain("Always answer in haiku.");
+    // Forget is the delete: the forgotten rule is gone from that thread's next prompt, not only
+    // from a newly opened one.
+    await a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "delete", kind: "rule", index: 0 }).expect(200);
+    const forgotten = await sent("a third time");
+    expect(forgotten).not.toContain("Always answer in haiku.");
+    expect(forgotten).toContain("Cite the failing test.");
+    // The toggle is the rollback, and it reaches open threads too; turning it back on reverses it.
+    await a.patch(`/api/bots/${bot.id}`).send({ memoryEnabled: false }).expect(200);
+    const off = await sent("a fourth time");
+    expect(off).not.toContain("Cite the failing test.");
+    expect(off).not.toContain('"memory"');
+    await a.patch(`/api/bots/${bot.id}`).send({ memoryEnabled: true }).expect(200);
+    expect(await sent("a fifth time")).toContain("Cite the failing test.");
+  });
+
 
   it("sizes the chip from injected bytes and omits it while empty", async () => {
     t = await makeTestApp();

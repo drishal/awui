@@ -250,6 +250,25 @@ export class ChatManager {
     return [...this.chats.values()];
   }
 
+  /**
+   * Re-state the hidden contract on every live thread that carries a bot tag. The contract is built
+   * once when a thread opens, so a saved row, a Forget, the memory toggle, new instructions, or a
+   * deleted profile would otherwise keep reaching an open thread as the text it opened with.
+   * Every bot-tagged thread is refreshed, not only the changed bot's: a delegated child's contract
+   * is its target's, so its tag names its caller and cannot scope the update. The text comes from
+   * the same resolver a resume uses, so a child keeps its target's contract and a gone profile
+   * keeps its tag.
+   */
+  async refreshBotContracts(): Promise<void> {
+    const resolve = this.botForSession;
+    if (!resolve) return;
+    for (const chat of [...this.chats.values()]) {
+      if (!chat.bot || !chat.sessionId) continue;
+      const bot = await resolve(chat.sessionId).catch(() => undefined);
+      if (bot) chat.bot = { ...bot };
+    }
+  }
+
   liveChatFor(harnessId: string, nativeId: string): Chat | undefined {
     const chatId = this.bySession.get(key(harnessId, nativeId));
     return chatId ? this.chats.get(chatId) : undefined;
