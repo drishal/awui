@@ -464,14 +464,24 @@
 .hero-mark-grid::before {
   animation: grid-drift 4s linear infinite;
   will-change: transform;
+  /* The sheet is its own compositor layer, never drawn into its parent's: a frame is a GPU translate. */
+  backface-visibility: hidden;
+}
+
+/* A 3-D translate keeps the sheet on the compositor in engines that would otherwise paint a 2-D one on the main
+   thread (a traced run of this screen shows no paint, layout or style work while it moves). The window it moves
+   under paints on its own too, so nothing the page does elsewhere repaints it. */
+.hero-mark-grid {
+  contain: layout paint style;
+  isolation: isolate;
 }
 
 @keyframes grid-drift {
   from {
-    transform: translate(0, 0);
+    transform: translate3d(0, 0, 0);
   }
   to {
-    transform: translate(24px, 24px);
+    transform: translate3d(24px, 24px, 0);
   }
 }
 
