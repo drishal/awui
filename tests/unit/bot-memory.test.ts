@@ -83,7 +83,7 @@ describe("bot memory store", () => {
     expect(JSON.stringify(res.body)).toMatch(/keychain/i);
   });
 
-  it("caps injection at 6 KB, keeping rules and dropping the newest work-log lines first", () => {
+  it("caps injection at 6 KB, keeping rules and shedding the OLDEST work-log lines first, then preferences", () => {
     const about = { name: "", timezone: "", languages: "" };
     const rules = ["Always cite the failing test before changing code."];
     const worklog = Array.from({ length: 200 }, (_, i) => `2026-12-01: work line ${String(i).padStart(3, "0")} with enough words to fill the cap quickly and deterministically`);
@@ -93,11 +93,60 @@ describe("bot memory store", () => {
     expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(BOARD_MAX_MEMORY_BYTES);
     // The rule is never dropped, even under pressure.
     expect(text).toContain(rules[0] as string);
-    // The newest lines went first: the oldest line survives, the newest does not.
-    expect(text).toContain("work line 000");
-    expect(text).not.toContain(`work line ${worklog.length - 1}`);
+    // Recent lines survive: the newest line is kept and the oldest shed first.
+    // Trimming newest-first would starve the very lines just added (the bug).
+    expect(text).toContain(`work line ${worklog.length - 1}`);
+    expect(text).not.toContain("work line 000");
+    // Under more pressure, preferences shed (oldest first) before any rule.
+    const fatPref = (n: number): string => `${"Prefer quite a lot of words here, ".repeat(70)}variant ${n}`;
+    const squeezed = memoryTextFor({ rules, preferences: [fatPref(1), fatPref(2), fatPref(3)], worklog: ["2026-12-01: one recent line"] }, about);
+    expect(Buffer.byteLength(squeezed, "utf8")).toBeLessThanOrEqual(BOARD_MAX_MEMORY_BYTES);
+    expect(squeezed).toContain(rules[0] as string);
+    expect(squeezed).not.toContain("2026-12-01: one recent line");
+    expect(squeezed).toContain("variant 3");
+    expect(squeezed).not.toContain("variant 1");
     // And the pure cap agrees with the formatter on small input.
     expect(capMemoryText(formatMemory(small, about), small, about)).toBe(formatMemory(small, about));
+  });
+
+  it("refuses a save whose rules alone would breach the cap, without touching the old memory", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const keep = { rules: ["Keep answers short."], preferences: [], worklog: [] };
+    await a.put(`/api/bots/${bot.id}/memory`).send(keep).expect(200);
+    // Fifty rules of ~200 bytes each far exceed the 6 KB cap on their own.
+    const fatRules = Array.from({ length: 50 }, (_, i) => `Rule number ${i}, and ${"quite a long rule indeed, enough words to weigh ".repeat(3)}`);
+    const res = await a.put(`/api/bots/${bot.id}/memory`).send({ rules: fatRules, preferences: [], worklog: [] });
+    expect(res.status).toBe(422);
+    expect(String(res.body.code ?? res.body.error ?? "")).toMatch(/memory_full|cap/i);
+    expect(JSON.stringify(res.body)).toMatch(/6 KB/);
+    expect((await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body).toEqual(keep);
+  });
+
+  it("rolls the oldest work-log line off at the 200-row limit, logged for Undo, instead of failing the add", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const seed = Array.from({ length: 200 }, (_, i) => `2026-12-01: work line ${String(i).padStart(3, "0")}`);
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules: [], preferences: [], worklog: seed }).expect(200);
+    await a.post(`/api/bots/${bot.id}/memory/rows`).send({ op: "add", kind: "worklog", text: "2026-12-02: brand-new line" }).expect(200);
+    const memory = (await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body as BotMemory;
+    expect(memory.worklog).toHaveLength(200);
+    expect(memory.worklog[0]).toBe(seed[1]);
+    expect(memory.worklog.at(-1)).toBe("2026-12-02: brand-new line");
+    // Undo first the paired add (newest change), then the drop: the restored
+    // row needs a free slot, which the add's removal provides.
+    const changes = (await a.get(`/api/bots/${bot.id}/memory/changes`).expect(200)).body as { changes: Array<{ id: string; kind: string; prevText: string | null; undone: boolean }> };
+    const drop = changes.changes.find((c) => c.kind === "delete" && c.prevText === seed[0]);
+    expect(drop).toBeTruthy();
+    await a.post(`/api/bots/${bot.id}/memory/changes/${changes.changes.find((c) => c.kind === "add")!.id}/undo`).expect(200);
+    await a.post(`/api/bots/${bot.id}/memory/changes/${drop!.id}/undo`).expect(200);
+    const restored = (await a.get(`/api/bots/${bot.id}/memory`).expect(200)).body as BotMemory;
+    expect(restored.worklog[0]).toBe(seed[0]);
+    expect(restored.worklog).toHaveLength(200);
   });
 
   it("stores nothing outside its own files: no harness memory file is written", async () => {

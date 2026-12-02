@@ -544,7 +544,9 @@ export class RoomManager implements BoardManager {
       return await this.memory.save(botId, input);
     } catch (error) {
       if (error instanceof ChatError) throw error;
-      throw new ChatError(422, "secret_refused", errorMessage(error));
+      const text = errorMessage(error);
+      if (/Rules alone exceed/i.test(text)) throw new ChatError(422, "memory_full", text);
+      throw new ChatError(422, "secret_refused", text);
     }
   }
   /** One-way import of a resident's notes into a bot's memory (the stores stay separate). */
@@ -574,6 +576,7 @@ export class RoomManager implements BoardManager {
       if (error instanceof ChatError) throw error;
       const text = errorMessage(error);
       if (/credential|secret/i.test(text)) throw new ChatError(422, "secret_refused", text);
+      if (/Rules alone exceed/i.test(text)) throw new ChatError(422, "memory_full", text);
       throw new ChatError(400, "bad_memory_row", text);
     }
   }

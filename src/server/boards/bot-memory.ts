@@ -60,20 +60,28 @@ export function formatMemory(memory: BotMemory, about: AboutYou): string {
 }
 
 /**
- * Cut formatted memory to the hard cap. Rules (and preferences, then About
- * you) are never dropped: only the work log shrinks, newest lines first, and
- * when even rules alone exceed the cap they go whole (the cap bounds the log,
- * not what the user authored as law).
+/**
+ * Cut formatted memory to the hard cap. The work log sheds its OLDEST lines
+ * first — trimming newest-first would starve the very lines just added, the
+ * cap-ordering bug — then Preferences; Rules are never dropped, and when Rules
+ * alone exceed the cap they go whole (the cap bounds the log, not what the
+ * user authored as law).
  */
 export function capMemoryText(text: string, memory: BotMemory, about: AboutYou): string {
   if (Buffer.byteLength(text, "utf8") <= BOARD_MAX_MEMORY_BYTES) return text;
   const kept = [...memory.worklog];
   while (kept.length > 0) {
-    kept.pop();
+    kept.shift();
     const cut = formatMemory({ ...memory, worklog: kept }, about);
     if (Buffer.byteLength(cut, "utf8") <= BOARD_MAX_MEMORY_BYTES) return cut;
   }
-  return formatMemory({ ...memory, worklog: [] }, about);
+  const keptPrefs = [...memory.preferences];
+  while (keptPrefs.length > 0) {
+    keptPrefs.shift();
+    const cut = formatMemory({ ...memory, worklog: [], preferences: keptPrefs }, about);
+    if (Buffer.byteLength(cut, "utf8") <= BOARD_MAX_MEMORY_BYTES) return cut;
+  }
+  return formatMemory({ ...memory, worklog: [], preferences: [] }, about);
 }
 
 /** What one bot injects ("" when there is nothing to say): formatted, then capped. */
@@ -166,6 +174,8 @@ export class BotMemoryStore {
     for (const row of [...parsed.rules, ...parsed.preferences, ...parsed.worklog]) {
       if (looksSecret(row)) throw new Error("That looks like a credential: memory never stores secrets — use your keychain or password manager instead");
     }
+    // Rules are never cut to fit: refuse when they alone would breach the cap.
+    if (rulesBytes(parsed.rules) > BOARD_MAX_MEMORY_BYTES) throw new Error(RULES_OVER_CAP);
     const memory: BotMemory = { rules: [...parsed.rules], preferences: [...parsed.preferences], worklog: [...parsed.worklog] };
     await this.serial(this.memKey(botId), () => this.writeMemory(botId, memory));
     return this.get(botId);
@@ -234,15 +244,17 @@ export class BotMemoryStore {
       const lower = note.key.toLowerCase();
       const list = lower.startsWith("rule") ? "rules" : lower.startsWith("pref") ? "preferences" : ("worklog" as const);
       const rows = next[list];
-      if (!rows.includes(text)) {
-        rows.push(text);
-        added += 1;
-        addedRows.push({ kind: list === "rules" ? "rule" : list === "preferences" ? "preference" : "worklog", text });
+      if (rows.includes(text)) continue;
+      // The import adds only what fits: existing rows — Rules included — are
+      // never cut, and a note past its list's limit is skipped and named.
+      if (rows.length >= maxOf(list)) {
+        skipped.push(note.key);
+        continue;
       }
+      rows.push(text);
+      added += 1;
+      addedRows.push({ kind: list === "rules" ? "rule" : list === "preferences" ? "preference" : "worklog", text });
     }
-    next.rules = next.rules.slice(-BOARD_MAX_MEMORY_RULES);
-    next.preferences = next.preferences.slice(-BOARD_MAX_MEMORY_PREFS);
-    next.worklog = next.worklog.slice(-BOARD_MAX_MEMORY_WORKLOG);
     await this.writeMemory(botId, next);
     if (added > 0) await this.logChangeNow(botId, { kind: "import", rowKind: "worklog", index: null, text: `${added} imported`, prevText: null, fromKind: null, fromIndex: null, added: addedRows });
     return { added, skipped };
@@ -262,14 +274,27 @@ export class BotMemoryStore {
     let change: Omit<MemoryChange, "id" | "at" | "undone">;
     if (op.op === "add") {
       const list = listOf(op.kind);
-      if (next[list].length >= maxOf(list)) throw new Error(`Those ${list} are full (at most ${maxOf(list)} rows): delete or pin one first`);
+      // Pre-emptive: the memory on disk never breaches the cap, so no later save
+      // has to cut Rules to fit and the cap stays hard for row ops too.
       next[list].push(text);
+      if (op.kind === "rule" && rulesBytes(next.rules) > BOARD_MAX_MEMORY_BYTES) throw new Error(RULES_OVER_CAP);
+      // A full work log rolls its oldest line off instead of failing the add — an
+      // auto-accept must not turn into a tool error at the cap — and the drop is
+      // logged as its own change, so Undo puts the rolled-off line back.
+      const drop: Omit<MemoryChange, "id" | "at" | "undone"> | null =
+        list === "worklog" && next.worklog.length > BOARD_MAX_MEMORY_WORKLOG
+          ? { kind: "delete", rowKind: "worklog", index: 0, text: "", prevText: next.worklog[0] ?? "", fromKind: null, fromIndex: null, added: null }
+          : null;
+      if (drop) next.worklog.splice(0, 1);
+      else if (next[list].length > maxOf(list)) throw new Error(`Those ${list} are full (at most ${maxOf(list)} rows): delete or pin one first`);
       change = { kind: "add", rowKind: op.kind, index: next[list].length - 1, text, prevText: null, fromKind: null, fromIndex: null, added: null };
+      if (drop) await this.logChangeNow(botId, drop);
     } else if (op.op === "edit") {
       const list = listOf(op.kind);
       const prev = next[list][op.index];
       if (prev === undefined) throw new Error("No such memory row: the list changed under it");
       next[list][op.index] = text;
+      if (op.kind === "rule" && rulesBytes(next.rules) > BOARD_MAX_MEMORY_BYTES) throw new Error(RULES_OVER_CAP);
       change = { kind: "edit", rowKind: op.kind, index: op.index, text, prevText: prev, fromKind: null, fromIndex: null, added: null };
     } else if (op.op === "delete") {
       const list = listOf(op.kind);
@@ -283,6 +308,7 @@ export class BotMemoryStore {
       const row = next[list][op.index];
       if (row === undefined) throw new Error("No such memory row: the list changed under it");
       if (next.rules.length >= BOARD_MAX_MEMORY_RULES) throw new Error("Rules are full: delete or edit one first");
+      if (rulesBytes([...next.rules, row]) > BOARD_MAX_MEMORY_BYTES) throw new Error(RULES_OVER_CAP);
       next[list].splice(op.index, 1);
       next.rules.unshift(row);
       change = { kind: "pin", rowKind: "rule", index: 0, text: row, prevText: null, fromKind: op.kind, fromIndex: op.index, added: null };
@@ -314,6 +340,9 @@ export class BotMemoryStore {
       if (!dropFirst(listOf(change.rowKind), change.text)) throw new Error("That row is already gone, so there is nothing to undo");
     } else if (change.kind === "delete") {
       const list = listOf(change.rowKind);
+      // A restored row needs a free slot: the row cap would otherwise make the
+      // whole file re-read as empty, so refuse with the way out instead.
+      if (next[list].length >= maxOf(list)) throw new Error("That list is full: undo or delete a newer row first, then restore this one");
       next[list].splice(Math.min(change.index ?? next[list].length, next[list].length), 0, change.prevText ?? "");
     } else if (change.kind === "edit") {
       const list = listOf(change.rowKind);
@@ -323,6 +352,7 @@ export class BotMemoryStore {
     } else if (change.kind === "pin") {
       if (!dropFirst("rules", change.text)) throw new Error("That row is already gone, so there is nothing to undo");
       const list = listOf(change.fromKind ?? "worklog");
+      if (next[list].length >= maxOf(list)) throw new Error("That list is full: undo or delete a newer row first, then restore this one");
       next[list].splice(Math.min(change.fromIndex ?? next[list].length, next[list].length), 0, change.text);
     } else {
       for (const row of change.added ?? []) dropFirst(listOf(row.kind), row.text);
@@ -436,7 +466,13 @@ const MAX_PROPOSALS = 50;
 type RowList = "rules" | "preferences" | "worklog";
 const listOf = (kind: "rule" | "preference" | "worklog"): RowList => (kind === "rule" ? "rules" : kind === "preference" ? "preferences" : "worklog");
 const maxOf = (list: RowList): number => (list === "rules" ? BOARD_MAX_MEMORY_RULES : list === "preferences" ? BOARD_MAX_MEMORY_PREFS : BOARD_MAX_MEMORY_WORKLOG);
-
+/** Rules' own bytes at injection: a rule can be cut to nothing but never dropped. */
+function rulesBytes(rules: string[]): number {
+  // Longest-form injection (rules only — a shorter form only shrinks the text).
+  const longest = formatMemory({ rules, preferences: [], worklog: [] }, { name: "", timezone: "", languages: "" });
+  return Buffer.byteLength(longest, "utf8");
+}
+const RULES_OVER_CAP = "Rules alone exceed the 6 KB memory cap: delete or shorten a rule first";
 function cleanChange(raw: unknown): MemoryChange | null {
   if (!isObj(raw)) return null;
   const { id, at, kind, rowKind, index, text, prevText, fromKind, fromIndex, undone, added } = raw as Record<string, unknown>;
