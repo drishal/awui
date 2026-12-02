@@ -13,6 +13,7 @@ import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, 
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
 import { planFromArgs } from "./plans.js";
 import { applyJobReports, jobReports, jobsFromCall } from "./jobs.js";
+import { mergeScript, scriptCallFromEvent, scriptInfo, scriptOutput, settleScript, type DescribeCall } from "./codemode.js";
 import type { HarnessEvent, StepUsage, UsageEntry } from "./types.js";
 
 export const MAX_TOOL_OUTPUT_CHARS = 16_000;
@@ -172,12 +173,16 @@ function imageCount(content: unknown): number {
   return content.filter((b) => isObj(b) && b.type === "image").length;
 }
 
-export function stringifyArgs(args: unknown, verbatimInput = false): string {
+export function stringifyArgs(args: unknown, verbatimInput: boolean | "code" = false): string {
   let text: string;
   // omp's edit calls carry a hashline patch block (or a context excerpt) in
   // `input`: show it verbatim, not wrapped in JSON.
-  if (verbatimInput && isObj(args) && typeof args.input === "string" && (args.input as string).trim()) {
+  if (verbatimInput === true && isObj(args) && typeof args.input === "string" && (args.input as string).trim()) {
     text = args.input as string;
+  } else if (verbatimInput === "code" && isObj(args) && typeof args.code === "string" && args.code.trim()) {
+    // A script's one argument is its source (Pi's codemode `{ code }`): kept as the source, so the bound cuts lines
+    // of code rather than a JSON string no client can read back once its middle is gone.
+    text = args.code;
   } else {
     try {
       text = typeof args === "string" ? args : JSON.stringify(args, null, 2) ?? "";
@@ -251,6 +256,8 @@ export function jobSurfaceOf(name: string, args?: unknown): JobSurface | null {
  */
 export function piToolKind(name: string, args: unknown): ToolKind | undefined {
   if (isHtmlRenderCall(name, args)) return "render";
+  // Pi's codemode: one JavaScript body that calls other tools from inside (codemode.ts).
+  if (name === "codemode") return "script";
   if (name === "ask") return "ask";
   if (/^todo$/i.test(name)) return "todo";
   if (jobSurfaceOf(name, args) !== null) return "job";
@@ -258,7 +265,7 @@ export function piToolKind(name: string, args: unknown): ToolKind | undefined {
 }
 
 /** Everything a call's row family is decided from: its name and arguments, and what its result holds so far. */
-export type ToolKindSource = Pick<ToolItem, "name" | "category" | "args" | "status" | "output" | "truncated"> & Partial<Pick<ToolItem, "plan" | "subagents" | "jobs" | "htmlRender">>;
+export type ToolKindSource = Pick<ToolItem, "name" | "category" | "args" | "status" | "output" | "truncated"> & Partial<Pick<ToolItem, "plan" | "subagents" | "jobs" | "htmlRender" | "script">>;
 
 /**
  * The row family of a call, decided once here so no client sniffs a name: a
@@ -275,6 +282,8 @@ export function toolKindOf(item: ToolKindSource, parsed?: ToolFacts): ToolKind {
   // omp's eval spawns agents from inside code, so the result's own shape says it.
   if (item.subagents) return "agent";
   if (item.htmlRender || isHtmlRenderCall(item.name, args)) return "render";
+  // A script that ran other tools from inside it (Pi's codemode) says so by the calls it recorded.
+  if (item.script) return "script";
   // A plan handed over for review, and the harnesses that write their list through a tool.
   if (isPlanCall(item.name, item.plan !== undefined)) return /todo/i.test(item.name) ? "todo" : "plan";
   if (item.name === "ask" && item.category === "other") return "ask";
@@ -577,8 +586,26 @@ function assistantError(message: Obj): string | undefined {
  * Translate one Pi-family session event. `settledType` differs by harness:
  * Pi emits `agent_settled`, omp emits `session_settled`.
  */
+/** How a script's inner call is worded: the same family, summary and files its own row would have (codemode.ts). */
+export const describeCall: DescribeCall = (name, args) => ({ category: toolCategory(name), summary: toolSummary(args, name), paths: toolPaths(args) });
+
+/** A Pi tool event for a call another tool made (a codemode script's `tools.read(…)`): its script's id, the top-level one. */
+function nestedParent(event: Record<string, unknown>): string | undefined {
+  if (typeof event.parentToolCallId !== "string" || !event.parentToolCallId) return undefined;
+  // A call a nested call made is still the script's: its parent's id is `<script>/<n>`.
+  return event.parentToolCallId.split("/")[0];
+}
+
 export function normalizeAgentEvent(event: unknown, settledType: string): HarnessEvent[] {
   if (!isObj(event) || typeof event.type !== "string") return [];
+  // A call a script made from inside it is part of that script's row, never a row of its own: Pi records it on
+  // the script's result, and never as a call of the model's, so a reloaded chat would not show it either.
+  const parent = event.type.startsWith("tool_execution_") ? nestedParent(event) : undefined;
+  if (parent !== undefined) {
+    if (event.type === "tool_execution_update") return [];
+    const call = scriptCallFromEvent(event, describeCall);
+    return call ? [{ type: "script_call", toolCallId: parent, call }] : [];
+  }
   switch (event.type) {
     case "agent_start":
       return [{ type: "busy" }];
@@ -632,21 +659,29 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
         },
       ];
     }
-    case "tool_execution_update":
+    case "tool_execution_update": {
+      const output = toolResultText(event.partialResult);
+      const details = isObj(event.partialResult) ? event.partialResult.details : undefined;
+      // A script's update is its record of calls so far, with no output yet: the output it has stays.
+      const script = event.toolName === "codemode" ? scriptInfo(details, undefined, describeCall) : null;
       return [
         {
           type: "tool_update",
           toolCallId: String(event.toolCallId),
-          output: toolResultText(event.partialResult),
-          ...(isObj(event.partialResult) && event.partialResult.details !== undefined ? { details: event.partialResult.details } : {}),
+          output: script ? scriptOutput(output) : output,
+          ...(details !== undefined ? { details } : {}),
+          ...(script ? { script } : {}),
+          ...(script && !output ? { keepOutput: true } : {}),
         },
       ];
+    }
     case "tool_execution_end": {
       // A read of a picture answers with an image block; the picture is kept here so the row can show it,
       // and the browser still only ever sees an id (/api/images/<id>).
       const images = isObj(event.result) ? imageRefs(event.result.content).slice(0, MAX_IMAGES) : [];
       const name = String(event.toolName ?? "tool");
-      const output = toolResultText(event.result);
+      // A script's output opens with Pi's report header, which the row's status and time already say.
+      const output = name === "codemode" ? scriptOutput(toolResultText(event.result)) : toolResultText(event.result);
       const details = isObj(event.result) ? event.result.details : undefined;
       // Pi hands the structured side over as `details`; the adapter says what it holds as facts, and
       // keeps the blob too for the shapes only the fold reads (subagent cells, a page's reference).
@@ -658,6 +693,8 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
       if (changedPaths.length > 0) facts.paths = changedPaths;
       const todos = todoItemsFromDetails(details);
       if (todos.length > 0) facts.todos = todos;
+      const script = name === "codemode" ? scriptInfo(details, isObj(event.result) ? event.result.nestedCalls : undefined, describeCall) : null;
+      if (script) facts.script = settleScript(script);
       const jobs = jobsFromCall(name, event.args, details, output);
       if (jobs) facts.jobs = jobs;
       const toolKind = piToolKind(name, event.args);
@@ -831,7 +868,7 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
             kind: "tool",
             id: `t:${id}`,
             name,
-            args: stringifyArgs(block.arguments, category === "edit"),
+            args: stringifyArgs(block.arguments, category === "edit" ? true : name === "codemode" ? "code" : false),
             status: "running",
             output: "",
             truncated: false,
@@ -843,6 +880,8 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
             ...withPlan(planFromArgs(name, block.arguments)),
             ...stamp,
           };
+          // A script (Pi's codemode) is one from its name; it may have made no calls to say so by.
+          if (piToolKind(name, block.arguments) === "script") tool.toolKind = "script";
           if (isHtmlRenderCall(name, block.arguments)) renderCalls.add(id);
           toolArgs.set(id, block.arguments);
           tools.set(id, tool);
@@ -856,8 +895,12 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
         // A harness that keeps only a tool result's text (omp's `write xd://render_html`
         // device) carries the page's reference on the last line; the card shows the rest.
         const marked = renderCall ? splitRenderMarker(toolResultText(raw)) : null;
-        const bounded = boundText(marked?.details ? marked.text : toolResultText(raw));
+        const script = tool?.name === "codemode";
+        const bounded = boundText(marked?.details ? marked.text : script ? scriptOutput(toolResultText(raw)) : toolResultText(raw));
         if (tool) {
+          // A script's calls, from the record Pi keeps on its result (whole arguments in `nestedCalls`).
+          const calls = script ? scriptInfo(raw.details, raw.nestedCalls, describeCall) : null;
+          if (calls) tool.script = settleScript(mergeScript(tool.script, calls));
           tool.output = bounded.text;
           tool.truncated = bounded.truncated;
           tool.status = raw.isError === true ? "error" : "done";
@@ -933,6 +976,7 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
     if (tool.status !== "running") continue;
     tool.status = "done";
     tool.unfinished = true;
+    if (tool.script) tool.script = settleScript(tool.script);
     if (!tool.output) tool.output = NO_RESULT_TEXT;
   }
   return items;

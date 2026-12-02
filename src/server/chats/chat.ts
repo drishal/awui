@@ -45,6 +45,7 @@ import { applyReports, detailReports, hasAgentCells, runsFromArgs, runsFromDetai
 import { applyJobReports, jobsFromCall, mergeCallJobs, mergeJob } from "../harness/jobs.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "../harness/render-token.js";
 import { planFromArgs, planFromDetails } from "../harness/plans.js";
+import { mergeScript, settleScript } from "../harness/codemode.js";
 import { toolFacts } from "../../shared/output-facts.js";
 import { branchMessages } from "../harness/session-files.js";
 import { rememberImage } from "../image-store.js";
@@ -514,7 +515,7 @@ class EventReducer {
           kind: "tool",
           id: `t:${event.toolCallId}`,
           name: event.name,
-          args: stringifyArgs(event.args, category === "edit"),
+          args: stringifyArgs(event.args, category === "edit" ? true : event.name === "codemode" ? "code" : false),
           status: "running",
           output: "",
           truncated: false,
@@ -545,7 +546,20 @@ class EventReducer {
         const runs = event.details !== undefined && (item.category === "agent" || hasAgentCells(event.details)) ? runsFromDetails(event.toolCallId, event.details, item.subagents ?? null) : null;
         // A wait streams the jobs it waits on: their status, and omp's widget of their progress.
         const jobs = event.details !== undefined ? this.callJobs(item, event.details, event.keepOutput ? item.output : event.output) : null;
-        const next: ToolItem = { ...item, ...(bounded ? { output: bounded.text, truncated: bounded.truncated } : {}), ...(runs ? { subagents: runs } : {}), ...(jobs ? { jobs } : {}) };
+        // A script's record of the calls it has made so far (Pi's codemode), merged with what its calls' own events said.
+        const script = event.script ? mergeScript(item.script, event.script) : null;
+        const next: ToolItem = { ...item, ...(bounded ? { output: bounded.text, truncated: bounded.truncated } : {}), ...(runs ? { subagents: runs } : {}), ...(jobs ? { jobs } : {}), ...(script ? { script } : {}) };
+        next.toolKind = this.toolKinds.get(event.toolCallId) ?? toolKindOf(next);
+        this.upsert(next);
+        this.dirtyTools.add(item.id);
+        this.scheduleFlush();
+        break;
+      }
+      case "script_call": {
+        // A call a script made from inside it: a line in that script's row, never a row of its own.
+        const item = this.get(`t:${event.toolCallId}`);
+        if (!item || item.kind !== "tool") break;
+        const next: ToolItem = { ...item, script: mergeScript(item.script, [event.call]) };
         next.toolKind = this.toolKinds.get(event.toolCallId) ?? toolKindOf(next);
         this.upsert(next);
         this.dirtyTools.add(item.id);
@@ -619,6 +633,9 @@ class EventReducer {
           ...(jobs ? { jobs } : {}),
           ...(event.images && event.images.length > 0 ? { images: event.images } : {}),
         };
+        // A script's calls: the result's record over what the live events said, none left running once it ended.
+        const script = facts?.script ? mergeScript(base.script, facts.script) : base.script;
+        if (script) done.script = settleScript(script);
         // The output sniffers run once, here: their candidates are the call's proposals, and a
         // complete tally settles the family the call started as (a command that ran a test suite).
         const parsed = toolFacts(done);
@@ -916,6 +933,8 @@ class EventReducer {
       this.put({
         ...item,
         ...(item.status === "running" ? { status: "done", output: item.output || note, endedAt: item.endedAt ?? now, unfinished: true as const } : {}),
+        // A script closed with its row: a call it was still making is cut off with it.
+        ...(item.status === "running" && item.script ? { script: settleScript(item.script) } : {}),
         ...(orphanedJobs ? { jobs: item.jobs!.map((j) => (j.kind === "task" && j.status === "running" ? { ...j, status: "stopped" as const, endedAt: now } : j)) } : {}),
       });
     }

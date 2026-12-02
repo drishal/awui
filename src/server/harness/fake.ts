@@ -40,6 +40,8 @@
 //   "widethought" a call, thinking shaped like narration with a code line wider than the column, another call
 //   "labeledthought" a call, thinking with one labelled fence and one without, another call (a thought's code header)
 //   "codethought" a call, thinking whose first line carries inline code, another call (the folded preview's code chips)
+//   "codemode" a Pi codemode script, sent as Pi's own wire events through the Pi normalizer: four calls from inside
+//              it (one fails, one is cut off with the script), a console log and two returned values
 //   "tailthought" a call, then a thought as the run's last word (the card's tail is a collapsed thought row)
 //   "moaref" a MoA turn's reference advice as Markdown notice folds, and its status line
 //   "noticefold" a reply, an extension's notice, then a second reply (a tool-less stretch between replies)
@@ -91,7 +93,7 @@ import {
   type ToolKind,
   type ToolResultFacts,
 } from "../../shared/protocol.js";
-import { commandOutputEvents, extensionMessage, forkCutIndex, historyToItems, isObj, piTodos, usageEntries } from "./agent-events.js";
+import { commandOutputEvents, extensionMessage, forkCutIndex, historyToItems, isObj, normalizeAgentEvent, piTodos, usageEntries } from "./agent-events.js";
 import { rememberImage } from "../image-store.js";
 import { jobReports } from "./jobs.js";
 import { seedTranscript, toolRecordText, WRITER_PROMPT_OPENING, type HandoffSeed } from "./handoff.js";
@@ -162,6 +164,23 @@ const FAKE_MODELS: ModelInfo[] = [
 const FAKE_THINKING = ["off", "low", "high"];
 
 /** Narration between calls, as a reasoning model writes it: a numbered list, code spans, and a fenced line far wider than any column. */
+/** The fake codemode script's source: a purpose comment, then more lines than the body shows folded. */
+const CODEMODE_SOURCE = [
+  "// Find where the session list is sorted, then check its tests",
+  "const hits = await tools.grep({ pattern: \"sortSessions\", path: \"src\" });",
+  "console.log(`matches: ${hits.length}`);",
+  "const source = await tools.read({ path: \"src/web/session-order.ts\" });",
+  "const spec = await tools.read({ path: \"tests/unit/session-order.test.ts\" });",
+  "const run = await tools.bash({ command: \"npx vitest run tests/unit/session-order.test.ts\" });",
+  "const lines = source.split(\"\\n\").length;",
+  "const cases = (spec.match(/\\bit\\(/g) ?? []).length;",
+  "if (cases === 0) {",
+  "  throw new Error(\"no tests\");",
+  "}",
+  "const summary = { lines, cases, passed: run.includes(\"passed\") };",
+  "return [summary, \"done\"];",
+].join("\n");
+
 const WIDE_THOUGHT = [
   "Key findings:",
   "",
@@ -921,6 +940,7 @@ class FakeLiveChat implements LiveChat {
         await this.think("`nixpkgs-master.url = ...` is a one-liner — my grep for `= {` missed it. So total = 26 + 1 = 27.\n\nLet me verify with a count.", signal);
         await this.call({ name: "bash", args: { command: "nix eval .#inputs --apply builtins.length" }, output: "27" }, signal);
       }
+      if (/\bcodemode\b/i.test(text)) await this.codemode(signal);
       if (/\bslowthought\b/i.test(text)) {
         // A thought read out slowly, then a command: the row is open while it streams and folds once the call starts.
         // A bold word in it: the summary line previews the words, so the markers must not reach it (app.spec).
@@ -1641,6 +1661,53 @@ class FakeLiveChat implements LiveChat {
     // A picture goes into the image store like any adapter's would; the event carries the reference, never the bytes.
     const refs = images.map((image) => rememberImage(image.mimeType, image.data)).filter((ref) => ref !== null);
     this.emit({ type: "tool_end", toolCallId, output: call.output, isError: call.isError ?? false, ...(refs.length > 0 ? { images: refs } : {}), ...(call.facts ? { facts: call.facts } : {}), ...(call.toolKind ? { toolKind: call.toolKind } : {}), ...details });
+  }
+
+  /**
+   * A Pi codemode script, as Pi sends it: the script's start, each inner call's own events (marked with the
+   * script's id as `parentToolCallId`), an update carrying `details.calls`, then the result with Pi's report header
+   * and the stored `nestedCalls`. Every event goes through the real Pi normalizer, so this is the Pi path, not a
+   * second idea of it; the stored messages are what Pi writes, so a reload reads the same row.
+   */
+  private async codemode(signal: AbortSignal): Promise<void> {
+    const id = randomUUID();
+    const args = { code: CODEMODE_SOURCE };
+    const pi = (event: Record<string, unknown>) => {
+      for (const normalized of normalizeAgentEvent(event, "agent_settled")) this.emit(normalized);
+    };
+    this.emit({ type: "assistant_start", model: this.model });
+    this.record({ role: "assistant", content: [{ type: "toolCall", id, name: "codemode", arguments: args }], stopReason: "toolUse" });
+    this.emit({ type: "assistant_end", text: "", thinking: "" });
+    pi({ type: "tool_execution_start", toolCallId: id, toolName: "codemode", args });
+    const inner = [
+      { name: "grep", args: { pattern: "sortSessions", path: "src" }, status: "ok", durationMs: 41.7, text: "src/web/session-order.ts:12" },
+      { name: "read", args: { path: "src/web/session-order.ts" }, status: "ok", durationMs: 3.2, text: "export function sortSessions() {}" },
+      { name: "read", args: { path: "tests/unit/session-order.test.ts" }, status: "error", durationMs: 1.1, text: "ENOENT: no such file or directory, open 'tests/unit/session-order.test.ts'" },
+      { name: "bash", args: { command: "npx vitest run tests/unit/session-order.test.ts" }, status: "cancelled", durationMs: 1204, text: "" },
+    ];
+    const record = (upTo: number) =>
+      inner.slice(0, upTo).map((c, i) => ({
+        id: `${id}/${i + 1}`,
+        name: c.name,
+        args: JSON.stringify(c.args).slice(0, 200),
+        status: i === upTo - 1 && c.status !== "error" ? "running" : c.status === "cancelled" ? "running" : c.status,
+        durationMs: c.durationMs,
+        ...(c.status === "error" ? { error: c.text } : {}),
+      }));
+    for (const [i, c] of inner.entries()) {
+      const callId = `${id}/${i + 1}`;
+      pi({ type: "tool_execution_start", toolCallId: callId, toolName: c.name, args: c.args, parentToolCallId: id });
+      pi({ type: "tool_execution_update", toolCallId: id, toolName: "codemode", partialResult: { content: [], details: { calls: record(i + 1) } } });
+      await this.pause(signal, 3);
+      // The last call is still going when the script throws: it never ends on its own.
+      if (c.status === "cancelled") break;
+      pi({ type: "tool_execution_end", toolCallId: callId, toolName: c.name, result: { content: [{ type: "text", text: c.text }] }, isError: c.status === "error", parentToolCallId: id });
+    }
+    const output = 'Script completed\nWall time 1.3 seconds\nOutput:\n<console_output>\nmatches: 1\n</console_output>\n==> text 1/2 <==\n{"lines":1,"cases":0,"passed":false}\n==> text 2/2 <==\ndone';
+    const calls = inner.map((c, i) => ({ id: `${id}/${i + 1}`, name: c.name, args: JSON.stringify(c.args).slice(0, 200), status: c.status, durationMs: c.durationMs, ...(c.status === "error" ? { error: c.text } : {}) }));
+    const nestedCalls = { calls: inner.map((c, i) => ({ id: `${id}/${i + 1}`, name: c.name, status: c.status === "cancelled" ? "unfinished" : c.status, arguments: c.args, durationMs: Math.round(c.durationMs) })), complete: true };
+    this.record({ role: "toolResult", toolCallId: id, toolName: "codemode", content: [{ type: "text", text: output }], details: { calls }, nestedCalls, isError: false });
+    pi({ type: "tool_execution_end", toolCallId: id, toolName: "codemode", result: { content: [{ type: "text", text: output }], details: { calls }, nestedCalls }, isError: false });
   }
 
   /**

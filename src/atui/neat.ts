@@ -171,7 +171,7 @@ export function neatRow(item: ToolItem, workspace: string): NeatRow {
     default: {
       // A script that calls other tools: its first line of code, as a command's.
       if (item.name === "codemode") {
-        const code = (str(a.code) ?? item.summary).split("\n").filter((l) => l.trim());
+        const code = (str(a.code) ?? (item.args || item.summary)).split("\n").filter((l) => l.trim());
         return row(code.length > 1 ? `${code[0]} …` : (code[0] ?? ""));
       }
       return row(item.summary || undefined);

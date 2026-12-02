@@ -154,8 +154,45 @@ const VERBS: Record<string, Record<Tense, string>> = {
   thread_read: { running: "Reading", done: "Read", error: "Couldn't read" },
   thread_wait: { running: "Waiting on", done: "Waited on", error: "Couldn't wait on" },
   list_profiles: { running: "Listing", done: "Listed", error: "Couldn't list" },
+  // A script that runs other tools from inside it (Pi's codemode): what it is for follows the colon, when it says.
+  script: { running: "Running a script", done: "Ran a script", error: "Script failed" },
+  script_goal: { running: "Running a script:", done: "Ran a script:", error: "Script failed:" },
   other: { running: "Using", done: "Used", error: "Couldn't use" },
 };
+
+/**
+ * What a script is for, from its own source: its opening `//` comment when it has one (not a `// @options` line),
+ * else its first line of code. `code` says which, so a row draws the code in the mono face and the comment as words.
+ */
+export function scriptPurpose(source: string, cut = COMMAND_CUT): { text: string; code: boolean } | undefined {
+  const lines = source.split("\n").map((l) => l.trim()).filter(Boolean);
+  const first = lines[0];
+  const comment = first?.startsWith("//") ? first.replace(/^\/\/+\s*/, "") : undefined;
+  const fit = (text: string) => (text.length > cut ? `${text.slice(0, cut - 1)}…` : text);
+  if (comment && !comment.startsWith("@") && /[a-z]{3}/i.test(comment)) return { text: fit(comment), code: false };
+  const line = lines.find((l) => !l.startsWith("//") && !l.startsWith("/*") && !l.startsWith("*"));
+  return line ? { text: fit(line), code: true } : undefined;
+}
+
+/** "4 calls", and "1 failed" when any did: what a script's record says of the calls it made. */
+export function scriptFacts(item: ToolItem): string[] {
+  const calls = item.script?.calls ?? [];
+  const total = calls.length + (item.script?.dropped ?? 0);
+  if (total === 0) return [];
+  const failed = calls.filter((c) => c.status === "error").length;
+  return [plural(total, "call"), ...(failed > 0 ? [`${failed} failed`] : [])];
+}
+
+/** A script's source: the server keeps a codemode call's arguments as its code, an older snapshot as `{ "code": … }`. */
+export function scriptSource(item: ToolItem): string {
+  const parsed = toolArgs(item.args);
+  return typeof parsed.code === "string" ? parsed.code : item.args;
+}
+
+/** Whether a call is a script (Pi's codemode): the server's family, its record, or a replayed call's name. */
+export function isScriptCall(item: ToolItem): boolean {
+  return item.toolKind !== undefined ? item.toolKind === "script" : item.script !== undefined || item.name === "codemode";
+}
 
 /** "412 lines" for the output a read printed; "partial" when the harness cut it. */
 function readFacts(item: ToolItem): string[] {
@@ -232,6 +269,14 @@ export function toolSentence(item: ToolItem, workspace: string): ToolSentence {
     return make("agents", plural(runs.length, "agent"), false, names.length > 0 ? `: ${names.join(", ")}` : undefined, counts.map(([s, n]) => `${n} ${s}`));
   }
   if (item.htmlRender) return make("render", item.htmlRender.title, false, undefined, []);
+
+  // A script says what it is for and how many calls it made; its output is the script's own, not a tally to read.
+  if (isScriptCall(item)) {
+    const purpose = scriptPurpose(scriptSource(item));
+    const sentence = purpose ? make("script_goal", purpose.text, purpose.code, undefined, []) : make("script", "", false, undefined, []);
+    const { failed: _tally, ...plain } = sentence;
+    return { ...plain, facts: scriptFacts(item) };
+  }
 
   // A call about background jobs says which: the wait on them, the list looked at, the one stopped or started.
   const jobs = item.jobs ?? [];

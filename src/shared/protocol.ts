@@ -549,7 +549,38 @@ export type ToolCategory = "read" | "edit" | "write" | "command" | "search" | "w
  * a question), or the MCP server whose tool it is (`mcp:<server>`), which wears a
  * monogram instead of a category's glyph.
  */
-export type ToolKind = ToolCategory | "test" | "plan" | "todo" | "job" | "render" | "ask" | `mcp:${string}`;
+export type ToolKind = ToolCategory | "test" | "plan" | "todo" | "job" | "render" | "ask" | "script" | `mcp:${string}`;
+
+/**
+ * One call a script made from inside itself (Pi's codemode `tools.read(…)`): what it called, on what, and how
+ * it went. Never its result: Pi hands that only to the script, and records none of it. Worded like a row of its
+ * own, so the server states the family and the target it would have had.
+ */
+export interface ScriptCall {
+  /** The harness's id for it (Pi: `<script call>/<n>`), stable across the live updates and the record. */
+  id: string;
+  name: string;
+  /** Its arguments as JSON, cut to a short bound (the record itself keeps only a preview). */
+  args: string;
+  category: ToolCategory;
+  /** One-line description: a path, command, or query, as a row would say it. */
+  summary: string;
+  paths: string[];
+  /** `stopped`: cancelled when the script ended or failed, or never finished. */
+  status: "running" | "done" | "error" | "stopped";
+  durationMs?: number;
+  /** The failure's text, bounded. */
+  error?: string;
+}
+
+/** A script call's own side (Pi's codemode): the calls it made, newest kept past the bound. */
+export interface ScriptInfo {
+  calls: ScriptCall[];
+  /** Calls made beyond the bound and dropped, oldest first. */
+  dropped?: number;
+  /** The harness's record lost some calls or their arguments (Pi's `complete: false`). */
+  incomplete?: true;
+}
 
 /** One subagent a delegation call started (omp's task, pi-subagents' subagent, Claude Code's Task). */
 export interface SubagentRun {
@@ -893,6 +924,8 @@ export interface ToolItem {
   diff?: ToolDiff;
   /** A delegation call's subagents, with their live progress and results. */
   subagents?: SubagentsInfo;
+  /** A script's calls (Pi's codemode): what the script ran from inside itself, live and from the record. */
+  script?: ScriptInfo;
   /** An HTML page the call published, shown in a sandboxed frame. */
   htmlRender?: HtmlRenderRef;
   /** A proposed plan the call handed over for review (Claude's ExitPlanMode, pi-plan-mode's plan_mode_complete), as Markdown. */
@@ -933,6 +966,8 @@ export interface ToolResultFacts {
   diff?: ToolDiff;
   /** The files the result changed, when the call's arguments name none (Pi's codemode writes from inside a script). */
   paths?: string[];
+  /** The calls a script made, from its result's record (Pi's codemode). */
+  script?: ScriptInfo;
   plan?: string;
   todos?: TodoItem[];
   jobs?: BackgroundJob[];

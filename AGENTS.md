@@ -445,7 +445,7 @@ if every test passes.
   errors), `longlog` (a command printing forty lines, past a framed call's cap), `imagecall` (a read of a picture, its result an image block), `manycalls`
   (twelve quick reads, a run long enough to fold),
   `widethought` (two calls with narrated thinking between, a code line in it
-  far wider than the column), `codethought` (a thought whose first line carries inline code, for the folded preview's chips), `tailthought` (a call, then a thought as the run's
+  far wider than the column), `codethought` (a thought whose first line carries inline code, for the folded preview's chips), `codemode` (a Pi codemode script sent as Pi's own events through the Pi normalizer: four inner calls, one failed and one cut off, a console log and two returned values), `tailthought` (a call, then a thought as the run's
   last word, so the card's tail is a collapsed thought row), `moaref` (a MoA turn's reference advice as
   Markdown folds, with the fan-out on the status line), `delegate` (delegate a
   task through the real orchestration endpoint, then wait for it: a child chat

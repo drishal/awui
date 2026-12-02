@@ -35,7 +35,9 @@ describe("atui rows, neat-render's way", () => {
     expect(humanise("lsp_diagnostics")).toBe("LSP diagnostics");
     expect(neatRow(tool({ name: "lsp_diagnostics", category: "other", summary: "src/a.ts" }), "/w")).toMatchObject({ label: "Used", detail: "src/a.ts" });
     expect(neatRow(tool({ name: "mcp__context7__resolve-library-id", category: "other", summary: "react" }), "/w")).toMatchObject({ label: "Asked", detail: "context7: resolve library id react" });
-    expect(neatRow(tool({ name: "codemode", category: "other", args: JSON.stringify({ code: "const a = await read()\nreturn a" }) }), "/w")).toMatchObject({ label: "Used", detail: "const a = await read() …" });
+    expect(neatRow(tool({ name: "codemode", category: "other", args: JSON.stringify({ code: "const a = await read()\nreturn a" }) }), "/w")).toMatchObject({ label: "Ran a script:", detail: "const a = await read() …" });
+    // The server keeps a script's arguments as its source, not as JSON.
+    expect(neatRow(tool({ name: "codemode", category: "other", toolKind: "script", args: "const b = await grep()\nreturn b" }), "/w")).toMatchObject({ label: "Ran a script:", detail: "const b = await grep() …" });
   });
 
   it("names an edit Edit and its path, says its scale, and previews its changed lines", () => {
