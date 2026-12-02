@@ -307,4 +307,33 @@ describe("memory rows", () => {
     const again = await makeBot(a, { name: "Atlas", harnessId: "fake" });
     expect((await a.get(`/api/bots/${again.id}/memory`).expect(200)).body).toEqual({ rules: [], preferences: [], worklog: [] });
   });
+
+  it("refuses a sixth pending proposal from one bot with a reason, instead of dropping an older one", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const chat = await botThread(a, t, bot, "fake", ws.id);
+    const token = tokenOf(t, chat.chatId);
+    // Five cards park; the tool calls block until answered.
+    const parkedCalls = [1, 2, 3, 4, 5].map((n) => {
+      const parked = call(a, token, "memory_propose", { kind: "worklog", text: `2026-12-02: pending line ${n}` });
+      void parked.then(() => undefined);
+      return parked;
+    });
+    await waitUntil(() => t!.manager.get(chat.chatId).snapshot().pending.filter((r) => r.id.startsWith("mem-")).length === 5, 20_000);
+    const sixth = await call(a, token, "memory_propose", { kind: "worklog", text: "2026-12-02: one too many" });
+    expect(sixth.status).toBe(429);
+    expect(sixth.body.code).toBe("too_many_proposals");
+    expect(sixth.body.message).toMatch(/unanswered memory proposals/i);
+    // Accepting every card applies each row; answering one frees a slot for the next proposal.
+    for (const snap of [1, 2, 3, 4, 5]) {
+      const pending = t!.manager.get(chat.chatId).snapshot().pending.find((r) => r.id.startsWith("mem-") && !r.id.endsWith("-edit"));
+      if (!pending) break;
+      await a.post(`/api/chats/${chat.chatId}/requests/${pending.id}`).send({ answer: { kind: "select", value: "Accept" } }).expect(200);
+    }
+    for (const parked of parkedCalls) await parked;
+    const memory = await botMemory(a, bot.id);
+    expect(memory.worklog).toHaveLength(5);
+  });
 });

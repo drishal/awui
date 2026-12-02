@@ -601,7 +601,15 @@ export class RoomManager implements BoardManager {
   /** Record a bot's `memory_propose`; the card's answer moves it to applied or declined. */
   async createMemoryProposal(botId: string, kind: "rule" | "preference" | "worklog", text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal> {
     this.requireBot(botId);
-    return this.memory.createProposal(botId, kind, text, chatId, sessionId);
+    try {
+      return await this.memory.createProposal(botId, kind, text, chatId, sessionId);
+    } catch (error) {
+      if (error instanceof ChatError) throw error;
+      const text = errorMessage(error);
+      // Past the per-bot pending cap the tool must hear why, not just "declined".
+      if (/unanswered memory proposals/i.test(text)) throw new ChatError(429, "too_many_proposals", text);
+      throw error;
+    }
   }
   /** One proposal by its card id, for the answer gate; missing reads undefined. */
   async getMemoryProposal(id: string): Promise<MemoryProposal | undefined> {

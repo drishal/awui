@@ -420,6 +420,12 @@ export class BotMemoryStore {
   private async createProposalNow(botId: string, kind: MemoryProposal["kind"], text: string, chatId: string, sessionId: string | null): Promise<MemoryProposal> {
     const raw = await readJson(this.proposalsFile());
     const proposals = isObj(raw) && Array.isArray(raw.proposals) ? raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null) : [];
+    // A card a person must answer is a favor the bot asks for, not a queue: past five
+    // unanswered proposals from one bot, the sixth is refused with a reason instead of
+    // pushing an older pending one out silently (which would strand its parked tool call).
+    if (proposals.filter((p) => p.botId === botId && p.state === "pending").length >= MAX_PENDING_PER_BOT) {
+      throw new Error(`That bot already has ${MAX_PENDING_PER_BOT} unanswered memory proposals: answer or decline one before proposing again`);
+    }
     const proposal: MemoryProposal = { id: randomUUID(), botId, kind, text, chatId, sessionId, createdAt: Date.now(), state: "pending" };
     proposals.push(proposal);
     const pending = proposals.filter((p) => p.state === "pending");
@@ -498,7 +504,8 @@ export const MEM_REQUEST_PREFIX = "mem-";
 export const MAX_MEMORY_CHANGES = 20;
 /** How many proposals wait at once across bots: a stuck card never holds the file. */
 const MAX_PROPOSALS = 50;
-
+/** How many unanswered proposals one bot may keep: a card is a question, not a queue. */
+const MAX_PENDING_PER_BOT = 5;
 type RowList = "rules" | "preferences" | "worklog";
 const listOf = (kind: "rule" | "preference" | "worklog"): RowList => (kind === "rule" ? "rules" : kind === "preference" ? "preferences" : "worklog");
 const maxOf = (list: RowList): number => (list === "rules" ? BOARD_MAX_MEMORY_RULES : list === "preferences" ? BOARD_MAX_MEMORY_PREFS : BOARD_MAX_MEMORY_WORKLOG);
