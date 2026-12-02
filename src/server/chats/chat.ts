@@ -2034,7 +2034,6 @@ export class Chat implements CheckpointHost {
     if (!requestId.startsWith(GATE_REQUEST_PREFIX)) return;
     if (!this.reducer.pendingRequest(requestId)) return;
     this.reducer.resolveRequest(requestId, "Cancelled");
-    this.reducer.resolveRequest(requestId, "Cancelled");
   }
 
   /**
