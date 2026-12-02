@@ -118,6 +118,7 @@ export type AcpFold =
   | { type: "notice"; text: string; at: number }
   /** A plan update whose entries carry statuses: the whole list, as the status stack draws it. */
   | { type: "todos"; todos: TodoItem[]; at: number }
+  | { type: "mode"; currentModeId: string }
   | { type: "unknown"; kind: string }
   | { type: "ignore" };
 
@@ -218,6 +219,12 @@ export function foldAcpUpdate(update: unknown, at: number): AcpFold {
     // An entry with a status makes the whole list a todo card; without them the plan is a line of words.
     const todos = planTodos(update);
     return todos.length > 0 && todos.every((t) => t.status) ? { type: "todos", todos, at } : { type: "notice", text: planText(update), at };
+  }
+  // A mode the agent switched to itself (or a client's session/set_mode echoed back);
+  // the chat reads it against the session's `modes` table.
+  if (kind === "current_mode_update") {
+    const modeId = str(update.currentModeId);
+    return modeId ? { type: "mode", currentModeId: modeId } : { type: "ignore" };
   }
   if (kind === "notice") {
     const title = str(update.title);

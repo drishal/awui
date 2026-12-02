@@ -10,7 +10,7 @@
 // options (models, reasoning). An app that replays no history shows no
 // transcript for an existing session rather than an invented one.
 import path from "node:path";
-import type { ChatConfig, ChatItem, ConfigPatch, ContextUsage, HarnessCapabilities, ImageAttachment, InteractionAnswer, InteractionRequest, ModelInfo, SlashCommand, TodoItem } from "../../shared/protocol.js";
+import type { ChatConfig, ChatItem, ConfigPatch, ContextUsage, HarnessCapabilities, ImageAttachment, InteractionAnswer, InteractionRequest, ModelInfo, PermissionModeInfo, SlashCommand, TodoItem } from "../../shared/protocol.js";
 import { asHarnessId, type HarnessId } from "../../shared/protocol.js";
 import type { AcpAgentConfig } from "../config.js";
 import { embeddedVersion } from "../embedded.js";
@@ -36,7 +36,8 @@ const CLIENT_VERSION = embeddedVersion ?? "dev";
 const PROTOCOL_VERSION = 1;
 /** The most pages one session/list walk may fetch, so a chatty agent cannot stall the listing forever. */
 const MAX_LIST_PAGES = 20;
-/** A permission card shows at most this many of an agent's options, and no name or title longer than this. */
+/** What a permission card's mode description may say, per AGENTS.md rule 6. */
+const MAX_MODE_DESCRIPTION = 200;
 const MAX_PERMISSION_OPTIONS = 16;
 const MAX_PERMISSION_TEXT = 200;
 
@@ -61,6 +62,7 @@ function errorText(value: unknown): string {
 }
 
 /** An agent's session config option (ACP `configOptions`). */
+/** An agent's session config option (ACP `configOptions`). */
 interface ConfigOption {
   id: string;
   category: string;
@@ -68,20 +70,49 @@ interface ConfigOption {
   choices: Array<{ value: string; name: string; description?: string }>;
 }
 
+/** A session's modes (ACP `SessionModeState`), as the permission pill draws them. */
+interface SessionModes {
+  current: string | null;
+  available: PermissionModeInfo[];
+}
+
+/**
+ * The session's `modes` block, when the agent gave one. ACP's modes gate what the
+ * agent may do, which is awui's permission-pill meaning on every other harness.
+ */
+function modesFrom(raw: unknown): SessionModes | null {
+  if (!isObj(raw)) return null;
+  const available = (Array.isArray(raw.availableModes) ? raw.availableModes : [])
+    .filter(isObj)
+    .map((mode) => ({
+      id: str(mode.id),
+      label: str(mode.name) || str(mode.id),
+      description: oneLine(str(mode.description), MAX_MODE_DESCRIPTION),
+    }))
+    .filter((mode) => mode.id)
+    .slice(0, MAX_PERMISSION_OPTIONS);
+  if (available.length === 0) return null;
+  const current = str(raw.currentModeId);
+  return { current: current || null, available };
+}
 function optionsFrom(raw: unknown): Map<string, ConfigOption> {
   const out = new Map<string, ConfigOption>();
   for (const entry of Array.isArray(raw) ? raw : []) {
     if (!isObj(entry)) continue;
     const id = str(entry.id);
     if (!id) continue;
-    const choices = (Array.isArray(entry.options) ? entry.options : [])
-      .filter(isObj)
-      .map((option) => ({
+    // ACP select options may be grouped (a list of `{group, name, options}` headers) or
+    // flat; either way the values flatten into one list. A boolean option has no
+    // values at all, and no choice is invented for it.
+    const choices = (Array.isArray(entry.options) ? entry.options : []).flatMap((option) => {
+      // Grouped: a `{group, name, options}` header; its inner values flatten in.
+      if (isObj(option) && typeof option.group === "string" && Array.isArray(option.options)) return option.options;
+      return isObj(option) ? [option] : [];
+    }).map((option) => ({
         value: str(option.value),
         name: str(option.name) || str(option.value),
         ...(str(option.description) ? { description: str(option.description) } : {}),
-      }))
-      .filter((option) => option.value);
+      })).filter((option) => option.value);
     out.set(id, { id, category: str(entry.category), currentValue: str(entry.currentValue), choices });
   }
   return out;
@@ -167,7 +198,6 @@ class AcpLiveChat implements LiveChat {
   private rpc: AcpClient | null = null;
   private disposed = false;
   private sessionId: string | null = null;
-  private sessionId: string | null = null;
   /** This chat resumed a stored session rather than starting a new one. */
   private resumed = false;
   /** The agent advertised `loadSession`, so a resume may replay its history. */
@@ -178,6 +208,7 @@ class AcpLiveChat implements LiveChat {
   private model: string | null = null;
   private level: string | null = null;
   private models: ModelInfo[] = [];
+  private modes: SessionModes | null = null;
   private options = new Map<string, ConfigOption>();
   private commands: SlashCommand[] = [];
   private imageCapable = false;
@@ -288,6 +319,9 @@ class AcpLiveChat implements LiveChat {
     if (!sessionId) throw new Error(`${this.adapter.displayName} did not name a session`);
     this.sessionId = sessionId;
     this.applyOptions(result.configOptions);
+    // The modes table rides the session's first reply; a later current_mode_update changes only the current one.
+    this.modes = modesFrom(result.modes);
+    this.adapter.rememberPermissionModes(this.modes?.available ?? []);
     // ACP may report the session's title metadata for a loaded session.
     const info = isObj(result.sessionInfo) ? result.sessionInfo : {};
     if (str(info.title)) this.emit({ type: "title", title: oneLine(str(info.title), 200) });
@@ -311,7 +345,14 @@ class AcpLiveChat implements LiveChat {
   }
 
   private getConfigNow(): ChatConfig {
-    return { model: this.model, thinkingLevel: this.level, models: this.models, thinkingLevels: effortOption(this.options)?.choices.map((choice) => choice.value) ?? [] };
+    return {
+      model: this.model,
+      thinkingLevel: this.level,
+      models: this.models,
+      thinkingLevels: effortOption(this.options)?.choices.map((choice) => choice.value) ?? [],
+      // The agent's own modes are the permission pill, but only when it listed them (rule 4).
+      ...(this.modes ? { permissionMode: this.modes.current, permissionModes: this.modes.available } : {}),
+    };
   }
 
   // ---- the child's frames -------------------------------------------------------
@@ -373,6 +414,13 @@ class AcpLiveChat implements LiveChat {
       case "config":
         if (Array.isArray(fold.options)) {
           this.applyOptions(fold.options);
+          this.emitConfig();
+        }
+        return;
+      case "mode":
+        // The agent switched modes on its own (or echoed a set_mode): the pill follows.
+        if (this.modes && this.modes.available.some((m) => m.id === fold.currentModeId)) {
+          this.modes.current = fold.currentModeId;
           this.emitConfig();
         }
         return;
@@ -561,6 +609,12 @@ class AcpLiveChat implements LiveChat {
       if (!option || !value) throw new Error(`${patch.thinkingLevel} is not a reasoning level of ${this.model ?? "this model"}`);
       await this.setOption(rpc, option.id, value.value);
     }
+    if (patch.permissionMode !== undefined) {
+      if (!this.modes?.available.some((m) => m.id === patch.permissionMode)) throw new Error(`${patch.permissionMode} is not a mode ${this.adapter.displayName} listed`);
+      await rpc.request("session/set_mode", { sessionId: this.sessionId, modeId: patch.permissionMode }, READY_TIMEOUT_MS);
+      this.modes.current = patch.permissionMode;
+      this.emitConfig();
+    }
   }
 
   private async setOption(rpc: AcpClient, configId: string, value: string): Promise<void> {
@@ -664,7 +718,7 @@ export class AcpAdapter implements HarnessAdapter {
     // awui's render_html MCP server is mounted on the ACP session when a Node can run it.
     supportsHtmlRender: renderHtmlMcpServer() !== null && nodeForMcpServers() !== null,
     supportsQueueEdit: false,
-    // ACP's session modes are the agent's own; they are not approval modes awui may switch.
+    // True once a session's `modes` table arrived: the pill follows what the agent itself listed.
     supportsPermissionMode: false,
     supportsResumeCommand: false,
     readOnlyHarness: false,
@@ -765,7 +819,10 @@ export class AcpAdapter implements HarnessAdapter {
     }
     if (levels.length > 0) this.capabilities.supportsThinkingLevel = true;
   }
-
+  /** A live chat's session listed its modes: the permission pill turns on from them. */
+  rememberPermissionModes(modes: PermissionModeInfo[]): void {
+    if (modes.length > 0) this.capabilities.supportsPermissionMode = true;
+  }
   /**
    * One handshake, no model call: whether the configured command actually speaks
    * ACP, what it calls itself, what it advertises, and which sign-in methods it

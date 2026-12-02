@@ -285,6 +285,37 @@ describe("the ACP adapter (scripted agent)", () => {
     expect(items.filter((item) => item.kind === "assistant").map((item) => item.kind === "assistant" && item.text)).toEqual(["first answer"]);
     expect(recorded("mcpServers")[0]).toMatchObject({ method: "session/load" });
   });
+  it("maps the session's modes to the permission pill, settable and self-switchable", async () => {
+    expect(adapter.capabilities.supportsPermissionMode).toBe(false);
+    const { chat } = await openChat();
+    // Declared only after an agent said it lists modes: the handshake alone does not.
+    expect(adapter.capabilities.supportsPermissionMode).toBe(true);
+    expect(chat.snapshot().config.permissionMode).toBe("default");
+    expect(chat.snapshot().config.permissionModes).toEqual([
+      { id: "default", label: "Default", description: "Ask before running commands" },
+      { id: "yolo", label: "Auto", description: "Run everything without asking" },
+    ]);
+    await chat.setConfig({ permissionMode: "yolo" });
+    expect(recorded("modeValues")).toEqual([{ modeId: "yolo" }]);
+    expect(chat.snapshot().config.permissionMode).toBe("yolo");
+    await expect(chat.setConfig({ permissionMode: "nope" })).rejects.toThrow(/not a mode/);
+    // The agent's own switch is read against the same table.
+    await chat.send("modeswitch please", "normal");
+    await until(() => chat.status === "idle" && chat.snapshot().config.permissionMode === "yolo");
+    // A chat opened before modes existed shows none: the pill stays off honestly.
+  });
+
+  it("flattens grouped select options into one choice list, and tolerates a boolean option", async () => {
+    const grouped = new AcpAdapter(agent({ id: "acp-grouped", env: { FAKE_ACP_STATE: state, FAKE_ACP_GROUPED: "1" } }) as never, { home, stateDir: path.join(home, "state") });
+    try {
+      const live = await grouped.openChat({ cwd: project });
+      open.push(live);
+      expect((await live.getConfig()).models.map((model) => model.key)).toEqual(["acp-pro", "acp-lite"]);
+    } finally {
+      await grouped.shutdown();
+    }
+  });
+
   it("shows a resumed chat on a no-replay agent as one seed line, and still runs", async () => {
     const bare = new AcpAdapter(agent({ id: "acp-bare", env: { FAKE_ACP_STATE: state, FAKE_ACP_RESUME_ONLY: "1" } }) as never, { home, stateDir: path.join(home, "state") });
     try {

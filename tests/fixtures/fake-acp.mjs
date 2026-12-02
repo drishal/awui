@@ -22,6 +22,8 @@
 // session/list answers from the "sessions" array in $FAKE_ACP_SESSIONS when it is set.
 // $FAKE_ACP_RESUME_ONLY advertises sessionCapabilities.resume without loadSession: a resume
 // then replays nothing, so a resumed chat shows its one-line seed instead of a transcript.
+// `session/set_mode` answers {}; the agent's own switch ("modeswitch" prompt) sends
+// current_mode_update. Both land as modeValues in $FAKE_ACP_STATE.
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -59,7 +61,18 @@ let currentModel = "acp-pro";
 let effort = "medium";
 
 const configOptions = () => [
-  { id: "model", name: "Model", category: "model", type: "select", currentValue: currentModel, options: MODELS },
+  // FAKE_ACP_GROUPED: the model option arrives grouped under headers, with a boolean beside it.
+  process.env.FAKE_ACP_GROUPED
+    ? {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: currentModel,
+        options: [{ group: "g1", name: "Fast", options: MODELS }, { group: "g2", name: "Slow", options: [] }],
+      }
+    : { id: "model", name: "Model", category: "model", type: "select", currentValue: currentModel, options: MODELS },
+  ...(process.env.FAKE_ACP_GROUPED ? [{ id: "verbose", name: "Verbose", category: "other", type: "boolean", currentValue: true }] : []),
   {
     id: "reasoning_effort",
     name: "Reasoning effort",
@@ -73,6 +86,15 @@ const configOptions = () => [
     ],
   },
 ];
+// The session's modes (ACP SessionModeState): the permission pill's table.
+let currentMode = "default";
+const sessionModes = () => ({
+  currentModeId: currentMode,
+  availableModes: [
+    { id: "default", name: "Default", description: "Ask before running commands" },
+    { id: "yolo", name: "Auto", description: "Run everything without asking" },
+  ],
+});
 
 // ---- the session -------------------------------------------------------------
 
@@ -200,6 +222,10 @@ async function turn(id, text) {
     send({ sessionUpdate: "config_option_update", configOptions: configOptions() });
   }
   if (text.includes("unknown")) send({ sessionUpdate: "auto_approved", toolCallId: "none" });
+  if (text.includes("modeswitch")) {
+    currentMode = "yolo";
+    send({ sessionUpdate: "current_mode_update", currentModeId: "yolo" });
+  }
 
   if (text.includes("slow")) {
     for (const char of `acp says ${text}`) {
@@ -289,7 +315,13 @@ async function handle(frame) {
       send({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "first question" } });
       send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first answer" } });
     }
-    respond(frame.id, { sessionId, configOptions: configOptions() });
+    respond(frame.id, { sessionId, configOptions: configOptions(), modes: sessionModes() });
+    return;
+  }
+  if (method === "session/set_mode") {
+    currentMode = String(frame.params?.modeId ?? "default");
+    record("modeValues", { modeId: currentMode });
+    respond(frame.id, {});
     return;
   }
   if (method === "session/set_config_option") {

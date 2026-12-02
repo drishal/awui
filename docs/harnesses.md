@@ -87,11 +87,15 @@ gives text and thought chunks, tool calls with their own `kind`, `locations`,
 option names and ids.
 
 **What is not there.** ACP has no steer, follow-up, rename, compact, or rewind, and
-awui does not invent them: those buttons stay off. The session modes an agent
-lists are its own (they can change what it may do, not how much it asks), so they
-are not the permission pill. Usage across chats has no rows,
+awui does not invent them: those buttons stay off. Usage across chats has no rows,
 `supportsResumeCommand` is off (awui does not know the agent's own resume
 syntax), and a delegated subagent's transcript is not openable.
+
+**Modes.** When a session answers with a `modes` table (ACP `SessionModeState`),
+its modes are the permission pill: `session/set_mode` switches, the agent's own
+`current_mode_update` is read against the same table, and the capability turns on
+only from a chat that saw the table (the handshake alone does not). A session
+without modes shows no pill.
 
 **Listing.** When the agent advertises `sessionCapabilities.list`, the sidebar's
 picker and Recent read `session/list` (paginated, walked to the end; the
