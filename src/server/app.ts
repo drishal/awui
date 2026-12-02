@@ -480,11 +480,6 @@ export async function createApp(deps: AppDeps) {
       return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, dispatcher: false, preferredBotIds: [], maxCost: null, maxInvocations: null, revision: 0, createdAt: 0, updatedAt: 0 }) };
     }
   };
-  /**
-   * Whether a session was opened by a routine: not the user's chat, so the session lists
-   * leave it out (Usage still counts it) and only a run with something to say is a note.
-   */
-  const routineSession = (harnessId: string, nativeId: string): boolean => routineRuns.ownsSession(`${harnessId}:${nativeId}`);
   // Side chats: a question asked beside a chat, in a child hidden from every list. The store
   // records which parent session each child belongs to (a chat id does not survive a reopen) and
   // what its last run came to; the hooks below keep a record in step with its live chat.
@@ -2317,7 +2312,9 @@ export async function createApp(deps: AppDeps) {
       // A routine's run stays out of the user's list while it works; an approval (or question)
       // it raised waits in Needs you instead of expiring silently, so a waiting routine chat lists.
       if (routineRuns.ownsChat(chat.chatId) && chat.pendingCount === 0) continue;
-      if (chat.nativeId && hiddenOwned(chat.harnessId, chat.nativeId)) continue;
+      // Recording session ownership before settle must not preempt the unanswered-request check:
+      // a routine's session stays out except while it explicitly needs an answer.
+      if (chat.sessionId && routineRuns.ownsSession(chat.sessionId) && chat.pendingCount === 0) continue;
       const id = chat.sessionId ?? `${chat.harnessId}:live-${chat.chatId}`;
       if (sessions.has(id)) continue;
       projects.set(chat.workspace.id, chat.workspace);

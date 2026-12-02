@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { InteractionRequest, Routine, RoutineRun, SessionsOverview } from "../../src/shared/protocol.js";
 import { denyExpiredRoutineApprovals, expiredApprovalDenial } from "../../src/server/routine-runner.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
+import { FakeAdapter } from "../../src/server/harness/fake.js";
 import { agent, openProject, waitUntil } from "../helpers/board.js";
 
 let t: TestApp | null = null;
@@ -46,6 +47,22 @@ describe("routine approvals", () => {
     expect(String(runs[0]?.detail)).toContain("Denied: ask to delete the logs");
     const item = t.manager.get(ran.chatId).snapshot().items.find((i) => i.kind === "request" && i.request.id === request.id);
     expect(item?.kind === "request" && item.outcome).toBe("Denied");
+  });
+
+  it("keeps a waiting routine's late session in Needs you, but its session ownership recorded", async () => {
+    const late = new FakeAdapter({ id: "fake-late", lateSessionId: true, chunkDelayMs: 2 });
+    t = await makeTestApp({ extraHarnesses: [late] });
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const routine = await saveRoutine(a, { name: "Nightly", prompt: "ask", harnessId: "fake-late", workspaceId: ws.id, cadence: { kind: "daily", hour: 9, minute: 0 } });
+    const ran = (await a.post(`/api/routines/${routine.id}/run`).expect(202)).body as { chatId: string };
+    await waitUntil(() => t?.manager.get(ran.chatId).snapshot().pending.length === 1);
+    await waitUntil(() => t?.marks.get(t.manager.get(ran.chatId).sessionId!)?.origin === "routine");
+    const listed = (await a.get("/api/sessions").expect(200)).body as SessionsOverview;
+    expect(listed.sessions.find((s) => s.liveChatId === ran.chatId)).toMatchObject({ asking: true, origin: "routine" });
+    // Early ownership closes the Needs-you exception only once its request settles: the
+    // late id must not make the visible routine chat vanish from the native-session filter.
+    expect(listed.sessions.find((s) => s.liveChatId === ran.chatId)?.id).toMatch(/^fake-late:/);
   });
 
   it("denies an expired approval fail-closed and records why in the run history", async () => {
