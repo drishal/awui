@@ -695,10 +695,13 @@ export async function listProfiles(
       return { rank: new Map(), ids: new Set() };
     }
   })();
+  // A preferred bot on a read-only harness cannot host a child (delegate_task answers 422), so it is never
+  // put first: the model would pick it and fail. It still lists, like any profile, as a thing to ask.
+  const canHost = (bot: BotProfile) => ctx.registry.get(bot.harnessId)?.capabilities.readOnlyHarness !== true;
   const ordered = [...bots].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
   const shared = ctx.profiles ? ctx.profiles() : [];
   const profiles: ToolProfile[] = [];
-  for (const bot of ordered.slice(0, MAX_PROFILES)) profiles.push(await botProfile(bot, ctx.registry, ids.has(bot.id)));
+  for (const bot of ordered.slice(0, MAX_PROFILES)) profiles.push(await botProfile(bot, ctx.registry, ids.has(bot.id) && canHost(bot)));
   for (const profile of shared.slice(0, Math.max(0, MAX_PROFILES - profiles.length))) profiles.push(await sharedProfile(profile, ctx.registry));
   // A read-only harness is never a delegation target: the child would carry the tools it denies.
   for (const adapter of ctx.registry.list()) {

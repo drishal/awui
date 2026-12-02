@@ -854,6 +854,15 @@
   padding-bottom: 0;
 }
 
+/* The preferred-delegate list: one checkbox per bot the caller may hand work to (a read-only bot is not offered). */
+.bot-preferred-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-basis: 100%;
+  color: var(--text-2);
+}
+
 /* Role presets: a label to start from and the kind of model the role wants — never a model. */
 .board-role-row {
   display: flex;

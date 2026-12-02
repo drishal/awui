@@ -2867,7 +2867,6 @@ export interface BotProfile {
   /** A theme accent token, never a hard-coded colour. */
   accent: string | null;
   /** The harness's own mode id, only when it declares permission modes. */
-  /** The harness's own mode id, only when it declares permission modes. */
   permissionMode: string | null;
   /** An Awui-harness bot that may delegate to bots on any harness: its threads get the orchestration tools. */
   dispatcher: boolean;
@@ -2936,7 +2935,6 @@ export interface RoomInfo {
   budgets: RoomBudgets;
 }
 
-/** A rooms-list row. */
 /** A rooms-list row. */
 export interface RoomSummary {
   id: string;

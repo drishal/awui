@@ -524,6 +524,9 @@ export class RoomManager implements BoardManager {
     if (!(await this.deps.registry.available(adapter.id))) throw new ChatError(422, "harness_unavailable", `${adapter.displayName} is unavailable right now`);
     if (input.permissionMode && !adapter.capabilities.supportsPermissionMode) throw new ChatError(422, "unsupported_setting", `${adapter.displayName} has no permission modes`);
     if (input.thinkingLevel && !adapter.capabilities.supportsThinkingLevel) throw new ChatError(422, "unsupported_setting", `${adapter.displayName} has no thinking levels`);
+    // Dispatching is the Awui harness's own exception (a read-only thread that may delegate): on any other
+    // harness the flag would do nothing, so saying yes is refused rather than stored as a lie.
+    if (input.dispatcher === true && adapter.id !== "awui") throw new ChatError(422, "unsupported_setting", `Only an Awui bot can be a dispatcher; ${adapter.displayName} has its own tools`);
     const now = Date.now();
     const bot: StoredBot = {
       id: randomUUID(),
@@ -571,6 +574,7 @@ export class RoomManager implements BoardManager {
       if (input.permissionMode && !adapter.capabilities.supportsPermissionMode) throw new ChatError(422, "unsupported_setting", `${adapter.displayName} has no permission modes`);
       if (input.thinkingLevel && !adapter.capabilities.supportsThinkingLevel) throw new ChatError(422, "unsupported_setting", `${adapter.displayName} has no thinking levels`);
     }
+    if (input.dispatcher === true && bot.harnessId !== "awui") throw new ChatError(422, "unsupported_setting", `Only an Awui bot can be a dispatcher; ${bot.name} runs on ${bot.harnessId}`);
     const next: StoredBot = {
       ...bot,
       ...(input.name !== undefined ? { name: input.name } : {}),

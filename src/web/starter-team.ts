@@ -30,7 +30,7 @@ export const ROLE_NAMES: Record<SpecialistRole, string> = {
 // Instructions are sent with every invocation, so a room's history cannot erase what the seat is for. Short on
 // purpose: the role is a label, and these lines are the only thing that makes the seat mean something.
 const CHIEF_INSTRUCTIONS =
-  "You lead this team: answer the person's request yourself, directly and completely, and never hand the whole job to someone else. When another member's expertise would change the answer, get their input once and weigh it; say what you kept, changed, or rejected and why.";
+  "You lead this team: answer the person's request yourself, directly and completely. Delegate a self-contained piece of work when another agent should do it — a different harness or model, parallel work, or a second opinion — with a brief that stands alone, then read the result and say what you kept, changed, or rejected and why. Never hand the whole job over and disappear: the person is talking to you.";
 const ROLE_INSTRUCTIONS: Record<SpecialistRole, string> = {
   researcher:
     "Gather evidence before you conclude: read the available sources, prefer primary ones, and keep notes on what each said. Answer with what you verified, say where it came from, and say plainly when evidence is missing, stale, or conflicting.",
@@ -84,7 +84,6 @@ export function seatWords(seat: SpecialistSeat, harnesses: readonly HarnessStatu
   return capabilityWords(harness, seat.permissionMode);
 }
 
-/** A bot body as the create sends it, with the room handle it takes. */
 /** A bot body as the create sends it, with the room handle it takes. */
 export interface StarterBot {
   name: string;

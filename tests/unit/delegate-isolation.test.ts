@@ -50,7 +50,7 @@ async function status(agent: Agent, token: string, taskId: string): Promise<Dele
 describe("delegating to a bot on a harness without permission modes", () => {
   it("defaults the child to worktree isolation with a write scope, reviewable as today", async () => {
     const { agent, token } = await setup();
-    const worker = await makeBot(agent, { name: "Worker", harnessId: "fake-b", role: "implementer" });
+    const worker = await makeBot(agent, { name: "Fixer", harnessId: "fake-b", role: "implementer" });
 
     const res = await agent
       .post("/api/orchestration/call")
@@ -66,7 +66,7 @@ describe("delegating to a bot on a harness without permission modes", () => {
 
   it("keeps a caller-supplied scope beside the defaulted isolation", async () => {
     const { agent, token } = await setup();
-    const worker = await makeBot(agent, { name: "Worker", harnessId: "fake-b" });
+    const worker = await makeBot(agent, { name: "Fixer", harnessId: "fake-b" });
 
     const res = await agent
       .post("/api/orchestration/call")
@@ -81,7 +81,7 @@ describe("delegating to a bot on a harness without permission modes", () => {
 
   it("leaves mode-harness bots and plain harness targets unisolated", async () => {
     const { agent, token } = await setup();
-    const worker = await makeBot(agent, { name: "Worker", harnessId: "fake" });
+    const worker = await makeBot(agent, { name: "Coder", harnessId: "fake" });
 
     const profiled = await agent
       .post("/api/orchestration/call")

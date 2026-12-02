@@ -1715,6 +1715,9 @@ export class Orchestrator {
     if (again) return this.delegateOutput(again);
     this.checkRoom(caller, depth);
     if (peerName !== undefined) this.checkPeerTask(caller, peerName, args);
+    // A budget is asked again here, beside the other cheap refusals: the first check ran before several
+    // awaits, so two calls in flight could each pass it and overshoot a cap by a chat's whole fan-out.
+    await this.checkBotBudgets(bot, caller);
     // The record lands before anything is spawned, so a crash mid-spawn leaves a row the
     // next load marks interrupted instead of work nobody knows about.
     this.tasks.unshift(task);

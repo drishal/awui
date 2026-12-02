@@ -189,6 +189,10 @@ export function BotEditor({
     }
   };
 
+  // Only a bot whose harness can edit can host a delegated child: a read-only one would only answer 422,
+  // so it is not offered as a delegate at all.
+  const readOnlyHarness = (id: string) => harnesses.find((h) => h.id === id)?.capabilities.readOnlyHarness === true;
+  const delegable = bots.filter((b) => b.id !== bot?.id && !readOnlyHarness(b.harnessId));
   const preset = ROLE_PRESETS.find((p) => p.label === role.trim().toLowerCase());
   const modelNote = modelsError ?? (staleModel ? `“${staleModel}” is not offered by ${harness?.displayName ?? harnessId} here, so it was cleared: pick another, or keep the harness default.` : null);
 
@@ -307,11 +311,11 @@ export function BotEditor({
               <Switch label="Dispatcher" checked={dispatcher} onChange={setDispatcher} />
             </FormRow>
           ) : null}
-          {bots.filter((b) => b.id !== bot?.id).length > 0 ? (
-            <FormRow label="Preferred delegates" desc="Bots this one asks first. list_profiles names them first, marked preferred (at most 8).">
+          {delegable.length > 0 ? (
+            <FormRow label="Preferred delegates" desc="Bots this one asks first. list_profiles names them first, marked preferred (at most 8). A read-only bot is left out: it cannot host a delegated child.">
               <div role="group" aria-label="Preferred delegates">
-                {bots.filter((b) => b.id !== bot?.id).map((b) => (
-                  <label key={b.id} className="worktree-setup-check">
+                {delegable.map((b) => (
+                  <label key={b.id} className="bot-preferred-check">
                     <input
                       type="checkbox"
                       checked={preferred.includes(b.id)}

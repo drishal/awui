@@ -559,14 +559,22 @@ orchestration:
 | All bots' invocations per UTC day | no cap | `dailyBotInvocationsMax` |
 
 **Spend caps.** Beside the delegation counts above, three budgets stop new bot work without
-touching work already running: a bot's own `maxCost` (dollars, USD) and `maxInvocations`
-(room runs plus delegated tasks to it) on the bot profile, a room's `maxCost` beside its
-invocation budgets, and the daily all-bots caps above. A dollar cap never trips on unpriced
-usage — the invocation cap is what stops an unpriced harness — and every cap is unset (no cap)
-by default, so existing users are not blocked. A hit budget refuses the new delegation or room
-turn with one Needs-you line — *Budget hit … Raise budget or Stop* — while the running child
-or the active turn settles on its own. Routine budgets wait for a later phase; the runner
-already takes a `budgetGate` hook for them.
+touching work already running: a bot's own `maxCost` (dollars, USD) and `maxInvocations` on the
+bot profile, a room's `maxCost` beside its invocation budgets, and the daily all-bots caps above.
+Every cap counts one UTC day, from midnight: a bot's own runs and delegated tasks, its tagged
+threads (a Start-a-task chat or a resident counts as a run, and its usage joins the total), and —
+for the all-bots caps — every bot's room runs and delegated tasks. A plain chat's delegation is
+not bot work and is never stopped by a bot cap. The same counter answers the room path and the
+delegate path, so one cap trips at one figure wherever the work starts. A dollar cap never trips
+on unpriced usage — the invocation cap is what stops an unpriced harness — and every cap is unset
+(no cap) by default, so existing users are not blocked. A hit budget refuses the new delegation or
+room turn, and posts one Needs-you line per budget per UTC day (*Budget hit … Raise budget or
+Stop*): on the delegating bot's thread, or in the room, with **Raise budget** opening that bot's
+or that room's editor at its caps. The line is news, not a lock: new work stays refused until a
+cap is raised, and the running child or the active turn settles on its own. A room's turn checks
+caps only for the members it addresses directly; a consulted member runs inside the turn, bounded
+by the turn's own wall clock. Routine budgets wait for a later phase; the runner already takes a
+`budgetGate` hook for them.
 
 A number out of range, or an unknown key in the block, stops the server with the key named, like
 every other setting.

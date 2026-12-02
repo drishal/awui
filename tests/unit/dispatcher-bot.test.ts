@@ -157,7 +157,7 @@ describe("dispatcher bot threads on the Awui harness", () => {
     const a = await signedIn(t);
     const home = await homeWorkspace(t, a);
     const chief = await makeBot(a, { name: "Chief", harnessId: "awui", dispatcher: true });
-    const worker = await makeBot(a, { name: "Worker", harnessId: "fake" });
+    const worker = await makeBot(a, { name: "Coder", harnessId: "fake" });
 
     const chat = await startAwuiChat(a, home, chief.id);
     const sessionId = t.manager.get(chat.chatId).sessionId as string;
