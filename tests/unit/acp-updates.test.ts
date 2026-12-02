@@ -122,8 +122,8 @@ describe("plan and subagent folds", () => {
 });
 
 describe("AcpSubagentBook", () => {
-  const start = { type: "tool_start", toolCallId: "call-1", name: "task", args: { description: "Scout the tests" }, category: "other", paths: [], at: 1 } as const;
-  const end = { type: "tool_end", toolCallId: "call-1", output: "", isError: false, at: 2 } as const;
+  const start: AcpFold = { type: "tool_start", toolCallId: "call-1", name: "task", args: { description: "Scout the tests" }, category: "other", paths: [], at: 1 };
+  const end: AcpFold = { type: "tool_end", toolCallId: "call-1", output: "", isError: false, at: 2 };
 
   it("joins child reports to the delegation call and words them as run rows", () => {
     const book = new AcpSubagentBook();

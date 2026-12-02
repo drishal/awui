@@ -1012,8 +1012,9 @@ export class AcpAdapter implements HarnessAdapter {
     return (await this.listRecent()).filter((s) => s.cwd && path.resolve(s.cwd) === path.resolve(cwd));
 }
 
-  async listRecentSessions(): Promise<RecentNativeSession[]> {
-    return this.listRecent();
+  async listRecentSessions(limit: number): Promise<RecentNativeSession[]> {
+    // The walk is bounded by MAX_LIST_PAGES, not by the caller's count; the list is then cut.
+    return (await this.listRecent()).slice(0, Math.max(0, limit));
   }
 
   /** ACP lists no stored sessions: usage is not readable without the agent running. */
