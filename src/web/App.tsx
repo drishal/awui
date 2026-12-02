@@ -321,6 +321,10 @@ export function App() {
 
   /** What a share or prompt link put into the start screen's box (it waits there until Send). */
   const [startSeed, setStartSeed] = useState<{ text?: string; images?: PendingImage[]; hidden?: number } | null>(null);
+  /** What each draft tab's start screen holds (its words and pictures), by the tab's key, kept while another tab is shown: the screen unmounts, and its box would come back empty. */
+  const startDrafts = useRef(new Map<string, { text: string; images: PendingImage[] }>());
+  /** Bumped when a draft tab's words are put back, so the start screen remounts with them (it reads its words once, on mount). */
+  const [restoreSerial, setRestoreSerial] = useState(0);
   /** Bumped when a folder is picked from the start screen: its box takes the focus again. */
   const [startFocus, setStartFocus] = useState(0);
 
@@ -866,7 +870,13 @@ export function App() {
       if (tries > 0) window.setTimeout(() => focusComposer(tries - 1), 40);
       return;
     }
-    document.querySelector<HTMLElement>(".composer-card .composer-input")?.focus();
+    const input = document.querySelector<HTMLElement>(".composer-card .composer-input");
+    // The chat may not have drawn its composer yet (a slower harness, a first paint): ask again, boundedly.
+    if (!input) {
+      if (tries > 0) window.setTimeout(() => focusComposer(tries - 1), 40);
+      return;
+    }
+    input.focus();
   };
   /**
    * A bot's new chat in `project` (the caller has switched the scope to the bot's harness): the server creates
@@ -1000,13 +1010,11 @@ export function App() {
     rememberShown();
     setStartSeed(null);
     startTabKey.current = null;
-    let made: string | null = null;
-    setTabState((st) => {
-      const next = placeTab(st, draftTab(harnessId ?? "", workspace?.path ?? ""), { newTab: true });
-      made = next.tabs[next.active]?.key ?? null;
-      return next;
-    });
-    startTabKey.current = made;
+    // Placed from the ref, not inside a state updater: React runs an updater later, and the key is read at once.
+    const placed = placeTab(tabsRef.current, draftTab(harnessId ?? "", workspace?.path ?? ""), { newTab: true });
+    tabsRef.current = placed;
+    setTabState(placed);
+    startTabKey.current = placed.tabs[placed.active]?.key ?? null;
     setChat(null);
     setHash(null);
     setBanner(null);
@@ -1053,7 +1061,7 @@ export function App() {
   // snapshot a create returns predates the message, so without the hold the swap is three screens (start,
   // an empty hero, the conversation); with it the start screen stays up and its box and words hand their
   // places to the chat (morph.ts), one commit. `key` keeps the screen from remounting when its seed clears.
-  const [landing, setLanding] = useState<{ chatId: string; text: string; images: PendingImage[]; key: "seeded" | "plain" } | null>(null);
+  const [landing, setLanding] = useState<{ chatId: string; text: string; images: PendingImage[]; key: string } | null>(null);
   const holding = landing !== null && chat !== null && chat.chatId === landing.chatId && !chat.items.some((i) => i.kind === "user");
   useEffect(() => {
     if (!landing) return;
@@ -1153,7 +1161,7 @@ export function App() {
     setPickerOpen(false);
     // What the chat's first prompt will read, and which start screen sent it (for the hold above).
     const sent = text || (images.length > 0 ? "Look at the attached image." : " ");
-    const startKey = startSeed ? "seeded" : "plain";
+    const startKey = `${startSeed ? "seeded" : "plain"}${restoreSerial ? `:${restoreSerial}` : ""}`;
     // Start ownership belongs to this submission, not whichever view next consumes the shared draft key.
     const originKey = startTabKey.current;
     const startHarness = harnessId;
@@ -1194,6 +1202,7 @@ export function App() {
         return false;
       }
       setStartSeed(null);
+      if (originKey) startDrafts.current.delete(originKey);
       // The chat took the picks; a next New chat starts on the harness's defaults again.
       setStartModel(null);
       setStartAgent(null);
@@ -1321,7 +1330,11 @@ export function App() {
       // stale tab to close when its chat is gone.
       beginOpen(null);
       setOpening(false);
-      setStartSeed(null);
+      // The words typed here before another tab was shown come back with it, and a send fills this tab in.
+      const kept = startDrafts.current.get(tab.key);
+      setStartSeed(kept && (kept.text !== "" || kept.images.length > 0) ? { text: kept.text, images: kept.images } : null);
+      setRestoreSerial((n) => n + 1);
+      startTabKey.current = tab.key;
       setChat(null);
       setHash(null);
       setBanner(null);
@@ -3268,7 +3281,7 @@ export function App() {
               </div>
             ) : (
               <StartScreen
-                key={landing ? landing.key : startSeed ? "seeded" : "plain"}
+                key={landing ? landing.key : `${startSeed ? "seeded" : "plain"}${restoreSerial ? `:${restoreSerial}` : ""}`}
                 landing={holding ? landing : null}
                 harnesses={boot.harnesses}
                 harnessId={harnessId}
@@ -3300,6 +3313,12 @@ export function App() {
                 initialImages={startSeed?.images}
                 initialLinkedHidden={startSeed?.hidden ?? null}
                 onSend={startSend}
+                onDraft={(text, images) => {
+                  const key = startTabKey.current;
+                  if (!key) return;
+                  if (text === "" && images.length === 0) startDrafts.current.delete(key);
+                  else startDrafts.current.set(key, { text, images });
+                }}
               />
             )}
             {splash && (splash.leaving || splashReady) ? <SwitchSplash target={splash.target} leaving={splash.leaving} /> : null}

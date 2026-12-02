@@ -201,6 +201,26 @@ test("New chat opens the folder picker over the start screen, and the picked fol
   await expect(tabs(page)).toHaveCount(1);
 });
 
+test("words typed on a new tab's start screen are still there when its tab is shown again", async ({ page }) => {
+  await signInAndOpen(page);
+  await sendAndWait(page, "a chat to switch back to");
+  await page.getByRole("button", { name: "New chat in a new tab" }).click();
+  const field = page.getByRole("textbox", { name: box });
+  await expect(field).toBeVisible();
+  await field.fill("words I have not sent");
+  // Another tab, then back: the new tab's screen was gone while the chat showed, and its box must not come back empty.
+  await page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /a chat to switch back to/ }).click();
+  await expect(page.getByTestId("user-prompt")).toHaveText(["a chat to switch back to"]);
+  await expect(page.getByRole("heading", { name: /What should/ })).toHaveCount(0);
+  await page.getByRole("tablist", { name: "Open tabs" }).getByRole("tab", { name: /^New chat$/ }).click();
+  await expect(page.getByRole("textbox", { name: box })).toHaveValue("words I have not sent");
+  // And a send from it still fills that same tab in.
+  const before = await tabs(page).count();
+  await page.getByRole("textbox", { name: box }).press("Enter");
+  await expect(page.getByTestId("user-prompt")).toHaveText(["words I have not sent"]);
+  await expect(tabs(page)).toHaveCount(before);
+});
+
 test("a project's + opens its start screen in a new tab, without replacing the shown history", async ({ page }) => {
   // The per-folder + and the focus mode it is reached through are the grouped view's.
   await useProjectsView(page);

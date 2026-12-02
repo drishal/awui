@@ -46,6 +46,7 @@ export function StartScreen({
   maxChars,
   busy,
   onSend,
+  onDraft,
   initialText = "",
   initialImages,
   initialLinkedHidden = null,
@@ -96,6 +97,8 @@ export function StartScreen({
   landing?: { text: string; images: PendingImage[] } | null;
   /** The draft and the attached images (a share). Return true once the chat took them. */
   onSend: (text: string, images: PendingImage[]) => Promise<boolean>;
+  /** What the box holds now, each time it changes: the app keeps it for the tab, since this screen unmounts when another tab is shown. */
+  onDraft?: (text: string, images: PendingImage[]) => void;
 }) {
   const [draft, setText] = useState(initialText);
   const [attached, setImages] = useState<PendingImage[]>(initialImages ?? []);
@@ -104,6 +107,12 @@ export function StartScreen({
   // Once sent, the screen shows what it sent however its own state is cleared meanwhile.
   const text = landing ? landing.text : draft;
   const images = landing ? landing.images : attached;
+  // Tell the app what the box holds, so a tab switch can put it back (not while the sent words are only on show).
+  const onDraftRef = useRef(onDraft);
+  onDraftRef.current = onDraft;
+  useEffect(() => {
+    if (!landing) onDraftRef.current?.(draft, attached);
+  }, [draft, attached, landing]);
   const [linkedHidden, setLinkedHidden] = useState<number | null>(initialLinkedHidden);
   const [imageError, setImageError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
