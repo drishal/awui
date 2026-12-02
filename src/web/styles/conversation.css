@@ -6,24 +6,20 @@
   min-height: 0;
 }
 
-/* The transcript runs under the header and the dock, so both edges fade it out instead of cutting a line. The fade
-   is two rows long and starts with 10px of page at the edge: a row that leaves is gone before it is dimmed, and one
-   that is half out is dimmed between its lines, not sliced through a glyph. The thread reserves both heights (its
-   padding at the top, the last turn's at the bottom), so a row at rest is never under one. They sit above the rows
-   (z 2) and below the sticky prompt (4), the jump pill (5) and the find bar (6), and take no pointer, so a row under
-   a fade is still clickable. The composer owns z3 for its upward-opening sheets; sticky prompt (4), jump pill (5) and find bar (6) sit above it.
-   The sticky prompt is an opaque label that owns its own background. */
-.conversation-wrap::before,
-.conversation-wrap::after {
+/* The transcript runs under the header, which fades it out instead of cutting a line: two rows long, starting with
+   10px of page at the edge, so a row that leaves is gone before it is dimmed and one half out is dimmed between its
+   lines, not sliced through a glyph. The fade sits above the rows (z 2) and below the sticky prompt (4), the jump
+   pill (5) and the find bar (6), and takes no pointer, so a row under it is still clickable. The dock end has no fade:
+   the text runs to the edge of the thread, because the jump pill floats there anyway and a fade hid the last lines
+   a good way above the composer. The composer owns z3 for its upward-opening sheets. The sticky prompt is an opaque
+   label that owns its own background. */
+.conversation-wrap::before {
   content: "";
   position: absolute;
   right: 0;
   left: 0;
   z-index: 2;
   pointer-events: none;
-}
-
-.conversation-wrap::before {
   top: 0;
   height: 40px;
   background: linear-gradient(to bottom, var(--bg) 10px, transparent);
@@ -35,11 +31,6 @@
   top: 32px;
   height: 40px;
   background: linear-gradient(to bottom, var(--bg) 8px, transparent);
-}
-.conversation-wrap::after {
-  bottom: 0;
-  height: 36px;
-  background: linear-gradient(to top, var(--bg) 10px, transparent);
 }
 
 .conversation {

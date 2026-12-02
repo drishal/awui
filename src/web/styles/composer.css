@@ -2,7 +2,7 @@
 
 .composer {
   position: relative;
-  /* Its upward-opening sheets sit over the thread's bottom fade (z2), not under it. */
+  /* Its upward-opening sheets sit over the thread (z2), not under it. */
   z-index: 3;
   width: 100%;
   /* The prompt's height sash's own height: the folded dock's chip floats above it (status-stack.css), so the sash's
