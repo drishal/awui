@@ -136,6 +136,54 @@ describe("memory_propose", () => {
     void ws;
   });
 
+  it("an Accept that cannot be saved says so on the card and to the bot, never as stored", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const rules = Array.from({ length: 50 }, (_, i) => `Rule ${String(i).padStart(2, "0")}.`);
+    await a.put(`/api/bots/${bot.id}/memory`).send({ rules, preferences: [], worklog: [] }).expect(200);
+    const chat = await botThread(a, t, bot, "fake", ws.id);
+    const parked = call(a, tokenOf(t, chat.chatId), "memory_propose", { kind: "rule", text: "A fifty-first rule." });
+    void parked.then(() => undefined);
+    const card = await pendingMemCard(t!, chat.chatId);
+    await a.post(`/api/chats/${chat.chatId}/requests/${card.id}`).send({ answer: { kind: "select", value: "Accept" } }).expect(200);
+    const done = await parked;
+    // The bot hears why the row was not saved, not a Decline it never got.
+    expect(done.status).toBe(200);
+    expect(done.body.data).toMatchObject({ state: "declined" });
+    expect(String(done.body.text)).toMatch(/not saved/i);
+    expect(String(done.body.text)).toMatch(/full/i);
+    // The card carries the same words: the person clicked Accept, and the card must not say it landed.
+    const item = t.manager.get(chat.chatId).snapshot().items.find((entry) => entry.kind === "request" && entry.request.id === card.id) as { outcome?: string } | undefined;
+    expect(item?.outcome).toMatch(/^Not saved:/);
+    expect(item?.outcome).toMatch(/full/i);
+    expect(await botMemory(a, bot.id)).toEqual({ rules, preferences: [], worklog: [] });
+  });
+
+  it("a secret-shaped edit is refused with the keychain sentence on the card and in a notice", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const chat = await botThread(a, t, bot, "fake", ws.id);
+    const parked = call(a, tokenOf(t, chat.chatId), "memory_propose", { kind: "worklog", text: "2026-12-02: shipped the chip" });
+    void parked.then(() => undefined);
+    const card = await pendingMemCard(t!, chat.chatId);
+    await a.post(`/api/chats/${chat.chatId}/requests/${card.id}`).send({ answer: { kind: "select", value: "Edit" } }).expect(200);
+    await waitUntil(() => t!.manager.get(chat.chatId).snapshot().pending.some((r) => r.id === `${card.id}-edit`));
+    await a.post(`/api/chats/${chat.chatId}/requests/${card.id}-edit`).send({ answer: { kind: "input", value: "api-key: sk-abcdef123456" } }).expect(200);
+    const done = await parked;
+    expect(String(done.body.text)).toMatch(/not saved/i);
+    expect(String(done.body.text)).toMatch(/keychain/i);
+    const snapshot = t.manager.get(chat.chatId).snapshot();
+    const edit = snapshot.items.find((entry) => entry.kind === "request" && entry.request.id === `${card.id}-edit`) as { outcome?: string } | undefined;
+    expect(edit?.outcome).toMatch(/keychain/i);
+    // The person reads the refusal as a notice too, not only as the card's outcome.
+    expect(snapshot.items.some((entry) => entry.kind === "notice" && /keychain/i.test(entry.text))).toBe(true);
+    expect(await botMemory(a, bot.id)).toEqual({ rules: [], preferences: [], worklog: [] });
+  });
+
   it("refuses credential-shaped text and a chat with no bot", async () => {
     t = await makeTestApp();
     const a = await agent(t);

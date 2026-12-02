@@ -1055,10 +1055,11 @@ export class Chat implements CheckpointHost {
   /**
    * The memory gate behind this chat's `mem-` cards: the orchestrator installs it with the
    * bot's `memory_propose` tool, and `answer` hands a Remember-this answer to it instead of
-   * the harness, which did not ask for one. Returns false when the card was not this chat's
-   * or was already answered. Absent otherwise.
+   * the harness, which did not ask for one. It settles the card itself (settleMemory) once the
+   * row is saved, so the words it returns are the answer's to the route; false when the card
+   * was not this chat's or was already answered. Absent otherwise.
    */
-  memoryGate?: (requestId: string, outcome: string, answer: InteractionAnswer, denialReason?: string) => boolean;
+  memoryGate?: (requestId: string, outcome: string, answer: InteractionAnswer, denialReason?: string) => string | false;
   private readonly log = new EventLog();
   private readonly timing = new Timing();
   private readonly reducer: EventReducer;
@@ -1887,6 +1888,16 @@ export class Chat implements CheckpointHost {
     this.reducer.notice("info", text, undefined, more);
   }
 
+  /**
+   * A line in this chat's transcript that no harness said, at the level the client colours it: a
+   * server-side refusal the person must read (a credential-shaped memory edit), which arrives after
+   * an answer has already been handed in, so a closed chat takes nothing and throws nothing.
+   */
+  notice(level: "info" | "warning" | "error", text: string): void {
+    if (this.status === "disposed") return;
+    this.reducer.notice(level, text, true);
+  }
+
   async rename(name: string): Promise<void> {
     this.assertOpen();
     if (!this.adapter.capabilities.supportsRename) throw new ChatError(400, "unsupported", "Rename is not supported");
@@ -1962,11 +1973,12 @@ export class Chat implements CheckpointHost {
       if (!request) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
       if (denialReason && !isDenial(request, answer)) throw new ChatError(400, "bad_denial_reason", "A reason belongs only with this approval's Deny answer");
       const outcome = describeAnswer(request, answer);
-      // The gate records the verdict and wakes the parked call; false is an already-answered card.
-      if (!this.memoryGate(requestId, outcome, answer, denialReason)) throw new ChatError(409, "request_resolved", "This memory card was already answered");
-      // The transcript item keeps the answer beside the question, as any request's outcome does.
-      this.reducer.resolveRequest(requestId, outcome, denialReason);
-      return outcome;
+      // The gate settles the card itself, once the row the answer asks for is actually saved: a
+      // card resolved here would read as accepted before the save, and a save that fails (a full
+      // list, a refused secret) would read as accepted anyway. false is an already-answered card.
+      const settled = this.memoryGate(requestId, outcome, answer, denialReason);
+      if (settled === false) throw new ChatError(409, "request_resolved", "This memory card was already answered");
+      return settled;
     }
     const request = this.reducer.pendingRequest(requestId);
     if (!request) throw new ChatError(409, "request_resolved", "This request was already answered or cancelled");
@@ -2029,6 +2041,17 @@ export class Chat implements CheckpointHost {
   pendingMemory(requestId: string): InteractionRequest | undefined {
     if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return undefined;
     return this.reducer.pendingRequest(requestId);
+  }
+
+  /**
+   * Settle one of this server's own memory cards with what its answer came to. The gate calls this
+   * after the row is saved (or refused), never the answer route: a card resolved before the save
+   * would read as stored. No-op when the card is already gone — answered, cancelled, or closed.
+   */
+  settleMemory(requestId: string, outcome: string): void {
+    if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return;
+    if (!this.reducer.pendingRequest(requestId)) return;
+    this.reducer.resolveRequest(requestId, outcome);
   }
 
   /**
