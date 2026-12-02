@@ -1225,6 +1225,11 @@ export class ClaudeAdapter implements HarnessAdapter {
     return (await this.probeModels(cwd)).models;
   }
 
+  /** The modes a child is launched able to switch to; a chat may narrow auto by its model. */
+  async listPermissionModes(): Promise<PermissionModeInfo[]> {
+    return [...PERMISSION_MODES, BYPASS_MODE];
+  }
+
   /** The model and effort a new chat in `cwd` starts on: what Claude Code's own settings resolve to, as a chat reads them. */
   async defaultModel(cwd: string): Promise<{ model: string; thinkingLevel: string | null } | null> {
     return (await this.probeModels(cwd)).defaultModel;

@@ -25,6 +25,7 @@ import type { HarnessAdapter } from "../harness/types.js";
 import type { WorktreeService } from "../worktrees.js";
 import type { Workspaces } from "../workspaces.js";
 import type { AgentStatuses } from "../agent-status.js";
+import type { ModelCatalog } from "../model-catalog.js";
 import { readPage } from "./read.js";
 import { PlanStore, type PlanRecord } from "./plan-store.js";
 import type { z } from "zod";
@@ -190,6 +191,8 @@ export interface OrchestratorDeps {
    * Settings change applies without a restart. Absent leaves only bots and harness defaults.
    */
   profiles?: () => AgentProfileConfig[];
+  /** The same project catalogs the start screen serves, shared with list_profiles. */
+  modelCatalog?: ModelCatalog;
   /**
    * Tag a resident's session with its bound bot (marks.setBot, first tag wins), so the thread
    * shows under that bot in Team. Absent leaves resident sessions untagged.
@@ -2917,7 +2920,7 @@ export class Orchestrator {
   // ---- helpers ------------------------------------------------------------
 
   private context(caller: Chat): ToolContext {
-    return { chat: caller, registry: this.deps.registry, workspaces: this.deps.workspaces, boards: this.deps.boards, profiles: this.deps.profiles };
+    return { chat: caller, registry: this.deps.registry, workspaces: this.deps.workspaces, boards: this.deps.boards, profiles: this.deps.profiles, modelCatalog: this.deps.modelCatalog };
   }
 
   private budgetOf(caller: Chat): string {

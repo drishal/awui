@@ -320,6 +320,10 @@ export class FakeAdapter implements HarnessAdapter {
     return FAKE_THINKING;
   }
 
+  async listPermissionModes(): Promise<PermissionModeInfo[]> {
+    return this.capabilities.supportsPermissionMode ? FAKE_PERMISSION_MODES : [];
+  }
+
   /** A chat starts on the first model and the lowest thinking level, so the start screen names it. */
   async defaultModel(): Promise<{ model: string; thinkingLevel: string | null } | null> {
     return { model: "fake/echo", thinkingLevel: "low" };

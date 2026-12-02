@@ -93,6 +93,7 @@ describe("orchestration surface", () => {
     expect(res.body.ok).toBe(true);
     const data = res.body.data as {
       profiles: Array<{ id: string; source: string; name: string; harnessId: string; model: string | null; provider: string | null; role: string | null; note: string | null; available: boolean }>;
+      harnesses: Array<{ id: string; available: boolean; reason: string | null; models: Array<{ key: string; options: unknown[] }>; permissionModes: unknown[]; defaultModel: { model: string } | null }>;
       workspace: WorkspaceInfo;
       remainingDepth: number;
       remainingTasks: number;
@@ -112,9 +113,62 @@ describe("orchestration surface", () => {
     });
     // fake and fake-b are registered; each harness is one entry at its own default model.
     expect(data.profiles.filter((p) => p.source === "harness").map((p) => p.name)).toEqual(["Fake", "Fake B"]);
-    expect(data.profiles.find((p) => p.source === "harness" && p.harnessId === "fake-b")?.model).toBeNull();
+    expect(data.profiles.find((p) => p.source === "harness" && p.harnessId === "fake-b")?.model).toBe("fake/echo");
+    const fake = data.harnesses.find((harness) => harness.id === "fake");
+    expect(fake?.available).toBe(true);
+    expect(fake?.defaultModel).toEqual({ model: "fake/echo", thinkingLevel: "low" });
+    expect(fake?.models).toHaveLength(5);
+    expect(fake?.models[0]?.key).toBe("fake/echo");
+    expect(fake?.models[0]?.options).toEqual([
+      { id: "model", values: ["fake/echo"], current: "fake/echo" },
+      { id: "thinkingLevel", values: ["low", "high"], current: "low" },
+    ]);
+    expect(fake?.permissionModes).toEqual([
+      { id: "default", label: "Ask first", description: "Asks before edits and commands" },
+      { id: "acceptEdits", label: "Accept edits", description: "Edits files without asking; asks before commands" },
+      { id: "bypass", label: "Bypass", description: "Runs everything without asking", caution: true },
+    ]);
+    expect(data.harnesses.find((harness) => harness.id === "fake-b")?.permissionModes).toEqual([]);
+    expect(JSON.stringify(data)).not.toMatch(/api[_-]?key|bearer |sk-[A-Za-z0-9]{10}/i);
     // The text is one composed line per profile, which is what a model reads.
     expect(res.body.text).toContain(`Critic · Fake · fake/slow · review`);
+  });
+
+  it("keeps discovery's auth verdict and its bounded reason beside an empty catalog", async () => {
+    const adapter = new FakeAdapter({ id: "signed-out", displayName: "Signed out" });
+    vi.spyOn(adapter, "discover").mockResolvedValue({ available: false, reason: "Sign in to use this account; its token is not shown.", warnings: [], overrides: {} });
+    vi.spyOn(adapter, "listModels").mockRejectedValue(new Error("no login"));
+    const { agent, token } = await setup({ extraHarnesses: [adapter] });
+    const listed = await call(agent, token, "list_profiles", {});
+    expect(listed.body.data.harnesses.find((harness: { id: string }) => harness.id === "signed-out")).toMatchObject({
+      available: false,
+      reason: "Sign in to use this account; its token is not shown.",
+      models: [],
+      defaultModel: null,
+      permissionModes: [
+        { id: "default", label: "Ask first", description: "Asks before edits and commands" },
+        { id: "acceptEdits", label: "Accept edits", description: "Edits files without asking; asks before commands" },
+        { id: "bypass", label: "Bypass", description: "Runs everything without asking", caution: true },
+      ],
+    });
+    expect(JSON.stringify(listed.body.data)).not.toContain("secret-token-value");
+  });
+
+  it("bounds a long model catalog and a model's option values, without leaking provider options", async () => {
+    const adapter = new FakeAdapter({ id: "wide", displayName: "Wide" });
+    const models = Array.from({ length: 65 }, (_, i) => ({ key: `wide/model-${i}`, provider: "wide", id: `model-${i}`, name: `Model ${i}`, levels: i === 0 ? Array.from({ length: 17 }, (_, level) => `level-${level}`) : undefined }));
+    vi.spyOn(adapter, "listModels").mockResolvedValue(models);
+    const { agent, token } = await setup({ extraHarnesses: [adapter] });
+    const listed = await call(agent, token, "list_profiles", {});
+    const wide = listed.body.data.harnesses.find((harness: { id: string }) => harness.id === "wide");
+    expect(wide.models).toHaveLength(64);
+    expect(wide.truncated).toBe(true);
+    expect(wide.models.at(-1).key).toBe("wide/model-63");
+    expect(wide.models[0].options).toEqual([
+      { id: "model", values: ["wide/model-0"], current: null },
+      { id: "thinkingLevel", values: Array.from({ length: 16 }, (_, level) => `level-${level}`), current: null },
+    ]);
+    expect(JSON.stringify(listed.body.data)).not.toContain("thinkingLevels");
   });
 
   it("lists a calling bot's preferred delegates first, in the order it named them", async () => {

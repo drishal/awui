@@ -805,6 +805,7 @@ export async function createApp(deps: AppDeps) {
     // The shared agent profiles come from config.yml, read at each use, so a Settings
     // change lists them (and applies to a delegation) without a restart.
     profiles: deps.configDir === undefined ? undefined : () => agentProfiles(userConfig()),
+    modelCatalog,
     limits: orchestrationLimits,
     budgetNotes: claimBudgetLine,
     ...(deps.orchestrationPeers ? { peers: deps.orchestrationPeers } : {}),

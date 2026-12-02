@@ -1382,6 +1382,11 @@ export class CodexAdapter implements HarnessAdapter {
     return this.modelsFor(cwd);
   }
 
+  /** Codex's one policy set, independent of which model a chat starts on. */
+  async listPermissionModes(): Promise<PermissionModeInfo[]> {
+    return PERMISSION_MODES;
+  }
+
   async defaultModel(cwd: string): Promise<{ model: string; thinkingLevel: string | null } | null> {
     const probe = await this.probeModels(cwd);
     return probe.defaultModel.model ? probe.defaultModel : null;

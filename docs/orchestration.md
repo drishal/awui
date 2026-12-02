@@ -176,7 +176,7 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `thread_send` | `taskId`, `text` (1–32 000 chars) | yes |
 | `thread_read` | `taskId`, `before`, `limit` (≤200, default 40) | yes |
 | `thread_wait` | `taskIds` (1–4), `waitMs` (default 55 000, max 110 000) | yes |
-| `list_profiles` | `workspaceId` | yes |
+| `list_profiles` | `workspaceId`; defaults, availability, permission modes, and bounded models with option ids/values per harness | yes |
 | `set_status` | `status` (`working`/`blocked`/`review`/`done`), `comment` (≤200 chars, optional) | yes |
 | `request_decision` | `question` (1–200 chars), `decisionId` (≤128 chars), `message` (≤2 000 chars, optional), `kind` (`confirm`/`select`), `options` (≤6, for select), `waitMs` (≤110 000, optional) | yes |
 | `memory_propose` | `kind` (`rule`/`preference`/`worklog`), `text` (≤500 chars), `waitMs` (≤110 000, optional) | yes |
@@ -204,11 +204,20 @@ without opening the chat (`$XDG_STATE_HOME/awui/agent-status.json`, the newest 5
 sessions, comments collapsed to one line and cut at 200 characters). It replaces the
 previous line, and a chat the harness has not named yet answers `no_session`.
 
-`list_profiles` lists the project's saved bot profiles and one entry per installed
-harness at its default model — `{ id, source, name, harnessId, harnessName, available,
-model, provider, thinkingLevel, permissionMode, role, note, preferred }` — with how many delegation
-levels and tasks are left. The calling bot's preferred delegates come first, in the order it named
-them, marked `preferred` in the line the model reads. That line is the **delegation budget** and is worded for the model to repeat:
+`list_profiles` lists the project's saved bot profiles and each harness at its actual fresh-chat
+default model, from the shared project model catalog. Profiles keep the shape
+`{ id, source, name, harnessId, harnessName, available, model, provider, thinkingLevel,
+permissionMode, role, note, preferred }`. Its `harnesses` array adds, per registered harness,
+`{ id, available, reason, defaultModel, models, truncated, permissionModes }`. Each model carries
+`{ key, provider, id, name, options }`; `options` names the `model` and `thinkingLevel`
+option ids, their accepted values, and the default effort. Model-specific levels win, with the
+catalog's levels for harnesses that use one shared list. At most 64 models, 16 values per option,
+and 16 permission modes are returned, with field-length limits; `truncated` says more models exist.
+Availability and reason come from awui's discovery; permission modes come from a matching live chat
+or the adapter, and stay absent when it has none. No provider credentials or raw option metadata
+leave the adapters. A cold project cache asks the harness once, through `ModelCatalog`.
+
+The response also says how many delegation levels and tasks are left. The calling bot's preferred delegates come first, in the order it named them, marked `preferred` in the line the model reads. That line is the **delegation budget** and is worded for the model to repeat:
 "Delegation budget: 2 level(s) left; 4 more task(s) may run at once (a finished task frees its slot)."
 `task_status` and `thread_wait` end with the same line, so the figure is current at the moment a child
 finishes. The levels are `maxDepth` minus this chat's depth; the tasks are the smallest of `maxChildrenPerChat`
@@ -589,7 +598,7 @@ orchestration:
 | Brief or follow-up | 32 000 characters | fixed |
 | Tasks waited on at once | 4 | fixed |
 | A wait's own duration | 55 000 ms (at most 110 000) | fixed |
-| Profiles listed | 64 | fixed |
+| Profiles listed, models per harness, values per model option, permission modes per harness | 64, 64, 16, 16 | fixed |
 | Delegation depth | 2 (a grandchild may not delegate) | `maxDepth` |
 | Children per chat | 4 | `maxChildrenPerChat` |
 | Tasks per chat | 32 | `maxTasksPerChat` |

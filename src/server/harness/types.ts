@@ -16,6 +16,7 @@ import type {
   InteractionRequest,
   LimitAccount,
   ModelInfo,
+  PermissionModeInfo,
   NoticeAction,
   QueueState,
   SlashCommand,
@@ -245,6 +246,8 @@ export interface HarnessAdapter {
   /** A harness's visible primary roles for the initial catalog (OpenCode plugins contribute them), if it exposes one. */
   listAgents?(cwd: string): Promise<AgentInfo[]>;
   listModels(cwd: string): Promise<ModelInfo[]>;
+  /** Permission modes the adapter knows a chat can switch to. An open chat may narrow them for its model. */
+  listPermissionModes?(): Promise<PermissionModeInfo[]>;
   /**
    * Drop what listModels has cached for `cwd`, so the next call asks the harness
    * again (a Refresh after logging into a provider). Only adapters that cache.

@@ -11,6 +11,8 @@ import { z } from "zod";
 import { MAX_CRON_CHARS } from "../../shared/routine-schedule.js";
 import { MAX_PROPOSED_INTERVAL_MINUTES, MAX_PROPOSED_NAME_CHARS, MAX_PROPOSED_PROMPT_CHARS, MIN_PROPOSED_INTERVAL_MINUTES } from "./routine-propose.js";
 import type { AgentStatusState, BotProfile } from "../../shared/protocol.js";
+import type { ModelInfo, PermissionModeInfo } from "../../shared/protocol.js";
+import type { ModelCatalog } from "../model-catalog.js";
 import type { AgentProfileConfig } from "../config.js";
 import type { BoardManager } from "../boards/types.js";
 import { ChatError, type Chat } from "../chats/chat.js";
@@ -35,6 +37,11 @@ export const DEFAULT_WAIT_MS = 55_000;
 export const MAX_PROFILES = 64;
 /** Projects one listing names for a caller that cannot browse them itself. */
 export const MAX_LISTED_PROJECTS = 20;
+/** A harness catalog and one model option's values, bounded for the agent's context. */
+export const MAX_LISTED_MODELS = 64;
+export const MAX_MODEL_OPTION_VALUES = 16;
+/** Thinking levels are short ids; the harness's schemas cap them at 64. */
+export const MAX_MODEL_OPTION_ID_CHARS = 64;
 export const MAX_PROFILE_NOTE_CHARS = 120;
 /** The most text one peer_files call reads or writes: one wire call carries at most 512 KiB of file. */
 export const MAX_PEER_FILE_TEXT_BYTES = 512 * 1024;
@@ -498,7 +505,7 @@ const DEFINED_TOOLS: OrchTool[] = [
   {
     name: "list_profiles",
     description:
-      "List the bots and harnesses you can delegate to: this project's saved bot profiles and one entry per installed harness at its default model. " +
+      "List the bots and harnesses you can delegate to: this project's saved bot profiles, each harness's default model, availability, permission modes, and up to 64 models with its option ids and values. " +
       "Use it to pick a harness, model, and provider — a council picks distinct providers from this list. Mesh peers are named too; add one with mesh_peer_add. " +
       "A chat that cannot browse folders is also given the projects it may pass as workspaceId, and the child works in this chat's own project until one is named.",
     parameters: object({ workspaceId: stringProperty("Project id to list for; defaults to this chat's project.") }),
@@ -632,7 +639,12 @@ Skills (ask for one by name when the user's request matches)
 - handoff: "hand this to a fresh agent". A zero-context briefing, delegated as a new chat.
 Where your client lists MCP prompts, use them. Otherwise read one with: curl -s -H "X-Awui-Orch-Token: $AWUI_ORCH_TOKEN" "$AWUI_ORCH_URL/prompts?name=council".`;
 
-/** One worker an agent can ask for by id: a saved bot profile, a shared profile, or a harness at its default model. */
+/** A model option, in the harness's own words: the model option in force, its id, and accepted values. */
+export interface ToolModelOption {
+  id: "model" | "thinkingLevel";
+  values: string[];
+  current: string | null;
+}
 export interface ToolProfile {
   id: string;
   source: "bot" | "harness" | "shared";
@@ -650,6 +662,17 @@ export interface ToolProfile {
   preferred: boolean;
 }
 
+/** One harness's current defaults and real choices, already bounded and cleared of provider internals. */
+export interface HarnessCapabilities {
+  id: string;
+  available: boolean;
+  reason: string | null;
+  models: Array<{ key: string; provider: string; id: string; name: string; options: ToolModelOption[] }>;
+  truncated: boolean;
+  defaultModel: { model: string; thinkingLevel: string | null } | null;
+  permissionModes: PermissionModeInfo[];
+}
+
 /** What a listing tool needs to answer: the calling chat, and what this server knows about it. */
 export interface ToolContext {
   /** The chat whose child is calling: every call is authorized as this one chat. */
@@ -659,6 +682,8 @@ export interface ToolContext {
   boards?: BoardManager;
   /** The shared agent profiles (config.yml's `agent_profiles:`); absent leaves none to list. */
   profiles?: () => AgentProfileConfig[];
+  /** The shared project catalogs: no second model probe and no provider-owned option shapes. */
+  modelCatalog?: ModelCatalog;
 }
 
 /** What a tool answers: the line the model reads, and the facts behind it. */
@@ -686,6 +711,58 @@ export async function setStatus(chat: Chat, args: { status: AgentStatusState; co
   return { text: `Status set: ${line.state}${line.comment ? ` — ${line.comment}` : ""}`, data: line };
 }
 
+type CatalogOf = Awaited<ReturnType<ModelCatalog["get"]>>;
+
+/** Model and thinking choices, with the default effort where the model catalog names one. */
+function optionsOf(model: ModelInfo, catalog: CatalogOf): ToolModelOption[] {
+  const selected = model.key === catalog.defaultModel?.model ? catalog.defaultModel.thinkingLevel : null;
+  const levels = model.levels && model.levels.length > 0 ? model.levels : catalog.thinkingLevels;
+  return [
+    { id: "model", values: [model.key.slice(0, 512)], current: catalog.defaultModel?.model === model.key ? model.key : null },
+    ...(levels.length > 0 ? [{ id: "thinkingLevel" as const, values: boundedValues(levels, MAX_MODEL_OPTION_ID_CHARS), current: selected?.slice(0, MAX_MODEL_OPTION_ID_CHARS) ?? null }] : []),
+  ];
+}
+
+/** Model keys and option ids/values only: provider option objects and credentials never cross here. */
+export function modelCapabilities(catalog: CatalogOf): Omit<HarnessCapabilities, "id" | "available" | "reason" | "permissionModes"> {
+  return {
+    models: catalog.models.slice(0, MAX_LISTED_MODELS).map((model) => ({
+      key: model.key.slice(0, 512),
+      provider: model.provider.slice(0, 64),
+      id: model.id.slice(0, 128),
+      name: model.name.slice(0, 128),
+      options: optionsOf(model, catalog),
+    })),
+    truncated: catalog.models.length > MAX_LISTED_MODELS,
+    defaultModel: catalog.defaultModel ? { model: catalog.defaultModel.model.slice(0, 512), thinkingLevel: catalog.defaultModel.thinkingLevel?.slice(0, MAX_MODEL_OPTION_ID_CHARS) ?? null } : null,
+  };
+}
+
+function boundedValues(values: string[], max: number): string[] {
+  return values.slice(0, MAX_MODEL_OPTION_VALUES).map((value) => value.slice(0, max));
+}
+
+async function catalogOf(ctx: ToolContext, adapter: { id: string }, cwd: string): Promise<CatalogOf> {
+  if (!ctx.modelCatalog) return { models: [], thinkingLevels: [], defaultModel: null };
+  return (await ctx.modelCatalog.peek(adapter.id, cwd)) ?? { models: [], thinkingLevels: [], defaultModel: null };
+}
+
+/** Availability comes from discovery's checked verdict, so an unavailable reason is not flattened to false. */
+async function harnessFor(ctx: ToolContext, adapter: ReturnType<HarnessRegistry["list"]>[number]): Promise<HarnessCapabilities> {
+  const available = await ctx.registry.available(adapter.id);
+  const reason = ctx.registry.status().find((status) => status.id === adapter.id)?.reason ?? null;
+  const cached = await catalogOf(ctx, adapter, ctx.chat.workspace.path);
+  const catalog = cached.models.length > 0 || cached.defaultModel !== null ? cached : (ctx.modelCatalog ? await ctx.modelCatalog.get(adapter, ctx.chat.workspace.path).catch(() => cached) : cached);
+  const liveModes = ctx.chat.harnessId === adapter.id ? ctx.chat.snapshot().config.permissionModes : undefined;
+  const permissionModes = liveModes ?? ((await adapter.listPermissionModes?.().catch(() => [] as PermissionModeInfo[])) ?? []);
+  return {
+    id: adapter.id,
+    available,
+    reason: typeof reason === "string" ? reason.slice(0, 240) : null,
+    ...modelCapabilities(catalog),
+    permissionModes: permissionModes.slice(0, 16).map((mode) => ({ id: mode.id.slice(0, 64), label: mode.label.slice(0, 80), description: mode.description.slice(0, 160), ...(mode.caution === undefined ? {} : { caution: mode.caution }) })),
+  };
+}
 
 /** A model key is `provider/id`, so its provider is the part before the first slash. */
 function providerOf(model: string | null): string | null {
@@ -779,19 +856,22 @@ export async function listProfiles(
   const profiles: ToolProfile[] = [];
   for (const bot of ordered.slice(0, MAX_PROFILES)) profiles.push(await botProfile(bot, ctx.registry, ids.has(bot.id) && canHost(bot)));
   for (const profile of shared.slice(0, Math.max(0, MAX_PROFILES - profiles.length))) profiles.push(await sharedProfile(profile, ctx.registry));
+  const harnesses: HarnessCapabilities[] = [];
   // A read-only harness is never a delegation target: the child would carry the tools it denies.
   for (const adapter of ctx.registry.list()) {
     if (adapter.capabilities.readOnlyHarness) continue;
+    const capability = await harnessFor(ctx, adapter);
+    harnesses.push(capability);
     profiles.push({
       id: `harness:${adapter.id}`,
       source: "harness",
       name: adapter.displayName,
       harnessId: adapter.id,
       harnessName: adapter.displayName,
-      available: await ctx.registry.available(adapter.id),
-      model: null,
-      provider: null,
-      thinkingLevel: null,
+      available: capability.available,
+      model: capability.defaultModel?.model ?? null,
+      provider: providerOf(capability.defaultModel?.model ?? null),
+      thinkingLevel: capability.defaultModel?.thinkingLevel ?? null,
       permissionMode: null,
       role: null,
       note: null,
@@ -823,5 +903,5 @@ export async function listProfiles(
       : [`Projects you may pass as workspaceId (this chat cannot browse folders, so name one explicitly or the child works in "${workspace.name}"):`, ...projects.map((p) => `- ${p.id} · ${p.name}`)]),
     budgetLine(remainingDepth, remainingTasks),
   ].join("\n");
-  return { text, data: { profiles, workspace, ...(canBrowse ? {} : { projects }), remainingDepth, remainingTasks } };
+  return { text, data: { profiles, harnesses, workspace, ...(canBrowse ? {} : { projects }), remainingDepth, remainingTasks } };
 }
