@@ -244,6 +244,24 @@
   background: var(--warn);
 }
 
+/* A row's hover wash runs the card's whole width, as a tool row's does. The wrapper's 10px/12px gutter is padding on
+   the row itself, so the head takes it back as margin and keeps it as its own padding: the wash spans the card while
+   the lead glyph and chevron stay on the column every other row uses. Square, like the tool rows' wash. */
+.process-card .process-body > .drow > .drow-head,
+.process-card .process-body > :is(.process-step, .notice-row, .request-row) > .drow > .drow-head {
+  margin-inline: -10px -12px;
+  width: calc(100% + 22px);
+  padding-inline: 10px 12px;
+  border-radius: 0;
+}
+
+:root[data-tool-style="lines"] .process-card .process-body > .drow > .drow-head,
+:root[data-tool-style="lines"] .process-card .process-body > :is(.process-step, .notice-row, .request-row) > .drow > .drow-head {
+  margin-inline: -2px;
+  width: calc(100% + 4px);
+  padding-inline: 2px;
+}
+
 /* A thought (or a notice) inside the card is a row of the same list, not a pill in a box: its lead takes
    the 20px slot a call's chip takes, and its words start where a call's sentence starts (+40). */
 .process-card .process-body > .drow > .drow-head,

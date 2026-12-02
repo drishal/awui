@@ -2505,6 +2505,29 @@ test("a quick click on a wide row keeps its ink until the sweep has crossed the 
   await expect(head.locator(".ripple-clip")).toHaveCount(0, { timeout: 3000 });
 });
 
+test("a thought row's hover wash spans the card like a call's, with its glyph on the call's column", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "widethought");
+  const card = page.locator(".process-card").last();
+  const toggle = card.getByTestId("process-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(card.locator(":scope > .collapse.is-unfurl.is-settled")).toHaveCount(1);
+  const head = card.getByTestId("thought-row").first().locator(".drow-head").first();
+  const call = card.locator(".tool-head").first();
+  await expect(head).toBeVisible();
+  await head.hover();
+  const [row, outer, thoughtGlyph, callGlyph] = await Promise.all([
+    head.boundingBox(),
+    card.boundingBox(),
+    head.locator(".drow-lead").boundingBox(),
+    call.locator(".kind-chip, .tool-icon, svg").first().boundingBox(),
+  ]);
+  expect(Math.abs(row!.x - outer!.x), "the wash starts at the card's left edge").toBeLessThan(3);
+  expect(Math.abs(row!.x + row!.width - (outer!.x + outer!.width)), "and ends at its right edge").toBeLessThan(3);
+  expect(Math.abs(thoughtGlyph!.x + thoughtGlyph!.width / 2 - (callGlyph!.x + callGlyph!.width / 2)), "the glyph keeps the calls' column").toBeLessThan(2);
+});
+
 test("the sidebar collapses and expands from its header, and stays that way", async ({ page }) => {
   await signInAndOpen(page);
   const sidebar = page.locator(".sidebar");
