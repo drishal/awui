@@ -2351,6 +2351,19 @@ export class Orchestrator {
     return ws?.id ?? task.parentChatId;
   }
   /**
+   * One harness's permission modes in their broadest-last order, as a live chat of that harness lists
+   * them. Empty when none is open: a mode this server has not seen cannot be ranked, and is never granted.
+   */
+  private modeOrderOf(adapter: HarnessAdapter): string[] {
+    for (const chat of this.deps.chats.list()) {
+      if (chat.harnessId !== adapter.id) continue;
+      const modes = chat.snapshot().config.permissionModes ?? [];
+      if (modes.length > 0) return modes.map((mode) => mode.id);
+    }
+    return [];
+  }
+
+  /**
    * The contract a delegated child starts each send with: the target bot's own instructions, when the
    * target names a saved profile that still exists. A harness or shared profile names no bot, so its
    * child carries none — and no child ever carries its caller's.
@@ -2388,6 +2401,29 @@ export class Orchestrator {
    */
   private permissionModeFor(caller: Chat, adapter: HarnessAdapter, requested: string | undefined, saved?: string | undefined): string | undefined {
     const wanted = requested ?? saved;
+    // A dispatcher on a read-only harness has no permission modes of its own, so ranking against the
+    // caller would refuse every target bot that has a saved mode. The mode the person gave the target
+    // is the ceiling instead, and a mode the model asks for may not rank above it.
+    if (caller.adapter.capabilities.readOnlyHarness && caller.bot?.dispatcher === true) {
+      if (!adapter.capabilities.supportsPermissionMode) {
+        if (requested !== undefined) throw denial(400, "unsupported", `${adapter.displayName} has no permission modes`);
+        return undefined;
+      }
+      // No saved mode means no ceiling to stand on: only the harness's own default is granted.
+      if (saved === undefined) {
+        if (requested !== undefined) throw denial(403, "mode_escalation_denied", `${requested} is more than this chat can grant: it has no permission mode of its own, so a target without a saved mode runs at the harness default`);
+        return undefined;
+      }
+      if (requested === undefined || requested === saved) return saved;
+      const order = this.modeOrderOf(adapter);
+      const ceiling = order.indexOf(saved);
+      const ask = order.indexOf(requested);
+      // A harness's modes this server has not seen cannot be ranked: the saved mode is then the only one granted.
+      if (ceiling < 0 || ask < 0 || ask > ceiling) {
+        throw denial(403, "mode_escalation_denied", `${requested} is not at or below the target's own ${saved} permission mode`);
+      }
+      return requested;
+    }
     const config = caller.snapshot().config;
     const parentMode = config.permissionMode ?? null;
     const modes = config.permissionModes ?? [];

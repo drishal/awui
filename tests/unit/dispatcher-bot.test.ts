@@ -121,6 +121,30 @@ describe("dispatcher bot threads on the Awui harness", () => {
     await waitUntil(() => t?.marks.get(child?.sessionId as string)?.bot === chief.id);
   });
 
+  it("delegates at a target's saved permission mode, and refuses a broader one asked for in the call", async () => {
+    t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
+    const a = await signedIn(t);
+    const home = await homeWorkspace(t, a);
+    const chief = await makeBot(a, { name: "Chief", harnessId: "awui", role: "lead", dispatcher: true });
+    const implementer = await makeBot(a, { name: "Implementer", harnessId: "fake", permissionMode: "acceptEdits" });
+
+    const chat = await startAwuiChat(a, home, chief.id);
+    const token = orchTokenOf(t, chat.chatId);
+    if (!token) throw new Error("the dispatcher thread was spawned without an orchestration token");
+    const delegate = (args: Record<string, unknown>) => a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args });
+
+    // The person chose "Accept edits" for this bot: the read-only chief may still delegate to it.
+    const sent = await delegate({ brief: "summarise the readme", profile: implementer.id });
+    expect(sent.status).toBe(200);
+    const task = sent.body.data as { childChatId: string | null };
+    const child = t.manager.list().find((c) => c.chatId === task.childChatId);
+    await waitUntil(() => child?.snapshot().config.permissionMode === "acceptEdits");
+
+    const broader = await delegate({ brief: "more work", profile: implementer.id, permissionMode: "bypass" });
+    expect(broader.status).toBe(403);
+    expect(broader.body.code).toBe("mode_escalation_denied");
+  });
+
   it("counts a dispatcher's live children on its session, for the thread's spend line", async () => {
     t = await makeTestApp({ extraHarnesses: [new FakeAwuiAdapter()] });
     const a = await signedIn(t);
