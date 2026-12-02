@@ -2081,17 +2081,6 @@ export class Chat implements CheckpointHost {
     if (this.secretAnswers.length > MAX_SECRET_ANSWERS) this.secretAnswers.shift();
   }
 
-  /**
-   * Take one of this server's own memory cards back with no answer: the parked caller
-   * gave up (its wait ended), so the card must not linger as answerable. No-op when the
-   * card is already gone — answered, cancelled, or the chat closed.
-   */
-  cancelPendingMemory(requestId: string): void {
-    if (!requestId.startsWith(MEM_REQUEST_PREFIX)) return;
-    if (!this.reducer.pendingRequest(requestId)) return;
-    this.reducer.resolveRequest(requestId, "Cancelled");
-  }
-
   /** A pending `form` request's own HTML, which the form-document route serves. */
   pendingForm(requestId: string): string | undefined {
     const request = this.reducer.pendingRequest(requestId);

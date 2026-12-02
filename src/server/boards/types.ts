@@ -362,10 +362,8 @@ export interface BoardManager {
   getMemoryProposal(id: string): Promise<MemoryProposal | undefined>;
   /** Pending proposals for one chat, so a reopened thread gets its cards back. */
   pendingMemoryProposals(chatId: string, sessionId: string | null): Promise<MemoryProposal[]>;
-  /** Move a proposal to applied, declined, or expired. */
-  setMemoryProposalState(id: string, state: "applied" | "declined" | "expired"): Promise<MemoryProposal | undefined>;
-  /** Pending proposals left by a dead process never auto-answer: they read as expired. */
-  expireMemoryProposals(): Promise<number>;
+  /** Move a proposal to applied or declined; nothing expires one, and a pending card re-raises on reopen. */
+  setMemoryProposalState(id: string, state: "applied" | "declined"): Promise<MemoryProposal | undefined>;
 
   listRooms(): Promise<RoomSummary[]>;
   createRoom(input: RoomCreateInput): Promise<RoomInfo>;

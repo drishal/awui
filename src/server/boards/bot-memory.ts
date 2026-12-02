@@ -351,7 +351,7 @@ export class BotMemoryStore {
     return raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null && p.state === "pending" && (p.chatId === chatId || (sessionId !== null && p.sessionId === sessionId)));
   }
 
-  async setProposalState(id: string, state: MemoryProposal["state"]): Promise<MemoryProposal | undefined> {
+  async setProposalState(id: string, state: "applied" | "declined"): Promise<MemoryProposal | undefined> {
     const raw = await readJson(this.proposalsFile());
     if (!isObj(raw) || !Array.isArray(raw.proposals)) return undefined;
     const proposals = raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null);
@@ -362,19 +362,6 @@ export class BotMemoryStore {
     return { ...proposal };
   }
 
-  /** Pending proposals left by a dead process never auto-answer: they read as expired. */
-  async expirePendingProposals(): Promise<number> {
-    const raw = await readJson(this.proposalsFile());
-    if (!isObj(raw) || !Array.isArray(raw.proposals)) return 0;
-    const proposals = raw.proposals.map(cleanProposal).filter((p): p is MemoryProposal => p !== null);
-    let expired = 0;
-    for (const proposal of proposals) if (proposal.state === "pending") {
-      proposal.state = "expired";
-      expired += 1;
-    }
-    if (expired > 0) await writeJson(this.proposalsFile(), { proposals });
-    return expired;
-  }
 }
 /** A bot's pending `memory_propose`: the card the person answers, then it applies or drops. */
 export interface MemoryProposal {

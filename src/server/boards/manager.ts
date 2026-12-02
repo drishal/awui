@@ -605,13 +605,9 @@ export class RoomManager implements BoardManager {
   async pendingMemoryProposals(chatId: string, sessionId: string | null): Promise<MemoryProposal[]> {
     return this.memory.pendingForChat(chatId, sessionId);
   }
-  /** Move a proposal to applied, declined, or expired. */
-  async setMemoryProposalState(id: string, state: "applied" | "declined" | "expired"): Promise<MemoryProposal | undefined> {
+  /** Move a proposal to applied or declined; nothing expires one, and a pending card re-raises on reopen. */
+  async setMemoryProposalState(id: string, state: "applied" | "declined"): Promise<MemoryProposal | undefined> {
     return this.memory.setProposalState(id, state);
-  }
-  /** Pending proposals left by a dead process never auto-answer: they read as expired. */
-  async expireMemoryProposals(): Promise<number> {
-    return this.memory.expirePendingProposals();
   }
 
   async createBot(input: BotCreateInput): Promise<BotProfile> {
