@@ -57,6 +57,13 @@ parameter schemas come from `GET /tools` (or the catalogue served from it), so
 | OpenCode | a second server registered at runtime on OpenCode's shared server, `awui-o-<id>`, beside the chat's `awui-r-<id>` render server; its session allows only the chat's own pair and denies every other chat's | `extensions/orchestrate-mcp.mjs` |
 | Hermes | not per chat yet: it mounts MCP servers only from its own config, so the user adds awui's bridge there once (`awui setup mcp`) | `extensions/orchestrate-mcp.mjs`, run as `awui mcp` |
 
+**Hermes serves no awui orchestration tools in a chat.** Its adapter starts the profile's gateway
+without `AWUI_ORCH_URL` or `AWUI_ORCH_TOKEN`; the MCP bridge serves an empty tool set without those
+variables. The one-time `awui setup mcp` entry is inert until Hermes can receive per-chat variables.
+A conformance test compares Pi/omp's real extension, the HTTP MCP endpoint used by Claude Code, Codex
+and DSH, and the stdio bridge used by Grok and OpenCode (and a non-HTTP DSH build) with the caller's
+group-derived catalogue, for both an ordinary caller and a read-only dispatcher. Hermes is the explicit
+empty-tool case in that same test.
 Every route says whose tools these are. Each description in the catalogue opens with `awui: `, the MCP
 servers answer `initialize` with a title and `instructions` (awui is the web UI running the chat), and the
 Pi/omp extensions register a `awui · <tool>` label, a prompt line for Pi's "Available tools" list, and one
