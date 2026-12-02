@@ -114,6 +114,29 @@ describe("binding a resident to a bot", () => {
     expect(listed.body.text).toContain("bound to Keeper");
   });
 
+  it("exposes the binding to the model and defaults it to the saved bot a profile names", async () => {
+    const { agent, token } = await setup();
+    const keeper = await makeBot(agent, { name: "Keeper", instructions: "KEEPER-RULE: keep the tree clean." });
+
+    // The catalogue the model is served names `bot`, so a binding is reachable by a tool call and not only by the API.
+    const served = await agent.get("/api/orchestration/tools").set("x-awui-orch-token", token).expect(200);
+    const resident = (served.body.tools as Array<{ name: string; parameters: { properties?: Record<string, unknown> } }>).find((tool) => tool.name === "resident_agent");
+    expect(Object.keys(resident?.parameters.properties ?? {})).toContain("bot");
+
+    // A profile that is a saved bot binds the resident without a second argument, and the resident's
+    // sends carry that bot's own instructions.
+    const started = await call(agent, token, "resident_agent", { name: "watcher", profile: keeper.id, prompt: "Watch the tree" });
+    expect(started.status).toBe(200);
+    expect(started.body.data.botId).toBe(keeper.id);
+    await waitUntil(() => t!.marks.get(`fake:${started.body.data.nativeId as string}`)?.bot === keeper.id, "resident session tagged");
+    await waitUntil(() => t!.manager.list().find((chat) => chat.nativeId === started.body.data.nativeId)?.status === "idle", "resident run");
+    const prompts = (t!.manager.list().find((chat) => chat.nativeId === started.body.data.nativeId)?.snapshot().items ?? []).filter((item): item is Extract<ChatItem, { kind: "user" }> => item.kind === "user");
+    expect(prompts.at(-1)?.text).toBe("Watch the tree");
+    const adapter = t!.registry.get("fake") as unknown as { sessions: Map<string, { messages: Array<{ role?: string; content?: unknown }> }> };
+    const raw = adapter.sessions.get(started.body.data.nativeId as string)?.messages.filter((m) => m.role === "user").at(-1);
+    expect(String(raw?.content ?? "")).toContain("KEEPER-RULE: keep the tree clean.");
+  });
+
   it("binds by name, rebinds, unbinds, and refuses an unknown bot", async () => {
     const { agent, token } = await setup();
     const first = await makeBot(agent, { name: "First" });

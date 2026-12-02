@@ -278,6 +278,11 @@ const DEFINED_TOOLS: OrchTool[] = [
         name: stringProperty("Stable lowercase purpose name, unique within your chat; optional only when listing residents.", 80),
         profile: stringProperty("A saved bot/shared profile id (see list_profiles), with real harness/model/mode preferences matching the actual chat."),
         workspaceId: stringProperty("Optional project identifier (defaults to this chat's project)."),
+        bot: {
+          type: ["string", "null"],
+          description:
+            "The saved bot this resident answers as: its session is tagged with the bot and every send re-states its instructions. Defaults to the profile when that names a saved bot; null unbinds it. A shared profile or a harness binds nothing.",
+        },
         prompt: stringProperty("Send the next ordinary prompt to this named agent; it must be idle to avoid one session getting two writers.", MAX_DELEGATE_BRIEF_CHARS),
         note: { type: "object", properties: { key: { type: "string", description: "A continuity key (1-80 chars)" }, text: { type: "string", description: "Small fact, redacted of credentials; future turns receive it" } }, required: ["key", "text"], additionalProperties: false, description: "Persist one bounded fact for this residency." },
         forget: stringProperty("Forget this note key only; native transcript stays in its harness."),

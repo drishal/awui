@@ -358,6 +358,10 @@ export class Orchestrator {
     }
   }
   private async openResident(caller: Chat, args: { name: string; profile?: string; workspaceId?: string; prompt?: string; note?: { key: string; text: string }; forget?: string; bot?: string | null }): Promise<ToolOutput> {
+    // A resident is a chat a model keeps, not a reviewable child: it runs in the caller's own project with
+    // no worktree and no scope, so a read-only caller may not have one in Phase 1 (the run gate refuses the
+    // tool for it). docs/security.md names the rule.
+    if (caller.adapter.capabilities.readOnlyHarness) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot keep a resident agent: its work would run unreviewed in your project`);
     const registry = this.deps.registry;
     const existing = this.residents.byName(caller, args.name);
     if (existing && !this.residents.owns(existing, caller)) throw denial(403, "not_your_task", `Resident ${args.name} belongs to another chat`);
@@ -382,7 +386,12 @@ export class Orchestrator {
         await chat.dispose("Resident needs a named native session");
         throw denial(409, "no_session", "The harness did not create a persistent native session");
       }
-      const bound = args.bot === undefined || args.bot === null ? null : await this.resolveResidentBot(args.bot);
+      // The binding this resident takes: an explicit `bot`, else the saved bot its profile names (v2 §2.5:
+      // a resident shows under a bot when its profile is that bot). A shared profile or a bare harness
+      // names no bot, so it binds nothing. The target's spend caps are checked before anything is created.
+      const binding = args.bot !== undefined ? args.bot : profile !== undefined && !profile.id.startsWith("shared:") ? profile.id : null;
+      const bound = binding === null ? null : await this.resolveResidentBot(binding);
+      if (bound !== null && this.deps.boards) await this.checkBotBudgets(await this.deps.boards.getBot(bound).catch(() => undefined));
       const record = {
         name: args.name, profile: profile?.id ?? null, harnessId, workspaceId: ws.id, workspacePath: ws.path,
         ownerChatId: caller.chatId, ownerSessionId: caller.sessionId, nativeId: chat.nativeId, notes: [], botId: bound,
