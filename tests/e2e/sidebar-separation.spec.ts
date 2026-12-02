@@ -515,9 +515,9 @@ test.describe("the separated rows", () => {
     expect(box.overflow).toBe("ellipsis");
     expect(box.wrap).toBe("nowrap");
     expect(box.scroll, "the title the test wrote is wider than the row").toBeGreaterThan(box.width);
-    // The words the ellipsis hides are in the row's title attribute (and its hover card), bounded: a
+    // The words the ellipsis hides are in the row's description (and its hover card; no native title shows a second tooltip), bounded: a
     // session's title is a whole prompt, so the tooltip keeps a caption's worth of it, not the wall itself.
-    const tooltip = (await item.locator(".session").getAttribute("title")) ?? "";
+    const tooltip = (await item.locator(".session").getAttribute("aria-description")) ?? "";
     expect(tooltip, "the tooltip keeps the title's first words").toMatch(/^a session title long enough/);
     expect(tooltip.split(" · ")[0], "one part is capped at a caption").toHaveLength(100);
     expect(tooltip, "and says it was cut").toContain("…");
@@ -793,7 +793,7 @@ test.describe("the compact rows", () => {
         title: title.getBoundingClientRect().width,
         project: { display: getComputedStyle(project).display, width: project.getBoundingClientRect().width },
         branch: branch ? { display: getComputedStyle(branch).display, text: branch.textContent, width: branch.getBoundingClientRect().width } : null,
-        name: row.getAttribute("title") ?? "",
+        name: row.getAttribute("aria-description") ?? "",
       };
     });
     expect(Math.round(parts.rail), "the rail is at the narrow width this is about").toBe(200);
@@ -912,8 +912,8 @@ test.describe("the compact rows", () => {
           await expect(active.locator(":scope > .session > .session-project-mark"), "no mark cell is left to carry the project's badge").toHaveCount(0);
           await expect(active.locator(".project-badge:visible"), "its one project mark stays on the project's name line").toHaveCount(1);
           expect(pieces.name, "a clipped project keeps its words in the accessible name").toContain(pieces.projectName);
-          // The native tooltip says what the drawn line cuts: the agent's whole sentence and the project.
-          const tooltip = (await active.locator(".session").first().getAttribute("title")) ?? "";
+          // The row's description says what the drawn line cuts: the agent's whole sentence and the project.
+          const tooltip = (await active.locator(".session").first().getAttribute("aria-description")) ?? "";
           expect(tooltip, "the row's title carries the agent's status").toContain(status);
           expect(tooltip, "the row's title carries the project").toContain(pieces.projectName);
         }

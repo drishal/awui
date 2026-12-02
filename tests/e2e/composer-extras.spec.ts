@@ -232,6 +232,41 @@ test("resting on a session row shows its hover card", async ({ page }) => {
   await expect(card).toBeHidden();
 });
 
+test("a session row has one tooltip, its hover card, which glides to the next row instead of reappearing", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "glide card first");
+  await newChat(page);
+  await sendAndWait(page, "glide card second");
+  await newChat(page);
+  await showSidebar(page);
+  const first = page.locator(".session", { hasText: "glide card first" }).first();
+  const second = page.locator(".session", { hasText: "glide card second" }).first();
+  // The card is the tooltip: a native title beside it would show two.
+  await expect(first).not.toHaveAttribute("title", /.+/);
+  await first.hover();
+  const card = page.getByRole("tooltip");
+  await expect(card).toContainText("glide card first");
+  await expect(card).not.toHaveClass(/is-gliding/);
+  // Straight to the next row: its card arrives from where this one was, not out of nothing. The glide is a
+  // short animation, so record the moves the page starts rather than race it.
+  await page.evaluate(() => {
+    const w = window as unknown as { __moves: Array<{ id: string; from: string }> };
+    w.__moves = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (this: Element, frames: Keyframe[] | PropertyIndexedKeyframes | null, options?: number | KeyframeAnimationOptions) {
+      const first = Array.isArray(frames) ? frames[0] : undefined;
+      w.__moves.push({ id: typeof options === "object" ? (options.id ?? "") : "", from: String(first?.transform ?? "") });
+      return animate.call(this, frames, options);
+    };
+  });
+  await second.hover();
+  await expect(card).toContainText("glide card second");
+  await expect(card).toHaveClass(/is-gliding/);
+  const moves = await page.evaluate(() => (window as unknown as { __moves: Array<{ id: string; from: string }> }).__moves);
+  expect(moves.some((m) => m.id === "morph:session-card" && /translate\(/.test(m.from) && !/translate\(0px, 0px\)/.test(m.from))).toBe(true);
+});
+
 test("a prompt link fills the start screen's box, hidden characters taken out", async ({ page }) => {
   await signInAndOpen(page);
   await page.goto(`/?prompt=${encodeURIComponent("look at the logs​ please")}`);

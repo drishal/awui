@@ -144,6 +144,7 @@ a literal colour.
   (`--tab-mark-slot`, one width for the harness dot, the working ring, the asking dot and a room's glyph) — so
   no tab widens on hover, when a run starts, or when it becomes unread, and no neighbour moves. The unread dot
   and the ✕ share the close slot, absolutely placed. `tabs.spec.ts` holds each of those states to a pixel.
+- **Session hover card:** the one tooltip a sidebar row has: the row carries no native `title` (a second tooltip showed beside the card), its whole line is the button's `aria-description`, and the marks inside it (asking dot, harness dot, state glyph) are named by `aria-label` alone. Each row owns its own card, so moving from one row to the next hands the closing card's box on (`morph.ts` `handoff`/`land`, key `session-card`) and the next card glides there in 220 ms instead of fading in fresh (`.is-gliding` turns its fade-in off); reduced motion shows it in place. A branch the row could not say shows in the card's meta line.
 - **Scrollbars:** themed globally, once, in `tokens.css` (`*`): every scroller in the app takes an 8px thin bar, `--hairline-strong` on a transparent track, so a menu, a picker, a dialog, the composer or a code block never falls back to the platform's light bar; a container that hides its bar (`scrollbar-width: none` on the tab strips) or reserves a gutter (`scrollbar-gutter: stable` on the thread) says so itself.
 - **Sidebar rows:** each title is one 14px line with an ellipsis. A row is 36px tall,
   or 54px with its supporting subline (the project it is out of, the agent's status, how the
@@ -211,9 +212,9 @@ a literal colour.
   the 96px box, which pushed the project's name out of the row. Beside the agent's own status the project's
   name is not drawn at any width — the pair printed two fragments that said nothing (`DeepSee… · a…` at
   292px, `D. · a…` at the 236px floor) — so the fact takes the whole suffix and the project keeps its place
-  in the row's `title`, hover card and accessible name. Under a 224px rail the
+  in the row's `aria-description`, hover card and accessible name. Under a 224px rail the
   project's name alone is not a suffix but an ellipsis (7px of a 74px name at 200px), so it is not drawn
-  there — the row keeps it in its `title`, its hover card and its accessible name — and the title takes the
+  there — the row keeps it in its `aria-description`, its hover card and its accessible name — and the title takes the
   room. The title gives its room up before the suffix gives up any of its own (a 1000 shrink weight, an order
   rather than a size), so the project keeps its cap wherever the line has room for it and shrinks only under
   the title's 96px floor: at 236px, the resizer's narrowest rail, the project has 50px and every row's age

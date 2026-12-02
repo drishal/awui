@@ -508,9 +508,9 @@ function SessionRow({
         <WorkingRing harnessId={s.harnessId} colored />
       ) : state.metaMark === "needs" ? (
         // The same amber dot as the leading column's, in front of the words that name the state.
-        <span className="session-asking-dot" role="img" aria-label="Needs you" title="Needs you: waiting for your answer" />
+        <span className="session-asking-dot" role="img" aria-label="Needs you" />
       ) : null}
-      {state.glyph ? <span className={`session-mark ${state.glyph.className}`} role="img" aria-label={state.glyph.label} title={state.glyph.label} /> : null}
+      {state.glyph ? <span className={`session-mark ${state.glyph.className}`} role="img" aria-label={state.glyph.label} /> : null}
       {state.word ? (
         <span className={`session-state is-${state.word.tone}`}>{state.word.text}</span>
       ) : (s.snoozedUntil ?? 0) > Date.now() ? (
@@ -624,7 +624,8 @@ function SessionRow({
           if (e.key === "ArrowUp" ? move.up : move.down) move.by(e.key === "ArrowUp" ? -1 : 1);
         }}
         aria-current={active ? "true" : undefined}
-        title={rowTitle(s, { tag, branch, groupBranch })}
+        // The hover card is the tooltip; a native title beside it showed two. A screen reader still gets the whole line.
+        aria-description={rowTitle(s, { tag, branch, groupBranch })}
       >
         {bot ? (
           // The bot's mark is its own button just outside this one (nested buttons are not a thing).
@@ -634,9 +635,9 @@ function SessionRow({
         ) : state.mark === "needs" ? (
           // Waiting on a person is not work in progress: the row wears the amber mark of a question, not the
           // ring of a run, and a screen reader hears the state it is in.
-          <span className="session-asking-dot" role="img" aria-label="Needs you" title="Needs you: waiting for your answer" />
+          <span className="session-asking-dot" role="img" aria-label="Needs you" />
         ) : state.mark === "harness" ? (
-          <span className="harness-dot" style={harnessColor(s.harnessId)} role="img" aria-label={harnessName} title={harnessName} />
+          <span className="harness-dot" style={harnessColor(s.harnessId)} role="img" aria-label={harnessName} />
         ) : null}
         <span className={`session-body${sub ? " has-sub" : ""}`}>
           <span className="session-title-line">
@@ -698,7 +699,7 @@ function SessionRow({
           ))}
         </div>
       ) : null}
-      {cardAt && !menuAt ? <SessionCard s={s} anchor={cardAt} side={cardSide} harnessName={harnessName} project={tag?.name ?? ""} id={cardId} provenance={provenance ?? null} /> : null}
+      {cardAt && !menuAt ? <SessionCard s={s} anchor={cardAt} side={cardSide} harnessName={harnessName} project={tag?.name ?? ""} branch={tag?.branch ?? (branch !== null && branch !== groupBranch && !isTrunkBranch(branch) ? branch : null)} id={cardId} provenance={provenance ?? null} /> : null}
       {menuAt ? (
         <RowMenu
           s={s}

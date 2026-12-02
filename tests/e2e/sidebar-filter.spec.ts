@@ -162,10 +162,10 @@ test("a search marks the hit in the title and seats its row on the titles' edge"
   expect(mark.bg).not.toBe("rgba(0, 0, 0, 0)");
   expect(mark.weight).toBe("400");
   expect(mark.colour).toBe(await sidebar(page).locator(".flat-group .session-title").first().evaluate((el) => getComputedStyle(el).color));
-  // The mark does not change the words the row carries for its card and its title attribute.
+  // The mark does not change the words the row carries for its card and its description.
   const rowText = await sidebar(page).locator(".flat-group .session-item").first().locator(".session-title").innerText();
   expect(rowText).toBe("a row about a flake in the sidebar");
-  await expect(sidebar(page).locator(".flat-group .session-item").first().locator(".session")).toHaveAttribute("title", /^a row about a flake in the sidebar/);
+  await expect(sidebar(page).locator(".flat-group .session-item").first().locator(".session")).toHaveAttribute("aria-description", /^a row about a flake in the sidebar/);
 
   // "Search every chat" starts its words on the titles' edge, and the list tucks up under it: the group's 14px
   // break is gone and the first heading keeps 4px, so its words start 11px under the row that offered the search
