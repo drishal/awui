@@ -51,6 +51,7 @@ import type { RoutineOutcome } from "../shared/protocol.js";
 import { SessionOrder } from "./session-order.js";
 import { AgentPresets } from "./agent-presets.js";
 import { SavedPrompts } from "./saved-prompts.js";
+import { ProjectIcons } from "./project-icons.js";
 import { ReviewThreads } from "./review-threads.js";
 import { SecondOpinions } from "./second-opinions.js";
 import { Races, raceChatsFor } from "./races.js";
@@ -482,6 +483,7 @@ async function main(): Promise<void> {
   const modelCatalog = new ModelCatalog(path.join(config.stateDir, "model-catalog.json"));
   const order = await SessionOrder.open(config.stateDir);
   const prompts = await SavedPrompts.open(config.stateDir);
+  const projectIcons = await ProjectIcons.open(config.stateDir, config.home);
   const agentPresets = await AgentPresets.open(config.stateDir);
   const reviewThreads = await ReviewThreads.open(config.stateDir);
   const secondOpinions = await SecondOpinions.open(config.stateDir);
@@ -535,6 +537,7 @@ async function main(): Promise<void> {
     sideChats,
     order,
     prompts,
+    projectIcons,
     agentPresets,
     reviewThreads,
     secondOpinions,

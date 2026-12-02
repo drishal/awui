@@ -445,7 +445,41 @@ export interface SessionsOverview {
   checkouts?: Record<string, Checkout>;
   /** Hand-made session orders (the sidebar's drag), by `harnessId:workspaceId`, first to last. */
   orders?: Record<string, string[]>;
+  /** Each project's icon (server/project-icons.ts), by workspace id; a project with nothing to show is absent. */
+  icons?: Record<string, ProjectIcon>;
 }
+
+/** The glyphs a project's badge can draw, for a detected kind or a person's pick (web/components/ProjectGlyph.tsx). */
+export const PROJECT_GLYPHS = ["folder", "nix", "home", "braces", "gear", "python", "box", "globe", "terminal", "book", "bot", "pi", "flask", "palette", "database", "spark"] as const;
+export type ProjectGlyph = (typeof PROJECT_GLYPHS)[number];
+/** The badge hues a pick can choose: tokens.css's --badge-1..6. A detected icon takes the sidebar's own slot (1..4). */
+export const PROJECT_HUES = [1, 2, 3, 4, 5, 6] as const;
+export type ProjectHue = (typeof PROJECT_HUES)[number];
+
+export interface ProjectIcon {
+  /** What the folder holds, read from a marker file (flake.nix, package.json, …) or where it is (home, an agent's folder). */
+  kind?: ProjectGlyph;
+  /** The repository carries its own raster logo, served at /api/workspaces/:id/logo. */
+  logo?: true;
+  /** The person's pick, kept on the server for every device: a glyph or up to two characters (a letter, an emoji), and a hue. */
+  pick?: ProjectIconPick;
+}
+
+export interface ProjectIconPick {
+  glyph?: ProjectGlyph;
+  text?: string;
+  hue?: ProjectHue;
+}
+
+export const projectIconPickSchema = z
+  .object({
+    glyph: z.enum(PROJECT_GLYPHS).optional(),
+    // Up to two characters as a person sees them: an emoji with a modifier is several code units.
+    text: z.string().trim().min(1).max(16).optional(),
+    hue: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]).optional(),
+  })
+  .strict()
+  .refine((v) => !(v.glyph && v.text), "Pick a glyph or text, not both");
 
 export type ChatStatus = "starting" | "idle" | "running" | "stopping" | "compacting" | "error" | "disposed";
 

@@ -198,6 +198,8 @@ src/server/
                               (tests/helpers/fake-device-host.ts) is the only implementation, real adb/xcrun
                               integration and device verification are outstanding.
   project-files.ts            A project's files for @mention pickers (git ls-files, else a bounded walk).
+  project-icons.ts            A project's badge icon: the person's pick (a glyph or two characters, a hue; state folder), the repo's raster
+                              logo (fixed names, realpath-confined, magic bytes, never SVG), else the glyph of what the folder holds.
   project-search.ts           Search in project: bounded `git grep -F` (else a scan of project-files' walk).
   file-view.ts                The file viewer: one of the project's own files (project-files' list), realpath-confined, bounded.
   saved-prompts.ts            Saved prompts: the server's list for every device, names unique, bounded, in the state folder.

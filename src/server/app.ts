@@ -108,6 +108,8 @@ import {
   sideThreadSchema,
   type SecondOpinionResult,
   type SideThreadResult,
+  type ProjectIcon,
+  projectIconPickSchema,
   type SideChatContextMode,
   type SideChatList,
   type SideChatSummary,
@@ -192,6 +194,7 @@ import { SessionOrder } from "./session-order.js";
 import { checkoutOf } from "./checkouts.js";
 import { AgentPresets } from "./agent-presets.js";
 import { SavedPrompts } from "./saved-prompts.js";
+import { MAX_LOGO_BYTES, ProjectIcons, rasterType } from "./project-icons.js";
 import { Routines } from "./routines.js";
 import { Heartbeats, viewOf as heartbeatViewOf } from "./heartbeats.js";
 import { RoutineRuns } from "./routine-runs.js";
@@ -294,6 +297,8 @@ export interface AppDeps {
   order?: SessionOrder;
   /** Saved prompts, for every device; in memory when absent (tests). */
   prompts?: SavedPrompts;
+  /** Projects' icons: picks for every device, and what each folder holds (project-icons.ts); in memory when absent. */
+  projectIcons?: ProjectIcons;
   agentPresets?: AgentPresets;
   /** Scheduled runs; in memory when absent. */
   routines?: Routines;
@@ -479,6 +484,7 @@ export async function createApp(deps: AppDeps) {
   const races = deps.races ?? Races.inMemory(raceChatsFor(manager));
   const order = deps.order ?? SessionOrder.inMemory();
   const prompts = deps.prompts ?? SavedPrompts.inMemory();
+  const projectIcons = deps.projectIcons ?? ProjectIcons.inMemory(deps.home);
   const agentPresets = deps.agentPresets ?? AgentPresets.inMemory();
   const routines = deps.routines ?? deps.routineRuns?.routines ?? Routines.inMemory();
   const heartbeats = deps.heartbeats ?? Heartbeats.inMemory();
@@ -1695,6 +1701,33 @@ export async function createApp(deps: AppDeps) {
   // store is in memory, like the races store beside it.
   const prStacks = deps.prStacks ?? PrStacks.inMemory(workspaces);
 
+  // A project's icon (project-icons.ts). The logo is a raster file the server found at a fixed place inside the
+  // project and checked by its first bytes; the browser names only the workspace, never a path. Served as the
+  // type its bytes say, with nosniff, so a file named .png that is not one is never handed over as anything.
+  app.get("/api/workspaces/:id/logo", requireGrant("chat.read"), async (req, res) => {
+    const ws = await workspaces.get(req.params.id);
+    const logo = await projectIcons.logoOf(ws.path);
+    if (!logo) throw new ChatError(404, "no_logo", "This project has no logo");
+    const bytes = await fsp.readFile(logo.file);
+    if (bytes.length > MAX_LOGO_BYTES || rasterType(bytes.subarray(0, 12)) !== logo.type) throw new ChatError(404, "no_logo", "This project has no logo");
+    res.setHeader("Content-Type", logo.type);
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(bytes);
+  });
+  // A person's pick for a project's icon, the same on every device. Cosmetic, but it changes what every device
+  // shows, so it takes the grant that manages projects rather than chat.read.
+  app.put("/api/workspaces/:id/icon", requireGrant("workspaces.manage"), async (req, res) => {
+    const ws = await workspaces.get(req.params.id);
+    const pick = await projectIcons.setPick(ws.id, body(projectIconPickSchema, req));
+    res.json({ icon: await projectIcons.iconOf(ws), pick });
+  });
+  app.delete("/api/workspaces/:id/icon", requireGrant("workspaces.manage"), async (req, res) => {
+    const ws = await workspaces.get(req.params.id);
+    await projectIcons.setPick(ws.id, null);
+    res.json({ icon: await projectIcons.iconOf(ws) });
+  });
+
   // A project's own `awui.yml` (project-config.ts) is untrusted input from the repository: its
   // hash is recorded here only when a person trusts that exact version, and its setup command
   // runs only on an explicit request after that. Reading it names no paths.
@@ -2486,10 +2519,12 @@ export async function createApp(deps: AppDeps) {
       // Usage is best-effort: a read failure must not fail the session list.
     }
     const checkouts: Record<string, Checkout> = {};
+    const icons: Record<string, ProjectIcon> = {};
     await Promise.all(
       [...projects.values()].map(async (ws) => {
-        const checkout = await checkoutOf(ws.path);
+        const [checkout, icon] = await Promise.all([checkoutOf(ws.path), projectIcons.iconOf(ws).catch(() => null)]);
         if (checkout) checkouts[ws.id] = checkout;
+        if (icon) icons[ws.id] = icon;
       }),
     );
     return {
@@ -2497,6 +2532,7 @@ export async function createApp(deps: AppDeps) {
       sessions: [...sessions.values()].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")),
       errors,
       checkouts,
+      icons,
       orders: order.all(),
     };
   };
