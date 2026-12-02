@@ -896,6 +896,12 @@
   white-space: nowrap;
 }
 
+/* The head's 10px gap already spaces its parts: the dot's own 8px margin on top read as a wide hole between
+   "Thought" and its preview. Take most of it back so the dot sits 6px from each side. */
+.drow-head > .dot {
+  margin-inline: -4px;
+}
+
 .drow-summary {
   flex: 0 1 auto;
   min-width: 0;

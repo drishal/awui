@@ -2516,6 +2516,10 @@ test("a thought row's hover wash spans the card like a call's, with its glyph on
   const head = card.getByTestId("thought-row").first().locator(".drow-head").first();
   const call = card.locator(".tool-head").first();
   await expect(head).toBeVisible();
+  // The dot between the title and the preview sits close to both, not in a wide hole.
+  const [title, dot, summary] = await Promise.all([head.locator(".drow-title").boundingBox(), head.locator(".dot").boundingBox(), head.locator(".drow-summary").boundingBox()]);
+  expect(dot!.x - (title!.x + title!.width), "the dot is near the title").toBeLessThanOrEqual(7);
+  expect(summary!.x - (dot!.x + dot!.width), "and near the preview").toBeLessThanOrEqual(7);
   await head.hover();
   const [row, outer, thoughtGlyph, callGlyph] = await Promise.all([
     head.boundingBox(),
