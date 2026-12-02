@@ -272,6 +272,11 @@
 .context-row:focus-within .context-row-button,
 .context-row-button:focus-visible { opacity: 1; }
 .context-row-button:hover { background: var(--active); color: var(--text); }
+/* The mark on a row that is itself the control (the usage row): the whole row is the target, so this is only a sign
+   of where it goes, drawn like a row button at rest and firm while the row is wanted. */
+.context-row-chevron { display: grid; place-items: center; width: 24px; height: 24px; color: var(--muted-text); opacity: 0.6; transition: opacity var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
+.context-row:hover .context-row-chevron,
+.context-row:focus-visible .context-row-chevron { opacity: 1; color: var(--text); }
 .context-row-button.is-danger:hover { color: var(--danger); }
 
 /* ---- a card's own last line: one quiet sentence ---- */

@@ -42,7 +42,7 @@ export function ContextList({ children }: { children: ReactNode }) {
  * With `onClick` the row is one button (the whole row is the target, not a chevron inside it); the button
  * carries the row's own grid, so the face, height and radius are the list's, never a second chrome.
  */
-export function ContextRow({ icon, title, meta, note, aside, actions, harness, className, onClick, current = false, anchorId }: { icon?: ReactNode; title: string; meta?: ReactNode; note?: ReactNode; aside?: ReactNode; actions?: ReactNode; harness?: string | null; /** A row with more room than the list's default (the usage row). */ className?: string; /** The row itself is the control. */ onClick?: () => void; /** This row is the one in view (a chapter): `aria-current` and a visible mark, never colour alone. */ current?: boolean; /** A DOM anchor a caller can scroll to (`data-chapter`), for a list that follows the reading position. */ anchorId?: string }) {
+export function ContextRow({ icon, title, meta, note, aside, actions, harness, className, onClick, label, current = false, anchorId }: { icon?: ReactNode; title: string; meta?: ReactNode; note?: ReactNode; aside?: ReactNode; actions?: ReactNode; harness?: string | null; /** A row with more room than the list's default (the usage row). */ className?: string; /** The row itself is the control. */ onClick?: () => void; /** What a control row is called and says on hover, when its words are not the name (the usage row: "Open context and timings"). */ label?: string; /** This row is the one in view (a chapter): `aria-current` and a visible mark, never colour alone. */ current?: boolean; /** A DOM anchor a caller can scroll to (`data-chapter`), for a list that follows the reading position. */ anchorId?: string }) {
   const style = harness ? ({ "--harness": `var(--harness-${harness}, var(--accent))` } as React.CSSProperties) : undefined;
   const face = <>
     {icon ? <span className="context-row-icon" aria-hidden="true">{icon}</span> : null}
@@ -55,7 +55,7 @@ export function ContextRow({ icon, title, meta, note, aside, actions, harness, c
   </>;
   if (!onClick) return <li className={`context-row${className ? ` ${className}` : ""}${current ? " is-current" : ""}`} style={style} {...(anchorId ? { "data-chapter": anchorId } : {})} aria-current={current ? "true" : undefined}>{face}</li>;
   return <li className="context-row-slot">
-    <button type="button" className={`context-row${className ? ` ${className}` : ""}${current ? " is-current" : ""}`} style={style} {...(anchorId ? { "data-chapter": anchorId } : {})} aria-current={current ? "true" : undefined} onClick={onClick}>{face}</button>
+    <button type="button" className={`context-row${className ? ` ${className}` : ""}${current ? " is-current" : ""}`} style={style} {...(anchorId ? { "data-chapter": anchorId } : {})} aria-current={current ? "true" : undefined} onClick={onClick} {...(label ? { "aria-label": label, title: label } : {})}>{face}</button>
   </li>;
 }
 
