@@ -115,6 +115,12 @@ export class ChatManager {
   sideChatsFor?: (chat: Chat) => SideChatSummary[];
   sideForSession?: (harnessId: string, nativeId: string) => SideAttachment | undefined;
   /**
+   * The bot a session already belongs to, if any: a resumed or restarted chat re-attaches it, so every send still
+   * carries the contract even though the live chat was gone. The contract comes from the live profile when it still
+   * exists; a deleted profile keeps its id so the tag stays.
+   */
+  botForSession?: (sessionId: string) => Promise<{ id: string; contract: string } | undefined>;
+  /**
    * A session handed to a native CLI (handover.ts): the exact line that took it over.
    * A resume refuses it — whichever side path asked (a PR watch, a guest poll, a guest
    * message's release) — unless the caller is the owner's own reclaim, so the second
@@ -352,7 +358,7 @@ export class ChatManager {
    * locked by a handover is refused here rather than in each caller: `reclaim` is the
    * owner's own resume after taking the lock, and nothing else passes it.
    */
-  async resume(adapter: HarnessAdapter, workspace: WorkspaceInfo, nativeId: string, owner?: ChatOwner, options?: { reclaim?: boolean; /** No awui tools, as for a chat the server opened bare and is reopening. */ bare?: boolean; /** The session is a side chat's: attached before it is registered, and never given awui's tools. */ side?: SideAttachment }): Promise<Chat> {
+  async resume(adapter: HarnessAdapter, workspace: WorkspaceInfo, nativeId: string, owner?: ChatOwner, options?: { reclaim?: boolean; /** No awui tools, as for a chat the server opened bare and is reopening. */ bare?: boolean; /** The session is a side chat's: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat continues as this bot profile, as create/seedOpen do. */ bot?: { id: string; contract: string } }): Promise<Chat> {
     const k = key(adapter.id, nativeId);
     const existing = this.liveChatFor(adapter.id, nativeId);
     if (existing) return existing;
@@ -406,6 +412,10 @@ export class ChatManager {
       }
       const chat = await this.load(adapter, workspace, live, owner, side);
       this.stampTools(chat, tools);
+      // Re-attach the bot this session already belongs to: a resume/restart loses the live chat, but the tag
+      // and the per-send contract must survive so the bot's envelope still reaches the harness.
+      const bot = options?.bot ?? await this.botForSession?.(`${adapter.id}:${nativeId}`);
+      if (bot && !chat.bot) chat.bot = bot;
       this.register(chat);
       return chat;
     })();

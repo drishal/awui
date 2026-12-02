@@ -266,3 +266,76 @@ describe("a bot's tag through delegation", () => {
     expect(await tagOf(a, sessionId)).toBe(bot.id);
   });
 });
+
+describe("a bot's tag on resume and restart", () => {
+  it("re-attaches the bot when a tagged chat is resumed, and the envelope still reaches the harness", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const instructions = "Stay on the failing build.";
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake", instructions });
+    const chat = await startChat(a, { harnessId: "fake", workspaceId: ws.id, botId: bot.id });
+    await sendAndSettle(a, t, chat.chatId, "first");
+    const sessionId = t.manager.get(chat.chatId).sessionId as string;
+    expect(await tagOf(a, sessionId)).toBe(bot.id);
+
+    await t.manager.get(chat.chatId).dispose("test");
+    const resumed = (await a.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: ws.id, sessionId }).expect(200)).body as ChatSnapshot;
+    expect(resumed.sessionId).toBe(sessionId);
+    expect(await tagOf(a, sessionId)).toBe(bot.id);
+
+    const after = await sendAndSettle(a, t, resumed.chatId, "after resume");
+    expect(userTexts(after)).toEqual(["first", "after resume"]);
+    const prompts = promptsOf(t, sessionId);
+    expect(prompts.at(-1)).toContain(ENVELOPE_BEGIN);
+    expect(prompts.at(-1)).toContain(bot.id);
+    expect(prompts.at(-1)).toContain(instructions);
+    expect(prompts.at(-1)?.endsWith("after resume")).toBe(true);
+  });
+
+  it("re-attaches the bot when a tagged chat is restarted, and the envelope still reaches the harness", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const instructions = "Keep the answer short.";
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake", instructions });
+    const chat = await startChat(a, { harnessId: "fake", workspaceId: ws.id, botId: bot.id });
+    await sendAndSettle(a, t, chat.chatId, "first");
+    const sessionId = t.manager.get(chat.chatId).sessionId as string;
+
+    const restarted = (await a.post(`/api/chats/${chat.chatId}/restart`).expect(200)).body as ChatSnapshot;
+    expect(restarted.sessionId).toBe(sessionId);
+    expect(await tagOf(a, sessionId)).toBe(bot.id);
+
+    const after = await sendAndSettle(a, t, restarted.chatId, "after restart");
+    const prompts = promptsOf(t, sessionId);
+    expect(prompts.at(-1)).toContain(ENVELOPE_BEGIN);
+    expect(prompts.at(-1)).toContain(bot.id);
+    expect(prompts.at(-1)).toContain(instructions);
+    expect(prompts.at(-1)?.endsWith("after restart")).toBe(true);
+  });
+
+  it("is idempotent when the bot is already attached", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const chat = await startChat(a, { harnessId: "fake", workspaceId: ws.id, botId: bot.id });
+    await sendAndSettle(a, t, chat.chatId, "first");
+    const sessionId = t.manager.get(chat.chatId).sessionId as string;
+
+    // The chat is still live with its bot attached; resuming the same session returns it as-is.
+    const again = (await a.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: ws.id, sessionId }).expect(200)).body as ChatSnapshot;
+    expect(again.chatId).toBe(chat.chatId);
+    await sendAndSettle(a, t, again.chatId, "still tagged");
+    const prompts = promptsOf(t, sessionId);
+    expect(prompts.at(-1)).toContain(ENVELOPE_BEGIN);
+    expect(prompts.at(-1)).toContain(bot.id);
+
+    // Restarting that same live chat also keeps the envelope on the next send.
+    const restarted = (await a.post(`/api/chats/${chat.chatId}/restart`).expect(200)).body as ChatSnapshot;
+    const after = await sendAndSettle(a, t, restarted.chatId, "after restart");
+    expect(promptsOf(t, sessionId).at(-1)).toContain(bot.id);
+    expect(userTexts(after).at(-1)).toBe("after restart");
+  });
+});

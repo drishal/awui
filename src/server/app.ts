@@ -443,6 +443,18 @@ export async function createApp(deps: AppDeps) {
   // watch's wake, a guest's history poll, a released guest message — goes through
   // `manager.resume`, so the lock cannot be sidestepped by a route that forgot it.
   manager.handedOver = (sessionId) => handovers.get(sessionId);
+  // A resumed or restarted session re-attaches the bot it already belongs to, so every send still carries
+  // its envelope. The profile may be gone; the id still stays, so the tag and its "Deleted bot" words hold.
+  manager.botForSession = async (sessionId) => {
+    const botId = marks.get(sessionId)?.bot;
+    if (!botId) return undefined;
+    try {
+      const profile = await board().getBot(botId);
+      return { id: profile.id, contract: botChatContract(profile) };
+    } catch {
+      return { id: botId, contract: botChatContract({ id: botId, name: "Deleted bot", harnessId: "", model: null, thinkingLevel: null, instructions: "", role: "", accent: null, permissionMode: null, revision: 0, createdAt: 0, updatedAt: 0 }) };
+    }
+  };
   /**
    * Whether a session was opened by a routine: not the user's chat, so the session lists
    * leave it out (Usage still counts it) and only a run with something to say is a note.
@@ -3240,7 +3252,7 @@ export async function createApp(deps: AppDeps) {
     if (!chat.adapter.capabilities.supportsFork) throw new ChatError(400, "unsupported", `${chat.adapter.displayName} sessions cannot be forked`);
     if (!chat.nativeId) throw new ChatError(409, "not_started", "This chat has no session to fork yet");
     const forked = await chat.adapter.forkSession({ cwd: chat.workspace.path, nativeId: chat.nativeId, throughTurns: through });
-    res.status(201).json((await manager.resume(chat.adapter, chat.workspace, forked.nativeId)).snapshot());
+    res.status(201).json((await manager.resume(chat.adapter, chat.workspace, forked.nativeId, undefined, chat.bot ? { bot: chat.bot } : undefined)).snapshot());
   });
 
   // The tree of a Pi-family session: what an edit or retry left behind beside the path the chat is on. Read from the file, never
@@ -3261,7 +3273,7 @@ export async function createApp(deps: AppDeps) {
     const forked = await adapter.forkBranch({ cwd: chat.workspace.path, nativeId: chat.nativeId, leafId }).catch((error: unknown) => {
       throw new ChatError(404, "no_branch", errorMessage(error));
     });
-    res.status(201).json((await manager.resume(adapter, chat.workspace, forked.nativeId)).snapshot());
+    res.status(201).json((await manager.resume(adapter, chat.workspace, forked.nativeId, undefined, chat.bot ? { bot: chat.bot } : undefined)).snapshot());
   });
 
   /**
@@ -3511,7 +3523,7 @@ export async function createApp(deps: AppDeps) {
     } catch (error) {
       throw new ChatError(502, "rotate_failed", `${chat.adapter.displayName} could not start a session from this transcript: ${errorMessage(error)}`);
     }
-    const fresh = await manager.seedOpen(chat.adapter, chat.workspace, live);
+    const fresh = await manager.seedOpen(chat.adapter, chat.workspace, live, chat.bot ? { bot: chat.bot } : undefined);
     // The fresh chat carries on as the same model and thinking level where the harness takes both.
     const config: { model?: string; thinkingLevel?: string } = {};
     if (chat.adapter.capabilities.supportsModelSelection && snap.config.model) config.model = snap.config.model;
