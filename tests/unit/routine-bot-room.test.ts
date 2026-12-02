@@ -163,6 +163,18 @@ describe("routines as a bot or into a room", () => {
     expect(posted).toBe(0);
   });
 
+  it("refuses both a bot and a room at save with bot_and_room", async () => {
+    t = await makeTestApp();
+    const a = await agent(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const room = await makeRoom(a, ws.id, [{ botId: bot.id, handle: "atlas" }]);
+    const res = await a.put("/api/routines").send({ name: "Ambiguous", prompt: "hi", harnessId: "fake", workspaceId: ws.id, cadence: { kind: "daily", hour: 9, minute: 0 }, botId: bot.id, roomId: room.room.id });
+    expect(res.status).toBe(400);
+    expect((res.body as { code?: string }).code).toBe("bot_and_room");
+    expect(((await a.get("/api/routines").expect(200)).body as { routines: Routine[] }).routines).toEqual([]);
+  });
+
   it("refuses an unknown bot, a mismatched harness, an unknown room, and a used bot's deletion", async () => {
     t = await makeTestApp();
     const a = await agent(t);

@@ -390,7 +390,9 @@ export function RoutinesDialog({ harnesses, workspaces, bots, rooms, onClose, on
                 value={botId}
                 onChange={(e) => {
                   const next = e.target.value;
+                  // The save takes one target: a new bot choice replaces a room choice.
                   setBotId(next);
+                  if (next) setRoomId("");
                   const bot = bots.find((b) => b.id === next);
                   if (bot) setHarnessId(bot.harnessId);
                 }}
@@ -405,7 +407,12 @@ export function RoutinesDialog({ harnesses, workspaces, bots, rooms, onClose, on
             </label>
             <label>
               Room
-              <select aria-label="Room" value={roomId} onChange={(e) => setRoomId(e.target.value)}>
+              <select aria-label="Room" value={roomId} onChange={(e) => {
+                const next = e.target.value;
+                // A room routine posts there instead of opening a chat as a bot.
+                setRoomId(next);
+                if (next) setBotId("");
+              }}>
                 <option value="">No room (open a chat)</option>
                 {rooms
                   .filter((r) => !r.archived)
@@ -417,7 +424,7 @@ export function RoutinesDialog({ harnesses, workspaces, bots, rooms, onClose, on
               </select>
             </label>
           </div>
-          <p className="muted routines-hint">A bot routine runs as that bot — profile, memory, and budget — on the bot's own harness, and its chat is tagged as the bot's. A room routine posts the prompt into the room instead of opening a chat. Leave both empty to run as today.</p>
+          <p className="muted routines-hint">Choose a bot or a room, not both. A bot routine runs as that bot with its settings, memory, and budget. A room routine posts the prompt there instead. Leave both empty to run as today.</p>
           <div className="routines-picks">
             <label>
               When

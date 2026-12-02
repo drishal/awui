@@ -2595,6 +2595,8 @@ export async function createApp(deps: AppDeps) {
     const problem = cadenceProblem(input.cadence ?? { kind: "daily", hour: 9, minute: 0 }, Date.now(), input.timezone ?? "");
     if (problem) throw new ChatError(400, "bad_cadence", problem);
     if (input.until != null && input.until <= Date.now()) throw new ChatError(400, "bad_expiry", "The expiry has already passed");
+    // One target only: posting into a room while silently ignoring the bot is not meaningful.
+    if (input.botId && input.roomId) throw new ChatError(400, "bot_and_room", "Choose either a bot or a room, not both");
     await workspaces.get(input.workspaceId);
     await availableAdapter(input.harnessId);
     // A bot routine runs on the bot's own harness and project: the save names both, and a
