@@ -59,7 +59,8 @@ export function PermissionPicker({
     if (open) list.current?.focus();
   }, [open]);
 
-  usePopupMorph(trigger, list, showMenu, leaving);
+  // Local, like the model and thinking pills beside it: the menu opens straight above its own pill, not above the whole composer card.
+  usePopupMorph(trigger, list, showMenu, leaving, true);
   const pick = (i: number) => {
     const choice = modes[i];
     if (!choice) return;
