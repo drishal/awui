@@ -433,24 +433,19 @@
 }
 
 
-/* The start screen's mark breathes: a slow, barely-there swell, so the empty state feels alive and calm. */
-.hero-mark svg {
-  animation: breathe 4s ease-in-out infinite;
-}
-
-@keyframes breathe {
-  50% {
-    transform: scale(1.03);
-  }
-}
-/* The blueprint behind that mark is a sheet under a window that stays put: the hairline grid travels one whole
-   24px cell across 60 s, and nothing else. A cell per loop is what makes the seam invisible; a distance that is not
-   a whole cell would jump back at the end, and the easy way out (a few pixels out and back, eased) is what this
-   used to do — with the mask on the moving element, so the whole soft blob shifted and the lines never moved
-   against it. `linear` is the only honest curve for a loop: constant motion that eases would visibly stall at the
-   turn. Reduced motion stops it with every other animation (tokens.css), leaving the sheet where it started. */
+/* The mark itself holds still. It used to swell 3% on a 4 s clock, and a scaled hairline glyph re-snaps its strokes to
+   the pixel grid at every step, which read as the icon jumping about; the motion belongs to the sheet and the wash
+   behind it. */
+/* The blueprint behind that mark is a sheet under a window that stays put: the hairline grid scrolls one whole
+   24px cell diagonally every 4 s (6 px/s: you can see it travel, and it still never pulls the eye off the words),
+   and nothing else moves. A cell per loop is what makes the seam invisible; a distance that is not a whole cell
+   would jump back at the end. The mask stays on the still window, not on the moving lines, so the soft edge holds
+   while the lines run through it. `linear` is the only honest curve for a loop: eased motion would visibly stall
+   at the turn. It sits on its own layer so a frame costs a translate, never a repaint. Reduced motion stops it
+   with every other animation (tokens.css), leaving the sheet where it started. */
 .hero-mark-grid::before {
-  animation: grid-drift 60s linear infinite;
+  animation: grid-drift 4s linear infinite;
+  will-change: transform;
 }
 
 @keyframes grid-drift {
