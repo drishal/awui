@@ -3652,6 +3652,8 @@ export async function createApp(deps: AppDeps) {
       lastOpenedAt: now,
     };
     const attachmentOf = (record: SideChatRecord): SideAttachment => sideChats.attachment(record, chat.chatId);
+    // A side chat is a continuation of the same bot's work: copy the tag, first-wins in the marks store.
+    const parentBot = chat.bot ?? await manager.botForSession?.(parentSessionId);
     /**
      * What a fresh chat needs to answer as the parent would: its model, thinking level, and
      * primary agent where this harness takes them. Never a permission mode (S8): a side chat
@@ -3681,7 +3683,7 @@ export async function createApp(deps: AppDeps) {
           record.sessionId = `${adapter.id}:${forked.nativeId}`;
           await sideChats.add(record);
           // A fork keeps its native configuration; read-only is re-applied exactly as on any resume.
-          const started = await manager.resume(adapter, workspace, forked.nativeId, undefined, { side: attachmentOf(record) });
+          const started = await manager.resume(adapter, workspace, forked.nativeId, undefined, { side: attachmentOf(record), ...(parentBot ? { bot: parentBot } : {}) });
           if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
           await started.send(input.question, "normal").catch(() => undefined);
           return { started, record };
@@ -3689,14 +3691,14 @@ export async function createApp(deps: AppDeps) {
         await sideChats.add(record);
         if (contextMode === "seed") {
           const live = await adapter.seedChat({ cwd: workspace.path, seed, ...(readOnly ? { readOnly: true } : {}) });
-          const started = await manager.seedOpen(adapter, workspace, live, { side: attachmentOf(record) });
+          const started = await manager.seedOpen(adapter, workspace, live, { side: attachmentOf(record), ...(parentBot ? { bot: parentBot } : {}) });
           await copySettings(started);
           if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
           // The seed carries the settled turns; the question comes with the run in progress when there is one.
           await started.send(digest ? `${digest}\n\n${input.question}` : input.question, "normal").catch(() => undefined);
           return { started, record };
         }
-        const started = await manager.create(adapter, workspace, undefined, { side: attachmentOf(record), readOnly });
+        const started = await manager.create(adapter, workspace, undefined, { side: attachmentOf(record), readOnly, ...(parentBot ? { bot: parentBot } : {}) });
         await copySettings(started);
         if (started.adapter.capabilities.supportsRename) await started.rename(title).catch(() => undefined);
         await started.send(sideBriefPrompt(seed, { from: adapter.displayName, project: workspace.name, question: input.question, digest }), "normal").catch(() => undefined);

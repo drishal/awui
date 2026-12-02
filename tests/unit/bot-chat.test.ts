@@ -4,7 +4,7 @@
 // shows only the user's words (GRO-44 P0.3). The tag also survives the ways a chat continues: a handoff
 // on another harness, and a delegated child, belong to the same bot (P0.6).
 import { afterEach, describe, expect, it } from "vitest";
-import type { BotProfile, ChatSnapshot, HandoffResult, SessionsOverview, UserItem } from "../../src/shared/protocol.js";
+import type { BotProfile, ChatSnapshot, HandoffResult, SessionsOverview, SideThreadResult, UserItem } from "../../src/shared/protocol.js";
 import { ENVELOPE_BEGIN } from "../../src/server/envelope.js";
 import { FakeAdapter } from "../../src/server/harness/fake.js";
 import { FakeAwuiAdapter } from "../../src/server/harness/fake-awui.js";
@@ -337,5 +337,26 @@ describe("a bot's tag on resume and restart", () => {
     const after = await sendAndSettle(a, t, restarted.chatId, "after restart");
     expect(promptsOf(t, sessionId).at(-1)).toContain(bot.id);
     expect(userTexts(after).at(-1)).toBe("after restart");
+  });
+});
+
+describe("a bot's tag on side chats", () => {
+  it("copies the parent bot tag onto a /btw side chat", async () => {
+    t = await makeTestApp();
+    const a = await signedIn(t);
+    const ws = await openProject(t, a);
+    const bot = await makeBot(a, { name: "Atlas", harnessId: "fake" });
+    const chat = await startChat(a, { harnessId: "fake", workspaceId: ws.id, botId: bot.id });
+    await sendAndSettle(a, t, chat.chatId, "hello side");
+
+    const opened = await a.post(`/api/chats/${chat.chatId}/side`).send({ turn: 1, question: "why?" }).expect(201);
+    const result = opened.body as SideThreadResult;
+    const side = t.manager.get(result.snapshot.chatId);
+    await waitUntil(() => side.sessionId !== null);
+    const sessionId = side.sessionId as string;
+
+    // The side chat is hidden from the main session list, but the server still tags its session.
+    await waitUntil(() => t?.marks.get(sessionId)?.bot === bot.id);
+    expect(t.marks.get(sessionId)?.bot).toBe(bot.id);
   });
 });
