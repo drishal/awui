@@ -147,6 +147,8 @@ export type HarnessEvent =
       toolCallId: string;
       output: string;
       isError: boolean;
+      /** A result's own pre-bound metadata is complete; no second harness-output cut applies. */
+      truncated?: boolean;
       /** The result's structured side (Pi/omp `details`, Claude Code's tool_use_result): kept as the fallback for anything not yet normalized. */
       details?: unknown;
       /** What the result says, normalized by the adapter. The fold prefers it over `details`. */

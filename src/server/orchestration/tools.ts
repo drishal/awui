@@ -821,6 +821,8 @@ export interface ToolContext {
 export interface ToolOutput {
   text: string;
   data: unknown;
+  /** Set when this result is not prose for the ordinary 16 KiB output cut (its bounded metadata must stay intact). */
+  truncated?: boolean;
 }
 
 export function findTool(name: string): OrchTool | undefined {

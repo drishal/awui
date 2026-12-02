@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHandoffBundle, snapshotWorkingTree, transcriptDigest, uploadHandoff, type HandoffSnapshot } from "../mesh/handoff.js";
 import { isApproval } from "../../shared/approval.js";
+import { orchestrationCardText } from "../../shared/orchestration-card.js";
 import { cadenceLabel, cadenceProblem } from "../../shared/routine-schedule.js";
 import { MAX_DELEGATED_TASKS, type ChatItem, type ChatLineage, type ChatStatus, type DelegatedTaskView, type InteractionRequest, type InteractionAnswer, type NoticeAction, type Routine, type RoutineInput, type SendMode, type SessionUsage, type WorkspaceInfo } from "../../shared/protocol.js";
 import type { BoardManager } from "../boards/types.js";
@@ -328,8 +329,15 @@ export class Orchestrator {
     return this.deps.limits();
   }
 
-  /** Run one tool call as `caller`. The tool's own schema validates the arguments first. */
+  /** One result's data becomes one compact text record, appended for live streaming and native history. */
   async run(name: string, rawArgs: unknown, caller: Chat): Promise<ToolOutput> {
+    const output = await this.callTool(name, rawArgs, caller);
+    // The marker is supplementary bounded data, not ordinary prose to clip before a PR/CI result can be read.
+    return /^(?:pr_read|ci_logs|pr_watch|pr_unwatch|pr_create|ci_rerun|routine_propose)$/.test(name) ? { ...output, text: `${orchestrationCardText(name, output.data)}\n${output.text}`, truncated: false } : output;
+  }
+
+  /** Run one tool call as `caller`. The tool's own schema validates the arguments first. */
+  private async callTool(name: string, rawArgs: unknown, caller: Chat): Promise<ToolOutput> {
     const tool = findTool(name);
     if (!tool) throw denial(400, "unknown_tool", `No such tool: ${name}`);
     if (!this.limits.enabled) throw denial(404, "orch_off", "Orchestration is turned off in config.yml (orchestration.enabled)");
@@ -399,6 +407,7 @@ export class Orchestrator {
       default:
         throw denial(400, "unknown_tool", `${name} is not wired on this server yet`);
     }
+
   }
 
 
@@ -1574,21 +1583,21 @@ export class Orchestrator {
     await this.waitForRoutine(proposal.id, args.waitMs ?? DEFAULT_WAIT_MS);
     const settled = await this.proposals.get(proposal.id);
     if (!settled || settled.state === "pending" || settled.state === "creating") {
-      return { text: `Still waiting for the person to answer the routine card (“${name}”). Ask again later, or the person answers the card on this chat.`, data: { proposalId: proposal.id, state: "pending" } };
+      return { text: `Still waiting for the person to answer the routine card (“${name}”). Ask again later, or the person answers the card on this chat.`, data: { proposalId: proposal.id, state: "pending", name, cadence: (settled ?? proposal).cadence } };
     }
     if (settled.state === "created") {
       const turnedOn = settled.routineEnabled === true;
       return {
         text: `The person accepted the routine (“${settled.name}”, ${cadenceLabel(settled.cadence)}): it is in the Routines dialog, ${turnedOn ? "switched on" : "switched off until they turn it on"}.`,
-        data: { proposalId: settled.id, routineId: settled.routineId, enabled: turnedOn, state: settled.state },
+        data: { proposalId: settled.id, routineId: settled.routineId, enabled: turnedOn, state: settled.state, name: settled.name, cadence: settled.cadence },
       };
     }
     // A create that failed says why, in the same words the card carries; a person's own Decline is
     // just that, and no routine was made either way.
     const refused = this.routineRefusals.get(proposal.id);
     this.routineRefusals.delete(proposal.id);
-    if (refused !== undefined) return { text: `Not added: ${refused}`, data: { proposalId: proposal.id, state: settled.state } };
-    return { text: `The person declined the routine (“${name}”); nothing was created.`, data: { proposalId: proposal.id, state: settled.state } };
+    if (refused !== undefined) return { text: `Not added: ${refused}`, data: { proposalId: proposal.id, state: settled.state, name: settled.name, cadence: settled.cadence } };
+    return { text: `The person declined the routine (“${name}”); nothing was created.`, data: { proposalId: proposal.id, state: settled.state, name: settled.name, cadence: settled.cadence } };
   }
 
   /** Park until the routine card is answered, or the cap passes. No timer survives the answer. */

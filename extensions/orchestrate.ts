@@ -38,6 +38,8 @@ interface OrchAnswer {
   text?: string;
   code?: string;
   message?: string;
+  /** The server has already bounded this result's metadata; the reducer must not re-cut it. */
+  truncated?: boolean;
 }
 
 interface Api {
@@ -84,7 +86,7 @@ export default function orchestrate(pi: Api): void {
       const reason = error instanceof Error ? error.message : String(error);
       return { content: [text(`could not reach the chat's orchestration endpoint: ${reason}`)], details: {}, isError: true };
     }
-    if (answer.ok === true) return { content: [text(answer.text ?? "")], details: {} };
+    if (answer.ok === true) return { content: [text(answer.text ?? "")], details: { truncated: answer.truncated === true } };
     const code = answer.code ?? "unknown_error";
     // The typed denial code rides in details, so the chat surface can show it without parsing the sentence.
     return { content: [text(`${code}: ${answer.message ?? "the call failed"}`)], details: { denial: code }, isError: true };

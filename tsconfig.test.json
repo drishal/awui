@@ -2,6 +2,7 @@
   "extends": "./tsconfig.server.json",
   "compilerOptions": {
     "noEmit": true,
+    "jsx": "react-jsx",
     "rootDir": ".",
     "types": [
       "node"

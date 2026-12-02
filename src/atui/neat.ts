@@ -20,6 +20,7 @@ import { relativePath, type Turn } from "../web/turns.js";
 import { todoEntries, type TodoEntry } from "../shared/todo-entries.js";
 import { isPlanCall, toolSentence, toolWords } from "../shared/tool-row.js";
 
+import { orchestrationCard } from "../shared/orchestration-card.js";
 export interface NeatRow {
   label: string;
   detail?: string;
@@ -107,6 +108,8 @@ export function neatRow(item: ToolItem, workspace: string): NeatRow {
   // The sentence's target with what follows it: "the plan (2 steps)", "github: list issues".
   const subject = sentence.rest?.startsWith(":") ? `${sentence.target}${sentence.rest}` : [sentence.target, sentence.rest].filter(Boolean).join(" ");
 
+  const orchestration = orchestrationCard(item);
+  if (orchestration) return row(orchestration.heading, { facts: [...orchestration.facts, ...(orchestration.log === undefined ? [] : [clip(orchestration.log.split("\n").find((line) => line.trim()) ?? "", 120)])] });
   const kind = item.toolKind;
   // The row family is resolved before the category: a server's `list_issues` is that server's
   // call rather than a search, and a plan or a todo list is neither "other" nor a write.

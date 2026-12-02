@@ -16,6 +16,7 @@ import { echoesDiff } from "../../shared/tool-row.js";
 import { FileLink } from "./FileLink.js";
 import { JsonTree } from "./JsonTree.js";
 
+import { orchestrationCard } from "../../shared/orchestration-card.js";
 type Args = Record<string, unknown>;
 
 /** The arguments the server stored, when they are a JSON object. */
@@ -386,6 +387,19 @@ function CallBody({ item, workspace }: { item: ToolItem; workspace: string }) {
     </div>
   );
 
+  const orchestration = orchestrationCard(item);
+  if (orchestration) {
+    return card(
+      <CardHead icon={<IconFile size={13} />} repeats="all">{orchestration.heading}</CardHead>,
+      <>
+        <div className="io-section">
+          {orchestration.facts.map((fact, index) => <div key={index}>{fact}</div>)}
+        </div>
+        {orchestration.log === undefined ? null : <pre className="io-text">{orchestration.log}</pre>}
+        {item.truncated ? <span className="io-label">Result truncated; summarized from the retained output</span> : null}
+      </>,
+    );
+  }
   if ((item.category === "edit" || item.category === "write") && item.diff) {
     // A harness that acknowledges an edit with its own tally ("Edited src/app.ts (+1 −1)") repeats what the row's
     // sentence and facts already say, and a note under the diff repeats it a third time: leave the echo out when it

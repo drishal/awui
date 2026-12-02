@@ -1084,7 +1084,7 @@ export async function createApp(deps: AppDeps) {
       const chat = orchCaller(req);
       const input = body(orchCallSchema, req);
       const out = await orchestration.run(input.tool, input.args ?? {}, chat);
-      res.json({ ok: true, text: out.text, data: out.data });
+      res.json({ ok: true, text: out.text, data: out.data, ...(out.truncated !== undefined ? { truncated: out.truncated } : {}) });
     } catch (error) {
       if (!orchFailed(res, error)) throw error;
     }

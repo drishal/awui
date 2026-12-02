@@ -562,7 +562,7 @@ class EventReducer {
         // leaves that reference on the result's last line instead.
         const renderCall = this.renderCalls.delete(event.toolCallId);
         const marked = renderCall ? splitRenderMarker(event.output) : null;
-        const bounded = boundText(marked?.details ? marked.text : event.output);
+        const bounded = "truncated" in event ? { text: event.output, truncated: event.truncated === true } : boundText(marked?.details ? marked.text : event.output);
         const base: ToolItem =
           item && item.kind === "tool"
             ? item
@@ -573,7 +573,7 @@ class EventReducer {
                 args: "",
                 status: "running",
                 output: "",
-                truncated: false,
+                truncated: event.truncated ?? false,
                 category: "other",
                 summary: "",
                 paths: [],
