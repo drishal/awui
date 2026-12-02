@@ -129,23 +129,7 @@ export function orderBots(bots: readonly BotProfile[]): BotProfile[] {
   return [...bots].sort((a, b) => lead(b) - lead(a));
 }
 
-/** The hidden envelope's own markers: a bot's prompt carries how the bot works inside them (server/envelope.ts). */
-const ENVELOPE_START = "<<<AWUI_BOARD_CONTROL";
-const ENVELOPE_END = "AWUI_BOARD_CONTROL";
-
-/**
- * A thread's title as the person wrote it. A harness names a session after its first prompt, and a bot's first
- * prompt carries the hidden envelope, so the marker and what it wraps are dropped for display (the stored title
- * is untouched). A title cut off inside the envelope leaves nothing, which the caller words itself.
- */
-export function threadTitle(title: string): string {
-  let text = title;
-  for (let at = text.indexOf(ENVELOPE_START); at >= 0; at = text.indexOf(ENVELOPE_START)) {
-    const end = text.indexOf(ENVELOPE_END, at + ENVELOPE_START.length);
-    text = end < 0 ? text.slice(0, at) : `${text.slice(0, at)} ${text.slice(end + ENVELOPE_END.length)}`;
-  }
-  return text.replace(/\s+/g, " ").trim();
-}
+export { threadTitle } from "./plain-title.js";
 
 /** `provider/id` shown as the id alone, as a chat's speaker line shows it (the whole id stays on hover). */
 export function shortModel(model: string): string {

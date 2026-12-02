@@ -3,9 +3,29 @@
 // backticked span reads as noise. Display only: the title itself (rename, search, export,
 // accessible names a test or a screen reader already knows) keeps its characters. Pure.
 
-/** The title with inline Markdown markers taken out (emphasis, code, strikes, links, a leading heading/list/quote marker); the original when nothing would be left. */
+/** The hidden envelope's own markers: a bot's prompt carries how the bot works inside them (server/envelope.ts). */
+const ENVELOPE_START = "<<<AWUI_BOARD_CONTROL";
+const ENVELOPE_END = "AWUI_BOARD_CONTROL";
+
+/**
+ * A thread's title as the person wrote it. A harness names a session after its first prompt, and a bot's first
+ * prompt carries the hidden envelope, so the marker and what it wraps are dropped for display (the stored title
+ * is untouched). A title cut off inside the envelope leaves nothing, which the caller words itself.
+ */
+export function threadTitle(title: string): string {
+  let text = title;
+  for (let at = text.indexOf(ENVELOPE_START); at >= 0; at = text.indexOf(ENVELOPE_START)) {
+    const end = text.indexOf(ENVELOPE_END, at + ENVELOPE_START.length);
+    text = end < 0 ? text.slice(0, at) : `${text.slice(0, at)} ${text.slice(end + ENVELOPE_END.length)}`;
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The title with inline Markdown markers and the hidden bot envelope taken out (emphasis, code, strikes, links, a leading heading/list/quote marker); the original when nothing would be left. */
 export function plainTitle(title: string): string {
-  const plain = title
+  // Envelope first: its JSON is not the person's words, and stripping Markdown inside it is not useful.
+  const withoutEnvelope = threadTitle(title);
+  const plain = withoutEnvelope
     // A link or image keeps its words: [text](url) → text.
     .replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, "$1")
     // Code spans: `x`, ``x``.
@@ -18,5 +38,8 @@ export function plainTitle(title: string): string {
     .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d{1,3}[.)])\s+/, "")
     .replace(/\s+/g, " ")
     .trim();
-  return plain || title;
+  // A cut-off envelope leaves no words: return "" so the caller keeps its own fallback ("New chat"/etc.),
+  // but preserve the original-title fallback for a normal title that Markdown stripping empties.
+  if (plain) return plain;
+  return withoutEnvelope !== title.trim().replace(/\s+/g, " ") ? "" : title;
 }

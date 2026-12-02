@@ -12,7 +12,7 @@ import { isModKey } from "../shortcuts.js";
 import { plainTitle } from "../plain-title.js";
 import { rowState, rowSubline } from "../session-state.js";
 import { shortAgo } from "../turns.js";
-import { buildTeam, shortModel, threadTitle, type TeamBot, type TeamThread } from "../team.js";
+import { buildTeam, shortModel, type TeamBot, type TeamThread } from "../team.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { RoomList } from "./RoomList.js";
 import { WorkingRing } from "./WorkingRing.js";
@@ -194,7 +194,7 @@ function ThreadRow({ thread, active, working, onOpen }: {
   const harnessName = thread.harnessName;
   // A bot's first prompt carries the hidden envelope and the harness named the session after it: the row shows
   // what the person wrote, and names the chat itself when that leaves nothing to read.
-  const title = plainTitle(threadTitle(s.title)) || "Bot chat";
+  const title = plainTitle(s.title) || "Bot chat";
   return (
     <li className="session-item team-thread">
       <button

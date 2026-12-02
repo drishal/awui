@@ -7,7 +7,6 @@
 import type { BotProfile, ProjectSession, RoomSummary, SessionsOverview, WorkspaceInfo } from "../shared/protocol.js";
 import { plainTitle } from "./plain-title.js";
 import { isWorking, recency } from "./session-groups.js";
-import { threadTitle } from "./team.js";
 
 export type BoardColumn = "needs" | "working" | "done";
 
@@ -181,7 +180,7 @@ export function boardBots(overview: SessionsOverview, bots: readonly BotProfile[
  * so rather than wearing the marker.
  */
 export function cardTitle(s: ProjectSession): string {
-  return plainTitle(threadTitle(s.title)) || (s.bot ? "Bot chat" : "New chat");
+  return plainTitle(s.title) || (s.bot ? "Bot chat" : "New chat");
 }
 
 /** A card's pull request badge, if its project has one: the words and the link. */

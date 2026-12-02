@@ -24,4 +24,11 @@ describe("plainTitle", () => {
     expect(plainTitle("**")).toBe("**");
     expect(plainTitle("")).toBe("");
   });
+
+  it("strips the hidden bot envelope for display", () => {
+    expect(plainTitle('<<<AWUI_BOARD_CONTROL{"version":1,"bot":{"id":"b"}}AWUI_BOARD_CONTROL now starts the work')).toBe("now starts the work");
+    // A cut-off envelope leaves no words; the caller keeps its own fallback.
+    expect(plainTitle('<<<AWUI_BOARD_CONTROL{"version":1,"bot":{"id":"34e37786')).toBe("");
+    expect(plainTitle('<<<AWUI_BOARD_CONTROL{"version":1,"bot":{"id":"34e37786') || "New chat").toBe("New chat");
+  });
 });
