@@ -31,6 +31,19 @@ afterEach(() => {
   clearDirenvCache();
 });
 
+/**
+ * The caller's system directory: wherever this machine keeps `sh`, since the spawn fails with ENOENT when no shell is
+ * on the PATH it is given. NixOS keeps it in /run/current-system/sw/bin (no /usr/bin/sh there); elsewhere it is
+ * /usr/bin or /bin, or a Nix profile on another distribution. NixOS's place is asked first, then the PATH this test
+ * runs under (a devenv or nix shell's own `sh`), then the standard places.
+ */
+function systemBinDir(): string {
+  const candidates = ["/run/current-system/sw/bin", ...(process.env.PATH ?? "").split(path.delimiter), "/usr/bin", "/bin"];
+  const found = candidates.find((dir) => dir && path.isAbsolute(dir) && existsSync(path.join(dir, "sh")));
+  if (!found) throw new Error("no sh in /run/current-system/sw/bin, on PATH, in /usr/bin or in /bin");
+  return found;
+}
+
 describe.skipIf(!HAS_DIRENV)("direnv spawn env", () => {
   it("finds the nearest .envrc up the tree and none without one", () => {
     const root = makeProject();
@@ -67,7 +80,8 @@ describe.skipIf(!HAS_DIRENV)("direnv spawn env", () => {
     writeFileSync(path.join(piBin, "pi"), "#!/bin/sh\nprintf 'resolved pi via inherited PATH\\n'\n", { mode: 0o755 });
     writeFileSync(path.join(proj, ".envrc"), `export PATH=${JSON.stringify(cargo)}\nexport DEVENV_ROOT=${JSON.stringify(proj)}\nexport CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=/nix/store/project-mingw-cc\n`);
     expect(allowEnvrc(proj)).toBe(true);
-    const callerEnv = { ...process.env, PATH: `${piBin}:/run/current-system/sw/bin`, DEVENV_ROOT: "/another/project", AWUI_RENDER_TOKEN: "chat-token" };
+    const system = systemBinDir();
+    const callerEnv = { ...process.env, PATH: `${piBin}:${system}`, DEVENV_ROOT: "/another/project", AWUI_RENDER_TOKEN: "chat-token" };
     const child = spawnHarness("sh", ["-c", "printf '%s\\n' \"$DEVENV_ROOT\" \"$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER\" \"$AWUI_RENDER_TOKEN\"; cargo; pi"], { cwd: proj, env: callerEnv });
     let stdout = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
