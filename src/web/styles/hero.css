@@ -242,7 +242,7 @@ button.folder-chip {
 }
 
 button.folder-chip:hover {
-  background: var(--hover-strong, var(--hover));
+  background: var(--hover);
 }
 
 .folder-chip-name {

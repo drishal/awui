@@ -202,7 +202,7 @@
 }
 
 .composer-paste .paste-label strong {
-  color: var(--ink);
+  color: var(--text);
   font-weight: 600;
 }
 

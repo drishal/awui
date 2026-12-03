@@ -630,7 +630,7 @@
 }
 
 .harness-row:hover:not(:disabled) {
-  background: var(--hover-strong, var(--hover));
+  background: var(--hover);
 }
 
 .harness-row .harness-dot {

@@ -193,7 +193,7 @@
    a cwd the caller names, so the menu asks for it before the tab exists. */
 .terminal-new-cwd-label {
   padding: 4px 10px 2px;
-  color: var(--text-dim);
+  color: var(--muted-text);
   font-size: 11px;
 }
 
@@ -215,7 +215,7 @@
 }
 
 .terminal-new-open:disabled {
-  color: var(--text-dim);
+  color: var(--muted-text);
   cursor: not-allowed;
 }
 

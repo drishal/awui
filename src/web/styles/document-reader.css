@@ -169,7 +169,7 @@
 .document-source {
   max-width: 100%;
   overflow: auto;
-  font: 12px/1.65 var(--mono);
+  font: 12px/1.65 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -201,7 +201,7 @@
   max-width: 240px;
   padding: 8px 10px;
   border: 1px solid var(--hairline);
-  font: 12px/1.45 var(--mono);
+  font: 12px/1.45 var(--font-mono);
   text-align: left;
   vertical-align: top;
   overflow-wrap: anywhere;

@@ -70,7 +70,7 @@
 .guest-notice {
   margin: 0;
   font-size: 13px;
-  color: var(--success, var(--text));
+  color: var(--text);
 }
 
 .guest-form {
