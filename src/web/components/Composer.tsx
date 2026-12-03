@@ -932,7 +932,7 @@ export function Composer({
   }, [chat.items, chat.status, chat.runStartedAt, chat.workspace.path]);
 
   // The transcript scrolls on under the dock (conversation.css): its column learns the dock's height, so the thread
-  // keeps that much room below its last line and the jump pill stands just above the dock, whatever the dock holds.
+  // keeps that much room below its last line and the jump arrow stands just above the dock, whatever the dock holds.
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = root.current;

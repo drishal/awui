@@ -614,7 +614,7 @@
   animation: fade-in 0.2s ease;
 }
 
-/* The jump pill rises in on the spring and sinks out quickly (useLeave keeps it drawn through the exit). */
+/* The jump arrow rises in on the spring and sinks out quickly (useLeave keeps it drawn through the exit). */
 .jump {
   animation: rise-in-corner var(--dur-spring) var(--spring);
 }

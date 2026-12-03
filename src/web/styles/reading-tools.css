@@ -3,7 +3,7 @@
    theme tokens (tokens.css): no literal colour, no inline sizes the density
    tokens do not already carry. Chapters were a floating outline over the
    thread's right edge; they are one card in the panel's own stack, so the
-   transcript's corner belongs to the find bar, the jump pill and the tick rail. */
+   transcript's corner belongs to the find bar, the jump arrow and the tick rail. */
 
 /* A code block's sticky header keeps Wrap/Copy/Run reachable while a long block
    scrolls under it. The sticky face is the block's own code background, so it

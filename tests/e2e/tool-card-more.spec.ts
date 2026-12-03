@@ -32,8 +32,23 @@ test("Jump to latest never covers the final row's chevron", async ({ page }) => 
   await conversation.hover();
   await page.mouse.wheel(0, -700);
   await page.waitForTimeout(300);
-  const jump = page.getByRole("button", { name: "Jump to latest" });
-  await expect(jump).toBeVisible();
+  const wrap = page.locator(".conversation-wrap");
+  const jump = page.getByRole("button", { name: "Jump to latest", exact: true });
+  await expect(jump).toBeAttached();
+  await expect(jump).toHaveCSS("border-radius", "999px");
+  await page.locator(".chat-header").hover();
+  await page.locator(".chat-header h1").click();
+  await expect(jump).toHaveCSS("opacity", "0");
+  await expect(jump).toHaveText("");
+  await wrap.hover({ position: { x: 20, y: 20 } });
+  await expect(jump).toHaveCSS("opacity", "1");
+  const [arrow, view] = [await jump.boundingBox(), await wrap.boundingBox()];
+  expect(arrow!.width).toBe(32);
+  expect(arrow!.height).toBe(arrow!.width);
+  expect(arrow!.x).toBeGreaterThan(view!.x + view!.width - 80);
+  await jump.focus();
+  await page.locator(".chat-header").hover();
+  await expect(jump).toHaveCSS("opacity", "1");
   // The first one opens from the real row control. Manual history inspection must not repin and cover this
   // same chevron under Jump; it stays visible only until the user explicitly asks to follow the newest output.
   await page.getByTestId("tool-row").last().locator(".tool-chevron").click();

@@ -1687,7 +1687,7 @@ export function Conversation({
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const [showJump, setShowJump] = useState(false);
-  // The pill stays drawn through its exit, so leaving is a quick sink, not a cut.
+  // The arrow stays drawn through its exit, so leaving is a quick sink, not a cut.
   const jumpShown = useLeave(showJump);
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const cache = useRef(new Map<string, Turn>());
@@ -2201,9 +2201,8 @@ export function Conversation({
         onBeforeGo={leaveEnd}
       />
       {jumpShown.render ? (
-        <button type="button" className={`jump${jumpShown.leaving ? " is-leaving" : ""}`} tabIndex={jumpShown.leaving ? -1 : undefined} onClick={jump}>
+        <button type="button" className={`jump${jumpShown.leaving ? " is-leaving" : ""}`} aria-label="Jump to latest" title="Jump to latest" tabIndex={jumpShown.leaving ? -1 : undefined} onClick={jump}>
           <IconChevronDown size={14} aria-hidden="true" />
-          <span>Jump to latest</span>
         </button>
       ) : null}
     </div>

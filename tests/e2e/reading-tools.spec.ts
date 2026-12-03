@@ -217,6 +217,27 @@ test.describe("phone chapters", () => {
   });
 });
 
+test.describe("jump to latest on touch", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("the circular arrow stays reachable without hover", async ({ page }) => {
+    await signInAndOpen(page);
+    await openChat(page);
+    await sendAndWait(page, "first phone chapter");
+    await sendAndWait(page, "slow sticky second phone chapter");
+    await page.getByRole("button", { name: "Expand chat context", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Active chat context" });
+    await sheet.locator(".context-section-chapters .context-row").last().click();
+    const jump = page.getByRole("button", { name: "Jump to latest", exact: true });
+    await expect(jump).toBeAttached();
+    await expect(jump).toHaveCSS("opacity", "1");
+    await expect(jump).toHaveCSS("border-radius", "999px");
+    await expect(jump).toHaveText("");
+    await jump.tap();
+    await expect(jump).toBeHidden();
+  });
+});
+
+
 test("context detail and usage projector state what was measured and what is a projection", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);

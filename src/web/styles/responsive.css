@@ -113,7 +113,7 @@
 
   /* A phone has a notch and a rounded edge: the transcript keeps a real gutter on both sides and stays clear of the
      home indicator, so no line starts or ends under the curve. Its foot reserves the page's own margin, not a lane
-     for the jump pill: the pill floats only while the reader is scrolled up (Conversation's showJump), and it carries
+     for the jump arrow: the arrow floats only while the reader is scrolled up (Conversation's showJump), and it carries
      its own clearance above the home indicator below. The 40px at the top is the same reserve the desk keeps: the
      top fade's height, so the first row starts clear of it. The last turn keeps the bottom fade's room itself. */
   .thread {
