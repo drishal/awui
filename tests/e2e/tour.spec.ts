@@ -137,3 +137,23 @@ test("walk every PR file in reading order and consciously rewrite a moved-head g
   await expect(page.locator(".tour-step strong")).toHaveText("tests/core.spec.ts");
   await expect(page.getByRole("button", { name: "Back to pull request", exact: true })).toBeVisible();
 });
+
+test("Write with the chat's agent fills the pull request form from the branch, and nothing is created", async ({ page, request }) => {
+  const workspace = (await (await request.post(`${base}/api/workspaces/open`, { data: { path: project } })).json()) as { id: string };
+  const chat = (await (await request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId: workspace.id } })).json()) as { chatId: string };
+  await page.goto(`${base}/#chat=${chat.chatId}`);
+  await page.getByRole("button", { name: "GitHub and pull requests" }).click();
+  const compose = page.getByRole("region", { name: "New pull request" });
+  await compose.getByRole("textbox", { name: "Target branch" }).fill("tour");
+  await compose.getByRole("button", { name: "Write with Fake" }).click();
+  await expect(compose.getByRole("textbox", { name: "Title" })).toHaveValue("Describe the work on tour");
+  await expect(compose.getByRole("textbox", { name: "Description" })).toHaveValue(/## Changes/);
+  await expect(compose.getByText(/^Written by Fake/)).toBeVisible();
+  // The writer was a hidden chat: the sidebar lists only the chat that asked.
+  await expect(page.getByRole("button", { name: /Pull request draft/ })).toHaveCount(0);
+  // Stacking is folded away until asked for, and its fold turns the one action into the stack's.
+  await expect(compose.getByRole("button", { name: "Create pull request" })).toBeVisible();
+  await compose.getByRole("button", { name: "Stack it on another pull request" }).click();
+  await compose.getByRole("textbox", { name: "Stack above (PR number)" }).fill("42");
+  await expect(compose.getByRole("button", { name: "Stack above #42" })).toBeVisible();
+});

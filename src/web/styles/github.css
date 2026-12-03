@@ -1,12 +1,12 @@
-/* GitHub project actions in one pane beside the chat: status, then deliberate writes. The head stays put and the
-   body scrolls, as the document reader's does. */
+/* GitHub project actions in one pane beside the chat, in the Git sheet's language (status-stack.css): a head with the
+   title and the remote, one facts card, then a card per part on the well. The head stays put and the body scrolls. */
 .github-pane {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--surface);
+  background: var(--inset-well);
   color: var(--text);
 }
 .github-head {
@@ -14,54 +14,132 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 8px 12px;
+  min-height: 57px;
+  padding: 8px 10px 8px 16px;
   border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
 }
-.github-head > .icon { flex: none; color: var(--muted-text); }
-.github-head h2 {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  overflow: clip;
-  font-size: 13px;
-  font-weight: 550;
-  line-height: 20px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.github-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.github-head .git-title p { margin: 2px 0 0; font-size: 12px; }
 .github-body {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 10px;
   min-height: 0;
-  padding: 14px 16px 24px;
+  padding: 12px 14px 28px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-.github-body h3 { margin: 22px 0 8px; font-size: 13px; font-weight: 600; }
-.github-body > p { font-size: 13px; }
-@media (pointer: coarse) {
-  .github-head .icon-btn { min-width: 44px; min-height: 44px; }
+.github-body > .git-facts { margin: 0; }
+.github-body > .git-write-error { margin: 0 2px; }
+.github-upstream > .btn { margin-left: auto; }
+/* A row holding a button is taller than its label's line: the label sits on the row's middle, not its top. */
+.github-body > .git-facts { align-items: center; }
+.github-body > .git-facts > dt { line-height: 28px; }
+.github-body > .git-facts > dd { min-height: 28px; }
+
+/* One part of the pane: the facts card's face, its label in the Git sheet's group-head style. */
+.github-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--card);
 }
-.github-status { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--text); margin-bottom: 8px; }
-.github-status > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.github-remote { overflow-wrap: anywhere; }
-.github-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
-.github-checks { display: grid; gap: 6px; list-style: none; padding: 0; font-size: 13px; }
-.github-checks li { display: flex; align-items: center; gap: 12px; min-height: 32px; }
-.github-checks li > :first-child { flex: 1; min-width: 0; }
+.github-card > .git-group-head { margin: 0; }
+.github-card-text { margin: 0; color: var(--muted-text); font-size: 12px; line-height: 1.5; }
+.github-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.github-note > .icon { flex: none; margin-top: 2px; color: var(--accent); }
+
+.github-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.github-actions.is-end { justify-content: flex-end; }
+.github-check-row { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; cursor: pointer; }
+.github-repair { display: grid; gap: 10px; padding-top: 2px; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.github-repair p { margin: 0; }
+
+/* A state as a small chip: open, draft, merged, closed. Tinted from the status tokens, never a fixed colour. */
+.github-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted-text);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 18px;
+}
+.github-chip.is-open { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.github-chip.is-draft { color: var(--text-2); }
+.github-chip.is-merged { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.github-chip.is-closed { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+
+.github-checks { display: grid; gap: 2px; list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.github-checks li { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 4px; border-radius: var(--r-sm); }
+.github-checks li:hover { background: var(--hover); }
+.github-check-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.github-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-text); }
+.github-dot.is-pass { background: var(--ok); }
+.github-dot.is-fail, .github-dot.is-failure, .github-dot.is-error, .github-dot.is-cancel { background: var(--danger); }
+.github-dot.is-pending, .github-dot.is-running { background: var(--warn); }
 .github-check { color: var(--muted-text); }
 .github-check.is-pass { color: var(--ok); }
 .github-check.is-fail, .github-check.is-failure { color: var(--danger); }
 .github-check.is-pending, .github-check.is-running { color: var(--warn); }
-.notice-info { margin: 12px 0; overflow-wrap: anywhere; }
+
 /* Stacked PRs: one row per layer, its state and target readable at a glance. */
-.github-stack { display: grid; gap: 6px; list-style: none; padding: 0; margin: 0 0 8px; }
-.github-stack-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 32px; }
-.github-stack-title { min-width: 0; flex: 1 1 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.github-stack { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0; font-size: 12px; }
+.github-stack-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 30px; }
+.github-stack-title { min-width: 0; flex: 1 1 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .github-stack-base { font: 12px var(--font-mono); overflow-wrap: anywhere; }
 .github-stack-checks { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
-.github-check.is-merged { color: var(--muted-text); }
-.github-check.is-open { color: var(--warn); }
+
+/* The new pull request: title and description stacked full width (labels over fields, so a narrow pane keeps the
+   whole field), the target inline, the stack fold, then the one primary action at the end. */
+.github-compose-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.github-write { gap: 6px; color: var(--accent); }
+.github-write:disabled { color: var(--muted-text); }
+.github-field { display: grid; gap: 6px; color: var(--muted-text); font-size: 12px; }
+.github-field > .input { width: 100%; font-size: 13px; }
+.github-field > textarea.input { min-height: 140px; resize: vertical; line-height: 1.5; }
+.github-field.is-inline { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 10px; }
+.github-written { margin: -2px 0 0; color: var(--muted-text); font-size: 11px; }
+.github-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.github-fold:hover { color: var(--text); }
+.github-fold[aria-expanded="true"] > .fold-chevron { transform: rotate(90deg); }
+.github-stack-fields { display: grid; gap: 10px; padding: 2px 0 4px; }
+
+/* The PR tour's stale-guide notice. */
+.notice-info { margin: 12px 0; overflow-wrap: anywhere; }
+
+@media (pointer: coarse) {
+  .github-head .icon-btn { min-width: 44px; min-height: 44px; }
+}
 
 /* Proposal fields may be long; the task list scrolls without losing the existing dialog shell. */
 .dialog:has(.worker-plan-editor) { height: min(86dvh, 760px); }

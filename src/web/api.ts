@@ -34,6 +34,8 @@ export interface ApiInit {
   body?: unknown;
   /** Send this key again to retry the same call; a fresh one is minted when it is absent. */
   idempotencyKey?: string;
+  /** Cancels a mutating call still on the wire (a long one the person can Stop); reads are shared and never cancelled. */
+  signal?: AbortSignal;
 }
 
 /** What one fetch answered, as text: shared by the callers of one read, each parsing its own copy. */
@@ -52,11 +54,12 @@ interface Answer {
  */
 const reading = new Map<string, Promise<Answer>>();
 
-async function send(path: string, method: string, headers: Record<string, string>, body: string | null): Promise<Answer> {
+async function send(path: string, method: string, headers: Record<string, string>, body: string | null, signal?: AbortSignal): Promise<Answer> {
   let res: Response;
   try {
-    res = await fetch(path, { method, headers, body, credentials: "same-origin", cache: "no-store" });
+    res = await fetch(path, { method, headers, body, credentials: "same-origin", cache: "no-store", signal });
   } catch {
+    if (signal?.aborted) throw new ApiError(0, "aborted", "Stopped");
     throw new ApiError(0, "network", "Cannot reach the server");
   }
   return { ok: res.ok, status: res.status, statusText: res.statusText, text: await res.text().catch(() => "") };
@@ -87,7 +90,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   } else {
     if (key !== null) reading.clear();
     try {
-      answer = await send(path, method, headers, body);
+      answer = await send(path, method, headers, body, init.signal);
     } finally {
       if (key !== null) reading.clear();
     }

@@ -3377,7 +3377,7 @@ export function App() {
           {workPane.value && chat ? <div className={`work-panel-slot is-${workPane.value.kind}${workPane.motion}`}>
             <PaneResizer kind={workPane.value.kind} label={workPane.value.kind === "github" ? "Resize the GitHub panel" : "Resize the terminal"} width={panes.widths[workPane.value.kind] ?? null} onCommit={panes.commit} />
             <LazyPanel>{workPane.value.kind === "github"
-              ? <GitHubPanel workspace={workPane.value.workspace} chat={chat} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => setToolPanel(null)} />
+              ? <GitHubPanel workspace={workPane.value.workspace} chat={chat} agentName={boot.harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => setToolPanel(null)} />
               : <TerminalPanel workspace={workPane.value.workspace} onClose={() => setToolPanel(null)} />}</LazyPanel>
           </div> : null}
           {(() => {
