@@ -230,6 +230,10 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   waterfall.ts                A turn's time as rows on a nice axis (steps, calls, subagent runs, the slowest call), for the Timing dialog (pure).
   sticky-prompt.ts            The sticky prompt bar: which turn's prompt has scrolled out above the view (pure; StickyPrompt.tsx measures and draws).
   toast-stack.ts              The notice stack: order, the cap of three plus "+N", merging a chat's repeats, timers that hold while hovered (pure; ToastStack.tsx draws it).
+  unified-navigation.ts          Per-browser unified navigation preference and optional harness filter, stable row identity, and
+                              metadata Browse's filtering. No protocol change, transcript mirror, or harness switch.
+  components/UnifiedRecentSidebar.tsx  Experimental unified attention-first session navigation; shared native row lifecycle,
+                              bulk selection, neutral project/team paths. The classic Sidebar is restored when turned off.
   sidebar-filter.ts           The sidebar's filters: the quick chips (Running, Needs you, Today) and the hide menu (sleeping, default
                               branch, started by a routine or an agent): matching, counts, provenance text, and the narrowed overview.
   session-state.ts, sidebar-view.ts, recent-view.ts, team.ts   The sidebar's pure models: a row's title, facts and state (its words are the button's

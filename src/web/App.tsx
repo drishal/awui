@@ -81,7 +81,7 @@ import { fetchPins } from "./page-actions.js";
 import { LoginForm } from "./components/LoginForm.js";
 import { StartScreen } from "./components/StartScreen.js";
 import { ToolStyleContext } from "./tool-style.js";
-import { Sidebar, type MarkChange } from "./components/Sidebar.js";
+import { NavigationSidebar as Sidebar, type MarkChange } from "./components/Sidebar.js";
 import { SidebarRail } from "./components/SidebarRail.js";
 import { SidebarResizer } from "./components/SidebarResizer.js";
 import { StatusBar } from "./components/StatusBar.js";
@@ -3708,6 +3708,7 @@ export function App() {
         <ChatSearch
           harnesses={available}
           initialQuery={chatSearch}
+          overview={overview}
           onOpen={(r, word, ws) => {
             setFindAsk({ query: word, nonce: Date.now(), sessionId: r.session.id, chatId: r.session.liveChatId ?? null });
             void openSession(r.session, ws ? { workspace: ws } : {});

@@ -5,7 +5,7 @@
 // the harness: Hermes keeps no file, so only its titles and live chats are
 // searched) and kept as plain text. Bounded: a time budget, a cap on hits,
 // and each session's text cut, so a search over a long history stays quick.
-import type { ChatItem, ChatSearch, ChatSearchHit, ChatSearchKind, ChatSearchResult, ProjectSession, WorkspaceInfo } from "../shared/protocol.js";
+import type { AssistantItem, ChatItem, ChatSearch, ChatSearchHit, ChatSearchKind, ChatSearchResult, ProjectSession, WorkspaceInfo } from "../shared/protocol.js";
 
 /** One piece of a chat a search looks at. */
 export interface SearchEntry {
@@ -14,12 +14,17 @@ export interface SearchEntry {
   text: string;
 }
 
+export const METADATA_QUERY = "\0metadata";
+
 /** A session the search may read, and how. */
 export interface SearchTarget {
   session: ProjectSession;
   /** Its items, or null when they cannot be read without starting the harness. */
   read: () => Promise<ChatItem[] | null>;
+  /** No transcript reader without starting a harness (e.g. Hermes history). */
+  unreadable?: boolean;
 }
+
 
 /** A message's text past this is not searched. */
 const ENTRY_CHARS = 20_000;
@@ -132,6 +137,8 @@ export function sessionHits(title: string, entries: SearchEntry[], words: string
 export class ChatSearcher {
   private cache = new Map<string, { version: string; entries: SearchEntry[] | null; chars: number }>();
   private cachedChars = 0;
+  private failed = new Set<string>();
+
   private warming = false;
 
   private remember(id: string, version: string, entries: SearchEntry[] | null): void {
@@ -164,21 +171,26 @@ export class ChatSearcher {
     })();
   }
 
+  private models = new Map<string, string | null>();
   private async entriesOf(target: SearchTarget): Promise<SearchEntry[] | null> {
     const { session } = target;
     // A live chat changes under its version: read it each time (it is in memory).
     const version = session.liveChatId ? null : `${session.updatedAt ?? ""}`;
     const hit = version === null ? undefined : this.cache.get(session.id);
     if (hit && hit.version === version) return hit.entries;
-    const items = await target.read().catch(() => null);
+    const items = await target.read().catch(() => { if (!target.unreadable) { this.failed.add(session.id); this.models.set(session.id, null); } return null; });
     const entries = items ? searchEntries(items) : null;
+    if (items) this.models.set(session.id, [...items].reverse().find((item): item is AssistantItem => item.kind === "assistant" && item.model !== undefined)?.model ?? null);
     if (version !== null) this.remember(session.id, version, entries);
     return entries;
   }
 
   /** `targets` newest first; the results keep that order. */
-  async search(query: string, targets: SearchTarget[], workspaces: WorkspaceInfo[], budgetMs = BUDGET_MS): Promise<ChatSearch> {
-    const words = queryWords(query);
+  async search(query: string, targets: SearchTarget[], workspaces: WorkspaceInfo[], budgetMs = BUDGET_MS, summarize = (s: ProjectSession) => s.title): Promise<ChatSearch> {
+    const metadata = query.startsWith(METADATA_QUERY);
+    const wordsQuery = metadata ? query.slice(METADATA_QUERY.length) : query;
+    const beforeFailed = new Set(this.failed);
+    const words = queryWords(wordsQuery);
     const started = Date.now();
     const found: Array<ChatSearchResult | null> = new Array(targets.length).fill(null);
     let scanned = 0;
@@ -193,17 +205,20 @@ export class ChatSearcher {
         }
         const i = next++;
         const target = targets[i] as SearchTarget;
-        const entries = await this.entriesOf(target);
+        const entries = metadata || target.unreadable ? null : await this.entriesOf(target);
         scanned += 1;
-        const hits = sessionHits(target.session.title, entries ?? [], words);
+        const hits = metadata && !wordsQuery.trim() ? [{ kind: "title" as const, turn: null, snippet: summarize(target.session), ranges: [] }] : sessionHits(summarize(target.session), entries ?? [], words);
         if (hits.length === 0) continue;
-        found[i] = { session: target.session, hits: hits.slice(0, HITS_SHOWN), more: Math.max(0, hits.length - HITS_SHOWN) };
+        // The model is evidence only when this query read a real transcript; Browse never guesses from a harness's default.
+        const session = { ...target.session, ...(this.models.get(target.session.id) ? { model: this.models.get(target.session.id) } : {}) };
+        found[i] = { session, hits: hits.slice(0, HITS_SHOWN), more: Math.max(0, hits.length - HITS_SHOWN), contentAvailable: !target.unreadable };
         count += 1;
       }
     };
     await Promise.all(Array.from({ length: Math.min(PARALLEL, targets.length) }, worker));
     if (outOfTime) this.warm(targets);
     const results = found.filter((r): r is ChatSearchResult => r !== null).slice(0, MAX_RESULTS);
+    const titularOnly = targets.filter((s) => s.unreadable === true).length;
     const used = new Set(results.map((r) => r.session.workspaceId));
     return {
       results,
@@ -211,6 +226,9 @@ export class ChatSearcher {
       scanned,
       total: targets.length,
       truncated: outOfTime || count >= MAX_RESULTS,
+      titularOnly,
+      failed: [...this.failed].filter((id) => !beforeFailed.has(id) && targets.some((t) => t.session.id === id)).length,
+      content: targets.length - titularOnly,
     };
   }
 }

@@ -11,6 +11,8 @@ import { useMenuKeys } from "../menu-focus.js";
 import { useNow } from "../hooks.js";
 import { shortcutHint } from "../shortcuts.js";
 import { IconGauge, IconPlus, IconSearch, IconSettings, IconSidebar, IconWarning } from "../icons.js";
+import { HarnessMark } from "./HarnessMark.js";
+import { useUnifiedNavigation } from "../unified-navigation.js";
 import { WorkingRing } from "./WorkingRing.js";
 
 type Peek = { kind: "needs" | "working"; at: DOMRect };
@@ -47,20 +49,21 @@ export function SidebarRail({
   themeMenu?: React.ReactNode;
 }) {
   const now = useNow(true, 60_000);
+  const [unified] = useUnifiedNavigation();
   // The two lists the counts stand for: the same reader the sidebar uses, over the same scope.
   const { needs, working } = useMemo(
     () =>
       sidebarSections(overview, {
         currentId: null,
         query: "",
-        harnessId,
+        harnessId: unified ? "all" : harnessId,
         showArchived: false,
         showSettled: false,
         showSnoozed: false,
         isActive: () => false,
         now,
       }),
-    [overview, harnessId, now],
+    [overview, harnessId, now, unified],
   );
   const [peek, setPeek] = useState<Peek | null>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -76,9 +79,7 @@ export function SidebarRail({
   const projects = useMemo(() => new Map(overview.workspaces.map((w) => [w.id, w.name])), [overview.workspaces]);
   return (
     <aside className="sidebar-rail" aria-label="Sidebar (collapsed)">
-      {/* The list behind the rail is scoped to one harness: its mark first, so the folded surface
-          still says which harness it is (and opens the same menu the head's title does). */}
-      <HarnessMenu
+      {unified ? <span className="rail-unified-mark" role="img" aria-label="Unified sessions" title="Unified sessions"><IconSidebar size={16} /></span> : <HarnessMenu
         variant="mark"
         label="Harness"
         menuLabel="Harness"
@@ -86,7 +87,7 @@ export function SidebarRail({
         choices={harnesses.map((h) => ({ harness: h, blocked: h.available ? null : (h.reason ?? "Not available") }))}
         hint="Filters the list; new chats start with this agent."
         onPick={onHarness}
-      />
+      />}
       <button type="button" className="icon-btn sidebar-expand" aria-label="Expand sidebar" title="Expand sidebar" onClick={onExpand}>
         <IconSidebar size={16} />
       </button>
@@ -135,6 +136,7 @@ export function SidebarRail({
                       onOpenSession(s);
                     }}
                   >
+                    {unified ? <HarnessMark harness={s.harnessId} size={12} /> : null}
                     <span className="rail-peek-title">{plainTitle(s.title)}</span>
                     <span className="rail-peek-project">{projects.get(s.workspaceId) ?? ""}</span>
                   </button>

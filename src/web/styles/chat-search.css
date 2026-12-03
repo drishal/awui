@@ -253,3 +253,60 @@
   color: var(--muted-text);
   font-size: 12px;
 }
+
+/* Browse sessions: one quiet two-line row, rather than a card for every session. */
+.session-browser-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.session-browser-filters .select-wrap { max-width: 100%; }
+.session-browser-filters .select-trigger { max-width: 180px; }
+.chat-search-dialog > .segmented { margin-top: 12px; }
+.search-status.has-unavailable { color: var(--warn); }
+.chat-result { padding: 10px 12px 9px 16px; }
+.chat-result-head { gap: 8px; }
+.chat-result-mark { flex: none; color: var(--harness, var(--muted-text)); }
+.chat-result-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted-text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.chat-result-state.is-needs { color: var(--warn); }
+.chat-result-meta { flex: none; color: var(--muted-text); font-size: 11px; white-space: nowrap; }
+.chat-result-subline > .project-name { color: var(--muted-text); }
+.chat-result-subline {
+  text-align: right;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 17px;
+  margin-top: 3px;
+  padding-left: 23px;
+  color: var(--muted-text);
+  font-size: 11px;
+}
+.chat-result-subline .badge-harness { font-size: 10px; }
+  .chat-result-subline > .project-name { color: var(--muted-text); }
+.chat-result-native { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); }
+.chat-result-unavailable { font-style: italic; }
+.session-browser-note { margin: 8px 0 0; color: var(--muted-text); font-size: 11px; line-height: 1.5; }
+@media (max-width: 640px) {
+  .session-browser-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .session-browser-filters .select-wrap { min-width: 0; }
+  .session-browser-filters .select-trigger { width: 100%; max-width: none; }
+  .chat-result { padding: 12px 10px 10px 13px; }
+  .chat-result-head { flex-wrap: wrap; }
+  .chat-result-title { min-width: 150px; font-size: 13px; }
+  .chat-result-state { font-size: 10px; }
+  .chat-result-meta { max-width: 100%; margin-left: 23px; font-size: 10px; }
+  .chat-result-subline { margin-top: 5px; }
+  .chat-result-meta { margin-left: auto; }
+  .chat-result-subline { flex-wrap: wrap; gap: 5px 8px; }
+  .chat-result-subline > .project-name { flex: 1; min-width: 0; }
+}

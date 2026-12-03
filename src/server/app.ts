@@ -127,6 +127,7 @@ import {
   type Checkout,
   type ProjectSession,
   sendMessageSchema,
+  sessionBrowserSchema,
   fileSearchSchema,
   projectSearchSchema,
   queueSchema,
@@ -212,7 +213,7 @@ import { batchPrompt } from "../shared/review.js";
 import { Limits } from "./limits.js";
 import { Notifier, pushEndpointProblem } from "./notify.js";
 import { PresenceTable } from "./presence.js";
-import { ChatSearcher, type SearchTarget } from "./chat-search.js";
+import { ChatSearcher, METADATA_QUERY, type SearchTarget } from "./chat-search.js";
 import { readMedia, viewFile } from "./file-view.js";
 import { writeProjectFile } from "./project-upload.js";
 import { UsageReader, type UsageTarget } from "./usage-report.js";
@@ -2698,8 +2699,36 @@ export async function createApp(deps: AppDeps) {
           if (!adapter?.readTranscript || !ws || !session.id.startsWith(prefix)) return null;
           return (await adapter.readTranscript({ cwd: ws.path, nativeId: session.id.slice(prefix.length) }))?.items ?? null;
         },
+        unreadable: session.harnessId === "hermes" && session.liveChatId === undefined,
       }));
     res.json(await chatSearcher.search(input.q, targets, overview.workspaces));
+  });
+
+  // Browse sessions: the same native rows and honest transcript availability, with optional metadata filters.
+  app.get("/api/sessions/browse", requireGrant("chat.read"), async (req, res) => {
+    const input = sessionBrowserSchema.parse(req.query);
+    const overview = await listSessions(null);
+    const byId = new Map(overview.workspaces.map((w) => [w.id, w]));
+    const targets: SearchTarget[] = overview.sessions
+      .filter((s) => !input.harnessId || s.harnessId === input.harnessId)
+      .filter((s) => !input.workspaceId || s.workspaceId === input.workspaceId)
+      .filter((s) => !input.status || input.status === "all" || (input.status === "needs" ? s.asking === true && !s.archived && !s.settled && (s.snoozedUntil ?? 0) <= Date.now() : input.status === "working" ? s.status !== "idle" && s.status !== "error" && s.status !== undefined && !s.asking && !s.archived && !s.settled && (s.snoozedUntil ?? 0) <= Date.now() : input.status === "snoozed" ? (s.snoozedUntil ?? 0) > Date.now() : s[input.status] === true))
+      .filter((s) => !input.age || input.age === "all" || (() => { const at = s.updatedAt ? Date.parse(s.updatedAt) : 0; const today = new Date(); today.setHours(0, 0, 0, 0); return input.age === "today" ? at >= today.getTime() : input.age === "week" ? Date.now() - at <= 7 * 86_400_000 : input.age === "month" ? Date.now() - at <= 30 * 86_400_000 : at < today.getTime(); })())
+      .map((session) => ({
+        session,
+        read: async () => {
+          const live = session.liveChatId ? manager.list().find((c) => c.chatId === session.liveChatId) : undefined;
+          if (live) return live.snapshot().items;
+          const adapter = registry.get(session.harnessId);
+          const ws = byId.get(session.workspaceId);
+          if (!adapter?.readTranscript || !ws) return null;
+          return (await adapter.readTranscript({ cwd: ws.path, nativeId: session.id.slice(session.harnessId.length + 1) }))?.items ?? null;
+        },
+        unreadable: session.harnessId === "hermes" && session.liveChatId === undefined,
+      }));
+    const summarize = (s: ProjectSession) => `${s.title} ${byId.get(s.workspaceId)?.name ?? ""} ${registry.get(s.harnessId)?.displayName ?? s.harnessId} ${s.model ?? ""}`;
+    // Browse is always metadata only; unread transcripts stay distinct from no matches.
+    res.json(await chatSearcher.search(`${METADATA_QUERY}${input.q ?? ""}`, targets, overview.workspaces, undefined, summarize));
   });
 
   // Notifications. A push only wakes the device's service worker, which then reads the notes here.

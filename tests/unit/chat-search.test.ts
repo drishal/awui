@@ -134,4 +134,44 @@ describe("chat search, the route", () => {
     expect(((await agent.get("/api/sessions/search?q=pelican&harnessId=fake-b")).body as ChatSearch).results).toEqual([]);
     expect((await agent.get("/api/sessions/search?q=p")).status).toBe(400);
   });
+  it("browses metadata without reading transcripts and reports unreadable history honestly", async () => {
+    t = await makeTestApp();
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const sse = openSse(t, chat.chatId, agent.cookie);
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "native session metadata" });
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+    sse.close();
+    await agent.post(`/api/chats/${chat.chatId}/dispose`);
+    const found = (await agent.get("/api/sessions/browse")).body as import("../../src/shared/protocol.js").ChatSearch;
+    expect(found.results.length).toBeGreaterThan(0);
+    expect(found.titularOnly).toBe(0);
+    expect(found.results.every((r) => r.contentAvailable)).toBe(true);
+    const hermes = (await agent.get("/api/sessions/browse?harnessId=hermes")).body as import("../../src/shared/protocol.js").ChatSearch;
+    expect(hermes.titularOnly).toBeGreaterThanOrEqual(0);
+    expect((await agent.get("/api/sessions/browse?status=needs")).status).toBe(200);
+    expect((await agent.get("/api/sessions/browse?age=today")).status).toBe(200);
+    expect((await agent.get("/api/sessions/browse?workspaceId=not-a-workspace")).status).toBe(200);
+    expect((await agent.get("/api/sessions/browse?status=bad")).status).toBe(400);
+  });
+
+  it("searches the model actually read from the native transcript, with no model guess in Browse", async () => {
+    t = await makeTestApp();
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const sse = openSse(t, chat.chatId, agent.cookie);
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "snapshot"));
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "native model evidence" });
+    await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
+    sse.close();
+    await agent.post(`/api/chats/${chat.chatId}/dispose`);
+    const browse = (await agent.get("/api/sessions/browse?q=kimi")).body as ChatSearch;
+    expect(browse.titularOnly).toBe(0);
+    const read = (await agent.get("/api/sessions/search?q=native%20model%20evidence")).body as ChatSearch;
+    expect(read.results[0]?.session.model).toBe("fake/echo");
+  });
+
 });

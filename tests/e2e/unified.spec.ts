@@ -71,32 +71,146 @@ test("Search every chat finds what a chat said, and opens it with the word found
   // From the sidebar's search: its words, looked for in what the chats said.
   await page.getByRole("searchbox", { name: "Search sessions" }).fill("quokka");
   await page.getByRole("button", { name: /Search every chat for/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Search every chat" });
-  // The harness chips are captions: they size to their words, not to the sidebar's 24 px glyph box.
-  const caption = dialog.getByRole("group", { name: "Harness" }).getByRole("button").first();
-  const captionBox = (await caption.boundingBox())!;
-  expect(captionBox.width).toBeGreaterThan(24);
-  expect(captionBox.width).toBeGreaterThan(captionBox.height);
-  expect(await caption.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-  const found = dialog.getByRole("listbox", { name: "Chats found" }).getByRole("option");
+  const browse = page.getByRole("dialog", { name: "Browse sessions" });
+  await browse.getByRole("button", { name: "Messages", exact: true }).click();
+  const found = browse.getByRole("listbox", { name: "Sessions found" }).getByRole("option");
   await expect(found).toHaveCount(1);
   await expect(found.first()).toContainText("the quokka migration plan");
   await expect(found.first().locator("mark").first()).toHaveText("quokka");
-  // Every word must be in one message; the harness chips narrow it.
-  await dialog.getByRole("searchbox", { name: "Search every chat" }).fill("quokka nothing");
-  await expect(dialog.getByRole("status")).toContainText("Nothing found");
-  await dialog.getByRole("searchbox", { name: "Search every chat" }).fill("quokka plan");
+  // Every word must be in one message; the harness filters narrow it.
+  await browse.getByRole("searchbox", { name: "Search sessions" }).fill("quokka nothing");
+  await expect(browse.getByRole("status")).toContainText("No matching sessions");
+  await browse.getByRole("searchbox", { name: "Search sessions" }).fill("quokka plan");
   await expect(found).toHaveCount(1);
   await page.keyboard.press("Enter");
-  await expect(dialog).toBeHidden();
+  await expect(browse).toBeHidden();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("the quokka migration plan");
   await expect(page.getByRole("searchbox", { name: "Find in chat" })).toHaveValue("quokka");
   await expect(page.getByTestId("find-count")).toContainText(/of [1-9]/);
   // Ctrl+Shift+H opens it anywhere.
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+Shift+H");
-  await expect(dialog).toBeVisible();
+  await expect(browse).toBeVisible();
 });
+test("unified navigation mixes native harness sessions, filters them, and returns to the classic sidebar", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "hello unified navigation");
+  await newChat(page);
+  await sendAndWait(page, "compact the ancient queue");
+  await newChat(page, "Fake B");
+  await page.getByRole("textbox", { name: "Message" }).fill("ask for approval");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByTestId("approval-card").getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByTestId("turn").last().getByTestId("answer")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("switch", { name: "Unified sessions" }).check();
+  await page.keyboard.press("Escape");
+  const sidebar = page.getByRole("complementary", { name: "Sessions", exact: true });
+  await expect(sidebar).toContainText("Recent");
+  await expect(sidebar).toContainText("hello unified navigation");
+  await expect(sidebar).toContainText("compact the ancient queue");
+  await expect(sidebar).toContainText("ask for approval");
+  await expect(sidebar.getByRole("button", { name: "Harness: Fake B" })).toHaveCount(0);
+  await expect(sidebar.getByRole("button", { name: "Harness filter", exact: true })).toBeVisible();
+  await sidebar.locator(".search-field input").evaluate((el) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, "compact");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(sidebar.locator(".search-field input")).toHaveValue("compact");
+  await expect(sidebar.locator(".search-field input")).toHaveValue("compact");
+  await expect(sidebar).toContainText("compact the ancient queue");
+  await expect(sidebar.getByRole("list", { name: "Sessions across harnesses" })).not.toContainText("hello unified navigation");
+  await sidebar.getByRole("searchbox", { name: "Search sessions" }).fill("");
+  await sidebar.getByRole("button", { name: "Harness filter", exact: true }).click();
+  await sidebar.getByRole("listbox", { name: "Harness filter" }).getByRole("option", { name: "Fake B", exact: true }).click();
+  await expect(sidebar).toContainText("ask for approval");
+  await expect(sidebar.getByRole("list", { name: "Sessions across harnesses" })).not.toContainText("compact the ancient queue");
+  await sidebar.getByRole("button", { name: "Show every harness", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Session navigation view", exact: true }).click();
+  await sidebar.getByRole("listbox", { name: "Session navigation view" }).getByRole("option", { name: "Projects", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(sidebar.getByRole("button", { name: "Session navigation view", exact: true }).first()).toBeVisible();
+  await expect(sidebar).toContainText("hello unified navigation");
+  await sidebar.getByRole("button", { name: "Session navigation view", exact: true }).first().click();
+  await sidebar.getByRole("listbox", { name: "Session navigation view" }).getByRole("option", { name: "Recent", exact: true }).click();
+  await expect(sidebar).toContainText("ask for approval");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("switch", { name: "Unified sessions" }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Harness: Fake B", exact: true })).toBeVisible();
+});
+
+test("Ctrl+Shift+H browses metadata, searches messages, and opens the actual session", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "a unique quokka browsing scenario");
+  await page.keyboard.press("Control+Shift+H");
+  const dialog = page.getByRole("dialog", { name: "Browse sessions" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("listbox", { name: "Sessions found" }).getByRole("option")).toHaveCount(0);
+  await expect(dialog.getByRole("status")).toContainText("Browse sessions");
+  await dialog.getByRole("button", { name: "Metadata", exact: true }).click();
+  const options = dialog.getByRole("listbox", { name: "Sessions found" }).getByRole("option");
+  await expect(options.filter({ hasText: "a unique quokka browsing scenario" })).toHaveCount(1);
+  await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("quokka");
+  await expect(options.filter({ hasText: "a unique quokka browsing scenario" })).toHaveCount(1);
+  await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("no-such-session-ever");
+  await expect(dialog.getByRole("status")).toContainText("No matching sessions");
+  await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("quokka");
+  await dialog.getByRole("button", { name: "Messages", exact: true }).click();
+  await expect(options.filter({ hasText: "a unique quokka browsing scenario" })).toHaveCount(1);
+  await expect(dialog.getByRole("status")).not.toContainText("Searching");
+  await options.filter({ hasText: "a unique quokka browsing scenario" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("a unique quokka browsing scenario");
+  await expect(page.getByRole("searchbox", { name: "Find in chat" })).toHaveValue("quokka");
+});
+test("a waiting approval stays usable from Browse sessions and from the unified list", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await page.getByRole("textbox", { name: "Message" }).fill("ask");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByTestId("approval-card")).toBeVisible();
+  await newChat(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("switch", { name: "Unified sessions" }).check();
+  await page.keyboard.press("Escape");
+  const sidebar = page.getByRole("complementary", { name: "Sessions", exact: true });
+  await expect(sidebar).toContainText("Needs you");
+  await sidebar.getByRole("button", { name: "Needs you ask alpha now", exact: true }).click();
+  await page.getByTestId("approval-card").getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+  await page.keyboard.press("Control+Shift+H");
+  const dialog = page.getByRole("dialog", { name: "Browse sessions" });
+  await expect(dialog.getByRole("listbox", { name: "Sessions found" }).getByRole("option").filter({ hasText: "ask" })).toHaveCount(2);
+});
+test("Browse never opens a stale result while the next query is loading", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "hello");
+  await page.route(/\/api\/sessions\/search/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await route.continue();
+  });
+  await page.keyboard.press("Control+Shift+H");
+  const dialog = page.getByRole("dialog", { name: "Browse sessions" });
+  const input = dialog.getByRole("searchbox", { name: "Search sessions" });
+  await input.fill("nothing matching");
+  await expect(dialog.getByRole("status")).toContainText("No matching sessions");
+  await input.fill("hello");
+  await page.keyboard.press("Enter");
+  // The zero result from the old query is not a session to open. Wait for the actual answer instead.
+  await expect(dialog.getByRole("status")).not.toContainText("Searching");
+  const row = dialog.getByRole("option").first();
+  await expect(row).toHaveCount(1);
+  await row.click();
+  await expect(dialog).toHaveCount(0);
+});
+
+
+
 
 test("a changed file opens in the viewer, coloured, its added lines marked, and a line goes into the message", async ({ page }) => {
   const project = path.join(process.env.AWUI_E2E_ROOT ?? "", "beta");

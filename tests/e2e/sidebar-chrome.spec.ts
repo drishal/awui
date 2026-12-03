@@ -121,7 +121,7 @@ test("search has no inner shadow and Enter searches an empty local result", asyn
   await expect(page.locator(".search-all")).toHaveCSS("border-top-style", "none");
   await expect(page.locator(".search-all-hint")).toHaveText("↵");
   await search.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Search every chat" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Browse sessions" })).toBeVisible();
 });
 test("search chrome fits every supported width in either view, with or without a query", async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });

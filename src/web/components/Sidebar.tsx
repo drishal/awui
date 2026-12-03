@@ -47,6 +47,10 @@ import { type Box, firstLineBox, glide, handoff, MORPH_IN_MS } from "../morph.js
 import { Collapse } from "./Collapse.js";
 import { boxOf } from "../measure.js";
 import { setBackdropSource } from "../backdrop-live.js";
+import { UnifiedRecentSidebar } from "./UnifiedRecentSidebar.js";
+
+import { Select } from "./Select.js";
+import { useUnifiedNavigation } from "../unified-navigation.js";
 
 /** A folder's first page: the current one gets a fuller preview than the others (each adds SHOW_MORE). */
 const VISIBLE_CURRENT = 8;
@@ -433,6 +437,7 @@ function TagLine({ tag, fact }: { tag: ProjectTag; fact: TagFact | null }) {
   );
 }
 
+export { SessionRow, ActiveWash, useListKeys };
 function SessionRow({
   s,
   active,
@@ -485,6 +490,7 @@ function SessionRow({
   const selection = useSelectionMode();
   const moreRef = useRef<HTMLButtonElement>(null);
   const rowRef = useRef<HTMLButtonElement>(null);
+  const pressedSession = useRef<string | null>(null);
   // Where the menu was opened from: Escape hands the focus back there (a right-click leaves it on the row).
   const menuFrom = useRef<HTMLButtonElement | null>(null);
   const titleRef = useRef<HTMLSpanElement>(null);
@@ -562,7 +568,12 @@ function SessionRow({
         ref={rowRef}
         type="button"
         className={`session${active ? " is-active" : ""}${selection.ids.has(s.id) ? " is-selected" : ""}${working ? " is-working" : ""}${state.unread ? " is-unread" : ""}${s.archived || s.settled || (s.snoozedUntil ?? 0) > Date.now() ? " is-archived" : ""}`}
+        data-session-id={s.id}
         onClick={(e) => {
+          // Menu interactions have no session-press; otherwise a reordered DOM row cannot steal an already captured click.
+          if (pressedSession.current !== null && pressedSession.current !== s.id) { pressedSession.current = null; return; }
+          if (pressedSession.current !== null) e.preventDefault();
+          pressedSession.current = null;
           if (selection.on) {
             toggleSelection(s.id, e.shiftKey);
             return;
@@ -577,6 +588,7 @@ function SessionRow({
         // A press says what the row is for, so its card stays away until the pointer leaves it (the browser
         // re-fires an enter when the row is replaced under a still pointer).
         onPointerDown={(e) => {
+          pressedSession.current = s.id;
           holdCard();
           if (e.pointerType === "mouse" && (e.button === 0 || e.button === 1)) warm(s, "press");
         }}
@@ -1340,6 +1352,16 @@ function FocusedProjectView({
   );
 }
 
+export type SidebarProps = React.ComponentProps<typeof Sidebar>;
+export function NavigationSidebar(props: SidebarProps) {
+  const [unified] = useUnifiedNavigation();
+  return <SidebarGate props={props} unified={unified} />;
+}
+
+function SidebarGate({ props, unified }: { props: SidebarProps; unified: boolean }) {
+  if (unified) return <UnifiedRecentSidebar props={props} />;
+  return <Sidebar {...props} />;
+}
 export function Sidebar(props: {
   open: boolean;
   /** The home folder (the server's), so the project menu shows `~/…/name` rather than a cut-off absolute path. */
@@ -1421,6 +1443,13 @@ export function Sidebar(props: {
   themeMenu?: React.ReactNode;
   onClose: () => void;
   /** Wide screens: fold the sidebar away (the chat header gets the expand button). */
+  /** Unified Projects: the list groups by project, not by a primary harness. */
+  neutralChrome?: boolean;
+  /** Unified Projects returns to the unified Recent view. */
+  /** Unified view: the chosen Recent/Projects/Team surface. */
+  viewMode?: "recent" | "projects" | "team";
+  onProjectsView?: (view: "recent" | "projects" | "team") => void;
+
   onCollapse: () => void;
 }) {
   const current = props.harnesses.find((h) => h.id === props.harnessId);
@@ -1506,7 +1535,8 @@ export function Sidebar(props: {
   // draws Recent while the saved view stays Team for the way back (effectiveSidebarView).
   const [savedView, setView] = useSidebarView();
   const view = effectiveSidebarView(savedView, props.harnessId, props.harnesses);
-  const team = view === "team";
+  const [unifiedView, setUnifiedView] = useState<"recent" | "projects" | "team">("projects");
+  const team = props.neutralChrome && (props.viewMode ?? unifiedView) === "team";
   const weekStart = useMemo(localeWeekStart, []);
   const [recentLimit, setRecentLimit] = useState(RECENT_PAGE);
   const flat = view === "recent" || !projectScoped(props.harnesses, props.harnessId ?? "");
@@ -1631,7 +1661,7 @@ export function Sidebar(props: {
   );
   // A filter that leaves nothing to list offers to clear it; the matching count reads the full overview.
   // Enter opens the full-text search for an empty local result; local matches still work as usual.
-  const noLocalMatches = (searching && props.overview.sessions.every((s) => s.harnessId !== props.harnessId || !s.title.toLowerCase().includes(props.query.trim().toLowerCase())));
+  const noLocalMatches = (searching && props.overview.sessions.every((s) => props.harnessId !== "all" && s.harnessId !== props.harnessId || !s.title.toLowerCase().includes(props.query.trim().toLowerCase())));
   // A filter that leaves nothing to list (the current project's empty heading does not count).
   const quickEmpty =
     quick !== null &&
@@ -1644,7 +1674,7 @@ export function Sidebar(props: {
   // The Recent list and the sections show only the selected harness's sessions, so that is the set to judge: reading
   // the whole overview put the same blue dot on every row of anyone who uses two harnesses. A bot-tagged thread
   // keeps the column for its own mark, whatever the list's harnesses (drawsMarkColumn).
-  const marks = drawsMarkColumn(overview.sessions.filter((s) => !props.harnessId || s.harnessId === props.harnessId));
+  const marks = drawsMarkColumn(overview.sessions.filter((s) => props.harnessId === "all" || s.harnessId === props.harnessId));
   // One hue per project, worked out once over the sidebar's whole set of folders: two of three projects
   // used to wear the same colour by chance (the slot is a hash of the name, mod 4), and a badge that
   // repeats says nothing. The set is the overview's projects, so a folder keeps its hue in its head, in the
@@ -1710,7 +1740,9 @@ export function Sidebar(props: {
         }}
       >
         <div className="sidebar-head">
-          <HarnessMenu
+          {props.onProjectsView ? <Select label="Session navigation view" value={props.viewMode ?? unifiedView} onChange={(view) => props.onProjectsView?.(view as typeof unifiedView)} options={[{ value: "recent", label: "Recent" }, { value: "projects", label: "Projects" }, { value: "team", label: "Team" }]} /> : null}
+          {props.onProjectsView ? null : props.neutralChrome ? <Select label="Session navigation view" value={props.viewMode ?? "projects"} onChange={(view) => view !== (props.viewMode ?? "projects") && props.onProjectsView?.("recent")} options={[{ value: "recent", label: "Recent" }, { value: "projects", label: "Projects" }]} /> : null}
+          {props.neutralChrome ? null : <HarnessMenu
             variant="row"
             label="Harness"
             menuLabel="Harness"
@@ -1720,6 +1752,7 @@ export function Sidebar(props: {
             hint="Filters the list; new chats start with this agent."
             onPick={props.onHarness}
           />
+          }
           <button type="button" className="icon-btn sidebar-compose" aria-label="New chat" aria-keyshortcuts="Control+N Meta+N" title={`New chat (${shortcutHint("new")})`} onClick={props.onNewChat} disabled={props.newChatDisabled !== null}>
             <IconPlus size={16} />
           </button>
@@ -1793,7 +1826,7 @@ export function Sidebar(props: {
                     }}
                     aria-label="Search sessions"
                   />
-                  <SidebarViewMenu harnessId={props.harnessId} harnesses={props.harnesses} />
+                  {props.neutralChrome ? null : <SidebarViewMenu harnessId={props.harnessId} harnesses={props.harnesses} />}
                   <SidebarFilters quick={quick} quickCounts={quickCount} onQuickChange={pickQuick} hide={hide} counts={hideCount} onChange={pickHide} onRefresh={props.onRefresh} onNewRoom={props.onNewRoom} roomsAvailable={props.harnessId === "awui" || !props.harnesses.some((h) => h.id === "awui")} teamAvailable={props.harnessId === "awui"} view={view} onView={setView} />
                 </div>
               </>

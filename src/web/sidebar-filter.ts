@@ -50,7 +50,7 @@ export function quickCounts(overview: SessionsOverview, opts: GroupOptions, work
   const now = opts.now ?? Date.now();
   const counts: Record<QuickFilter, number> = { running: 0, needs: 0, today: 0 };
   for (const s of overview.sessions) {
-    if (s.harnessId !== opts.harnessId) continue;
+    if (opts.harnessId !== "all" && s.harnessId !== opts.harnessId) continue;
     const place = placeOf(s, opts);
     if (place === "archived" || place === "settled" || place === "snoozed") continue;
     for (const f of QUICK_FILTERS) if (matchesQuick(s, f, now, working)) counts[f] += 1;

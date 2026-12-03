@@ -27,6 +27,7 @@ import { SlidingIndicator } from "./SlidingIndicator.js";
 import { SaveButton, type SaveFace } from "./SaveButton.js";
 import { Switch } from "./Switch.js";
 import { TEXT_SCALES } from "./Sidebar.js";
+import { useUnifiedNavigation } from "../unified-navigation.js";
 import { IconPlus, IconRefresh, IconX } from "../icons.js";
 import { arrangeHarnesses, setHarnessOn } from "../agent-order.js";
 import { AgentList } from "./AgentList.js";
@@ -450,6 +451,13 @@ function statusLine(status: NormalizerStatus | null): string {
   const bits = [`backend ${status.backend}`, `decisions ${status.decisions}`, `cache: ${status.cacheHits} hits, ${status.cacheMisses} asked`, `${status.spentInputTokens} input tokens`];
   if (status.lastError) bits.push(`last error: ${status.lastError}`);
   return bits.join(" · ");
+}
+
+function UnifiedNavigationSetting() {
+  const [enabled, setEnabled] = useUnifiedNavigation();
+  return <FormRow row="unified-navigation" label="Unified sessions" desc="An experimental, per-browser list of sessions across every harness. Restore the classic navigation at any time.">
+    <Switch label="Unified sessions" checked={enabled} onChange={setEnabled} />
+  </FormRow>;
 }
 
 export function SettingsDialog({
@@ -979,6 +987,7 @@ export function SettingsDialog({
               ) : null}
               <Switch label="Notifications" describedBy="notify-note" checked={notifyOn} disabled={notifyBusy || notify.mode === "unsupported"} onChange={() => void notifyAction(onToggleNotify)} />
             </FormRow>
+            <UnifiedNavigationSetting />
             <FormRow row="sound" hidden={!shows("device", "sound")} label="Sound" desc="A chime, in this browser, when a chat finishes out of sight or asks for an answer." toggle>
               <Switch
                 label="Sound"

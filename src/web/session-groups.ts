@@ -78,8 +78,8 @@ export function placeOf(s: ProjectSession, opts: GroupOptions): Place {
 /** The selected harness's sessions that match the search (every list below starts from these). */
 export function visibleSessions(overview: SessionsOverview, opts: GroupOptions): ProjectSession[] {
   const q = opts.query.trim().toLowerCase();
-  // The harness switch scopes the list: only sessions that actually ran in it.
-  return overview.sessions.filter((s) => s.harnessId === opts.harnessId && (!q || s.title.toLowerCase().includes(q)));
+  // Only the explicit sentinel mixes harnesses; the classic sidebar always names one.
+  return overview.sessions.filter((s) => (opts.harnessId === "all" || s.harnessId === opts.harnessId) && (!q || s.title.toLowerCase().includes(q)));
 }
 
 /**

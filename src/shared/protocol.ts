@@ -212,6 +212,8 @@ export type HerdrStatus = "idle" | "done" | "working" | "blocked" | "unknown";
 /** A session together with the project it belongs to. */
 export interface ProjectSession extends SessionSummary {
   workspaceId: string;
+  /** The model behind the session's latest reply, only when the harness already exposes it. Never a probe from Browse. */
+  model?: string | null;
 }
 
 /** One isolated workspace managed by awui. */
@@ -2263,6 +2265,14 @@ export interface FileView {
 }
 
 /** Search every chat: the words to find (all of them, in one message), and optionally one harness. */
+export const sessionBrowserSchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  harnessId: z.string().min(1).max(64).optional(),
+  workspaceId: z.string().min(1).max(128).optional(),
+  status: z.enum(["all", "needs", "working", "settled", "snoozed", "archived"]).optional(),
+  age: z.enum(["all", "today", "week", "month", "older"]).optional(),
+});
+
 export const chatSearchSchema = z.object({
   q: z.string().trim().min(2).max(200),
   harnessId: z.string().min(1).max(64).optional(),
@@ -2287,6 +2297,8 @@ export interface ChatSearchResult {
   hits: ChatSearchHit[];
   /** Hits in this chat beyond those. */
   more: number;
+  /** A title alone can be the only evidence: no readable transcript, so content must not be claimed. */
+  contentAvailable?: boolean;
 }
 
 export interface ChatSearch {
@@ -2297,6 +2309,12 @@ export interface ChatSearch {
   scanned: number;
   total: number;
   truncated: boolean;
+  /** No transcript could be read without starting a harness; the search is a title's, not an absence of those words. */
+  titularOnly: number;
+  /** Transcript reads failed; named separately from a harness that offers no transcript reader. */
+  failed: number;
+  /** Sessions whose prompts, replies, or tool targets were actually searched. */
+  content: number;
 }
 
 /** A chat's whole queue, to replace what the harness holds (an edited or removed queued message). */
