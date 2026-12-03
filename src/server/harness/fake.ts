@@ -738,7 +738,8 @@ class FakeLiveChat implements LiveChat {
       this.permissionMode = patch.permissionMode;
     }
     if (patch.model !== undefined) {
-      if (!FAKE_MODELS.some((m) => m.key === patch.model)) throw new Error("Unknown model");
+      // A `local/…` model is one it takes but never lists (a local server's, named by hand): the model picker's custom models.
+      if (!FAKE_MODELS.some((m) => m.key === patch.model) && !patch.model.startsWith("local/")) throw new Error("Unknown model");
       this.model = patch.model;
     }
     if (patch.thinkingLevel !== undefined) {

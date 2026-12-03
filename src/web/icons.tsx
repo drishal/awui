@@ -128,6 +128,18 @@ export const IconX = (p: IconProps) => (
     <path d="M4 4l8 8M12 4l-8 8" />
   </Svg>
 );
+export const IconEye = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z" />
+    <circle cx="8" cy="8" r="1.9" />
+  </Svg>
+);
+export const IconEyeOff = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6.2 4c.57-.16 1.17-.25 1.8-.25 4 0 6.25 4.25 6.25 4.25a11 11 0 0 1-1.7 2.2M10.2 11.85c-.68.25-1.42.4-2.2.4C4 12.25 1.75 8 1.75 8a10.8 10.8 0 0 1 2.55-2.95" />
+    <path d="M6.6 6.6a1.9 1.9 0 0 0 2.8 2.8M2.5 2.5l11 11" />
+  </Svg>
+);
 export const IconArrowUp = (p: IconProps) => (
   <Svg {...p}>
     <path d="M8 13V3M3.75 7.25L8 3l4.25 4.25" />

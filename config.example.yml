@@ -92,6 +92,19 @@ herdr: true
 # session's is found by itself).
 # herdr_socket: ~/.config/herdr/sessions/work/herdr.sock
 
+# Each harness's model prefs (the model picker's star, Hide, and Add a model write
+# them): favorites first in every model menu, hidden ones left out (the model in
+# use and the default always show), and custom models the harness takes but does
+# not list, sent as typed. Keys are provider/id. Applied at once.
+# models:
+#   claude:
+#     favorites: [anthropic/claude-opus-5-5]
+#     hidden: [anthropic/claude-haiku-4-5]
+#   pi:
+#     custom:
+#       - key: local/qwen3-coder
+#         name: Qwen3 Coder (local)
+#
 # Which changed files a worktree or race card counts as tests and as generated
 # output, for its Source / Tests / Generated chip. Globs; `**` crosses folders
 # and a trailing `/` means everything under that folder. Anything matching

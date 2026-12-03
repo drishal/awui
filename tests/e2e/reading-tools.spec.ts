@@ -164,7 +164,7 @@ test("a chapter marks a wait and a bad ending, never a failed call, and clears o
   await expect(rowWith("slow").locator(".chapter-mark")).toHaveCount(0);
 });
 
-test("compare view favorites preserves the current model and real capabilities", async ({ page }) => {
+test("compare view keeps the current model and says only real capabilities", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
   await page.getByTestId("model-picker").click();
@@ -173,20 +173,16 @@ test("compare view favorites preserves the current model and real capabilities",
   expect(catalogueCount).toBeGreaterThan(0);
   await expect(page.locator(".model-option.is-compare")).toHaveCount(catalogueCount);
   await expect(page.locator(".model-option.is-compare", { hasText: "Fake Echo" })).toContainText("Vision");
+  // This server has no settings folder to keep favorites in, so the compare rows offer no star (settings.spec.ts saves them).
+  await expect(page.getByRole("button", { name: /^Favorite / })).toHaveCount(0);
   const current = await page.getByTestId("model-picker").getAttribute("aria-label");
-  await expect(page.getByRole("button", { name: "Favorite Fake Slow", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Favorite Fake Slow", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Unfavorite Fake Slow", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".model-option.is-compare").first()).toContainText("Fake Slow");
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("model-picker")).toHaveAttribute("aria-label", current ?? "");
-  expect(await page.evaluate(() => JSON.parse(window.localStorage.getItem("awui.favoriteModels.fake") ?? "[]"))).toContain("fake/slow");
   await page.getByTestId("model-picker").click();
   if (await page.getByRole("button", { name: "Compare models", exact: true }).getAttribute("aria-pressed") !== "true") {
     await page.getByRole("button", { name: "Compare models", exact: true }).click();
   }
   await expect(page.getByRole("button", { name: "Compare models", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "Unfavorite Fake Slow", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("combobox", { name: "Search models" }).fill("gpt55");
   await expect(page.locator(".model-option.is-compare")).toHaveCount(2);
   await expect(page.locator(".model-option.is-compare").first()).toContainText("GPT-5.5");

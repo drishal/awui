@@ -9,6 +9,7 @@ import { chatIdFromHash, setHash } from "./chat-stream.js";
 import { linkedSnapshot, resolveChatKey } from "./chat-link.js";
 import { forgetWorkspace, load, rememberWorkspace } from "./storage.js";
 import { fetchTheme } from "./theme.js";
+import { setAllModelPrefs } from "./model-prefs.js";
 
 export interface BootstrapTargets {
   /** The theme delivered with the bootstrap payload (null when /api/theme failed). */
@@ -36,6 +37,7 @@ export function useBootstrap(targets: BootstrapTargets) {
         const [b, t] = await Promise.all([api<Bootstrap>("/api/bootstrap"), fetchTheme()]);
         if (cancelled) return;
         setBoot(b);
+        setAllModelPrefs(b.modelPrefs);
         onTheme(t, b.ui.theme);
         setHarnessId((prev) => {
           // The person's arranged list decides where a page starts (its first harness on and available); without one,

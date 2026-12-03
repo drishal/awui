@@ -183,7 +183,7 @@ import { normalizerSettings, readSettings, savedAcpAgent, savedHarnessPrefs, wri
 import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
 import { readAwuiConfig, writeAwuiConfig } from "./awui-settings.js";
-import { breakdownRules, readUserConfig, uiSettings } from "./user-config.js";
+import { breakdownRules, modelPrefsOf, readUserConfig, uiSettings } from "./user-config.js";
 import { agentProfiles, orchestrationModelPolicy } from "./config.js";
 import { gatherMcpInventory } from "./mcp-inventory.js";
 import type { ModelPolicy } from "./orchestration/model-policy.js";
@@ -771,6 +771,14 @@ export async function createApp(deps: AppDeps) {
   const userConfig = () => {
     try {
       return readUserConfig(deps.configDir ?? null)?.config;
+    } catch {
+      return undefined;
+    }
+  };
+  /** config.yml as the Settings dialog writes it (its folder), for what that dialog and the model pickers save. */
+  const settingsFileConfig = (dir: string) => {
+    try {
+      return readUserConfig(dir)?.config;
     } catch {
       return undefined;
     }
@@ -1410,6 +1418,8 @@ export async function createApp(deps: AppDeps) {
       ui: browserSettings(),
       breakdown: breakdownRules(userConfig()),
       agentProfiles: agentProfiles(userConfig()),
+      // Only where a save can land (a settings folder): elsewhere the pickers offer no star, Hide, or Add.
+      ...(deps.settings?.configDir ? { modelPrefs: modelPrefsOf(settingsFileConfig(deps.settings.configDir)) } : {}),
       startHarness: registry.arranged() ? (registry.status().find((h) => h.enabled !== false && h.available)?.id ?? null) : null,
       pairing: { urls: deps.pairingUrls },
       limits: { maxMessageChars: MAX_MESSAGE_CHARS },

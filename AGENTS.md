@@ -86,6 +86,8 @@ src/shared/output-facts.ts   Facts read from a call's output (test runs, tsc/esl
                               arrays); claims an output only when sure, and proposes every value it read as a
                               `ToolCandidate` (with the line it came from) for a later decision. The fold runs it once
                               per settled call; clients keep it as the fallback for old snapshots.
+src/shared/model-prefs.ts    A harness's model prefs (config.yml's `models:`: favorite, hidden, custom models) laid over its list; every model
+                              menu (web, atui, Tern) draws with it, so the server never reshapes a harness's own list. web/model-prefs.ts is the page's store.
 src/shared/time-words.ts, relative-path.ts   A duration or an age ("2m 5s", "3m ago") and a project-relative path, so the
                               server and every client word them alike (web/turns.ts re-exports both).
 src/server/

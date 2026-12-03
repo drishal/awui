@@ -8,7 +8,7 @@ import path from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
-import { chatWidthSchema, densitySchema, INSTANCE_BASE_IDS, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type InstanceBaseId, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
+import { chatWidthSchema, densitySchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
 
 export const CONFIG_FILE = "config.yml";
@@ -456,6 +456,12 @@ const schema = z
       })
       .optional(),
     /**
+     * Each harness's model prefs, by harness id: the models it shows first (`favorites`), the ones its menus leave out
+     * (`hidden`), and models added by key (`custom`). Every device's model menu applies them (shared/model-prefs.ts);
+     * the harness's own list is never changed. The model picker's star, hide, and Add manage it; applied at once.
+     */
+    models: z.record(harnessRefSchema, modelPrefsSchema).optional(),
+    /**
      * Which changed paths a worktree or race card counts as tests and as generated
      * output (shared/breakdown.ts holds the defaults). File-only; globs, `**` crossing
      * folders; anything that matches neither list is the project's own code.
@@ -641,6 +647,15 @@ export function launchSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv
   // An instance runs its own command, else its base's (the base's *_BIN included), with its own arguments and variables only.
   for (const entry of c?.harnesses?.instances ?? []) put(entry.id, entry.command ?? (env[BIN_ENV[entry.of]]?.trim() || c?.harnesses?.[entry.of]?.command), entry.args ?? [], entry.env ?? {});
   return out;
+}
+
+/** config.yml's model prefs per harness, every list present (an empty block is no entry at all). */
+export function modelPrefsOf(c: UserConfig | undefined): Record<string, ModelPrefs> {
+  return Object.fromEntries(
+    Object.entries(c?.models ?? {})
+      .map(([id, p]) => [id, { favorites: p.favorites ?? [], hidden: p.hidden ?? [], custom: (p.custom ?? []).map((m) => ({ key: m.key, ...(m.name ? { name: m.name } : {}) })) }] as const)
+      .filter(([, p]) => p.favorites.length + p.hidden.length + p.custom.length > 0),
+  );
 }
 
 /** One instance as the registry and the Settings dialog see it: its id, the built-in it copies, and its name. */

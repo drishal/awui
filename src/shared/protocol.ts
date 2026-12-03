@@ -500,7 +500,48 @@ export interface ModelInfo {
   vision?: boolean;
   /** Reasoning levels the harness offers for this model, weakest first; "off" is not a level. */
   levels?: string[];
+  /** Set by a client from the harness's model prefs (shared/model-prefs.ts), never by a harness: a favorite. */
+  favorite?: true;
+  /** Set by a client from the model prefs: added by the person, not listed by the harness. */
+  custom?: true;
 }
+
+/** A model the person added to a harness's list by its key (one the harness takes but does not list). */
+export interface CustomModel {
+  /** `provider/id`, sent to the harness as it is. */
+  key: string;
+  /** What the menus call it; the id when unset. */
+  name?: string;
+}
+
+/**
+ * One harness's model prefs (config.yml's `models.<harness>`), for every device: its favorites (first in every model
+ * menu, in this order), the models it hides from them (the current and default model always show), and custom models.
+ */
+export interface ModelPrefs {
+  favorites: string[];
+  hidden: string[];
+  custom: CustomModel[];
+}
+
+/** A model key as the prefs take it: `provider/id`, no spaces. */
+export const MODEL_KEY_PATTERN = /^[^\s/]+\/\S+$/;
+export const MAX_FAVORITE_MODELS = 32;
+export const MAX_HIDDEN_MODELS = 500;
+export const MAX_CUSTOM_MODELS = 64;
+
+const modelKeySchema = z.string().trim().min(3).max(256).regex(MODEL_KEY_PATTERN, "must be provider/id");
+/** One harness's model prefs as config.yml and the settings patch hold them. */
+export const modelPrefsSchema = z
+  .object({
+    favorites: z.array(modelKeySchema).max(MAX_FAVORITE_MODELS).optional(),
+    hidden: z.array(modelKeySchema).max(MAX_HIDDEN_MODELS).optional(),
+    custom: z
+      .array(z.object({ key: modelKeySchema, name: z.string().trim().min(1).max(96).optional() }).strict())
+      .max(MAX_CUSTOM_MODELS)
+      .optional(),
+  })
+  .strict();
 
 /** One of a harness's permission modes. */
 export interface PermissionModeInfo {
@@ -1790,6 +1831,8 @@ export interface Bootstrap {
   breakdown: BreakdownRules;
   /** From config.yml's `agent_profiles:`: the shared seats every room and delegation can use. */
   agentProfiles: AgentProfileSettings[];
+  /** From config.yml's `models:`: each harness's favorite, hidden, and custom models (absent from an older server). */
+  modelPrefs?: Record<string, ModelPrefs>;
   /**
    * Where a new page starts: the first harness that is on and available in the order the person arranged in Settings →
    * Agents. Null (or absent, from an older server) when they never arranged it: the browser keeps its own last pick.
@@ -2690,6 +2733,8 @@ export interface ServerSettingsValues {
   harnessLaunch: HarnessLaunchSettings[];
   /** config.yml's instances (`harnesses.instances`): a built-in started again under its own id and name; a change waits for a restart. */
   harnessInstances: HarnessInstanceSettings[];
+  /** config.yml's `models:`, per harness: favorite, hidden, and custom models. Applied at once, no restart. */
+  modelPrefs: Record<string, ModelPrefs>;
   /** config.yml's shared agent profiles: named harness/model/thinking/mode bundles every room and delegation can use. */
   agentProfiles: AgentProfileSettings[];
   /** config.yml's `harnesses.order`: harness ids as the person arranged them (empty: never arranged). The first one on is where a new page starts. */
@@ -3043,6 +3088,8 @@ export const settingsPatchSchema = z
     harnessLaunch: z.array(harnessLaunchPatchSchema).max(24).optional(),
     /** The whole list, in order: what is missing is removed, with its launch. */
     harnessInstances: z.array(harnessInstancePatchSchema).max(16).optional(),
+    /** One harness's model prefs, replaced whole (the model picker's star, hide, and custom models); empty lists remove its block. */
+    modelPrefs: modelPrefsSchema.extend({ harness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/) }).optional(),
     /** The whole list, in order: what is missing is removed. */
     agentProfiles: z.array(agentProfilePatchSchema).max(64).optional(),
     harnessOrder: z.array(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64).optional(),

@@ -5,11 +5,13 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ModelInfo } from "../../shared/protocol.js";
 import { useDismiss, useLeave } from "../hooks.js";
-import { IconCheck, IconChevronDown, IconRefresh, IconSearch, Spinner } from "../icons.js";
+import { IconCheck, IconChevronDown, IconEye, IconEyeOff, IconRefresh, IconSearch, IconX, Spinner } from "../icons.js";
 import { levelTitle } from "../config-summary.js";
 
 import { groupModels, compareModels, type ModelGroup } from "../model-search.js";
-import { capabilityLines, loadFavorites, toggleFavorite } from "../model-capabilities.js";
+import { capabilityLines } from "../model-capabilities.js";
+import { addCustomModel, applyModelPrefs, customModelInfo, isModelKey, removeCustomModel, toggleFavoriteModel, toggleHiddenModel } from "../../shared/model-prefs.js";
+import { saveModelPrefs, useModelPrefs, useModelPrefsEditable } from "../model-prefs.js";
 import { usePopupMorph } from "../model-morph.js";
 import { load, save } from "../storage.js";
 import { Dot } from "./Dot.js";
@@ -93,7 +95,12 @@ export function ModelPicker({
   const [active, setActive] = useState(0);
   // Compare models: the same catalogue ordered by favorites instead of the search rank.
   const [comparing, setComparing] = useState(false);
-  const [favorites, setFavorites] = useState<string[]>(() => loadFavorites(harnessId));
+  // The harness's model prefs for every device (config.yml's `models:`): favorites first, hidden ones apart, custom ones added.
+  const prefs = useModelPrefs(harnessId);
+  const prefsEditable = useModelPrefsEditable();
+  const favorites = prefs.favorites;
+  const [showHidden, setShowHidden] = useState(false);
+  const [prefsError, setPrefsError] = useState<string | null>(null);
   const [place, setPlace] = useState<{ below: boolean; maxHeight: number }>({ below: false, maxHeight: 520 });
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -103,14 +110,17 @@ export function ModelPicker({
   const [refreshing, setRefreshing] = useState(false);
   const listId = useId();
   const recentKey = `recentModels.${harnessId}`;
-  // Favorites are per harness: Board's header switches catalogs inside this picker.
-  useEffect(() => {
-    setFavorites(loadFavorites(harnessId));
-  }, [harnessId]);
+  // The current and default model always show, hidden or not: the chip must be able to say what is chosen.
+  const shaped = useMemo(() => applyModelPrefs(models, prefs, [current, defaultModel?.model]), [models, prefs, current, defaultModel?.model]);
+  const allModels = shaped.shown;
+  const savePrefs = (next: typeof prefs) => {
+    setPrefsError(null);
+    void saveModelPrefs(harnessId, next).then((error) => setPrefsError(error));
+  };
   // Nothing picked: show the harness's own default's name (and its reasoning share) when it said one,
   // not the bare "Default model". The pick list still opens on the real default and the user picks first.
   const effectiveKey = current ?? defaultModel?.model ?? null;
-  const currentModel = models.find((m) => m.key === effectiveKey);
+  const currentModel = allModels.find((m) => m.key === effectiveKey);
   // A virtual provider (MoA) needs its name here: its preset alone ("default") says nothing.
   const nameLabel = currentModel ? (currentModel.providerName ? `${currentModel.providerName} · ${currentModel.name}` : currentModel.name) : null;
   // The levels the footer offers: the chosen model's own when it lists them (omp's per-model efforts), else the harness's.
@@ -121,24 +131,36 @@ export function ModelPicker({
   const label = nameLabel ? (reasoningLabel ? `${nameLabel} · ${reasoningLabel}` : nameLabel) : (current ?? (loading ? "Loading…" : emptyLabel));
   const chipLabel = triggerLabel ?? shortName(label);
 
-  const sections = useMemo<Array<ModelGroup & { recent?: boolean }>>(() => {
+  // A typed `provider/id` no model has: a row that adds it as a custom model and picks it.
+  const typedKey = query.trim();
+  const addKey = prefsEditable && isModelKey(typedKey) && !models.some((m) => m.key === typedKey) && !prefs.custom.some((c) => c.key === typedKey) ? typedKey : null;
+  const sections = useMemo<Array<ModelGroup & { recent?: boolean; label?: string; hidden?: boolean }>>(() => {
     if (!showPop) return [];
-    const groups = groupModels(models, query, current);
-    if (query.trim()) return groups;
+    const add = addKey ? [{ provider: "Add", label: "Add a model", models: [customModelInfo({ key: addKey })] }] : [];
+    const hidden = showHidden && shaped.hidden.length > 0 ? groupModels(shaped.hidden, query, null).flatMap((g) => g.models) : [];
+    const hiddenSection = hidden.length > 0 ? [{ provider: "Hidden", models: hidden, hidden: true }] : [];
+    const groups = groupModels(allModels, query, current);
+    if (query.trim()) return [...add, ...groups, ...hiddenSection];
+    const favored = allModels.filter((m) => m.favorite);
     const recent = load<string[]>(recentKey, [])
-      .filter((k) => k !== current)
-      .map((k) => models.find((m) => m.key === k))
+      .filter((k) => k !== current && !favorites.includes(k))
+      .map((k) => allModels.find((m) => m.key === k))
       .filter((m): m is ModelInfo => m !== undefined)
       .slice(0, MAX_RECENT);
-    return recent.length > 0 ? [{ provider: "Recent", models: recent, recent: true }, ...groups] : groups;
-  }, [showPop, models, query, current, recentKey]);
+    return [
+      ...(favored.length > 0 ? [{ provider: "Favorites", models: favored, recent: true }] : []),
+      ...(recent.length > 0 ? [{ provider: "Recent", models: recent, recent: true }] : []),
+      ...groups,
+      ...hiddenSection,
+    ];
+  }, [showPop, allModels, shaped.hidden, showHidden, query, current, recentKey, favorites, addKey]);
   const flat = useMemo(() => sections.flatMap((s) => s.models), [sections]);
 
   // The compare list: the same catalogue, favorites first, filtered by the same
   // search. The favourite button stays usable when nothing matches.
   const compareFlat = useMemo(
-    () => (comparing ? compareModels(models, query, favorites) : []),
-    [comparing, models, query, favorites],
+    () => (comparing ? compareModels(allModels, query, favorites) : []),
+    [comparing, allModels, query, favorites],
   );
 
   const close = (refocus = true) => {
@@ -161,6 +183,8 @@ export function ModelPicker({
   };
 
   const choose = (model: ModelInfo) => {
+    // The Add row: saved as a custom model first, so the chip can name it once the harness takes it.
+    if (model.key === addKey) savePrefs(addCustomModel(prefs, { key: model.key }));
     const recent = [model.key, ...load<string[]>(recentKey, []).filter((k) => k !== model.key)].slice(0, 8);
     save(recentKey, recent);
     // The composer's chip closes on a pick; Board's combined chip stays open so the thinking
@@ -402,19 +426,21 @@ export function ModelPicker({
                             </span>
                           ))}
                         </span>
-                        <button
-                          type="button"
-                          className={`model-fav${fav ? " is-fav" : ""}`}
-                          aria-pressed={fav}
-                          aria-label={fav ? `Unfavorite ${model.name}` : `Favorite ${model.name}`}
-                          title={fav ? `Unfavorite ${model.name}` : `Favorite ${model.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFavorites(toggleFavorite(harnessId, model.key));
-                          }}
-                        >
-                          <IconSpark size={13} />
-                        </button>
+                        {prefsEditable ? (
+                          <button
+                            type="button"
+                            className={`model-fav${fav ? " is-fav" : ""}`}
+                            aria-pressed={fav}
+                            aria-label={fav ? `Unfavorite ${model.name}` : `Favorite ${model.name}`}
+                            title={fav ? `Unfavorite ${model.name}` : `Favorite ${model.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              savePrefs(toggleFavoriteModel(prefs, model.key));
+                            }}
+                          >
+                            <IconSpark size={13} />
+                          </button>
+                        ) : null}
                       </div>
                     );
                   })}
@@ -422,9 +448,9 @@ export function ModelPicker({
                 </>
               ) : (
                 sections.map((section) => (
-                <div key={section.provider} role="group" aria-label={providerLabel(section)} className="model-group">
+                <div key={section.provider} role="group" aria-label={section.label ?? providerLabel(section)} className={`model-group${section.hidden ? " is-hidden" : ""}`}>
                   <div className="model-group-head" aria-hidden="true">
-                    <span>{providerLabel(section)}</span>
+                    <span>{section.label ?? providerLabel(section)}</span>
                     <span>{section.models.length}</span>
                   </div>
                   {section.models.map((model) => {
@@ -450,6 +476,16 @@ export function ModelPicker({
                             Reasoning up to {levelTitle(model.levels[model.levels.length - 1]!)}
                           </span>
                         ) : null}
+                        {model.key === addKey ? (
+                          <span className="model-tag">Not listed by the harness: it is sent as typed</span>
+                        ) : !prefsEditable ? null : (
+                          <ModelRowActions
+                            model={model}
+                            hidden={section.hidden === true}
+                            onFavorite={() => savePrefs(toggleFavoriteModel(prefs, model.key))}
+                            onHide={() => savePrefs(model.custom ? removeCustomModel(prefs, model.key) : toggleHiddenModel(prefs, model.key))}
+                          />
+                        )}
                         <span className="model-check">{model.key === current ? <IconCheck size={13} /> : null}</span>
                       </div>
                     );
@@ -459,6 +495,17 @@ export function ModelPicker({
               )}
               {!comparing && flat.length === 0 ? <div className="model-empty">No models match “{query}”</div> : null}
             </div>
+            {shaped.hidden.length > 0 && !comparing ? (
+              <button type="button" className="model-hidden-toggle" aria-expanded={showHidden} onClick={() => setShowHidden((v) => !v)}>
+                {showHidden ? <IconEyeOff size={13} /> : <IconEye size={13} />}
+                {showHidden ? "Leave out" : "Show"} {shaped.hidden.length} hidden {shaped.hidden.length === 1 ? "model" : "models"}
+              </button>
+            ) : null}
+            {prefsError ? (
+              <div className="model-note" role="alert">
+                {prefsError}
+              </div>
+            ) : null}
             {footerLevels.length > 0 && onThinking ? (
               // The level a new chat starts on, as the effort slider (its first stop is the model's own default). A model
               // with other levels is a new slider: its stops are different stops.
@@ -470,5 +517,48 @@ export function ModelPicker({
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A row's own controls: the star (first in every model menu, on every device) and Hide (a custom model's Remove, a
+ * hidden one's Show). They act on the prefs and never pick the row; a pointer press on them does not either.
+ */
+function ModelRowActions({ model, hidden, onFavorite, onHide }: { model: ModelInfo; hidden: boolean; onFavorite: () => void; onHide: () => void }) {
+  const stop = (e: React.MouseEvent | React.PointerEvent) => e.stopPropagation();
+  return (
+    <span className={`model-row-actions${model.favorite ? " has-fav" : ""}`}>
+      {hidden ? null : (
+        <button
+          type="button"
+          tabIndex={-1}
+          className={`model-fav${model.favorite ? " is-fav" : ""}`}
+          aria-pressed={model.favorite === true}
+          aria-label={model.favorite ? `Unfavorite ${model.name}` : `Favorite ${model.name}`}
+          title={model.favorite ? "Unfavorite: no longer first in every model menu" : "Favorite: first in every model menu, on every device"}
+          onPointerDown={stop}
+          onClick={(e) => {
+            stop(e);
+            onFavorite();
+          }}
+        >
+          <IconSpark size={13} />
+        </button>
+      )}
+      <button
+        type="button"
+        tabIndex={-1}
+        className="model-fav model-hide"
+        aria-label={model.custom ? `Remove ${model.name}` : hidden ? `Show ${model.name}` : `Hide ${model.name}`}
+        title={model.custom ? "Remove this model you added" : hidden ? "Show it in every model menu again" : "Hide it from every model menu (the one in use always shows)"}
+        onPointerDown={stop}
+        onClick={(e) => {
+          stop(e);
+          onHide();
+        }}
+      >
+        {model.custom ? <IconX size={13} /> : hidden ? <IconEye size={13} /> : <IconEyeOff size={13} />}
+      </button>
+    </span>
   );
 }

@@ -8,7 +8,7 @@ import { parseDocument } from "yaml";
 import type { HarnessLaunchSettings, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import { acpAgents, agentProfiles, ConfigError, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, type AcpAgentConfig } from "./config.js";
-import { binEnvOf, checkUserConfig, CONFIG_FILE, configEnv, harnessInstances, LAUNCH_HARNESS_IDS, launchSettings, UserConfigError, type LaunchHarnessId, type UserConfig } from "./user-config.js";
+import { binEnvOf, checkUserConfig, CONFIG_FILE, configEnv, harnessInstances, modelPrefsOf, LAUNCH_HARNESS_IDS, launchSettings, UserConfigError, type LaunchHarnessId, type UserConfig } from "./user-config.js";
 import { normalizerConfigOf, type NormalizerConfig } from "./normalizer/config.js";
 
 /** The settings the running server started with, as config.yml would state them. */
@@ -136,6 +136,7 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
       (c.harnesses?.instances ?? []).map((entry) => ({ id: entry.id, command: entry.command ?? "", args: entry.args ?? [], envNames: Object.keys(entry.env ?? {}), commandFromEnv: null, takesArgs: true, takesEnv: true })),
     ),
     harnessInstances: harnessInstances(c),
+    modelPrefs: modelPrefsOf(c),
     agentProfiles: agentProfiles(c),
     harnessOrder: harnessPrefs(c).order,
     harnessesOff: harnessPrefs(c).disabled,
@@ -384,6 +385,17 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
     }
   }
   if (instancesTouched) set(["harnesses", "instances"], instances);
+  // One harness's model prefs, replaced whole: each empty list is no key, and an empty block goes with them.
+  if (patch.modelPrefs !== undefined) {
+    const { harness, favorites = [], hidden = [], custom = [] } = patch.modelPrefs;
+    set(["models", harness, "favorites"], favorites);
+    set(["models", harness, "hidden"], hidden);
+    set(["models", harness, "custom"], custom.map((m) => ({ key: m.key, ...(m.name ? { name: m.name } : {}) })));
+    const block = doc.getIn(["models", harness]) as { items?: unknown[] } | undefined;
+    if (block && Array.isArray(block.items) && block.items.length === 0) doc.deleteIn(["models", harness]);
+    const all = doc.getIn(["models"]) as { items?: unknown[] } | undefined;
+    if (all && Array.isArray(all.items) && all.items.length === 0) doc.deleteIn(["models"]);
+  }
   if (patch.agentProfiles !== undefined) {
     set(["agent_profiles"], patch.agentProfiles.map((entry) => ({
       name: entry.name,

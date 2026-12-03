@@ -59,6 +59,61 @@ test.describe("shared look in config.yml", () => {
   /** Open a section of the two-pane dialog: the rail on the left is its list. */
   const openSection = (settings: Locator, name: string) => settings.getByRole("tab", { name, exact: true }).click();
 
+  test("the model picker's star, Hide and Add save the harness's model prefs for every device", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const prefs = () => (parseYaml(readFileSync(configFile, "utf8")) as { models?: { fake?: unknown } } | null)?.models?.fake;
+    // A chat of this server's own, so the composer's model chip is there.
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const workspaceId = ((await (await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } })).json()) as { id: string }).id;
+    const chatId = (JSON.parse(await (await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } })).text()) as { chatId: string }).chatId;
+    await page.goto(`${base}/#chat=${chatId}`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByTestId("model-picker").click();
+    const list = page.getByRole("listbox", { name: "Models" });
+    const row = (name: string) => list.getByRole("option", { name: new RegExp(`^${name}`) });
+    await row("GPT-5.5 Mini").hover();
+    await list.getByRole("button", { name: "Favorite GPT-5.5 Mini" }).click();
+    const favorites = list.getByRole("group", { name: "Favorites" });
+    await expect(favorites.getByRole("option")).toHaveCount(1);
+    await expect(favorites).toContainText("GPT-5.5 Mini");
+    await expect.poll(prefs).toEqual({ favorites: ["acme/gpt-5.5-mini"] });
+
+    // Hidden: out of the list, back behind the count under it, and in again with Show.
+    await row("GLM-5.3-Flash").hover();
+    await list.getByRole("button", { name: "Hide GLM-5.3-Flash" }).click();
+    await expect(row("GLM-5.3-Flash")).toHaveCount(0);
+    await expect.poll(prefs).toEqual({ favorites: ["acme/gpt-5.5-mini"], hidden: ["zeta/glm-5.3-flash"] });
+    const toggle = page.getByRole("button", { name: "Show 1 hidden model" });
+    await toggle.click();
+    await expect(list.getByRole("group", { name: "Hidden" })).toContainText("GLM-5.3-Flash");
+    await list.getByRole("button", { name: "Show GLM-5.3-Flash" }).click();
+    await expect(toggle).toHaveCount(0);
+    await expect.poll(prefs).toEqual({ favorites: ["acme/gpt-5.5-mini"] });
+
+    // A key no model has is offered as a custom model; adding picks it, and its row can be removed.
+    const search = page.getByRole("combobox", { name: "Search models" });
+    await search.fill("local/llama-4");
+    await expect(list.getByRole("group", { name: "Add a model" })).toContainText("llama-4");
+    await search.press("Enter");
+    await expect.poll(prefs).toEqual({ favorites: ["acme/gpt-5.5-mini"], custom: [{ key: "local/llama-4" }] });
+    await expect(page.getByTestId("model-picker")).toContainText("llama-4");
+
+    // A fresh page reads them back from the server, not from this browser.
+    await page.evaluate(() => window.localStorage.clear());
+    await page.reload();
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByTestId("model-picker").click();
+    await expect(list.getByRole("group", { name: "Favorites" })).toContainText("GPT-5.5 Mini");
+    await favorites.getByRole("option").hover();
+    await favorites.getByRole("button", { name: "Unfavorite GPT-5.5 Mini" }).click();
+    await expect(list.getByRole("group", { name: "Favorites" })).toHaveCount(0);
+    await search.fill("llama");
+    await row("llama-4").hover();
+    await list.getByRole("button", { name: "Remove llama-4" }).click();
+    await expect.poll(prefs).toBeUndefined();
+    await page.keyboard.press("Escape");
+  });
+
   test("theme and text size save to config.yml and apply at once", async ({ page }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/`);

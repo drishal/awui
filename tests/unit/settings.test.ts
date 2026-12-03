@@ -68,6 +68,7 @@ describe("settings", () => {
       // Every built-in harness, with nothing set: its own name on PATH, no arguments, no variables.
       harnessLaunch: ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh"].map((id) => ({ id, command: "", args: [], envNames: [], commandFromEnv: null, takesArgs: id !== "hermes" && id !== "opencode", takesEnv: id !== "hermes" })),
       harnessInstances: [],
+      modelPrefs: {},
       // The tool-card normalizer's defaults: off, the local backend, nothing to send to yet.
       normalizerEnabled: false,
       normalizerBackend: "local-clef-flash",

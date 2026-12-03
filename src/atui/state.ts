@@ -43,6 +43,7 @@ import { chipWords } from "../web/model-label.js";
 import { isBusy } from "../web/session-groups.js";
 import { collectChanges } from "../web/review.js";
 import { pinMoves } from "../shared/review.js";
+import { applyModelPrefs } from "../shared/model-prefs.js";
 import { newsBetween, type News } from "./assist.js";
 import { imageModeFrom, imageProtocol, type ImageMode } from "./images.js";
 import { HANDOFF_TOO_LATE, handoffAnswered, handoffBusyFor, handoffFailureText, handoffRequestBody, handoffStopPath, handoffWritingTo, type HandoffOptions } from "../shared/handoff.js";
@@ -299,7 +300,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     try {
       const b = await server.call<Bootstrap>("/api/bootstrap");
       setTeamHarnesses(b.harnesses);
-      setBoot((cur) => (cur ? { ...cur, ui: b.ui } : cur));
+      setBoot((cur) => (cur ? { ...cur, ui: b.ui, ...(b.modelPrefs ? { modelPrefs: b.modelPrefs } : {}) } : cur));
     } catch {
       // the look stays as it was
     }
@@ -515,8 +516,16 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     const pick = startPick();
     return chipWords({ models: catalog?.models ?? [], thinkingLevels: catalog?.thinkingLevels ?? [], defaultModel: catalog?.defaultModel ?? null, model: pick.model ?? null, thinkingLevel: pick.thinkingLevel ?? null });
   });
-  /** The models the model picker offers: the open chat's own, else the start screen's catalog. */
-  const pickerModels = createMemo<ModelInfo[]>(() => chat()?.config.models ?? startCatalog()?.models ?? []);
+  /**
+   * The models the model picker offers: the open chat's own, else the start screen's catalog, with the harness's model
+   * prefs laid over them (favorites first, hidden ones out but for the one in use or the default, custom ones added).
+   */
+  const pickerModels = createMemo<ModelInfo[]>(() => {
+    const c = chat();
+    const catalog = startCatalog();
+    const prefs = boot()?.modelPrefs?.[c?.harnessId ?? harnessId() ?? ""];
+    return applyModelPrefs(c?.config.models ?? catalog?.models ?? [], prefs, c ? [c.config.model] : [startPick().model, catalog?.defaultModel?.model]).shown;
+  });
   /** The level the thinking picker offers: the chosen model's own when it lists them, else the harness's. */
   const pickerLevels = createMemo<string[]>(() => {
     const c = chat();
