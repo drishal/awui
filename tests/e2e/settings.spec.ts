@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
+import { parse as parseYaml } from "yaml";
 import { openSettings } from "./helpers.js";
 
 // A localhost server with its own settings folder, so the shared look
@@ -893,10 +894,12 @@ test.describe("shared look in config.yml", () => {
 
     await settings.getByRole("button", { name: "Save", exact: true }).click();
     await expect(settings.locator(".settings-foot-state").filter({ hasText: /Saved/ })).toBeVisible();
-    const yaml = readFileSync(configFile, "utf8");
-    expect(yaml).toMatch(/order:\s*\n\s*- fake-b\n\s*- fake/);
-    expect(yaml).toMatch(/disabled:\s*\n\s*- fake\n/);
-    expect(yaml).toContain("check_minutes: 30");
+    // Read as data: an earlier test in this file may have left config.yml in YAML's flow style.
+    const saved = parseYaml(readFileSync(configFile, "utf8")) as { harnesses?: { order?: string[]; disabled?: string[]; check_minutes?: number } };
+    expect(saved.harnesses?.order?.slice(0, 2)).toEqual(["fake-b", "fake"]);
+    expect(saved.harnesses?.disabled).toContain("fake");
+    expect(saved.harnesses?.disabled).not.toContain("fake-b");
+    expect(saved.harnesses?.check_minutes).toBe(30);
     await page.keyboard.press("Escape");
     await expect(settings).toBeHidden();
 
@@ -916,7 +919,9 @@ test.describe("shared look in config.yml", () => {
     await expect.poll(rowNames).toEqual(ids);
     await settings.getByRole("button", { name: "Save", exact: true }).click();
     await expect(settings.locator(".settings-foot-state").filter({ hasText: /Saved/ })).toBeVisible();
-    expect(readFileSync(configFile, "utf8")).not.toMatch(/disabled:|order:/);
+    const after = parseYaml(readFileSync(configFile, "utf8")) as { harnesses?: { order?: string[]; disabled?: string[] } };
+    expect(after.harnesses?.order).toBeUndefined();
+    expect(after.harnesses?.disabled).toBeUndefined();
   });
 });
 
