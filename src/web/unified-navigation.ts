@@ -7,14 +7,14 @@ import type { ProjectSession, SessionsOverview } from "../shared/protocol.js";
 import { recency } from "./session-groups.js";
 
 const KEY = "unifiedNavigation";
-const FILTER_KEY = "unifiedHarness";
+const GROUP_KEY = "inboxGrouped";
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
 function readFlag(): boolean { return load<boolean>(KEY, false); }
-function readHarness(): string | null { return load<string | null>(FILTER_KEY, null); }
+function readGrouped(): boolean { return load<boolean>(GROUP_KEY, false); }
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  const onStorage = (e: StorageEvent) => { if (e.key === null || e.key === `awui.${KEY}` || e.key === `awui.${FILTER_KEY}`) listener(); };
+  const onStorage = (e: StorageEvent) => { if (e.key === null || e.key === `awui.${KEY}` || e.key === `awui.${GROUP_KEY}`) listener(); };
   window.addEventListener("storage", onStorage);
   return () => { listeners.delete(listener); window.removeEventListener("storage", onStorage); };
 }
@@ -26,11 +26,11 @@ export function useUnifiedNavigation(): [boolean, (enabled: boolean) => void] {
   return [enabled, set];
 }
 
-/** A deliberate narrowing within the unified list, not the composer's default harness. */
-export function useUnifiedHarness(): [string | null, (id: string | null) => void] {
-  const harness = useSyncExternalStore(subscribe, readHarness, () => null);
-  const set = (next: string | null) => { save(FILTER_KEY, next); emit(); };
-  return [harness, set];
+/** The inbox's own per-browser choice: its rows under their projects, or one list. */
+export function useInboxGrouped(): [boolean, (grouped: boolean) => void] {
+  const grouped = useSyncExternalStore(subscribe, readGrouped, () => false);
+  const set = (next: boolean) => { save(GROUP_KEY, next); emit(); };
+  return [grouped, set];
 }
 
 /** Keep live status changes from moving a row under a pointer or a keyboard action. New rows may append. */
@@ -41,10 +41,52 @@ export function stableOrder(previous: readonly string[], next: readonly string[]
   return [...held, ...next.filter((id) => available.has(id))];
 }
 
-/** True for every harness and project; optionally narrowed to one harness. */
-export function unifiedSessions(sessions: readonly ProjectSession[], harnessId: string | null, query = ""): ProjectSession[] {
-  const q = query.trim().toLowerCase();
-  return sessions.filter((s) => (harnessId === null || s.harnessId === harnessId) && (!q || s.title.toLowerCase().includes(q)));
+/** The inbox's places: pinned rows first, the open ones, then the two folds at its foot. */
+export interface InboxSections {
+  pinned: ProjectSession[];
+  open: ProjectSession[];
+  snoozed: ProjectSession[];
+  settled: ProjectSession[];
+}
+
+/**
+ * Which sessions the unified sidebar lists, and where. A session belongs to the inbox once a person ran a turn
+ * in it here (the server's `inbox` mark), or while it is pinned, asks for an answer, or works: an old session
+ * found on disk is browsed (Ctrl+Shift+H), never listed, until someone works in it. Archived ones leave the
+ * list; settled and snoozed ones wait in folds at its foot (a question wakes a snoozed one, as the server does).
+ * Open rows read attention first: a question, then a run, then the newest activity.
+ */
+export function inboxSections(sessions: readonly ProjectSession[], opts: { working: (s: ProjectSession) => boolean; now?: number }): InboxSections {
+  const now = opts.now ?? Date.now();
+  const out: InboxSections = { pinned: [], open: [], snoozed: [], settled: [] };
+  for (const s of sessions) {
+    if (s.archived) continue;
+    const working = opts.working(s);
+    if (!s.inbox && !s.pinned && !s.asking && !working) continue;
+    if ((s.snoozedUntil ?? 0) > now && !s.asking) out.snoozed.push(s);
+    else if (s.settled && !s.asking && !working) out.settled.push(s);
+    else if (s.pinned) out.pinned.push(s);
+    else out.open.push(s);
+  }
+  const rank = (s: ProjectSession) => (s.asking ? 0 : opts.working(s) ? 1 : 2);
+  const byAttention = (a: ProjectSession, b: ProjectSession) => rank(a) - rank(b) || recency(b) - recency(a);
+  const byRecency = (a: ProjectSession, b: ProjectSession) => recency(b) - recency(a);
+  out.pinned.sort(byAttention);
+  out.open.sort(byAttention);
+  out.snoozed.sort((a, b) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0));
+  out.settled.sort(byRecency);
+  return out;
+}
+
+/** The open rows under their projects, in the order each project's newest row has in the list. */
+export function inboxByProject(rows: readonly ProjectSession[]): Array<{ workspaceId: string; sessions: ProjectSession[] }> {
+  const groups = new Map<string, ProjectSession[]>();
+  for (const s of rows) {
+    const group = groups.get(s.workspaceId);
+    if (group) group.push(s);
+    else groups.set(s.workspaceId, [s]);
+  }
+  return [...groups].map(([workspaceId, sessions]) => ({ workspaceId, sessions }));
 }
 
 export type BrowserStatus = "all" | "needs" | "working" | "settled" | "snoozed" | "archived";
@@ -72,17 +114,22 @@ function ageMatches(s: ProjectSession, age: BrowserAge, now: number): boolean {
   return age === "today" ? at >= start.getTime() : age === "week" ? now - at <= 7 * 86_400_000 : age === "month" ? now - at <= 30 * 86_400_000 : at < start.getTime();
 }
 
-/** Metadata-only Browse rows, in the overview's native-session order. Full-text search never calls this for content. */
+/** One session against Browse's filters: harness, project, state and age (the query is the caller's). */
+export function matchesBrowserFilters(s: ProjectSession, filters: SessionBrowserFilters, now = Date.now()): boolean {
+  if (filters.harnessId !== null && s.harnessId !== filters.harnessId) return false;
+  if (filters.workspaceId !== null && s.workspaceId !== filters.workspaceId) return false;
+  return statusMatches(s, filters.status, now) && ageMatches(s, filters.age, now);
+}
+
+/** Metadata-only Browse rows, newest first. Full-text search never calls this for content. */
 export function browserSessions(overview: SessionsOverview, filters: SessionBrowserFilters, query: string, names: ReadonlyMap<string, string>, now = Date.now()): ProjectSession[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return overview.sessions.filter((s) => {
-    if (filters.harnessId !== null && s.harnessId !== filters.harnessId) return false;
-    if (filters.workspaceId !== null && s.workspaceId !== filters.workspaceId) return false;
-    if (!statusMatches(s, filters.status, now) || !ageMatches(s, filters.age, now)) return false;
+    if (!matchesBrowserFilters(s, filters, now)) return false;
     const project = overview.workspaces.find((w) => w.id === s.workspaceId)?.name ?? "";
     const harness = names.get(s.harnessId) ?? s.harnessId;
     return words.every((word) => `${s.title} ${project} ${harness} ${s.harnessId}`.toLowerCase().includes(word));
-  });
+  }).sort((a, b) => recency(b) - recency(a));
 }
 
 /** A modifier click is a new-tab request even when a result has no visible text label. */

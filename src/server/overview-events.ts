@@ -80,7 +80,7 @@ export function noteChatDisposed(chat: Chat): void {
 function emitChat(chat: Chat, disposed: boolean): void {
   const nativeId = chat.sessionId;
   if (!nativeId) return;
-  overviewEventsNote({ type: "session", nativeId, harnessId: chat.harnessId, workspaceId: chat.workspace.id, title: chat.title, updatedAt: new Date(chat.talkedAt ?? chat.lastActivity).toISOString(), liveChatId: chat.chatId, status: chat.status, ...(chat.pendingCount > 0 ? { asking: true as const } : {}), ...(disposed ? { disposed: true as const } : {}) });
+  overviewEventsNote({ type: "session", nativeId, harnessId: chat.harnessId, workspaceId: chat.workspace.id, title: chat.title, updatedAt: new Date(chat.talkedAt ?? chat.lastActivity).toISOString(), liveChatId: chat.chatId, status: chat.status, ...(chat.pendingCount > 0 ? { asking: true as const } : {}), ...(chat.ranHere && chat.lineage === undefined ? { inbox: true as const } : {}), ...(disposed ? { disposed: true as const } : {}) });
 }
 
 function overviewEventsNote(event: OverviewEvent): void {

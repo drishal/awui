@@ -1,21 +1,28 @@
-// Browse and search every native session: metadata is cheap to browse; transcript search is an explicit,
-// bounded server read. No second session store, no harness starts, never treat unavailable content as a miss.
+// Browse sessions (Ctrl+Shift+H): every native session, the unified inbox's way to an older one. Two scopes:
+// Titles reads only the overview the sidebar already holds (titles, projects, harnesses: instant, no
+// transcript read), and Messages is the server's bounded ChatSearcher over readable transcripts. Neither
+// starts a harness or keeps a second store, and an unreadable transcript is reported, never shown as a miss.
+// Rows are a quiet list in the palette's manner — the harness's logo, the title, project and harness under
+// it — so a session reads the same here as in the sidebar.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSearch as SearchResult, ChatSearchHit, ChatSearchResult, HarnessStatus, ProjectSession, SessionsOverview, WorkspaceInfo } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { harnessColor } from "../harness-colors.js";
-import { IconCheck, IconSearch, IconTerminal, IconWarning } from "../icons.js";
+import { IconSearch, IconTerminal, IconWarning } from "../icons.js";
 import { ago } from "../turns.js";
 import { Dialog } from "./Dialog.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { Select } from "./Select.js";
 import { Segmented } from "./Segmented.js";
-import { isModKey } from "../shortcuts.js";
+import { isModKey, keyHint } from "../shortcuts.js";
+import { browserSessions, matchesBrowserFilters, type BrowserAge, type BrowserStatus, type SessionBrowserFilters } from "../unified-navigation.js";
+import { plainTitle } from "../plain-title.js";
 
 const KIND_LABEL: Record<ChatSearchHit["kind"], string> = { title: "Title", prompt: "You", answer: "Reply", tool: "Tool" };
+/** Titles mode lists at most this many rows; the filters and the query narrow the rest. */
+const BROWSE_CAP = 200;
 
-type Mode = "metadata" | "everything" | "messages";
-interface BrowserResult extends ChatSearchResult { contentAvailable?: boolean }
+type Mode = "titles" | "messages";
 
 function Marked({ text, ranges }: { text: string; ranges: Array<[number, number]> }) {
   if (ranges.length === 0) return <>{text}</>;
@@ -31,43 +38,39 @@ function Marked({ text, ranges }: { text: string; ranges: Array<[number, number]
   return <>{parts}</>;
 }
 
-function ResultTitle({ result, metadata = false }: { result: ChatSearchResult; metadata?: boolean }) {
-  const named = result.hits.find((h) => h.kind === "title");
-  return <span className="chat-result-title">{metadata ? result.session.title || "New chat" : named ? <Marked text={named.snippet} ranges={named.ranges} /> : result.session.title || "New chat"}</span>;
+/** Where the query's words sit in a title, for the Titles mode's marks (the server marks Messages' own). */
+function titleRanges(title: string, query: string): Array<[number, number]> {
+  const lower = title.toLowerCase();
+  const out: Array<[number, number]> = [];
+  for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const at = lower.indexOf(word);
+    if (at >= 0) out.push([at, at + word.length]);
+  }
+  return out.sort((a, b) => a[0] - b[0]);
 }
 
 function Hit({ hit }: { hit: ChatSearchHit }) {
-  return <div className={`chat-hit chat-hit-${hit.kind}`}>
-    <span className="chat-hit-kind">{hit.kind === "tool" ? <IconTerminal size={11} /> : null}{KIND_LABEL[hit.kind]}</span>
-    {hit.turn !== null ? <span className="chat-hit-turn">#{hit.turn}</span> : null}
-    <span className="chat-hit-text"><Marked text={hit.snippet} ranges={hit.ranges} /></span>
-  </div>;
+  return (
+    <div className={`chat-hit chat-hit-${hit.kind}`}>
+      <span className="chat-hit-kind">
+        {hit.kind === "tool" ? <IconTerminal size={11} /> : null}
+        {KIND_LABEL[hit.kind]}
+      </span>
+      <span className="chat-hit-text">
+        <Marked text={hit.snippet} ranges={hit.ranges} />
+      </span>
+    </div>
+  );
 }
 
-function stateLabel(s: ProjectSession): string {
-  if (s.asking) return "Needs you";
-  if (s.archived) return "Archived";
-  if (s.settled) return "Settled";
-  if ((s.snoozedUntil ?? 0) > Date.now()) return "Snoozed";
-  if (s.status && s.status !== "idle" && s.status !== "error") return "Working";
-  return "Recent";
-}
-
-function BrowserFilters({ harnesses, overview, harness, project, status, age, set }: {
-  harnesses: HarnessStatus[];
-  overview: SessionsOverview;
-  harness: string;
-  project: string;
-  status: string;
-  age: string;
-  set: (part: "harness" | "project" | "status" | "age", value: string) => void;
-}) {
-  return <div className="session-browser-filters">
-    <Select label="Filter by harness" value={harness} onChange={(v) => set("harness", v)} options={[{ value: "", label: "All harnesses" }, ...harnesses.map((h) => ({ value: h.id, label: h.displayName }))]} />
-    <Select label="Filter by project" value={project} onChange={(v) => set("project", v)} options={[{ value: "", label: "All projects" }, ...overview.workspaces.map((w) => ({ value: w.id, label: w.name }))]} />
-    <Select label="Filter by status" value={status} onChange={(v) => set("status", v)} options={[["all", "Any state"], ["needs", "Needs you"], ["working", "Working"], ["settled", "Settled"], ["snoozed", "Snoozed"], ["archived", "Archived"]].map(([value, label]: string[]) => ({ value: value as string, label: label as string }))} />
-    <Select label="Filter by age" value={age} onChange={(v) => set("age", v)} options={[["all", "Any age"], ["today", "Today"], ["week", "Past 7 days"], ["month", "Past 30 days"], ["older", "Older than today"]].map(([value, label]: string[]) => ({ value: value as string, label: label as string }))} />
-  </div>;
+/** A state worth a word: an ordinary recent session says nothing, so the ones that matter stand out. */
+function stateWord(s: ProjectSession, now: number): { text: string; tone: "warn" | "accent" | "muted" } | null {
+  if (s.asking) return { text: "Needs you", tone: "warn" };
+  if (s.status && s.status !== "idle" && s.status !== "error" && s.status !== "disposed") return { text: "Working", tone: "accent" };
+  if (s.archived) return { text: "Archived", tone: "muted" };
+  if (s.settled) return { text: "Settled", tone: "muted" };
+  if ((s.snoozedUntil ?? 0) > now) return { text: "Snoozed", tone: "muted" };
+  return null;
 }
 
 export function ChatSearch({
@@ -79,101 +82,246 @@ export function ChatSearch({
 }: {
   harnesses: HarnessStatus[];
   initialQuery?: string;
-  /** The already-fetched overview saves empty Browse from rescanning every transcript. */
+  /** The sidebar's overview: Titles reads it as it is, so browsing never rescans anything. */
   overview?: SessionsOverview;
   onOpen: (result: ChatSearchResult, word: string, workspace: WorkspaceInfo | undefined, newTab?: boolean) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
-  const [mode, setMode] = useState<Mode>("everything");
-  const [harness, setHarness] = useState("");
-  const [project, setProject] = useState("");
-  const [status, setStatus] = useState("all");
-  const [age, setAge] = useState("all");
-  const [result, setResult] = useState<{ key: string; data: SearchResult } | null>(null);
+  const [mode, setMode] = useState<Mode>("titles");
+  const [filters, setFilters] = useState<SessionBrowserFilters>({ harnessId: null, workspaceId: null, status: "all", age: "all" });
+  const [found, setFound] = useState<{ key: string; data: SearchResult } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState(0);
-  const [overview, setOverview] = useState<SessionsOverview>(supplied ?? { workspaces: [], sessions: [], errors: [] });
+  const [fetched, setFetched] = useState<SessionsOverview | null>(null);
+  const overview = supplied ?? fetched ?? { workspaces: [], sessions: [], errors: [] };
   const list = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
   const q = query.trim();
-  const key = `${mode}\0${harness}\0${project}\0${status}\0${age}\0${q}`;
+  const now = Date.now();
+  const names = useMemo(() => new Map(harnesses.map((h) => [h.id as string, h.displayName])), [harnesses]);
+  const key = `${filters.harnessId ?? ""}\0${q}`;
 
   useEffect(() => {
-    if (supplied) { setOverview(supplied); return; }
-    void api<SessionsOverview>("/api/sessions").then(setOverview).catch(() => undefined);
+    if (supplied) return;
+    void api<SessionsOverview>("/api/sessions").then(setFetched).catch(() => undefined);
   }, [supplied]);
 
+  // Messages: the server's bounded read, debounced; a reply for an older query is dropped, never shown.
   useEffect(() => {
     setActive(0);
     const mine = ++seq.current;
-    // Results from a previous scope are never eligible for keyboard opening.
-    if (q.length < 2 && mode === "messages") { setResult(null); setError(null); setBusy(false); return; }
+    if (mode !== "messages" || q.length < 2) {
+      setBusy(false);
+      setError(null);
+      return;
+    }
     setBusy(true);
     const timer = window.setTimeout(() => {
-      const filters = new URLSearchParams({ ...(harness ? { harnessId: harness } : {}), ...(project ? { workspaceId: project } : {}), ...(status !== "all" ? { status } : {}), ...(age !== "all" ? { age } : {}) });
-      const url = mode === "metadata" ? `/api/sessions/browse?${filters}${q ? `&q=${encodeURIComponent(q)}` : ""}` : `/api/sessions/${mode === "messages" ? "search" : "browse"}?${mode === "everything" ? filters : `q=${encodeURIComponent(q)}&${filters}`}${mode === "everything" && q ? `&q=${encodeURIComponent(q)}` : ""}`;
-      // Metadata goes through the server so status/age share exactly the full-text route's semantics.
-    // Metadata needs no transcript; content uses the same native reader and honest unavailable counts.
-    api<SearchResult>(url).then((data) => {
-      if (mine !== seq.current) return;
-      setResult({ key, data }); setError(null); setBusy(false);
-    }).catch((e: unknown) => { if (mine !== seq.current) return; setError(errorText(e)); setBusy(false); });
-    }, mode === "metadata" ? 0 : 220);
+      const params = new URLSearchParams({ q, ...(filters.harnessId ? { harnessId: filters.harnessId } : {}) });
+      api<SearchResult>(`/api/sessions/search?${params}`)
+        .then((data) => {
+          if (mine !== seq.current) return;
+          setFound({ key, data });
+          setError(null);
+          setBusy(false);
+        })
+        .catch((e: unknown) => {
+          if (mine !== seq.current) return;
+          setError(errorText(e));
+          setBusy(false);
+        });
+    }, 220);
     return () => window.clearTimeout(timer);
-  }, [key, mode, overview, harnesses, harness, project, status, age, q]);
+  }, [key, mode]);
+  useEffect(() => setActive(0), [filters, mode]);
 
-  const stale = result !== null && result.key !== key;
-  const actionable = result !== null && result.key === key && !busy;
-  // Whether text changed, no keyboard/pointer can open a different session than the one just shown.
-  const results = (stale ? [] : (result?.data.results ?? [])) as BrowserResult[];
-  const projects = useMemo(() => new Map((result?.data.workspaces ?? overview.workspaces).map((w) => [w.id, w.name])), [result, overview]);
+  const stale = mode === "messages" && found !== null && found.key !== key;
+  const titles = useMemo(
+    () => (mode === "titles" ? browserSessions(overview, filters, q, names, now).slice(0, BROWSE_CAP).map((session): ChatSearchResult => ({ session, hits: [], more: 0 })) : []),
+    [mode, overview, filters, q, names],
+  );
+  // The search route filters by harness only: project, state and age narrow its answer here, by the same rules.
+  const messages = mode === "messages" && !stale && q.length >= 2 ? (found?.data.results ?? []).filter((r) => matchesBrowserFilters(r.session, filters, now)) : [];
+  const results = mode === "titles" ? titles : messages;
+  const actionable = mode === "titles" || (!busy && !stale && found !== null);
+  const workspaces = mode === "messages" && found ? found.data.workspaces : overview.workspaces;
+  const projects = useMemo(() => new Map([...overview.workspaces, ...workspaces].map((w) => [w.id, w.name])), [overview.workspaces, workspaces]);
   const word = useMemo(() => [...q.split(/\s+/)].sort((a, b) => b.length - a.length)[0] ?? q, [q]);
-  const pick = (r: ChatSearchResult, newTab = false) => { onOpen(r, mode === "metadata" ? "" : word, result?.data.workspaces.find((w) => w.id === r.session.workspaceId) ?? overview.workspaces.find((w) => w.id === r.session.workspaceId), newTab); onClose(); };
-  const data = result?.data;
+  const pick = (r: ChatSearchResult, newTab = false) => {
+    onOpen(r, mode === "titles" ? "" : word, workspaces.find((w) => w.id === r.session.workspaceId) ?? overview.workspaces.find((w) => w.id === r.session.workspaceId), newTab);
+    onClose();
+  };
+  const data = mode === "messages" && !stale ? found?.data : undefined;
   const unavailable = (data?.titularOnly ?? 0) + (data?.failed ?? 0);
-  const state = error ?? (() => {
-    if (mode !== "metadata" && q.length < 2) return mode === "everything" ? "Browse sessions, or type two characters to search their content." : "Type two characters or more. Browse metadata to look through sessions without reading transcripts.";
-    if (busy || stale) return "Searching only the sessions this harness allows";
-    if (results.length > 0) return mode === "metadata" ? `${results.length}${data?.truncated ? "+" : ""} sessions, newest first` : `${results.length}${data?.truncated ? "+" : ""} results${unavailable > 0 ? `; ${unavailable} transcript${unavailable === 1 ? "" : "s"} unavailable` : ""}`;
-    if (data?.total) return unavailable > 0 ? `No matches in readable content; ${unavailable} transcript${unavailable === 1 ? "" : "s"} were unavailable` : "No matching sessions";
-    return mode === "metadata" ? "No matching sessions" : "Type two characters to search";
+  const status = error ?? (() => {
+    if (mode === "titles") {
+      if (results.length === 0) return q ? "No session title, project, or harness matches" : "No sessions match these filters";
+      const capped = results.length >= BROWSE_CAP ? `First ${BROWSE_CAP}` : `${results.length}`;
+      return q ? `${capped} ${results.length === 1 ? "session matches" : "sessions match"}` : `${capped} ${results.length === 1 ? "session" : "sessions"}, newest first`;
+    }
+    if (q.length < 2) return "Type two characters or more to search what was said in every session.";
+    if (busy || stale) return "Searching…";
+    const gaps = unavailable > 0 ? ` · ${unavailable} ${unavailable === 1 ? "transcript" : "transcripts"} could not be read` : "";
+    if (results.length > 0) return `${results.length}${data?.truncated ? "+" : ""} ${results.length === 1 ? "session" : "sessions"}${gaps}`;
+    return `No matches in readable messages${gaps}`;
   })();
 
-  useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" }); }, [active]);
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  const set = <K extends keyof SessionBrowserFilters>(part: K, value: SessionBrowserFilters[K]) => setFilters((f) => ({ ...f, [part]: value }));
+  const newTabHint = keyHint("Mod+Enter");
 
-  return <Dialog title="Browse sessions" onClose={onClose} className="chat-search-dialog">
-    <label className="model-search chat-search-box">
-      <IconSearch size={15} />
-      <input className="chat-search-input" type="search" autoFocus aria-label="Search sessions" placeholder="Search sessions, projects, or harnesses" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => {
-        if (e.key === "Escape") { e.preventDefault(); onClose(); }
-        else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setActive((i) => Math.max(0, Math.min(results.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))); }
-        else if (e.key === "Enter" && actionable) { const r = results[active]; if (r) { e.preventDefault(); pick(r, isModKey(e)); } }
-      }} />
-    </label>
-    <Segmented label="Search scope" value={mode} options={[{ value: "metadata", label: "Metadata", title: "Titles, projects, and harnesses; no transcript reads" }, { value: "everything", label: "Everything", title: "Metadata and readable session content" }, { value: "messages", label: "Messages", title: "Readable prompts, replies, and tool targets" }]} onChange={setMode} />
-    <BrowserFilters harnesses={harnesses} overview={overview} harness={harness} project={project} status={status} age={age} set={(part, value) => ({ harness: setHarness, project: setProject, status: setStatus, age: setAge })[part](value)} />
-    <p className={`search-status${unavailable > 0 ? " has-unavailable" : ""}`} role="status">{state}</p>
-    <div className={`chat-search-results${stale ? " is-stale" : ""}`} ref={list} role="listbox" aria-label="Sessions found">
-      {results.map((r, i) => <div key={r.session.id} role="option" aria-selected={i === active} aria-label={`${r.session.title || "New chat"}, ${projects.get(r.session.workspaceId) ?? ""}, ${harnesses.find((h) => h.id === r.session.harnessId)?.displayName ?? r.session.harnessId}`} data-index={i} className={`chat-result${i === active ? " is-active" : ""}`} style={harnessColor(r.session.harnessId)} onPointerMove={() => i !== active && setActive(i)} onClick={(e) => actionable && pick(r, isModKey(e))}>
-        <div className="chat-result-head">
-          <HarnessMark harness={r.session.harnessId} size={15} className="chat-result-mark" />
-          <ResultTitle result={r} metadata={mode === "metadata"} />
-          <span className={`chat-result-state${r.session.asking ? " is-needs" : ""}`}>{r.session.asking ? <IconWarning size={11} /> : null}{stateLabel(r.session)}</span>
-          <span className="chat-result-meta">{r.session.updatedAt ? ago(Date.parse(r.session.updatedAt)) : ""}</span>
+  return (
+    <Dialog title="Browse sessions" onClose={onClose} className="chat-search-dialog">
+      <label className="model-search chat-search-box">
+        <IconSearch size={15} />
+        <input
+          ref={input}
+          className="chat-search-input"
+          type="search"
+          autoFocus
+          aria-label="Search sessions"
+          placeholder={mode === "titles" ? "Find a session by title, project, or harness" : "Search what was said in every session"}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              onClose();
+            } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((i) => Math.max(0, Math.min(results.length - 1, i + (e.key === "ArrowDown" ? 1 : -1))));
+            } else if (e.key === "Enter" && actionable) {
+              const r = results[active];
+              if (r) {
+                e.preventDefault();
+                pick(r, isModKey(e));
+              }
+            }
+          }}
+        />
+      </label>
+      <div className="session-browser-bar">
+        <Segmented
+          label="Search in"
+          value={mode}
+          options={[
+            { value: "titles", label: "Titles", title: "Titles, projects, and harnesses: nothing is read from a transcript" },
+            { value: "messages", label: "Messages", title: "What was said: prompts, replies, and tool targets, in every readable transcript" },
+          ]}
+          onChange={(next) => {
+            setMode(next);
+            // The scope is a refinement of what is being typed: the words keep the focus.
+            input.current?.focus();
+          }}
+        />
+        <div className="session-browser-filters">
+          <Select label="Filter by harness" value={filters.harnessId ?? ""} onChange={(v) => set("harnessId", v || null)} options={[{ value: "", label: "Any harness" }, ...harnesses.map((h) => ({ value: h.id, label: h.displayName }))]} />
+          <Select label="Filter by project" value={filters.workspaceId ?? ""} onChange={(v) => set("workspaceId", v || null)} options={[{ value: "", label: "Any project" }, ...overview.workspaces.map((w) => ({ value: w.id, label: w.name }))]} />
+          <Select
+            label="Filter by state"
+            value={filters.status}
+            onChange={(v) => set("status", v as BrowserStatus)}
+            options={(
+              [
+                ["all", "Any state"],
+                ["needs", "Needs you"],
+                ["working", "Working"],
+                ["settled", "Settled"],
+                ["snoozed", "Snoozed"],
+                ["archived", "Archived"],
+              ] as const
+            ).map(([value, label]) => ({ value, label }))}
+          />
+          <Select
+            label="Filter by age"
+            value={filters.age}
+            onChange={(v) => set("age", v as BrowserAge)}
+            options={(
+              [
+                ["all", "Any time"],
+                ["today", "Today"],
+                ["week", "Past 7 days"],
+                ["month", "Past 30 days"],
+                ["older", "Before today"],
+              ] as const
+            ).map(([value, label]) => ({ value, label }))}
+          />
         </div>
-        <div className="chat-result-subline">
-          <span className="badge badge-harness">{harnesses.find((h) => h.id === r.session.harnessId)?.displayName ?? r.session.harnessId}</span>
-          {r.session.model ? <span className="inline-tag">{r.session.model}</span> : null}
-          <span className="project-name">{projects.get(r.session.workspaceId) ?? ""}</span>
-          {r.session.liveChatId ? <span className="chat-result-native"><IconCheck size={11} /> Open session</span> : null}
-          {r.contentAvailable === false && mode !== "metadata" && r.hits.every((h) => h.kind === "title") ? <span className="chat-result-unavailable">Title only</span> : null}
-        </div>
-        {mode !== "metadata" ? r.hits.filter((h) => h.kind !== "title").map((h, n) => <Hit key={n} hit={h} />) : null}
-        {r.more > 0 ? <div className="chat-hit-more">+{r.more} more in this chat</div> : null}
-      </div>)}
-    </div>
-    <p className="session-browser-note">{mode === "metadata" ? "Titles and projects; no transcript reads. Choose Everything to search inside sessions." : "A missing transcript is not a negative result. Opening a session uses its native harness and never creates a second writer."}</p>
-  </Dialog>;
+      </div>
+      <p className={`search-status${unavailable > 0 ? " has-unavailable" : ""}`} role="status">
+        {status}
+      </p>
+      <div className={`chat-search-results${stale || busy ? " is-stale" : ""}`} ref={list} role="listbox" aria-label="Sessions found">
+        {results.map((r, i) => {
+          const s = r.session;
+          const harness = names.get(s.harnessId) ?? s.harnessId;
+          const project = projects.get(s.workspaceId) ?? "";
+          const title = plainTitle(s.title) || "New chat";
+          const named = r.hits.find((h) => h.kind === "title");
+          const word = stateWord(s, now);
+          return (
+            <div
+              key={s.id}
+              role="option"
+              aria-selected={i === active}
+              aria-label={`${title}, ${project ? `${project}, ` : ""}${harness}${word ? `, ${word.text}` : ""}`}
+              data-index={i}
+              className={`chat-result${i === active ? " is-active" : ""}`}
+              style={harnessColor(s.harnessId)}
+              onPointerMove={() => i !== active && setActive(i)}
+              onClick={(e) => actionable && pick(r, isModKey(e))}
+              onAuxClick={(e) => {
+                if (e.button !== 1 || !actionable) return;
+                e.preventDefault();
+                pick(r, true);
+              }}
+            >
+              <span className="chat-result-mark" aria-hidden="true">
+                <HarnessMark harness={harnesses.find((h) => h.id === s.harnessId) ?? s.harnessId} size={15} />
+              </span>
+              <div className="chat-result-body">
+                <div className="chat-result-head">
+                  <span className="chat-result-title">{named ? <Marked text={named.snippet} ranges={named.ranges} /> : <Marked text={title} ranges={mode === "titles" && q ? titleRanges(title, q) : []} />}</span>
+                  {word ? (
+                    <span className={`chat-result-state is-${word.tone}`}>
+                      {word.tone === "warn" ? <IconWarning size={11} /> : null}
+                      {word.text}
+                    </span>
+                  ) : null}
+                  <span className="chat-result-meta">{s.updatedAt ? ago(Date.parse(s.updatedAt)) : ""}</span>
+                </div>
+                <div className="chat-result-subline">
+                  {project ? <span className="chat-result-project">{project}</span> : null}
+                  <span className="chat-result-harness">{harness}</span>
+                  {s.model ? <span className="chat-result-model">{s.model}</span> : null}
+                  {s.liveChatId ? <span className="chat-result-live">Open</span> : null}
+                  {mode === "messages" && r.contentAvailable === false && r.hits.every((h) => h.kind === "title") ? <span className="chat-result-unavailable">Title only</span> : null}
+                </div>
+                {mode === "messages" ? r.hits.filter((h) => h.kind !== "title").map((h, n) => <Hit key={n} hit={h} />) : null}
+                {r.more > 0 ? <div className="chat-hit-more">+{r.more} more in this session</div> : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="session-browser-note">
+        <span>
+          <kbd>↑</kbd>
+          <kbd>↓</kbd> move
+        </span>
+        <span>
+          <kbd>Enter</kbd> open
+        </span>
+        <span>
+          <kbd>{newTabHint}</kbd> new tab
+        </span>
+        {mode === "messages" ? <span className="session-browser-honest">Hermes sessions without a live chat have no transcript to read: only their titles match.</span> : null}
+      </p>
+    </Dialog>
+  );
 }

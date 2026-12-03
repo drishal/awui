@@ -974,6 +974,39 @@ describe("sessions across projects", () => {
 });
 
 describe("inbox marks", () => {
+  it("lists an old session in the unified inbox only once someone runs a turn in it here, for every device", async () => {
+    const { agent, ws, t } = await setup();
+    t.fake.sessions.set("o2", { nativeId: "o2", cwd: t.project, title: "Found on disk", messages: [{}], updatedAt: new Date(Date.now() - 86_400_000) });
+    const mine = async () => ((await agent.get("/api/sessions").expect(200)).body as SessionsOverview).sessions.find((s) => s.id === "fake:o2");
+    expect((await mine())?.inbox).toBeUndefined();
+    // Opening it (a resume) is browsing, not working: it stays out.
+    const chat = (await agent.post("/api/chats/resume").send({ harnessId: "fake", workspaceId: ws.id, sessionId: "fake:o2" }).expect(200)).body as ChatSnapshot;
+    expect((await mine())?.inbox).toBeUndefined();
+    const sse = openSse(t, chat.chatId, agent.cookie);
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "back to it" }).expect(202);
+    await sse.waitFor(() => t.manager.get(chat.chatId).status === "idle" && t.manager.get(chat.chatId).talkedAt !== null);
+    sse.close();
+    expect((await mine())?.inbox).toBe(true);
+    // The mark is the server's: settling keeps it (the inbox's Settled fold), a client cannot clear it, and it outlives the chat.
+    await agent.post("/api/sessions/marks").send({ sessionId: "fake:o2", settled: true }).expect(200);
+    await agent.post("/api/sessions/marks").send({ sessionId: "fake:o2", replace: true }).expect(200);
+    await t.manager.get(chat.chatId).dispose("test");
+    expect(await mine()).toMatchObject({ inbox: true });
+  });
+
+  it("puts a new chat in the inbox from its first prompt, and never a chat nobody sent anything to", async () => {
+    const { agent, ws, t } = await setup();
+    const quiet = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const sse = openSse(t, chat.chatId, agent.cookie);
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "hello inbox" }).expect(202);
+    await sse.waitFor(() => t.manager.get(chat.chatId).status === "idle" && t.manager.get(chat.chatId).sessionId !== null);
+    sse.close();
+    const sessions = ((await agent.get("/api/sessions").expect(200)).body as SessionsOverview).sessions;
+    expect(sessions.find((s) => s.liveChatId === chat.chatId)?.inbox).toBe(true);
+    expect(sessions.find((s) => s.liveChatId === quiet.chatId)?.inbox).toBeUndefined();
+  });
+
   it("wakes a settled session when a run starts in it, and flags a chat waiting on an answer", async () => {
     const { agent, ws, t } = await setup();
     const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;

@@ -79,7 +79,7 @@ test("Search every chat finds what a chat said, and opens it with the word found
   await expect(found.first().locator("mark").first()).toHaveText("quokka");
   // Every word must be in one message; the harness filters narrow it.
   await browse.getByRole("searchbox", { name: "Search sessions" }).fill("quokka nothing");
-  await expect(browse.getByRole("status")).toContainText("No matching sessions");
+  await expect(browse.getByRole("status")).toContainText("No matches in readable messages");
   await browse.getByRole("searchbox", { name: "Search sessions" }).fill("quokka plan");
   await expect(found).toHaveCount(1);
   await page.keyboard.press("Enter");
@@ -92,12 +92,10 @@ test("Search every chat finds what a chat said, and opens it with the word found
   await page.keyboard.press("Control+Shift+H");
   await expect(browse).toBeVisible();
 });
-test("unified navigation mixes native harness sessions, filters them, and returns to the classic sidebar", async ({ page }) => {
+test("unified navigation lists every harness's worked sessions with their logos, and returns to the classic sidebar", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "hello unified navigation");
-  await newChat(page);
-  await sendAndWait(page, "compact the ancient queue");
   await newChat(page, "Fake B");
   await page.getByRole("textbox", { name: "Message" }).fill("ask for approval");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -108,58 +106,38 @@ test("unified navigation mixes native harness sessions, filters them, and return
   await page.getByRole("switch", { name: "Unified sessions" }).check();
   await page.keyboard.press("Escape");
   const sidebar = page.getByRole("complementary", { name: "Sessions", exact: true });
-  await expect(sidebar).toContainText("Recent");
-  await expect(sidebar).toContainText("hello unified navigation");
-  await expect(sidebar).toContainText("compact the ancient queue");
-  await expect(sidebar).toContainText("ask for approval");
+  const list = sidebar.getByRole("list", { name: "Sessions across harnesses" });
+  await expect(list).toContainText("hello unified navigation");
+  await expect(list).toContainText("ask for approval");
+  await expect(list.locator(".session", { hasText: "hello unified navigation" }).getByRole("img", { name: "Fake", exact: true })).toBeVisible();
+  await expect(list.locator(".session", { hasText: "ask for approval" }).getByRole("img", { name: "Fake B", exact: true })).toBeVisible();
   await expect(sidebar.getByRole("button", { name: "Harness: Fake B" })).toHaveCount(0);
-  await expect(sidebar.getByRole("button", { name: "Harness filter", exact: true })).toBeVisible();
-  await sidebar.locator(".search-field input").evaluate((el) => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, "compact");
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await expect(sidebar.locator(".search-field input")).toHaveValue("compact");
-  await expect(sidebar.locator(".search-field input")).toHaveValue("compact");
-  await expect(sidebar).toContainText("compact the ancient queue");
-  await expect(sidebar.getByRole("list", { name: "Sessions across harnesses" })).not.toContainText("hello unified navigation");
-  await sidebar.getByRole("searchbox", { name: "Search sessions" }).fill("");
-  await sidebar.getByRole("button", { name: "Harness filter", exact: true }).click();
-  await sidebar.getByRole("listbox", { name: "Harness filter" }).getByRole("option", { name: "Fake B", exact: true }).click();
-  await expect(sidebar).toContainText("ask for approval");
-  await expect(sidebar.getByRole("list", { name: "Sessions across harnesses" })).not.toContainText("compact the ancient queue");
-  await sidebar.getByRole("button", { name: "Show every harness", exact: true }).click();
-  await sidebar.getByRole("button", { name: "Session navigation view", exact: true }).click();
-  await sidebar.getByRole("listbox", { name: "Session navigation view" }).getByRole("option", { name: "Projects", exact: true }).click();
-  await page.keyboard.press("Escape");
-  await expect(sidebar.getByRole("button", { name: "Session navigation view", exact: true }).first()).toBeVisible();
-  await expect(sidebar).toContainText("hello unified navigation");
-  await sidebar.getByRole("button", { name: "Session navigation view", exact: true }).first().click();
-  await sidebar.getByRole("listbox", { name: "Session navigation view" }).getByRole("option", { name: "Recent", exact: true }).click();
-  await expect(sidebar).toContainText("ask for approval");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("switch", { name: "Unified sessions" }).uncheck();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Harness: Fake B", exact: true })).toBeVisible();
 });
 
-test("Ctrl+Shift+H browses metadata, searches messages, and opens the actual session", async ({ page }) => {
+test("Ctrl+Shift+H browses titles, searches messages, and opens the actual session", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "a unique quokka browsing scenario");
   await page.keyboard.press("Control+Shift+H");
   const dialog = page.getByRole("dialog", { name: "Browse sessions" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("listbox", { name: "Sessions found" }).getByRole("option")).toHaveCount(0);
-  await expect(dialog.getByRole("status")).toContainText("Browse sessions");
-  await dialog.getByRole("button", { name: "Metadata", exact: true }).click();
+  // Empty, it browses every session by its title, newest first, without reading a transcript.
   const options = dialog.getByRole("listbox", { name: "Sessions found" }).getByRole("option");
+  await expect(dialog.getByRole("status")).toContainText("newest first");
   await expect(options.filter({ hasText: "a unique quokka browsing scenario" })).toHaveCount(1);
   await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("quokka");
   await expect(options.filter({ hasText: "a unique quokka browsing scenario" })).toHaveCount(1);
+  await expect(options.first().locator("mark").first()).toHaveText("quokka");
   await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("no-such-session-ever");
-  await expect(dialog.getByRole("status")).toContainText("No matching sessions");
+  await expect(dialog.getByRole("status")).toContainText("No session title");
   await dialog.getByRole("searchbox", { name: "Search sessions" }).fill("quokka");
   await dialog.getByRole("button", { name: "Messages", exact: true }).click();
+  // The scope keeps the words' focus, so typing goes on in the field.
+  await expect(dialog.getByRole("searchbox", { name: "Search sessions" })).toBeFocused();
   await expect(options.filter({ hasText: "a unique quokka browsing scenario" })).toHaveCount(1);
   await expect(dialog.getByRole("status")).not.toContainText("Searching");
   await options.filter({ hasText: "a unique quokka browsing scenario" }).click();
@@ -179,12 +157,13 @@ test("a waiting approval stays usable from Browse sessions and from the unified 
   await page.keyboard.press("Escape");
   const sidebar = page.getByRole("complementary", { name: "Sessions", exact: true });
   await expect(sidebar).toContainText("Needs you");
-  await sidebar.getByRole("button", { name: "Needs you ask alpha now", exact: true }).click();
+  await sidebar.locator(".session", { hasText: "Needs you" }).first().click();
   await page.getByTestId("approval-card").getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
   await page.keyboard.press("Control+Shift+H");
   const dialog = page.getByRole("dialog", { name: "Browse sessions" });
-  await expect(dialog.getByRole("listbox", { name: "Sessions found" }).getByRole("option").filter({ hasText: "ask" })).toHaveCount(2);
+  // The server is shared with other tests, so look for this session by its name rather than counting.
+  await expect(dialog.getByRole("listbox", { name: "Sessions found" }).getByRole("option", { name: /^ask, alpha, Fake/ }).first()).toBeVisible();
 });
 test("Browse never opens a stale result while the next query is loading", async ({ page }) => {
   await signInAndOpen(page);
@@ -197,8 +176,9 @@ test("Browse never opens a stale result while the next query is loading", async 
   await page.keyboard.press("Control+Shift+H");
   const dialog = page.getByRole("dialog", { name: "Browse sessions" });
   const input = dialog.getByRole("searchbox", { name: "Search sessions" });
+  await dialog.getByRole("button", { name: "Messages", exact: true }).click();
   await input.fill("nothing matching");
-  await expect(dialog.getByRole("status")).toContainText("No matching sessions");
+  await expect(dialog.getByRole("status")).toContainText("No matches in readable messages");
   await input.fill("hello");
   await page.keyboard.press("Enter");
   // The zero result from the old query is not a session to open. Wait for the actual answer instead.

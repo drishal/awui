@@ -151,6 +151,8 @@ export interface SessionSummary {
   snoozedUntil?: number;
   /** Not seen yet: a dot on the row until it is opened here (a mark this server keeps). */
   unread?: true;
+  /** A person ran a turn in it through this server, so the unified sidebar lists it (a mark this server keeps). */
+  inbox?: true;
   /** The server hibernated this chat's harness child: its session id is intact, opening it resumes the same native session. */
   parked?: true;
   /** A live chat waiting on an answer or an approval. */
@@ -422,6 +424,8 @@ export interface SessionOverviewEvent {
   asking?: true;
   /** The bot profile this session belongs to, when a delta was built from a session that carries one. */
   bot?: string;
+  /** A person ran a turn in it here (`SessionMarkState.inbox`), so a live row joins the inbox without a refresh. */
+  inbox?: true;
   disposed?: true;
 }
 /** One session's agent-set status line, and null when the line was cleared or expired. */
@@ -2637,6 +2641,11 @@ export interface SessionMarkState {
   unread?: true;
   /** The server hibernated this chat's harness child: the session id is intact, opening it resumes the same native session. */
   parked?: true;
+  /**
+   * A person ran a turn in this session through this server (server-set only): the unified
+   * sidebar lists it. Sessions only found on disk are browsed (Ctrl+Shift+H), not listed.
+   */
+  inbox?: true;
 }
 export const compactSchema = z.object({ instructions: z.string().max(10_000).optional() });
 /** A denial may explain the correction the agent should make. It is never a second implicit approval. */

@@ -2384,7 +2384,7 @@ export function App() {
       disabled: searchWorkspace ? undefined : "Choose a project first",
       run: () => setSearchOpen(true),
     });
-    items.push({ id: "search-all", section: "Work", label: "Search every chat", hint: shortcutHint("history-search"), keys: true, keywords: "history find", run: () => setChatSearch("") });
+    items.push({ id: "search-all", section: "Work", label: "Browse sessions", hint: shortcutHint("history-search"), keys: true, keywords: "search every chat history find old sessions resume", run: () => setChatSearch("") });
     items.push({ id: "folder", section: "Work", label: "Choose project folder…", run: () => setPickerOpen(true) });
     items.push({ id: "prompts", section: "Work", label: "Saved prompts…", hint: "#", keys: true, keywords: "templates snippets", run: () => setPromptsOpen({}) });
     items.push({ id: "routines", section: "Work", label: "Routines…", hint: "scheduled prompts", keywords: "schedule cron jobs recurring", run: () => setRoutinesOpen(true) });
@@ -2662,6 +2662,7 @@ export function App() {
           onExpand={() => collapseSidebar(false)}
           onNewChat={newChatInFolder}
           onSearch={() => setPaletteOpen(true)}
+          onBrowse={() => setChatSearch("")}
           newChatLabel="New chat"
           onOpenSession={(s) => {
             leaveRoom();

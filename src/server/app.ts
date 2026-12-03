@@ -567,10 +567,21 @@ export async function createApp(deps: AppDeps) {
       })
       .catch(() => undefined);
   };
+  // A person's run in a session puts it in the unified inbox for every device. Most harnesses name a new
+  // session on its first prompt, after the run started, so the session's assignment records it too.
+  // Only a person's own chat: Board rooms, side threads, hidden writers, a delegated child (its parent lists it)
+  // and a routine's run (its verdict is the news) stay out.
+  const inboxEligible = (chat: Chat): boolean =>
+    chat.ranHere && !chat.owner && !chat.side && !chat.purpose && chat.lineage === undefined && !routineRuns.ownsChat(chat.chatId) && !(chat.sessionId !== null && routineRuns.ownsSession(chat.sessionId));
+  const noteInbox = (chat: Chat): void => {
+    if (!chat.sessionId || !inboxEligible(chat)) return;
+    void marks.noteWorked(chat.sessionId).catch((error: unknown) => log(`inbox mark for ${chat.sessionId}: ${errorMessage(error)}`));
+  };
   // Routine ownership, bot tags, and pending side records become durable on assignment.
   manager.onSessionOfChat = (chat) => {
     const sessionId = chat.sessionId;
     if (!sessionId) return;
+    noteInbox(chat);
     // A chat started as a bot profile tags its session here: the id can appear long after the
     // chat did (on its first prompt, on most harnesses), and this hook runs for both the case
     // where it was already there at registration and the one where it arrived later. First tag
@@ -740,6 +751,7 @@ export async function createApp(deps: AppDeps) {
     if (chat.sessionId) {
       marks.unsettle(chat.sessionId);
       void marks.set(chat.sessionId, { parked: false }).catch(() => undefined);
+      noteInbox(chat);
     }
   };
   // Hibernation: the manager parks (disposes) an idle chat that has stayed hidden — unviewed
@@ -2551,6 +2563,7 @@ export async function createApp(deps: AppDeps) {
         ...(chat.pendingCount > 0 ? { asking: true as const } : {}),
         ...(chat.lineage ? { lineage: chat.lineage } : {}),
         ...(chat.delegated && chat.delegated().length > 0 ? { delegatedCount: chat.delegated().length } : {}),
+        ...(inboxEligible(chat) ? { inbox: true as const } : {}),
       });
     }
     const inHerdr = deps.herdr ? await deps.herdr.bySession() : null;

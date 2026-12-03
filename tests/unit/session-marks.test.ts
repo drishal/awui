@@ -36,6 +36,17 @@ describe("session marks", () => {
     expect([m.get("c"), m.get("d")]).toEqual([undefined, undefined]);
   });
 
+  it("keeps the inbox mark beside every place, through an undo, and in the file", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "awui-marks-"));
+    const m = await SessionMarks.open(dir);
+    expect(await m.noteWorked("s")).toEqual({ inbox: true });
+    expect(await m.set("s", { settled: true })).toEqual({ settled: true, inbox: true });
+    expect(await m.set("s", { pinned: true })).toEqual({ pinned: true, inbox: true });
+    // An undo puts the places back, never the server's own marks.
+    expect(await m.set("s", { replace: true })).toEqual({ inbox: true });
+    expect((await SessionMarks.open(dir)).get("s")).toEqual({ inbox: true });
+  });
+
   it("a run starting unsettles a session but leaves a snooze alone", async () => {
     const m = SessionMarks.inMemory();
     await m.set("settled", { settled: true, unread: true });

@@ -4,7 +4,9 @@
 // clears the others (snoozing keeps nothing either). The same file remembers
 // how a session began (a routine's slot), which is the one origin only this
 // server can know: an agent-delegated child's comes from the orchestration
-// records instead.
+// records instead. And the inbox mark: a person ran a turn in the session through
+// this server, so the unified sidebar lists it (an old session found on disk is
+// browsed, not listed, until someone works in it here).
 //
 // The one decision kept here besides the marks: which sessions a sweep settles
 // because nobody has touched them for days (config.yml's settle_after_days).
@@ -43,10 +45,11 @@ function clean(raw: Record<string, unknown>): SessionMark {
     ...(raw.parked === true ? { parked: true } : {}),
     ...(raw.origin === "routine" || raw.origin === "agent" ? { origin: raw.origin } : {}),
     ...(typeof raw.bot === "string" && raw.bot ? { bot: raw.bot } : {}),
+    ...(raw.inbox === true ? { inbox: true } : {}),
   };
 }
 
-const empty = (m: SessionMark) => !m.pinned && !m.archived && !m.settled && !m.snoozedUntil && !m.unread && !m.parked && !m.origin && !m.bot;
+const empty = (m: SessionMark) => !m.pinned && !m.archived && !m.settled && !m.snoozedUntil && !m.unread && !m.parked && !m.origin && !m.bot && !m.inbox;
 
 /** A session as the sweep sees it: its id and the harness's own last-activity time. */
 export interface SweepCandidate {
@@ -102,8 +105,9 @@ export class SessionMarks {
   private merged(sessionId: string, change: MarkChange): SessionMark {
     // An undo replaces the places, not where the session came from or whose it is.
     if (change.replace) {
-      const { origin, bot } = this.marks.get(sessionId) ?? {};
-      return { ...clean(change as Record<string, unknown>), ...(origin ? { origin } : {}), ...(bot ? { bot } : {}) };
+      const { origin, bot, inbox } = this.marks.get(sessionId) ?? {};
+      const { inbox: _ignored, ...places } = clean(change as Record<string, unknown>);
+      return { ...places, ...(origin ? { origin } : {}), ...(bot ? { bot } : {}), ...(inbox ? { inbox } : {}) };
     }
     const next: SessionMark = { ...this.marks.get(sessionId) };
     const only = (keep: keyof SessionMark) => {
@@ -147,6 +151,17 @@ export class SessionMarks {
   setOrigin(sessionId: string, origin: SessionOrigin): Promise<SessionMark> {
     const current = this.marks.get(sessionId) ?? {};
     return this.store(sessionId, { ...current, origin });
+  }
+
+  /**
+   * A person ran a turn in this session here: it joins the unified sidebar's inbox and stays
+   * there (settling or archiving takes it out of view; a later run unsettles it as before).
+   * Server-set only, like the origin: the marks route never takes it.
+   */
+  noteWorked(sessionId: string): Promise<SessionMark> {
+    const current = this.marks.get(sessionId) ?? {};
+    if (current.inbox) return Promise.resolve(current);
+    return this.store(sessionId, { ...current, inbox: true });
   }
 
   /**

@@ -23,6 +23,13 @@ describe("lightweight overview reconciliation", () => {
     expect(done.refresh).toBe(false);
   });
 
+  it("adds the inbox mark from a live delta, and never takes it away", () => {
+    const worked = mergeSessionOverview(base, { type: "session", nativeId: "abc", harnessId: "fake", workspaceId: "w1", title: "Old", updatedAt: null, liveChatId: "c1", status: "running", inbox: true });
+    expect(worked.overview.sessions[0]?.inbox).toBe(true);
+    const idle = mergeSessionOverview(worked.overview, { type: "session", nativeId: "abc", harnessId: "fake", workspaceId: "w1", title: "Old", updatedAt: null, status: "disposed", disposed: true });
+    expect(idle.overview.sessions[0]?.inbox).toBe(true);
+  });
+
   it("keeps a session's saved title while its live chat has none yet", () => {
     const next = mergeSessionOverview(base, { type: "session", nativeId: "abc", harnessId: "fake", workspaceId: "w1", title: "", updatedAt: null, liveChatId: "c1", status: "running" });
     expect(next.overview.sessions[0]?.title).toBe("Old");

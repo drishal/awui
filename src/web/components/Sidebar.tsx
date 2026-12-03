@@ -29,6 +29,7 @@ import { BotGlyph } from "./BotGlyph.js";
 import { load, save } from "../storage.js";
 import { harnessColor } from "../harness-colors.js";
 import { HarnessMenu } from "./HarnessMenu.js";
+import { HarnessMark } from "./HarnessMark.js";
 import { WorkingRing } from "./WorkingRing.js";
 import { SessionCard } from "./SessionCard.js";
 import { ago, shortAgo } from "../turns.js";
@@ -49,7 +50,6 @@ import { boxOf } from "../measure.js";
 import { setBackdropSource } from "../backdrop-live.js";
 import { UnifiedRecentSidebar } from "./UnifiedRecentSidebar.js";
 
-import { Select } from "./Select.js";
 import { useUnifiedNavigation } from "../unified-navigation.js";
 
 /** A folder's first page: the current one gets a fuller preview than the others (each adds SHOW_MORE). */
@@ -437,7 +437,7 @@ function TagLine({ tag, fact }: { tag: ProjectTag; fact: TagFact | null }) {
   );
 }
 
-export { SessionRow, ActiveWash, useListKeys };
+export { SessionRow, ActiveWash, useListKeys, SectionList };
 function SessionRow({
   s,
   active,
@@ -455,11 +455,21 @@ function SessionRow({
   drag,
   slot,
   provenance,
+  harnessLogo,
+  pinMark = false,
 }: {
   s: ProjectSession;
   active: boolean;
   working: boolean;
   harnessName: string;
+  /**
+   * The unified inbox's leading column: the harness's own mark (its logo, named for a screen reader), so a
+   * mixed list says which agent ran each row without leaning on a colour. The run's ring and a question's
+   * amber dot then move to the age's slot, as in a one-harness list.
+   */
+  harnessLogo?: HarnessStatus | string;
+  /** A pinned row in a list with no Pinned heading says so with a small pin beside its age. */
+  pinMark?: boolean;
   /** The project a row is out of (the flat list, and the sections above the projects): its tag line. */
   tag?: ProjectTag | null;
   /** The hue that project's badge wears in this list (see projectSlots): one hue per project, once for the set. */
@@ -509,7 +519,7 @@ function SessionRow({
   // single line; its ⋯ replaces the age on hover.
   const sub = rowSubline(s, { tag, branch, groupBranch });
   // Inside its own state section, the leading mark says the state; the meta line keeps the age.
-  const state = rowState(s, { working, showHarness: showHarness || bot !== null, section: stateTone, ...(bot ? { lead: "bot" as const } : {}) });
+  const state = rowState(s, { working, showHarness: harnessLogo === undefined && (showHarness || bot !== null), section: stateTone, ...(bot ? { lead: "bot" as const } : {}) });
   const meta = (
     <span className="session-meta">
       {state.metaMark === "working" ? (
@@ -519,6 +529,7 @@ function SessionRow({
         <span className="session-asking-dot" role="img" aria-label="Needs you" />
       ) : null}
       {state.glyph ? <span className={`session-mark ${state.glyph.className}`} role="img" aria-label={state.glyph.label} /> : null}
+      {pinMark && s.pinned ? <span className="session-pin" role="img" aria-label="Pinned"><IconPin size={11} /></span> : null}
       {state.word ? (
         <span className={`session-state is-${state.word.tone}`}>{state.word.text}</span>
       ) : (s.snoozedUntil ?? 0) > Date.now() ? (
@@ -644,6 +655,10 @@ function SessionRow({
         {bot ? (
           // The bot's mark is its own button just outside this one (nested buttons are not a thing).
           <span className="session-bot-slot" aria-hidden="true" />
+        ) : harnessLogo !== undefined ? (
+          <span className="session-harness" style={harnessColor(s.harnessId)} role="img" aria-label={harnessName}>
+            <HarnessMark harness={harnessLogo} size={14} />
+          </span>
         ) : state.mark === "working" ? (
           <WorkingRing harnessId={s.harnessId} colored />
         ) : state.mark === "needs" ? (
@@ -1443,11 +1458,11 @@ export function Sidebar(props: {
   themeMenu?: React.ReactNode;
   onClose: () => void;
   /** Wide screens: fold the sidebar away (the chat header gets the expand button). */
-  /** Unified Projects: the list groups by project, not by a primary harness. */
+  /** The unified inbox's Team page: no harness menu or view picker, and a way back to the inbox. */
   neutralChrome?: boolean;
-  /** Unified Projects returns to the unified Recent view. */
-  /** Unified view: the chosen Recent/Projects/Team surface. */
+  /** The unified surface this classic list draws (only Team today). */
   viewMode?: "recent" | "projects" | "team";
+  /** Back to the unified inbox ("recent"). */
   onProjectsView?: (view: "recent" | "projects" | "team") => void;
 
   onCollapse: () => void;
@@ -1535,8 +1550,8 @@ export function Sidebar(props: {
   // draws Recent while the saved view stays Team for the way back (effectiveSidebarView).
   const [savedView, setView] = useSidebarView();
   const view = effectiveSidebarView(savedView, props.harnessId, props.harnesses);
-  const [unifiedView, setUnifiedView] = useState<"recent" | "projects" | "team">("projects");
-  const team = props.neutralChrome && (props.viewMode ?? unifiedView) === "team";
+  // The classic list's own saved view decides Team; the unified inbox names it outright.
+  const team = props.neutralChrome ? props.viewMode === "team" : view === "team";
   const weekStart = useMemo(localeWeekStart, []);
   const [recentLimit, setRecentLimit] = useState(RECENT_PAGE);
   const flat = view === "recent" || !projectScoped(props.harnesses, props.harnessId ?? "");
@@ -1740,8 +1755,13 @@ export function Sidebar(props: {
         }}
       >
         <div className="sidebar-head">
-          {props.onProjectsView ? <Select label="Session navigation view" value={props.viewMode ?? unifiedView} onChange={(view) => props.onProjectsView?.(view as typeof unifiedView)} options={[{ value: "recent", label: "Recent" }, { value: "projects", label: "Projects" }, { value: "team", label: "Team" }]} /> : null}
-          {props.onProjectsView ? null : props.neutralChrome ? <Select label="Session navigation view" value={props.viewMode ?? "projects"} onChange={(view) => view !== (props.viewMode ?? "projects") && props.onProjectsView?.("recent")} options={[{ value: "recent", label: "Recent" }, { value: "projects", label: "Projects" }]} /> : null}
+          {props.neutralChrome ? (
+            // The unified inbox opens Team as a page of its own: the way back is one plain button, not a view picker.
+            <button type="button" className="unified-back" onClick={() => props.onProjectsView?.("recent")}>
+              <IconChevronLeft size={14} />
+              <span>Sessions</span>
+            </button>
+          ) : null}
           {props.neutralChrome ? null : <HarnessMenu
             variant="row"
             label="Harness"

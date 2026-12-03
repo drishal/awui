@@ -28,6 +28,8 @@ export function mergeSessionOverview(overview: SessionsOverview, event: Overview
     ...(event.messageCount !== undefined ? { messageCount: event.messageCount } : {}),
     ...(event.disposed ? { status: "disposed" as const } : { liveChatId: event.liveChatId, status: event.status }),
     ...(event.bot ? { bot: event.bot } : {}),
+    // The inbox mark is the server's and only ever set: a delta can add it, never take it away.
+    ...(event.inbox ? { inbox: true as const } : {}),
   };
   // A non-disposal update always includes waiting state, including its absence.
   delete next.asking;

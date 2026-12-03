@@ -25,6 +25,7 @@ export function SidebarRail({
   onExpand,
   onNewChat,
   onSearch,
+  onBrowse,
   newChatLabel,
   onOpenSession,
   onUsage,
@@ -39,6 +40,8 @@ export function SidebarRail({
   onExpand: () => void;
   onNewChat: () => void;
   onSearch: () => void;
+  /** The unified inbox's Search sessions (Browse sessions, Ctrl+Shift+H): the rail's search opens it there. */
+  onBrowse?: () => void;
   /** The global action opens project choice; a direct project target names that project instead. */
   newChatLabel: string;
   onOpenSession: (s: ProjectSession) => void;
@@ -79,7 +82,8 @@ export function SidebarRail({
   const projects = useMemo(() => new Map(overview.workspaces.map((w) => [w.id, w.name])), [overview.workspaces]);
   return (
     <aside className="sidebar-rail" aria-label="Sidebar (collapsed)">
-      {unified ? <span className="rail-unified-mark" role="img" aria-label="Unified sessions" title="Unified sessions"><IconSidebar size={16} /></span> : <HarnessMenu
+      {/* The unified inbox has no harness scope to show: the rail leads with the expand button, as its panel does. */}
+      {unified ? null : <HarnessMenu
         variant="mark"
         label="Harness"
         menuLabel="Harness"
@@ -94,9 +98,15 @@ export function SidebarRail({
       <button type="button" className="icon-btn" aria-label={newChatLabel} aria-keyshortcuts="Control+N Meta+N" title={`${newChatLabel} (${shortcutHint("new")})`} onClick={onNewChat}>
         <IconPlus size={16} />
       </button>
-      <button type="button" className="icon-btn" aria-label="Search and commands" aria-keyshortcuts="Control+K Meta+K" title={`Search and commands (${shortcutHint("palette")})`} onClick={onSearch}>
-        <IconSearch size={16} />
-      </button>
+      {unified && onBrowse ? (
+        <button type="button" className="icon-btn" aria-label="Search sessions" aria-keyshortcuts="Control+Shift+H Meta+Shift+H" title={`Search sessions (${shortcutHint("history-search")})`} onClick={onBrowse}>
+          <IconSearch size={16} />
+        </button>
+      ) : (
+        <button type="button" className="icon-btn" aria-label="Search and commands" aria-keyshortcuts="Control+K Meta+K" title={`Search and commands (${shortcutHint("palette")})`} onClick={onSearch}>
+          <IconSearch size={16} />
+        </button>
+      )}
       <div className="rail-counts">
         {needs.length > 0 ? (
           <button type="button" className="icon-btn rail-btn" aria-label={`${needs.length} waiting on you`} aria-haspopup="menu" title={`${needs.length} waiting on you`} onClick={(e) => openPeek("needs", e.currentTarget)}>

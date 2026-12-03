@@ -75,13 +75,6 @@
   display: none;
 }
 
-.chat-search-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
-}
-
 /* The caption chip of the pill family: a bordered 12px filter in a sentence, not the sidebar field's 24px
    glyph (sidebar.css keeps that one). Its press and hover ride the family's springs (motion.css). */
 .filter-chip {
@@ -130,50 +123,79 @@
 .chat-search-results {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
+  /* A floor, so the dialog keeps its height while a scope or a filter changes how many rows there are. */
+  min-height: min(40dvh, 320px);
   max-height: min(58dvh, 560px);
+  margin: 0 -6px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 2px;
+  padding: 2px 6px;
 }
 
 .chat-search-results.is-stale {
   opacity: 0.55;
+  transition: opacity var(--dur-hover) var(--ease-out);
 }
 
-/* One chat: its harness's colour on the left edge, its hits under the title. */
+/* One session: the sidebar row's recipe at a dialog's size — its harness's logo, the title over the project and
+   harness, a state word only when it has one. No card and no colour bar: the hover and the keyboard's choice
+   are a wash, as in the command palette. */
 .chat-result {
-  position: relative;
-  padding: 9px 12px 9px 15px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
   border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--surface) 70%, transparent);
-  box-shadow: 0 0 0 1px var(--hairline);
   cursor: pointer;
-  transition: background 0.12s ease-out, box-shadow 0.12s ease-out;
-}
-
-.chat-result::before {
-  content: "";
-  position: absolute;
-  top: 10px;
-  bottom: 10px;
-  left: 6px;
-  width: 3px;
-  border-radius: 4px;
-  background: var(--harness, var(--muted));
-  opacity: 0.75;
+  transition: background-color 90ms var(--ease-out);
 }
 
 .chat-result.is-active {
-  background: color-mix(in srgb, var(--harness, var(--accent)) 8%, var(--surface));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--harness, var(--accent)) 45%, transparent);
+  background: var(--hover);
+}
+
+.chat-result-mark {
+  display: inline-flex;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+}
+
+.chat-result-mark .harness-mark {
+  background: color-mix(in oklab, var(--harness, var(--muted-text)) 82%, var(--text));
+}
+
+.chat-result-mark .harness-mark > img {
+  display: block;
+  opacity: 0;
+}
+
+.chat-result-mark .harness-mark.is-custom,
+.chat-result-mark .harness-mark.is-fallback {
+  background: none;
+}
+
+.chat-result-mark .harness-mark.is-custom > img {
+  opacity: 1;
+}
+
+.chat-result-mark .harness-mark.is-fallback {
+  color: color-mix(in oklab, var(--harness, var(--muted-text)) 82%, var(--text));
+}
+
+.chat-result-body {
+  flex: 1;
+  min-width: 0;
 }
 
 .chat-result-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   min-width: 0;
+  line-height: 19px;
 }
 
 .chat-result-title {
@@ -182,22 +204,84 @@
   overflow: hidden;
   color: var(--text);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.chat-result-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.chat-result-state.is-warn {
+  color: var(--warn);
+}
+
+.chat-result-state.is-accent {
+  color: var(--accent);
+}
+
+.chat-result-state.is-muted {
+  color: var(--muted-text);
+}
+
 .chat-result-meta {
   flex: none;
+  min-width: 4ch;
+  color: var(--muted-text);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Project · harness · model, dots between the parts that are there. */
+.chat-result-subline {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  margin-top: 1px;
+  overflow: hidden;
   color: var(--muted-text);
   font-size: 12px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.chat-result-subline > span + span::before {
+  content: "·";
+  margin: 0 6px;
+  color: color-mix(in oklab, var(--muted-text) 70%, transparent);
+}
+
+.chat-result-project {
+  color: var(--text-2);
+}
+
+.chat-result-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-result-live {
+  color: var(--accent);
+}
+
+.chat-result-unavailable {
+  font-style: italic;
 }
 
 .chat-hit {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 5px;
   font-size: 13px;
   line-height: 1.5;
 }
@@ -207,7 +291,7 @@
   flex: none;
   align-items: center;
   gap: 3px;
-  min-width: 46px;
+  min-width: 40px;
   color: var(--muted-text);
   font-size: var(--label-size);
   font-weight: 600;
@@ -222,13 +306,6 @@
 .chat-hit-tool .chat-hit-text {
   font-family: var(--font-mono);
   font-size: 12px;
-}
-
-.chat-hit-turn {
-  flex: none;
-  color: var(--muted-text);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
 }
 
 .chat-hit-text {
@@ -249,64 +326,106 @@
 }
 
 .chat-hit-more {
-  margin-top: 5px;
+  margin-top: 4px;
   color: var(--muted-text);
   font-size: 12px;
 }
 
-/* Browse sessions: one quiet two-line row, rather than a card for every session. */
-.session-browser-filters {
+/* The scope and the filters share one line under the field; a narrow dialog wraps the filters under the scope. */
+.session-browser-bar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
   margin-top: 12px;
 }
-.session-browser-filters .select-wrap { max-width: 100%; }
-.session-browser-filters .select-trigger { max-width: 180px; }
-.chat-search-dialog > .segmented { margin-top: 12px; }
-.search-status.has-unavailable { color: var(--warn); }
-.chat-result { padding: 10px 12px 9px 16px; }
-.chat-result-head { gap: 8px; }
-.chat-result-mark { flex: none; color: var(--harness, var(--muted-text)); }
-.chat-result-state {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  color: var(--muted-text);
-  font-size: 11px;
-  white-space: nowrap;
-}
-.chat-result-state.is-needs { color: var(--warn); }
-.chat-result-meta { flex: none; color: var(--muted-text); font-size: 11px; white-space: nowrap; }
-.chat-result-subline > .project-name { color: var(--muted-text); }
-.chat-result-subline {
-  text-align: right;
+
+.session-browser-filters {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 17px;
-  margin-top: 3px;
-  padding-left: 23px;
-  color: var(--muted-text);
-  font-size: 11px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
-.chat-result-subline .badge-harness { font-size: 10px; }
-  .chat-result-subline > .project-name { color: var(--muted-text); }
-.chat-result-native { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); }
-.chat-result-unavailable { font-style: italic; }
-.session-browser-note { margin: 8px 0 0; color: var(--muted-text); font-size: 11px; line-height: 1.5; }
+
+.session-browser-filters .select-wrap {
+  max-width: 100%;
+}
+
+.session-browser-filters .select-trigger {
+  max-width: 170px;
+}
+
+.chat-search-dialog .search-status {
+  margin: 12px 0 6px;
+  color: var(--muted-text);
+}
+
+.search-status.has-unavailable {
+  color: var(--warn);
+}
+
+/* The keys that work here, as the command palette shows its own; and Messages' one honest limit. */
+.session-browser-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+  color: var(--muted-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.session-browser-note kbd {
+  display: inline-block;
+  min-width: 18px;
+  margin-right: 3px;
+  padding: 0 4px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 4px;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.session-browser-honest {
+  flex-basis: 100%;
+}
+
 @media (max-width: 640px) {
-  .session-browser-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .session-browser-filters .select-wrap { min-width: 0; }
-  .session-browser-filters .select-trigger { width: 100%; max-width: none; }
-  .chat-result { padding: 12px 10px 10px 13px; }
-  .chat-result-head { flex-wrap: wrap; }
-  .chat-result-title { min-width: 150px; font-size: 13px; }
-  .chat-result-state { font-size: 10px; }
-  .chat-result-meta { max-width: 100%; margin-left: 23px; font-size: 10px; }
-  .chat-result-subline { margin-top: 5px; }
-  .chat-result-meta { margin-left: auto; }
-  .chat-result-subline { flex-wrap: wrap; gap: 5px 8px; }
-  .chat-result-subline > .project-name { flex: 1; min-width: 0; }
+  .session-browser-bar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .session-browser-filters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .session-browser-filters .select-wrap {
+    min-width: 0;
+  }
+
+  .session-browser-filters .select-trigger {
+    width: 100%;
+    max-width: none;
+  }
+
+  .chat-result-title {
+    font-size: 13.5px;
+  }
+
+  /* A phone has no keys to show. */
+  .session-browser-note > span:not(.session-browser-honest) {
+    display: none;
+  }
+
+  .session-browser-note:not(:has(.session-browser-honest)) {
+    display: none;
+  }
 }

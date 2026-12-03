@@ -963,6 +963,8 @@ export class Chat implements CheckpointHost {
   lastActivity = Date.now();
   /** When someone last talked in it here (a prompt sent, a turn finished); null until then. */
   talkedAt: number | null = null;
+  /** A run started in this chat in this process: its session belongs in the unified inbox (SessionMarks.noteWorked). */
+  ranHere = false;
   /** Last sign of use of any kind (events, sends, a viewer leaving): what the reaper's idle clock reads. */
   lastSeen = Date.now();
   /**
@@ -1446,7 +1448,10 @@ export class Chat implements CheckpointHost {
     // A fresh run's first echo is its prompt, not an interjection; anything the user sent while
     // this run was already going (a steer, a follow-up that drains) echoes after it.
     if (status === "running") this.reducer.runPromptSeen = false;
-    if (status === "running") this.onRunStart?.(this);
+    if (status === "running") {
+      this.ranHere = true;
+      this.onRunStart?.(this);
+    }
     // A run that ends on its own moves the chain on; one that fails stops it until you say.
     if (!this.quiet && before === "running" && status === "idle") void this.settleChain();
     else if (status === "error" && before !== "starting") this.pauseChain("The run failed");

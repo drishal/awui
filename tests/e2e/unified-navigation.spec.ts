@@ -1,79 +1,100 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { newChat, sendAndWait, signInAndOpen } from "./helpers.js";
 
-async function unified(page: import("@playwright/test").Page): Promise<void> {
+async function unified(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("switch", { name: "Unified sessions" }).check();
   await page.keyboard.press("Escape");
 }
 
-function sidebar(page: import("@playwright/test").Page) {
+function sidebar(page: Page) {
   return page.locator(".sidebar");
 }
 
-async function rowAction(page: import("@playwright/test").Page, title: string, action: string) {
+function inbox(page: Page) {
+  return sidebar(page).getByRole("list", { name: "Sessions across harnesses" });
+}
+
+async function rowAction(page: Page, title: string, action: string) {
   await sidebar(page).getByRole("button", { name: `More for ${title}`, exact: true }).click();
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
-test("unified recent keeps row lifecycle actions, inactive sessions, and bulk selection across harnesses", async ({ page }) => {
+async function listOption(page: Page, name: string) {
+  await sidebar(page).getByRole("button", { name: "Session list options", exact: true }).click();
+  await page.getByRole("menu", { name: "Session list options" }).getByRole(name === "Group by project" ? "menuitemcheckbox" : "menuitem", { name, exact: true }).click();
+}
+
+test("the inbox names each row's harness, settles and snoozes into folds, and selects in bulk", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await sendAndWait(page, "a pi session for unified lifecycle");
+  await sendAndWait(page, "a fake session for the inbox");
   await newChat(page, "Fake B");
-  await sendAndWait(page, "a fake b session for unified lifecycle");
+  await sendAndWait(page, "a fake b session for the inbox");
   await unified(page);
-  const panel = sidebar(page);
-  await rowAction(page, "a pi session for unified lifecycle", "Pin");
-  await expect(panel.getByRole("heading", { name: "Pinned" })).toBeVisible();
-  await rowAction(page, "a pi session for unified lifecycle", "Unpin");
-  await rowAction(page, "a pi session for unified lifecycle", "Settle");
-  await rowAction(page, "a fake b session for unified lifecycle", "Snooze");
+  const list = inbox(page);
+  await expect(list).toContainText("a fake session for the inbox");
+  await expect(list).toContainText("a fake b session for the inbox");
+  // The harness is the row's leading logo, named, never a colour alone; no harness menu or filter remains.
+  await expect(list.locator(".session", { hasText: "a fake b session for the inbox" }).getByRole("img", { name: "Fake B", exact: true })).toBeVisible();
+  await expect(sidebar(page).getByRole("button", { name: /^Harness/ })).toHaveCount(0);
+
+  await rowAction(page, "a fake session for the inbox", "Pin");
+  await expect(list.locator(".session").first()).toContainText("a fake session for the inbox");
+  await expect(list.locator(".session").first().getByRole("img", { name: "Pinned" })).toBeVisible();
+  await rowAction(page, "a fake session for the inbox", "Unpin");
+
+  await rowAction(page, "a fake session for the inbox", "Settle");
+  await rowAction(page, "a fake b session for the inbox", "Snooze");
   await page.getByRole("menuitem", { name: "For an hour", exact: true }).click();
-  await expect(panel.getByRole("list", { name: "Sessions across harnesses" })).not.toContainText("unified lifecycle");
-  await panel.getByRole("button", { name: "Show inactive sessions" }).click();
-  await expect(panel.locator(".session-wake")).toHaveCount(1);
-  await expect(panel.locator(".session.is-archived")).toHaveCount(2);
-  await rowAction(page, "a fake b session for unified lifecycle", "Archive");
-  await expect(panel.locator(".session.is-archived").count()).resolves.toBeGreaterThan(0);
-  await rowAction(page, "a pi session for unified lifecycle", "Unsettle");
-  await expect(panel.getByRole("list", { name: "Sessions across harnesses" })).toContainText("unified lifecycle");
-  await rowAction(page, "a fake b session for unified lifecycle", "Unarchive");
-  await panel.getByRole("button", { name: "Hide inactive" }).click();
-  await panel.getByRole("button", { name: "Select sessions" }).click();
-  const list = panel.getByRole("list", { name: "Sessions across harnesses" });
-  const rows = list.locator(".session");
+  const settled = sidebar(page).getByTestId("inbox-settled");
+  const snoozed = sidebar(page).getByTestId("inbox-snoozed");
+  await expect(settled.getByRole("button", { name: /^Settled, \d+ session/ })).toBeVisible();
+  await expect(settled).not.toContainText("a fake session for the inbox");
+  await settled.getByRole("button", { name: /^Settled, / }).click();
+  await expect(settled).toContainText("a fake session for the inbox");
+  await snoozed.getByRole("button", { name: /^Snoozed, / }).click();
+  await expect(snoozed.locator(".session-item", { hasText: "a fake b session for the inbox" }).locator(".session-wake")).toHaveCount(1);
+  // Every way out has its way back.
+  await rowAction(page, "a fake session for the inbox", "Unsettle");
+  await expect(list.locator(":scope > .session-item")).toContainText(["a fake session for the inbox"]);
+  await rowAction(page, "a fake b session for the inbox", "Wake now");
+
+  await listOption(page, "Select sessions");
+  const rows = list.locator(":scope > .session-item > .session").filter({ hasText: "for the inbox" });
   await expect(rows).toHaveCount(2);
   await rows.first().click();
   await rows.last().click({ modifiers: ["Shift"] });
-  await expect(panel.getByRole("group", { name: "Selected sessions" })).toContainText("2 selected");
-  await panel.getByRole("button", { name: "Settle", exact: true }).click();
-  await expect(panel.getByRole("group", { name: "Selected sessions" })).toHaveCount(0);
-  await panel.getByRole("button", { name: "Show inactive sessions" }).click();
-  await expect(list.locator(".session")).toHaveCount(2);
-  await panel.getByRole("button", { name: "Hide inactive" }).click();
-  await expect(list).not.toContainText("unified lifecycle");
+  await expect(sidebar(page).getByRole("group", { name: "Selected sessions" })).toContainText("2 selected");
+  await sidebar(page).getByRole("button", { name: "Settle", exact: true }).click();
+  await expect(sidebar(page).getByRole("group", { name: "Selected sessions" })).toHaveCount(0);
+  // Other tests share this server and leave their own sessions in the inbox: only this test's rows must have gone.
+  await expect(rows).toHaveCount(0);
+  await expect(settled).toContainText("a fake b session for the inbox");
 });
-test("the view selector opens Projects and Team without inventing a harness scope", async ({ page }) => {
+
+test("a chat joins the inbox once a message is sent, and the inbox groups by project or goes back to classic", async ({ page }) => {
   await signInAndOpen(page);
-  await newChat(page);
-  await sendAndWait(page, "hello from a project");
   await unified(page);
-  await sidebar(page).getByRole("button", { name: "Session navigation view" }).click();
-  await page.getByRole("option", { name: "Team", exact: true }).click();
-  await expect(page.getByRole("list", { name: "Team" })).toBeVisible();
-  await sidebar(page).getByRole("button", { name: "Session navigation view" }).click();
-  await page.getByRole("option", { name: "Recent", exact: true }).click();
-  await expect(sidebar(page).getByRole("list", { name: "Sessions across harnesses" })).toBeVisible();
-  await sidebar(page).getByRole("button", { name: "Session navigation view" }).click();
-  await page.getByRole("option", { name: "Projects", exact: true }).click();
-  await expect(sidebar(page).getByRole("heading", { name: /Today/ })).toBeVisible();
-  await expect(sidebar(page)).toContainText("hello from a project");
-  await expect(sidebar(page).getByRole("button", { name: "beta", exact: true })).toHaveCount(0);
+  // A new chat with nothing sent is not a session to come back to.
+  await newChat(page);
+  await expect(inbox(page)).not.toContainText("joins once sent");
+  await sendAndWait(page, "joins once sent");
+  await expect(inbox(page)).toContainText("joins once sent");
+  await expect(sidebar(page).getByRole("button", { name: "Team", exact: true })).toHaveCount(0);
+
+  await listOption(page, "Group by project");
+  // Other tests share this server, so look for this chat's own project group rather than counting groups.
+  await expect(sidebar(page).getByRole("heading", { name: /^alpha, \d+ session/ })).toBeVisible();
+  await expect(sidebar(page).locator(".inbox-project").filter({ hasText: "joins once sent" })).toHaveCount(1);
+  await listOption(page, "Group by project");
+  await expect(sidebar(page).locator(".inbox-project")).toHaveCount(0);
+
+  await listOption(page, "Classic sidebar");
+  await expect(page.getByRole("button", { name: /^Harness: / })).toBeVisible();
 });
 
-
-test("the collapsed rail uses unified attention counts and a neutral mark", async ({ page }) => {
+test("Search sessions opens Browse from the panel and the collapsed rail", async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 860 });
   await signInAndOpen(page);
   await newChat(page);
@@ -82,18 +103,28 @@ test("the collapsed rail uses unified attention counts and a neutral mark", asyn
   await expect(page.getByTestId("approval-card")).toBeVisible();
   await newChat(page, "Fake B");
   await unified(page);
+  await sidebar(page).getByRole("button", { name: "Search sessions", exact: true }).click();
+  const browse = page.getByRole("dialog", { name: "Browse sessions" });
+  await expect(browse).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(browse).toHaveCount(0);
   await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-  await expect(page.getByRole("img", { name: "Unified sessions" })).toBeVisible();
-  await page.getByRole("button", { name: "1 waiting on you" }).click();
-  await page.getByRole("menuitem", { name: /ask/ }).click();
+  // The folded rail leads with its expand button: no harness mark and no second sidebar icon.
+  await expect(page.getByRole("img", { name: "Unified sessions" })).toHaveCount(0);
+  await page.getByRole("complementary", { name: "Sidebar (collapsed)" }).getByRole("button", { name: "Search sessions", exact: true }).click();
+  await expect(browse).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /\d+ waiting on you/ }).click();
+  await page.getByRole("menuitem", { name: /^ask/ }).first().click();
   await expect(page.getByTestId("approval-card")).toBeVisible();
 });
-test.describe("unified navigation on a phone", () => {
+
+test.describe("the unified inbox on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-  test("the drawer works with search and native resume, and becomes a full-width session list", async ({ page }) => {
+  test("the drawer opens a session, and Escape hands the focus back to the menu button", async ({ page }) => {
     await signInAndOpen(page);
     await newChat(page);
-    await sendAndWait(page, "phone browsing native evidence");
+    await sendAndWait(page, "phone inbox native evidence");
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("dialog", { name: "Settings" }).getByRole("tab", { name: "This device", exact: true }).click();
@@ -102,13 +133,9 @@ test.describe("unified navigation on a phone", () => {
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
     const panel = sidebar(page);
     await expect(panel).toBeVisible();
-    await panel.getByRole("searchbox", { name: "Search sessions" }).fill("browsing native");
-    await expect(panel.getByRole("list", { name: "Sessions across harnesses" })).toContainText("browsing native evidence");
-    await panel.getByRole("searchbox", { name: "Search sessions" }).fill("no-session-name");
-    await expect(panel.getByRole("list", { name: "Sessions across harnesses" })).not.toContainText("phone browsing native evidence");
-    await panel.getByRole("searchbox", { name: "Search sessions" }).fill("");
-    await panel.locator(".session-title", { hasText: "phone browsing native evidence" }).click();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("phone browsing native evidence");
+    await expect(panel.getByRole("button", { name: "New chat", exact: true })).toBeVisible();
+    await panel.locator(".session-title", { hasText: "phone inbox native evidence" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("phone inbox native evidence");
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
     await expect(page.getByRole("button", { name: "Close menu", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");

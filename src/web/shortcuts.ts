@@ -23,7 +23,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { id: "palette", keys: ["Mod+K"], label: "Commands, sessions, models, and settings" },
       { id: "new", keys: ["Mod+N"], label: "New chat" },
       { id: "shortcuts", keys: ["?", "Mod+/"], label: "These shortcuts" },
-      { id: "history-search", keys: ["Mod+Shift+H"], label: "Search every chat" },
+      { id: "history-search", keys: ["Mod+Shift+H"], label: "Browse sessions and search every chat" },
       { id: "search", keys: ["Mod+Shift+F"], label: "Search in project" },
       { id: "find", keys: ["Mod+F"], label: "Find in this chat" },
       { id: "back", keys: ["Mod+["], label: "Back to the previous chat" },
