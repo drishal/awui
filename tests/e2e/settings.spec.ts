@@ -984,3 +984,65 @@ test.describe("the two Save faces in Settings", () => {
     await settings.getByRole("button", { name: "Close" }).click();
   });
 });
+
+// A built-in harness's launch (command, arguments, its own variables) opens under its row in Settings → Agents. The
+// server here registers OpenCode, which takes a command and variables but no per-chat arguments (it is not installed,
+// so its row says so; its launch is still editable).
+test.describe("a harness's launch in Settings", () => {
+  let ctx: { server: ChildProcess; configFile: string; base: string } | null = null;
+
+  test.beforeAll(async () => {
+    ctx = await startServer(undefined, false, PORT + 4, "fake,opencode");
+  });
+
+  test.afterAll(async () => {
+    if (!ctx || ctx.server.exitCode !== null) return;
+    const exited = new Promise((r) => ctx?.server.once("exit", r));
+    ctx.server.kill("SIGTERM");
+    await exited;
+  });
+
+  test("its command and a masked variable save to config.yml, wait for a restart, and the value is never shown again", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("tab", { name: "Agents", exact: true }).click();
+    const list = settings.getByRole("list", { name: "Agents, in menu order" });
+    await expect.poll(() => settings.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+    // Fake is not a program awui launches: only OpenCode's row offers its launch.
+    await expect(list.getByRole("button", { name: /launch settings$/ })).toHaveCount(1);
+    const toggle = list.getByRole("button", { name: "OpenCode launch settings" });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const command = list.getByRole("textbox", { name: "OpenCode command" });
+    await expect(command).toBeVisible();
+    await expect(list.getByRole("textbox", { name: "OpenCode arguments" })).toHaveCount(0);
+    await command.fill("~/bin/opencode-dev");
+    await list.getByRole("button", { name: "Add a variable" }).click();
+    await list.getByRole("textbox", { name: "Variable 1 name" }).fill("OPENCODE_CONFIG");
+    const value = list.getByLabel("Variable 1 value");
+    await expect(value).toHaveAttribute("type", "password");
+    await value.fill("/srv/opencode.json");
+
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText(/takes effect after a restart: agent commands and environments/)).toBeVisible();
+    const saved = parseYaml(readFileSync(configFile, "utf8")) as { harnesses?: { opencode?: unknown } };
+    expect(saved.harnesses?.opencode).toEqual({ command: "~/bin/opencode-dev", env: { OPENCODE_CONFIG: "/srv/opencode.json" } });
+
+    // Read back: the name, a masked empty field that says a value is set, and no value in the page.
+    await expect(list.getByLabel("Variable 1 value")).toHaveValue("");
+    await expect(list.getByLabel("Variable 1 value")).toHaveAttribute("placeholder", "Set (type to change)");
+    expect(await page.content()).not.toContain("/srv/opencode.json");
+
+    // Removing the variable and clearing the command leaves no block behind.
+    await list.getByRole("button", { name: "Remove OPENCODE_CONFIG" }).click();
+    await command.fill("");
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => (parseYaml(readFileSync(configFile, "utf8")) as { harnesses?: { opencode?: unknown } } | null)?.harnesses?.opencode).toBeUndefined();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+});

@@ -1,6 +1,9 @@
 // Adding a harness = one adapter file + one entry in `factories`.
 import { asHarnessId, HARNESS_ACCENTS, type HarnessId, type HarnessStatus } from "../../shared/protocol.js";
+import path from "node:path";
 import type { HarnessPrefs, ServerConfig } from "../config.js";
+import { withHarnessEnv } from "../platform-win.js";
+import type { LaunchSetting } from "../user-config.js";
 import { AcpAdapter } from "./acp.js";
 import { ClaudeAdapter } from "./claude.js";
 import { CodexAdapter } from "./codex.js";
@@ -13,7 +16,7 @@ import { OmpAdapter } from "./omp.js";
 import { OpenCodeAdapter } from "./opencode.js";
 import { PiAdapter } from "./pi.js";
 import { AwuiAdapter } from "./awui.js";
-import type { HarnessAdapter } from "./types.js";
+import type { HarnessAdapter, HarnessLaunch } from "./types.js";
 
 const fakeDelay = () => Number(process.env.AWUI_FAKE_DELAY_MS ?? 15);
 const fakeResumeDelay = () => Number(process.env.AWUI_FAKE_RESUME_MS ?? 0);
@@ -30,15 +33,39 @@ const RECHECK_MS = 5_000;
 /** Settings' Check again asks at once, but never more than once in this long per harness: a held button is not a spawn per click. */
 const CHECK_AGAIN_MS = 2_000;
 
+/**
+ * One harness's launch as its adapter takes it: config.yml's variables laid over the server's environment and pinned
+ * (withHarnessEnv), or no `env` at all when it sets none, so an adapter keeps reading the server's own.
+ */
+function launchOf(setting: LaunchSetting | undefined, drop: readonly string[] = []): HarnessLaunch {
+  if (!setting) return {};
+  const own = Object.fromEntries(Object.entries(setting.env).filter(([name]) => !drop.includes(name)));
+  return { ...(setting.command ? { command: setting.command } : {}), args: setting.args, ...(Object.keys(own).length > 0 ? { env: withHarnessEnv(process.env, own) } : {}) };
+}
+
+/** omp's agent and session folders: config.yml's OMP_AGENT_DIR / OMP_SESSION_DIR for omp win over the server's. */
+const OMP_DIR_VARS = ["OMP_AGENT_DIR", "OMP_SESSION_DIR", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] as const;
+function ompDirs(config: ServerConfig): { agentDir: string | null; sessionDir: string | null } {
+  const own = config.launch.omp?.env ?? {};
+  const dir = (value: string | undefined, fallback: string | null) => (value ? path.resolve(value) : fallback);
+  return { agentDir: dir(own.OMP_AGENT_DIR, config.ompAgentDir), sessionDir: dir(own.OMP_SESSION_DIR, config.ompSessionDir) };
+}
+
 const factories: Record<string, (config: ServerConfig) => HarnessAdapter> = {
-  pi: (config) => new PiAdapter(config.launch.pi),
-  omp: (config) => new OmpAdapter({ agentDir: config.ompAgentDir, sessionDir: config.ompSessionDir, home: config.home, ...config.launch.omp }),
+  pi: (config) => new PiAdapter(launchOf(config.launch.pi)),
+  // omp's folders are options its reader and writer share, so they come from the variables once and never ride along
+  // as variables of their own (buildOmpEnv sets the child's from the options).
+  omp: (config) => new OmpAdapter({ ...ompDirs(config), home: config.home, ...launchOf(config.launch.omp, OMP_DIR_VARS) }),
   hermes: (config) => new HermesAdapter(config.launch.hermes?.command ? { launcher: config.launch.hermes.command } : {}),
-  claude: (config) => new ClaudeAdapter({ home: config.home, ...(config.claude.subagentPromptCacheTtl ? { subagentPromptCacheTtl: config.claude.subagentPromptCacheTtl } : {}), ...(config.claude.entrypoint ? { entrypoint: config.claude.entrypoint } : {}), ...config.launch.claude }),
-  codex: (config) => new CodexAdapter({ home: config.home, ...config.launch.codex }),
-  opencode: (config) => new OpenCodeAdapter(config.launch.opencode?.command ? { command: config.launch.opencode.command } : {}),
-  grok: (config) => new GrokAdapter({ home: config.home, ...config.launch.grok }),
-  dsh: (config) => new DshAdapter({ home: config.home, stateDir: config.stateDir, ...config.launch.dsh }),
+  claude: (config) => new ClaudeAdapter({ home: config.home, ...(config.claude.subagentPromptCacheTtl ? { subagentPromptCacheTtl: config.claude.subagentPromptCacheTtl } : {}), ...(config.claude.entrypoint ? { entrypoint: config.claude.entrypoint } : {}), ...launchOf(config.launch.claude) }),
+  codex: (config) => new CodexAdapter({ home: config.home, ...launchOf(config.launch.codex) }),
+  // One shared `opencode serve`: its command and environment, never per-chat arguments.
+  opencode: (config) => {
+    const { command, env } = launchOf(config.launch.opencode);
+    return new OpenCodeAdapter({ ...(command ? { command } : {}), ...(env ? { env } : {}) });
+  },
+  grok: (config) => new GrokAdapter({ home: config.home, ...launchOf(config.launch.grok) }),
+  dsh: (config) => new DshAdapter({ home: config.home, stateDir: config.stateDir, ...launchOf(config.launch.dsh) }),
   // A locked-down pi child: chat-style, read-only (web search + read tools + read-only MCP), its own agent dir.
   awui: (config) => (fakeAwuiEnabled() ? new FakeAwuiAdapter() : new AwuiAdapter(config.stateDir, config.launch.pi?.command)),
   // Test-only adapters, selected with AWUI_HARNESSES=fake,fake-b. The awui entry above becomes a

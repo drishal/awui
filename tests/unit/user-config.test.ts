@@ -87,9 +87,9 @@ herdr_socket: ~/run/herdr.sock
     const yaml = ["harnesses:", "  pi:", "    command: ~/bin/pi-dev", "    args: [--no-skills, --verbose]", "  claude:", "    args: [--add-dir, /srv/docs]", "  hermes:", "    command: /opt/hermes/bin/hermes", ""].join("\n");
     const read = readUserConfig(folder(yaml));
     expect(launchSettings(read?.config, {}, "/home/me")).toEqual({
-      pi: { command: "/home/me/bin/pi-dev", args: ["--no-skills", "--verbose"] },
-      claude: { args: ["--add-dir", "/srv/docs"] },
-      hermes: { command: "/opt/hermes/bin/hermes", args: [] },
+      pi: { command: "/home/me/bin/pi-dev", args: ["--no-skills", "--verbose"], env: {} },
+      claude: { args: ["--add-dir", "/srv/docs"], env: {} },
+      hermes: { command: "/opt/hermes/bin/hermes", args: [], env: {} },
     });
     expect(launchSettings(read?.config, { CLAUDE_BIN: "/usr/local/bin/claude", OMP_BIN: "omp-next" }, "/home/me")).toMatchObject({
       claude: { command: "/usr/local/bin/claude", args: ["--add-dir", "/srv/docs"] },

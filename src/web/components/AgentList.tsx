@@ -4,13 +4,18 @@
 // that is on and available is where a new page starts, and says so. Whatever changes the order, each row glides
 // from where it was drawn (FLIP), so nothing jumps. The order and the switches are part of the dialog's draft and
 // saved with the rest of the form; the server applies them without a restart. Each row's Check again asks that
-// harness at once (its version, whether it can start) and is not part of the draft: it saves nothing.
+// harness at once (its version, whether it can start) and is not part of the draft: it saves nothing. A built-in
+// harness's row also opens its launch (command, arguments, environment) under it, on the unfurl spring; those are
+// part of the draft, and take effect after a restart.
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import type { HarnessStatus } from "../../shared/protocol.js";
+import type { HarnessLaunchSettings, HarnessStatus } from "../../shared/protocol.js";
 import { harnessLine, moveId, startHarnessOf } from "../agent-order.js";
 import { clampToolDrag, toolShift, toolSlot, type ToolRect } from "../header-order.js";
 import { harnessColor } from "../harness-colors.js";
-import { IconGrip, IconRefresh } from "../icons.js";
+import { IconGrip, IconRefresh, IconSettings } from "../icons.js";
+import type { LaunchDraft } from "../launch-draft.js";
+import { Collapse } from "./Collapse.js";
+import { LaunchEditor } from "./LaunchEditor.js";
 import { motionOff } from "../morph.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { Switch } from "./Switch.js";
@@ -24,6 +29,14 @@ interface Props {
   onToggle: (id: string, on: boolean) => void;
   /** Ask this harness again now; resolves once the new status is in the page. */
   onCheck: (id: string) => Promise<void>;
+  /** The built-in harnesses' launch (by id) and the draft of each; absent, no row offers its launch. */
+  launch?: {
+    settings: Readonly<Record<string, HarnessLaunchSettings>>;
+    drafts: Readonly<Record<string, LaunchDraft>>;
+    issues: Readonly<Record<string, string | null>>;
+    editable: boolean;
+    onChange: (id: string, draft: LaunchDraft) => void;
+  };
 }
 
 interface Press {
@@ -34,8 +47,16 @@ interface Press {
   started: boolean;
 }
 
-export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck }: Props) {
+export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck, launch }: Props) {
   const list = useRef<HTMLOListElement>(null);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const toggleLaunch = (id: string) =>
+    setOpened((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
   const check = (id: string) => {
     if (checking.has(id)) return;
@@ -138,6 +159,9 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck
         const lifted = drag !== null && drag.from === i;
         const shift = !drag ? 0 : lifted ? drag.dy : toolShift(drag.rects, i, drag.from, drag.to);
         const lastOn = !isOff && onCount === 1;
+        const launchSettings = launch?.settings[h.id];
+        const launchDraft = launch?.drafts[h.id];
+        const launchOpen = opened.has(h.id);
         return (
           <li
             key={h.id}
@@ -145,46 +169,73 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck
             data-harness={h.id}
             style={{ ...harnessColor(h.id), ...(shift !== 0 ? { transform: `translateY(${shift}px)` } : {}) }}
           >
-            <button
-              type="button"
-              className="agent-grip"
-              aria-label={`Move ${h.displayName}, ${i + 1} of ${harnesses.length}`}
-              title="Drag, or ↑/↓, to move it · the first one on is where awui starts"
-              disabled={disabled}
-              onPointerDown={(e) => onPointerDown(e, i)}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-              onPointerCancel={(e) => {
-                if (press.current?.id === e.pointerId) cancel();
-              }}
-              onKeyDown={(e) => onGripKey(e, i)}
-            >
-              <IconGrip size={14} />
-            </button>
-            <HarnessMark harness={h} size={18} className="agent-mark" />
-            <span className="agent-text">
-              <span className="agent-name">
-                {h.displayName}
-                {h.id === start ? <span className="agent-default">Default</span> : null}
-              </span>
-              <span className="agent-line" title={h.versionDetail ?? h.reason ?? undefined}>{harnessLine(h, isOff)}</span>
-            </span>
-            {isOff ? null : (
+            <div className="agent-row-head">
               <button
                 type="button"
-                className={`ghost-icon agent-check${checking.has(h.id) ? " is-busy" : ""}`}
-                aria-label={`Check ${h.displayName} again`}
-                aria-busy={checking.has(h.id) || undefined}
-                title="Ask it again now: its version, and whether it can start"
+                className="agent-grip"
+                aria-label={`Move ${h.displayName}, ${i + 1} of ${harnesses.length}`}
+                title="Drag, or ↑/↓, to move it · the first one on is where awui starts"
                 disabled={disabled}
-                onClick={() => check(h.id)}
+                onPointerDown={(e) => onPointerDown(e, i)}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={(e) => {
+                  if (press.current?.id === e.pointerId) cancel();
+                }}
+                onKeyDown={(e) => onGripKey(e, i)}
               >
-                <IconRefresh size={14} />
+                <IconGrip size={14} />
               </button>
-            )}
-            <span className="agent-switch" title={lastOn ? "One agent always stays on: a new page needs one to start in" : undefined}>
-              <Switch label={`${h.displayName} on`} checked={!isOff} disabled={disabled || lastOn} onChange={(on) => onToggle(h.id, on)} />
-            </span>
+              <HarnessMark harness={h} size={18} className="agent-mark" />
+              <span className="agent-text">
+                <span className="agent-name">
+                  {h.displayName}
+                  {h.id === start ? <span className="agent-default">Default</span> : null}
+                </span>
+                <span className="agent-line" title={h.versionDetail ?? h.reason ?? undefined}>{harnessLine(h, isOff)}</span>
+              </span>
+              {isOff ? null : (
+                <button
+                  type="button"
+                  className={`ghost-icon agent-check${checking.has(h.id) ? " is-busy" : ""}`}
+                  aria-label={`Check ${h.displayName} again`}
+                  aria-busy={checking.has(h.id) || undefined}
+                  title="Ask it again now: its version, and whether it can start"
+                  disabled={disabled}
+                  onClick={() => check(h.id)}
+                >
+                  <IconRefresh size={14} />
+                </button>
+              )}
+              {launchSettings ? (
+                <button
+                  type="button"
+                  className={`ghost-icon agent-launch${launchOpen ? " is-on" : ""}`}
+                  aria-label={`${h.displayName} launch settings`}
+                  aria-expanded={launchOpen}
+                  title="Its command, arguments and environment"
+                  onClick={() => toggleLaunch(h.id)}
+                >
+                  <IconSettings size={14} />
+                </button>
+              ) : null}
+              <span className="agent-switch" title={lastOn ? "One agent always stays on: a new page needs one to start in" : undefined}>
+                <Switch label={`${h.displayName} on`} checked={!isOff} disabled={disabled || lastOn} onChange={(on) => onToggle(h.id, on)} />
+              </span>
+            </div>
+            {launchSettings && launchDraft ? (
+              <Collapse open={launchOpen} unfurl>
+                <LaunchEditor
+                  name={h.displayName}
+                  defaultCommand={h.id}
+                  settings={launchSettings}
+                  draft={launchDraft}
+                  editable={!disabled && (launch?.editable ?? false)}
+                  issue={launch?.issues[h.id] ?? null}
+                  onChange={(draft) => launch?.onChange(h.id, draft)}
+                />
+              </Collapse>
+            ) : null}
           </li>
         );
       })}

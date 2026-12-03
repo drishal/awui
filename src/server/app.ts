@@ -1431,19 +1431,26 @@ export async function createApp(deps: AppDeps) {
    * applying a reviewed worker into the lead checkout — is not. Tailscale Serve arrives
    * via loopback but is still a remote device, so it needs the machine itself too.
    */
+  const onThisMachine = (req: Request, res: Response): boolean => requester(req, res).local && res.locals.hostKind !== "remote" && !req.headers["tailscale-user-login"];
   const requireThisMachine = (req: Request, res: Response): void => {
-    if (!requester(req, res).local || res.locals.hostKind === "remote" || req.headers["tailscale-user-login"]) throw new ChatError(403, "local_only", "Changing this machine's git checkout or pull requests needs the machine itself");
+    if (!onThisMachine(req, res)) throw new ChatError(403, "local_only", "Changing this machine's git checkout or pull requests needs the machine itself");
   };
   // The harnesses' own order rides along: the agent list's "Use the default order" goes back to it, and the
   // statuses the page holds already come in the person's order.
   const withDefaultOrder = (settings: ServerSettings): ServerSettings => ({ ...settings, harnessDefaultOrder: registry.list().map((a) => String(a.id)) });
-  app.get("/api/settings", requireGrant("settings.manage"), (_req, res) => {
-    res.json(withDefaultOrder(readSettings(settingsCtx(), true)));
+  app.get("/api/settings", requireGrant("settings.manage"), (req, res) => {
+    res.json({ ...withDefaultOrder(readSettings(settingsCtx(), true)), launchEditable: onThisMachine(req, res) });
   });
   app.put("/api/settings", requireGrant("settings.manage"), async (req, res) => {
     const ctx = settingsCtx();
     const patch = body(settingsPatchSchema, req);
-    const saved = writeSettings(ctx, patch, requester(req, res));
+    // A harness's command, arguments and environment are a program this server runs: the machine itself only (Tailscale
+    // Serve arrives over loopback but is another device). writeSettings refuses it again for any other caller.
+    if (patch.harnessLaunch !== undefined && !onThisMachine(req, res)) {
+      throw new ChatError(403, "local_only", "A harness's command, arguments and environment can only be changed on the machine running the server");
+    }
+    const who = requester(req, res);
+    const saved = writeSettings(ctx, patch, req.headers["tailscale-user-login"] ? { ...who, tailscaleUser: String(req.headers["tailscale-user-login"]) } : who);
     // The agent list applies at once: a harness turned off stops being offered, and one turned back on is asked again
     // before the answer, so the list the dialog reads next already says whether it is available.
     if (patch.harnessOrder !== undefined || patch.harnessesOff !== undefined) {
@@ -1451,7 +1458,7 @@ export async function createApp(deps: AppDeps) {
       await Promise.all(back.map((id) => registry.recheck(id, true)));
     }
     if (patch.harnessCheckMinutes !== undefined) registry.watch(savedHarnessPrefs(ctx).checkMinutes);
-    res.json(withDefaultOrder(saved));
+    res.json({ ...withDefaultOrder(saved), launchEditable: onThisMachine(req, res) });
   });
 
   // Every harness's status in the person's order (turned-off ones marked), as the bootstrap carries it: what the

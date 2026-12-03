@@ -620,14 +620,20 @@
 .agent-row {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 52px;
+  flex-direction: column;
   padding: 6px 12px 6px 4px;
   border: 1px solid var(--hairline);
   border-radius: var(--r-sm);
   background: var(--inset-well);
   transition: background-color var(--dur-hover) ease, border-color var(--dur-hover) ease, opacity var(--dur-hover) ease;
+}
+
+/* The row's own line: grip, mark, words, its icons and the switch. Its launch editor unfurls under it. */
+.agent-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
 }
 
 .agent-list.is-dragging {
@@ -751,6 +757,87 @@
   animation: spin 0.9s linear infinite;
 }
 
+/* The launch toggle: the gear turns a quarter while its editor is open. */
+.agent-launch {
+  flex: none;
+}
+
+.agent-launch > .icon {
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+.agent-launch.is-on {
+  color: var(--accent);
+}
+
+.agent-launch.is-on > .icon {
+  transform: rotate(90deg);
+}
+
+/* A harness's launch, under its row: the fields on the row's own well, lined up with the words above (past the grip). */
+.launch-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 6px 0 4px 34px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--hairline);
+}
+
+.launch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: flex-start;
+}
+
+.launch-field > .input {
+  width: 100%;
+}
+
+.launch-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.launch-hint {
+  font-size: 12px;
+  color: var(--muted-text);
+}
+
+.launch-mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.launch-mono::placeholder {
+  font-family: var(--font-sans);
+}
+
+.launch-env {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.launch-env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  gap: 6px;
+  align-items: center;
+  animation: settle-in var(--dur-enter) var(--ease-out);
+}
+
+.launch-issue {
+  font-size: 12px;
+  color: var(--danger);
+}
+
 /* The line under the list: how often the agents are asked in the background. */
 .agent-check-every {
   display: flex;
@@ -804,6 +891,11 @@
 
   .acp-agent-mark-copy {
     flex-basis: calc(100% - 32px);
+  }
+
+  /* A phone's row is too narrow to indent the launch under the name: it takes the row's whole width. */
+  .launch-editor {
+    margin-left: 0;
   }
 
   /* One pane at a time: the rail is the list, and the section it opened is the detail. */

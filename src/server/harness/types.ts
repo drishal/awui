@@ -102,6 +102,12 @@ export interface UsageEntry {
 export interface HarnessLaunch {
   command?: string;
   args?: string[];
+  /**
+   * The whole environment the harness's children start from: the server's own with config.yml's `harnesses.<id>.env`
+   * laid over it and pinned (platform-win.ts's withHarnessEnv), so a project's .envrc cannot move it. Absent: the
+   * server's own.
+   */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface OpenChatRequest {

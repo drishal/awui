@@ -260,6 +260,9 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
                               and the dashboard's cards; the one-line clamp a card shows.
   highlight.ts, file-bus.ts   The file viewer's colours (a small tokenizer, no dependency); opening it from any path on the page.
   shortcuts.ts                Every key the app answers: the shortcut sheet's table, and the palette's hints.
+  launch-draft.ts             Settings → Agents' launch editor, the pure side: a built-in harness's command, arguments (one per line) and
+                              its variables as rows whose stored values the page never sees (empty keeps one); the patch and its refusals.
+                              components/LaunchEditor.tsx draws it under the row (AgentList's gear, on the unfurl spring).
   agent-order.ts              Settings → Agents' harness list: the stored order applied, a move, the start harness (the first on and available), and the
                               switch that never turns off the last one on (pure); components/AgentList.tsx drags it with header-order.ts's geometry.
   header-order.ts             The chat header's icon row in the person's order: a stored order made whole, a move among the shown icons written back

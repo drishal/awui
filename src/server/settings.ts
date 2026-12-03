@@ -8,7 +8,7 @@ import { parseDocument } from "yaml";
 import type { RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import { acpAgents, agentProfiles, ConfigError, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, type AcpAgentConfig } from "./config.js";
-import { checkUserConfig, CONFIG_FILE, configEnv, UserConfigError, type UserConfig } from "./user-config.js";
+import { binEnvOf, checkUserConfig, CONFIG_FILE, configEnv, LAUNCH_HARNESS_IDS, launchSettings, UserConfigError, type UserConfig } from "./user-config.js";
 import { normalizerConfigOf, type NormalizerConfig } from "./normalizer/config.js";
 
 /** The settings the running server started with, as config.yml would state them. */
@@ -23,6 +23,8 @@ export interface RunningSettings {
   allowedTailscaleUsers: string[];
   /** The ACP agents this server started with (config.acp, as JSON): a saved change needs a restart. */
   acpAgents: string;
+  /** The harnesses' launch this server started with (config.launch, as JSON; values included, never sent): a change needs a restart. */
+  harnessLaunch?: string;
 }
 
 export interface SettingsContext {
@@ -115,6 +117,19 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
       envNames: Object.keys(entry.env ?? {}),
       authMethod: entry.auth_method ?? null,
     })),
+    // Commands and arguments read as they are; a variable's value never leaves the server, only its name.
+    harnessLaunch: LAUNCH_HARNESS_IDS.map((id) => {
+      const file = c.harnesses?.[id];
+      return {
+        id,
+        command: file?.command ?? "",
+        args: file && "args" in file ? (file.args ?? []) : [],
+        envNames: Object.keys(file && "env" in file ? (file.env ?? {}) : {}),
+        commandFromEnv: ctx.envSet.has(binEnvOf(id)) ? binEnvOf(id) : null,
+        takesArgs: id !== "hermes" && id !== "opencode",
+        takesEnv: id !== "hermes",
+      };
+    }),
     agentProfiles: agentProfiles(c),
     harnessOrder: harnessPrefs(c).order,
     harnessesOff: harnessPrefs(c).disabled,
@@ -192,6 +207,8 @@ function pending(c: UserConfig, ctx: SettingsContext): RestartSetting[] {
   }
   // ACP agents are built into the registry at startup (one adapter each), so a changed list waits for it.
   if (JSON.stringify(acpAgents(c, ctx.home)) !== r.acpAgents) out.push("acpAgents");
+  // Each adapter is built with its command and environment at startup, so a changed launch waits for a restart too.
+  if (r.harnessLaunch !== undefined && JSON.stringify(launchSettings(c, process.env, ctx.home)) !== r.harnessLaunch) out.push("harnessLaunch");
   return out;
 }
 
@@ -309,6 +326,32 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
       };
     });
     set(["harnesses", "acp"], list);
+  }
+  if (patch.harnessLaunch !== undefined) {
+    // A command, its arguments and its variables are a program this server runs as its own user: only the machine
+    // itself may set them, never a device that signed in from elsewhere (app.ts refuses it first; this holds for
+    // every caller).
+    if (!who.local || who.kind !== "loopback" || who.tailscaleUser) {
+      throw new ChatError(403, "local_only", "A harness's command, arguments and environment can only be changed on the machine running the server");
+    }
+    const stored = (file ? parseConfig(readFile(file), file) : {}).harnesses ?? {};
+    for (const entry of patch.harnessLaunch) {
+      const before = stored[entry.id];
+      const kept = before && "env" in before ? (before.env ?? {}) : {};
+      // A blank value keeps the stored one: the dialog never sees a value, so a save cannot erase a secret it did not show.
+      const env: Record<string, string> = {};
+      for (const [name, value] of Object.entries(entry.env ?? {})) {
+        const next = value || kept[name];
+        if (next) env[name] = next;
+      }
+      const block = {
+        ...(entry.command ? { command: entry.command } : {}),
+        ...(entry.args && entry.args.length > 0 && entry.id !== "hermes" && entry.id !== "opencode" ? { args: entry.args } : {}),
+        ...(Object.keys(env).length > 0 && entry.id !== "hermes" ? { env } : {}),
+      };
+      if (Object.keys(block).length === 0) doc.deleteIn(["harnesses", entry.id]);
+      else doc.setIn(["harnesses", entry.id], block);
+    }
   }
   if (patch.agentProfiles !== undefined) {
     set(["agent_profiles"], patch.agentProfiles.map((entry) => ({

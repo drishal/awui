@@ -176,6 +176,8 @@ herdr: true
 #     command: ~/code/pi/bin/pi
 #   claude:
 #     args: [--add-dir, /srv/docs]   # passed as they are: no shell, so no ~
+#     env:                           # for this harness alone, over a project's .envrc too; ~/ is expanded
+#       CLAUDE_CONFIG_DIR: ~/.claude-work
 #     # awui adds --allow-dangerously-skip-permissions itself, so the picker's Skip all permissions works;
 #     # a bypass flag set here is not duplicated
 #   codex:                                 # chats run `codex app-server`

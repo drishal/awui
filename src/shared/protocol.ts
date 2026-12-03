@@ -2684,6 +2684,8 @@ export interface ServerSettingsValues {
   desktopBackground: boolean;
   /** config.yml's own ACP agents, as the Settings dialog lists them (environment values never leave the server). */
   acpAgents: AcpAgentSettings[];
+  /** Each built-in harness's launch (config.yml's `harnesses.<id>` command, args, env names); a change waits for a restart. */
+  harnessLaunch: HarnessLaunchSettings[];
   /** config.yml's shared agent profiles: named harness/model/thinking/mode bundles every room and delegation can use. */
   agentProfiles: AgentProfileSettings[];
   /** config.yml's `harnesses.order`: harness ids as the person arranged them (empty: never arranged). The first one on is where a new page starts. */
@@ -2723,6 +2725,24 @@ export interface ServerSettingsValues {
  * and secrets; `envNames` is what the entry's `env` sets, never the values
  * (a value is write-only, like the sign-in password).
  */
+/**
+ * One built-in harness's launch as config.yml states it (`harnesses.<id>`): the program, its arguments, and the
+ * names of the variables it adds to the harness's environment (never their values).
+ */
+export interface HarnessLaunchSettings {
+  id: string;
+  /** config.yml's command, "" for the harness's own name on PATH. */
+  command: string;
+  args: string[];
+  envNames: string[];
+  /** The variable (CLAUDE_BIN, …) set when the server started, which wins over `command`; null when none is. */
+  commandFromEnv: string | null;
+  /** Whether this harness takes extra arguments (Hermes and OpenCode have no per-chat command line). */
+  takesArgs: boolean;
+  /** Whether this harness takes extra environment variables (Hermes's gateway reads the server's own). */
+  takesEnv: boolean;
+}
+
 export interface AcpAgentSettings {
   id: string;
   name: string;
@@ -2780,6 +2800,15 @@ export interface AcpAgentPatch {
   args?: string[];
   env?: Record<string, string>;
   authMethod?: string | null;
+}
+
+/** One built-in harness's launch as the dialog saves it (harnessLaunchPatchSchema): the whole entry replaced. */
+export interface HarnessLaunchPatch {
+  id: "pi" | "omp" | "hermes" | "claude" | "codex" | "opencode" | "grok" | "dsh";
+  command?: string;
+  args?: string[];
+  /** A blank value keeps the one already stored for that name; a name left out is removed. */
+  env?: Record<string, string>;
 }
 
 /** What one `initialize` handshake told the Settings dialog's Test, with no model call. */
@@ -2887,7 +2916,7 @@ export interface NormalizerProbe {
 }
 
 /** Settings that take effect only when the server restarts. */
-export type RestartSetting = "port" | "host" | "username" | "password" | "workspaceRoots" | "allowedHosts" | "allowedTailscaleUsers" | "acpAgents";
+export type RestartSetting = "port" | "host" | "username" | "password" | "workspaceRoots" | "allowedHosts" | "allowedTailscaleUsers" | "acpAgents" | "harnessLaunch";
 
 export interface ServerSettings {
   /** This browser is on the machine running the server: it may change them (other devices only read). */
@@ -2904,7 +2933,35 @@ export interface ServerSettings {
   canRestart: boolean;
   /** Every harness id in the server's own order, what "Use the default order" goes back to (absent from an older server). */
   harnessDefaultOrder?: string[];
+  /**
+   * This request comes from the machine running the server itself (not a LAN device, not Tailscale Serve): only
+   * then may it change a harness's command, arguments, or environment, since those are programs the server runs.
+   */
+  launchEditable?: boolean;
 }
+
+/**
+ * One built-in harness's launch as the dialog saves it (config.yml's `harnesses.<id>`): the whole entry is replaced.
+ * An empty command is the harness's own name on PATH. A blank env value keeps the one already stored for that name; a
+ * name left out is removed. The four per-chat AWUI_RENDER_ and AWUI_ORCH_ names are awui's own and refused.
+ */
+export const harnessLaunchPatchSchema = z
+  .object({
+    id: z.enum(["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh"]),
+    command: z.string().trim().max(4096).optional(),
+    args: z.array(z.string().max(4096)).max(64).optional(),
+    env: z
+      .record(
+        z
+          .string()
+          .trim()
+          .regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/)
+          .refine((name) => !/^AWUI_(RENDER|ORCH)_/.test(name), "AWUI_RENDER_ and AWUI_ORCH_ variables are awui's own, set per chat"),
+        z.string().max(8192),
+      )
+      .optional(),
+  })
+  .strict();
 
 /** One ACP agent as the dialog saves it (config.yml's `harnesses.acp` entry, camelCase on the wire). */
 export const acpAgentPatchSchema = z
@@ -2950,6 +3007,7 @@ export const settingsPatchSchema = z
     desktopBackground: z.boolean().optional(),
     /** The whole list, in order: what is missing is removed. A blank env value keeps the stored one. */
     acpAgents: z.array(acpAgentPatchSchema).max(16).optional(),
+    harnessLaunch: z.array(harnessLaunchPatchSchema).max(8).optional(),
     /** The whole list, in order: what is missing is removed. */
     agentProfiles: z.array(agentProfilePatchSchema).max(64).optional(),
     harnessOrder: z.array(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64).optional(),

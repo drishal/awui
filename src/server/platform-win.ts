@@ -125,6 +125,29 @@ export function resolveWin(command: string, args: string[]): [string, string[]] 
   return [command, []];
 }
 
+/**
+ * Where an adapter's base environment carries config.yml's `harnesses.<id>.env`, the owner's own variables for that
+ * harness, so spawnHarness can lay them over a project's direnv diff. A symbol key rides along every `{ ...env }`
+ * copy an adapter makes (spread copies enumerable symbols) and never reaches a child (Node builds a child's
+ * environment from string keys only).
+ */
+const HARNESS_ENV = Symbol.for("awui.harnessEnv");
+
+/**
+ * The environment a harness's children start from: `base` with `own` laid over it, and `own` pinned so a project's
+ * .envrc cannot move it (a `CLAUDE_CONFIG_DIR` that chose an account must hold in every project). Per-chat tool
+ * credentials still win over it: config.yml refuses those four names.
+ */
+export function withHarnessEnv(base: NodeJS.ProcessEnv, own: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, ...own };
+  Object.defineProperty(env, HARNESS_ENV, { value: { ...own }, enumerable: true });
+  return env;
+}
+
+function harnessEnvOf(env: NodeJS.ProcessEnv | undefined): Readonly<Record<string, string>> | undefined {
+  return env ? ((env as Record<symbol, unknown>)[HARNESS_ENV] as Record<string, string> | undefined) : undefined;
+}
+
 /** The four names awui mints per chat for its own tool extensions (render_html and orchestration). */
 export const PER_CHAT_ENV_KEYS = ["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL"] as const;
 
@@ -172,6 +195,8 @@ export function spawnHarness(command: string, args: string[], opts: SpawnOptions
     // and selects the project's tools. Prepend the project's PATH entries so its tools
     // (nightly cargo, MinGW) win and the binary still resolves from the inherited tail.
     if (projectEnv.PATH && spawnEnv.PATH) env.PATH = `${projectEnv.PATH}:${spawnEnv.PATH}`;
+    // The owner's variables for this harness (config.yml's `harnesses.<id>.env`) win over the project's.
+    Object.assign(env, harnessEnvOf(opts.env));
     // The caller's per-chat values win, and an absent one is removed rather than inherited
     // from the server's own shell. `opts.env` must already be an adapter's per-chat env
     // (applyPerChatToolEnv over the raw OpenChatRequest.toolEnv): a merged object cannot

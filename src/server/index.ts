@@ -614,6 +614,8 @@ async function main(): Promise<void> {
         allowedTailscaleUsers: config.allowedTailscaleUsers,
         // The ACP agents the registry was built with: a saved change to them waits for a restart.
         acpAgents: JSON.stringify(config.acp),
+        // The harnesses' launch the registry was built with (command, args, variables): a saved change waits for a restart.
+        harnessLaunch: JSON.stringify(config.launch),
       },
       envSet,
       credentialsFile: config.credentialsFile,

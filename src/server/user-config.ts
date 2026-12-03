@@ -104,10 +104,19 @@ const acpListSchema = z
     }
   });
 
+/** A harness's own variables: any name but the four awui mints per chat for its tools. */
+const harnessEnvSchema = z.record(
+  envNameSchema.refine((name) => !/^AWUI_(RENDER|ORCH)_/.test(name), "AWUI_RENDER_ and AWUI_ORCH_ variables are awui's own, set per chat"),
+  z.string().max(8192).refine((v) => !v.includes("\u0000"), "must not hold a NUL"),
+);
+
 const launchSchema = z
   .object({
     command: commandSchema.optional(),
     args: z.array(z.string().max(4096).refine((v) => !v.includes("\u0000"), "must not hold a NUL")).max(64).optional(),
+    // Variables laid over the server's environment for this harness only: discovery, model listing, session reads,
+    // and every chat child. Values are write-only in the Settings dialog.
+    env: harnessEnvSchema.optional(),
   })
   .strict();
 
@@ -430,8 +439,8 @@ const schema = z
         dsh: launchSchema.optional(),
         // Hermes's chats run its gateway from its Python package: there is no command line to add to.
         hermes: z.object({ command: commandSchema.optional() }).strict().optional(),
-        // OpenCode's chats share one `opencode serve`: no per-chat command line either.
-        opencode: z.object({ command: commandSchema.optional() }).strict().optional(),
+        // OpenCode's chats share one `opencode serve`: no per-chat command line either, but the server takes an environment.
+        opencode: z.object({ command: commandSchema.optional(), env: harnessEnvSchema.optional() }).strict().optional(),
         // Any other Agent Client Protocol app: one entry per agent, each registering a harness of its own.
         acp: acpListSchema.optional(),
         // The Settings dialog's agent list: the order every menu draws (the first one on is where a new page starts),
@@ -499,8 +508,14 @@ export function readUserConfig(dir: string | null): { file: string; config: User
   const config = checkUserConfig(raw, file);
   let tightened = false;
   // A sign-in password is not the only secret this file may hold: the normalizer keeps a provider
-  // key here too, so a file that carries one is made 0600 the same way.
-  const holdsSecret = Boolean(config.auth?.password) || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
+  // key here too, and a harness's or an ACP agent's variables may be tokens, so a file that carries one is made 0600 the same way.
+  const harnessVars = LAUNCH_HARNESS_IDS.some((id) => {
+    const block = config.harnesses?.[id];
+    return Boolean(block && "env" in block && block.env && Object.keys(block.env).length > 0);
+  });
+  const acpVars = (config.harnesses?.acp ?? []).some((entry) => Object.keys(entry.env ?? {}).length > 0);
+  const holdsSecret =
+    Boolean(config.auth?.password) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
   if (holdsSecret && (statSync(file).mode & 0o077) !== 0) {
     chmodSync(file, 0o600);
     tightened = true;
@@ -535,20 +550,42 @@ export function configEnv(c: UserConfig): Record<string, string> {
 /** Environment variables that name a harness's executable; they win over config.yml, as every variable does. */
 const BIN_ENV = { pi: "PI_BIN", omp: "OMP_BIN", hermes: "HERMES_BIN", claude: "CLAUDE_BIN", codex: "CODEX_BIN", opencode: "OPENCODE_BIN", grok: "GROK_BIN", dsh: "DSH_BIN" } as const;
 
+export type LaunchHarnessId = keyof typeof BIN_ENV;
+
+/** The harnesses config.yml can give a command (and, but for Hermes and OpenCode, arguments; but for Hermes, variables). */
+export const LAUNCH_HARNESS_IDS = Object.keys(BIN_ENV) as LaunchHarnessId[];
+
+/** The variable that names `id`'s executable (CLAUDE_BIN, …): it wins over config.yml's command. */
+export function binEnvOf(id: LaunchHarnessId): string {
+  return BIN_ENV[id];
+}
+
+/** One harness's launch as the registry builds it: its command, arguments, and its own variables (`~/` expanded). */
+export interface LaunchSetting {
+  command?: string;
+  args: string[];
+  /** config.yml's `harnesses.<id>.env` alone, never merged with the server's. */
+  env: Record<string, string>;
+}
+
+const expandTilde = (raw: string, home: string) => (raw === "~" || raw.startsWith("~/") ? path.join(home, raw.slice(1)) : raw);
+
 /**
  * Each harness's launch settings: config.yml's `harnesses:` block, its
  * command overridden by PI_BIN, OMP_BIN, HERMES_BIN, CLAUDE_BIN, CODEX_BIN, OPENCODE_BIN, GROK_BIN, or DSH_BIN, and `~/`
- * expanded. A harness with neither is left out (its name on PATH, as before).
+ * expanded (in the command and in each variable's value, so `CLAUDE_CONFIG_DIR: ~/.claude-work` works). A harness
+ * with none of them is left out (its name on PATH, as before).
  */
-export function launchSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv, home: string): Partial<Record<keyof typeof BIN_ENV, { command?: string; args: string[] }>> {
-  const out: Partial<Record<keyof typeof BIN_ENV, { command?: string; args: string[] }>> = {};
-  for (const id of Object.keys(BIN_ENV) as Array<keyof typeof BIN_ENV>) {
+export function launchSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv, home: string): Partial<Record<LaunchHarnessId, LaunchSetting>> {
+  const out: Partial<Record<LaunchHarnessId, LaunchSetting>> = {};
+  for (const id of LAUNCH_HARNESS_IDS) {
     const file = c?.harnesses?.[id];
     const raw = env[BIN_ENV[id]]?.trim() || file?.command;
     const args = file && "args" in file ? (file.args ?? []) : [];
-    if (!raw && args.length === 0) continue;
-    const command = raw ? (raw === "~" || raw.startsWith("~/") ? path.join(home, raw.slice(1)) : raw) : undefined;
-    out[id] = { ...(command ? { command } : {}), args };
+    const own = file && "env" in file ? (file.env ?? {}) : {};
+    if (!raw && args.length === 0 && Object.keys(own).length === 0) continue;
+    const vars = Object.fromEntries(Object.entries(own).map(([name, value]) => [name, expandTilde(value, home)]));
+    out[id] = { ...(raw ? { command: expandTilde(raw, home) } : {}), args, env: vars };
   }
   return out;
 }

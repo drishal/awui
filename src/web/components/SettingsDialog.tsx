@@ -13,8 +13,9 @@
 // section with a way back.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
+import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessLaunchPatch, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
 import { asHarnessId } from "../../shared/protocol.js";
+import { launchChanged, launchDraftOf, launchIssue, launchPatchOf, type LaunchDraft } from "../launch-draft.js";
 import { api, errorText } from "../api.js";
 import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
@@ -60,6 +61,7 @@ const RESTART_LABEL: Record<RestartSetting, string> = {
   allowedHosts: "allowed hosts",
   allowedTailscaleUsers: "Tailscale users",
   acpAgents: "ACP agents",
+  harnessLaunch: "agent commands and environments",
 };
 
 /** The dialog's sections, in the order they are read: the rail's list and the pane's headings. */
@@ -255,6 +257,8 @@ interface Draft {
   harnessOrder: string[];
   harnessesOff: string[];
   harnessCheckMinutes: string;
+  /** Each built-in harness's launch (command, arguments, variables), by id. */
+  harnessLaunch: Record<string, LaunchDraft>;
   /** The tool-card normalizer (config.yml's `normalizer:`): numbers as typed, keys write-only. */
   normalizerEnabled: boolean;
   normalizerBackend: NormalizerBackend;
@@ -306,6 +310,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     harnessOrder: v.harnessOrder ?? [],
     harnessesOff: v.harnessesOff ?? [],
     harnessCheckMinutes: String(v.harnessCheckMinutes ?? 0),
+    harnessLaunch: Object.fromEntries((v.harnessLaunch ?? []).map((s) => [s.id, launchDraftOf(s)])),
     normalizerEnabled: v.normalizerEnabled,
     normalizerBackend: v.normalizerBackend,
     normalizerEndpoint: v.normalizerEndpoint,
@@ -371,6 +376,12 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (!same(d.harnessesOff, v.harnessesOff ?? [])) p.harnessesOff = d.harnessesOff;
   const every = d.harnessCheckMinutes.trim() === "" ? 0 : Number(d.harnessCheckMinutes);
   if (every !== (v.harnessCheckMinutes ?? 0)) p.harnessCheckMinutes = every;
+  // Only the harnesses whose launch changed are sent: each one sent is its whole entry, and only this machine may send one.
+  const launches = (v.harnessLaunch ?? []).flatMap((s) => {
+    const draft = d.harnessLaunch[s.id];
+    return draft && launchChanged(draft, s) ? [launchPatchOf(s.id as HarnessLaunchPatch["id"], draft)] : [];
+  });
+  if (launches.length > 0) p.harnessLaunch = launches;
   if (d.normalizerEnabled !== v.normalizerEnabled) p.normalizerEnabled = d.normalizerEnabled;
   if (d.normalizerBackend !== v.normalizerBackend) p.normalizerBackend = d.normalizerBackend;
   if (d.normalizerEndpoint.trim() !== v.normalizerEndpoint) p.normalizerEndpoint = d.normalizerEndpoint.trim();
@@ -787,6 +798,12 @@ export function SettingsDialog({
   if (draft && editable && draft.agentProfiles.length > 1) {
     const names = draft.agentProfiles.map((row) => row.name.trim().toLowerCase()).filter(Boolean);
     if (new Set(names).size !== names.length) issues.agents = "Two shared profiles share a name.";
+  }
+  const launchIssues: Record<string, string | null> = Object.fromEntries(Object.entries(draft?.harnessLaunch ?? {}).map(([id, d]) => [id, launchIssue(d)]));
+  if (draft && editable) {
+    const first = Object.entries(launchIssues).find(([, issue]) => issue !== null);
+    const named = first ? harnesses.find((h) => h.id === first[0])?.displayName ?? first[0] : null;
+    if (first && first[1]) issues.agents ??= `${named}: ${first[1]}`;
   }
   if (draft && editable && draft.harnessCheckMinutes.trim() !== "") {
     const every = Number(draft.harnessCheckMinutes);
@@ -1329,6 +1346,13 @@ export function SettingsDialog({
                     disabled={!editable}
                     onOrder={(ids) => update({ harnessOrder: [...ids] })}
                     onToggle={(id, on) => update({ harnessesOff: [...setHarnessOn(harnesses.map((h) => h.id), draft.harnessesOff, id, on)] })}
+                    launch={{
+                      settings: Object.fromEntries((server?.values.harnessLaunch ?? []).map((s) => [s.id, s])),
+                      drafts: draft.harnessLaunch,
+                      issues: launchIssues,
+                      editable: server?.launchEditable === true,
+                      onChange: (id, next) => update({ harnessLaunch: { ...draft.harnessLaunch, [id]: next } }),
+                    }}
                     onCheck={async (id) => {
                       const status = await api<HarnessStatus>(`/api/harnesses/${encodeURIComponent(id)}/check`, { method: "POST" }).catch(() => null);
                       if (status) onHarnessesSaved(harnesses.map((h) => (h.id === status.id ? status : h)));

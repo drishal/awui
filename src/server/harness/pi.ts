@@ -414,10 +414,13 @@ export class PiAdapter implements HarnessAdapter {
   readonly cliCommand: string;
   /** config.yml's extra arguments for every chat child. */
   private readonly extraArgs: string[];
+  /** The environment pi's children and folder lookups read: config.yml's variables over the server's, else the server's. */
+  protected readonly baseEnv: NodeJS.ProcessEnv;
 
   constructor(launch: HarnessLaunch = {}) {
     this.cliCommand = launch.command ?? "pi";
     this.extraArgs = launch.args ?? [];
+    this.baseEnv = launch.env ?? process.env;
   }
   /** Its colour in the theme (HARNESS_ACCENTS); subclasses re-pick so a variant does not wear pi's. */
   protected accentToken = "link";
@@ -460,13 +463,13 @@ export class PiAdapter implements HarnessAdapter {
 
   async discover(): Promise<HarnessDiscovery> {
     const overrides = {
-      PI_CODING_AGENT_DIR: process.env[AGENT_DIR_ENV] ? "set" : "unset",
-      [SESSION_DIR_ENV]: process.env[SESSION_DIR_ENV] ? "set" : "unset",
+      PI_CODING_AGENT_DIR: this.baseEnv[AGENT_DIR_ENV] ? "set" : "unset",
+      [SESSION_DIR_ENV]: this.baseEnv[SESSION_DIR_ENV] ? "set" : "unset",
     } as const;
     const warnings: string[] = [];
     let label: { version: string; versionDetail?: string };
     try {
-      const { stdout } = await execHarness(this.cliCommand, ["--version"], { timeout: 15_000 });
+      const { stdout } = await execHarness(this.cliCommand, ["--version"], { timeout: 15_000, env: this.baseEnv });
       label = versionLabel(stdout);
     } catch {
       return {
@@ -486,11 +489,11 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   async resolveAgentDir(): Promise<string> {
-    return process.env[AGENT_DIR_ENV] ?? defaultAgentDir();
+    return this.baseEnv[AGENT_DIR_ENV] ?? defaultAgentDir();
   }
 
   protected sessionDirFor(cwd: string, agentDir: string): string {
-    const env = process.env[SESSION_DIR_ENV];
+    const env = this.baseEnv[SESSION_DIR_ENV];
     if (env) return env === "~" || env.startsWith("~/") ? path.join(process.env.HOME ?? "", env.slice(1)) : env;
     return defaultSessionDir(cwd, agentDir);
   }
@@ -652,8 +655,8 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   protected spawnEnv(cwd: string, toolEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = applyPerChatToolEnv({ ...process.env }, toolEnv);
-    env[SESSION_DIR_ENV] ??= defaultSessionDir(cwd, process.env[AGENT_DIR_ENV] ?? defaultAgentDir());
+    const env: NodeJS.ProcessEnv = applyPerChatToolEnv({ ...this.baseEnv }, toolEnv);
+    env[SESSION_DIR_ENV] ??= defaultSessionDir(cwd, this.baseEnv[AGENT_DIR_ENV] ?? defaultAgentDir());
     return env;
   }
 
