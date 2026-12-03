@@ -77,32 +77,44 @@
   line-height: 20px;
 }
 .document-search-results {
+  /* In the column's flow, under the search field: the pane is the picker, so its matches never float over the
+     hint they answer (an overlay here once drew opaque rows across the hint and the format line). */
+  display: grid;
+  gap: 1px;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(420px, 60%);
   margin: 0 12px 8px;
   padding: 4px;
-  position: absolute;
-  z-index: 4;
-  inset: 96px 12px auto;
-  max-height: min(420px, 60%);
   overflow-y: auto;
   list-style: none;
-  border: 1px solid var(--hairline-strong);
+  border: 1px solid var(--hairline);
   border-radius: var(--r-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-menu, 0 12px 36px rgb(0 0 0 / 0.12));
+  background: var(--bg);
+  scrollbar-width: thin;
 }
+.document-search-results li { min-width: 0; }
 .document-search-results button {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 36px;
-  padding: 8px;
+  min-height: 32px;
+  padding: 6px 8px;
   border: 0;
   border-radius: var(--r-sm);
+  background: transparent;
   color: var(--text-2);
   text-align: left;
+  font: inherit;
   font-size: 12px;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
 }
+.document-search-results button:hover { background: var(--hover); color: var(--text); }
+.document-search-results button.is-active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); }
+.document-search-results button .icon { color: var(--muted-text); }
+.document-search-results button.is-active .icon { color: var(--accent); }
 .document-search-results button .icon { flex: none; }
 .document-search-results span { overflow-wrap: anywhere; }
 .document-meta {
