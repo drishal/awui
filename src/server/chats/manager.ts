@@ -346,7 +346,7 @@ export class ChatManager {
   }
 
 
-  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: BotAttachment }): Promise<Chat> {
+  async create(adapter: HarnessAdapter, workspace: WorkspaceInfo, owner?: ChatOwner, spawn?: { delegated?: boolean; /** No awui tools (no render page, no delegating): for a chat the server drives itself. */ bare?: boolean; /** Marks the chat as the server's own before anything can list it. */ purpose?: "handoff-writer" | "pr-writer"; /** Opened so it cannot change anything (OpenChatRequest.readOnly); only for an adapter that says supportsReadOnlyOpen. */ readOnly?: boolean; /** The chat is a side chat: attached before it is registered, and never given awui's tools. */ side?: SideAttachment; /** The chat starts as this bot profile: stamped before it is registered, so its session is tagged as it appears. */ bot?: BotAttachment }): Promise<Chat> {
     const problem = adapter.workspaceProblem(workspace.path);
     if (problem) throw new ChatError(422, "workspace_unsupported", problem);
     // A bare or side chat gets neither tool family. A Board room gets render only;

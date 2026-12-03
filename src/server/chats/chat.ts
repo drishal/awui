@@ -1037,11 +1037,11 @@ export class Chat implements CheckpointHost {
    */
   side?: SideAttachment;
   /**
-   * Set when the server opened this chat for its own work and the user never sees it: today a handoff's briefing
-   * writer. It is out of every list and quiet like a side thread, but is no one's side thread (that has its own UI),
+   * Set when the server opened this chat for its own work and the user never sees it: a handoff's briefing
+   * writer, or the GitHub panel's pull-request writer. It is out of every list and quiet like a side thread, but is no one's side thread (that has its own UI),
    * and it is created with no awui tools. Server-only, never serialized.
    */
-  purpose?: "handoff-writer";
+  purpose?: "handoff-writer" | "pr-writer";
   /**
   /**
    * Set when the chat was started as a bot profile (`POST /api/chats` with a `botId`): the

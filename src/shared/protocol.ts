@@ -1835,6 +1835,19 @@ export { TERMINAL_WRITE_MAX } from "./terminal-limits.js";
 export const terminalWriteSchema = z.object({ data: z.string().max(TERMINAL_WRITE_MAX) });
 export const htmlRenderPreviewSchema = z.object({ theme: z.record(z.string().regex(/^--[a-z0-9-]+$/), z.string().max(1000).refine((value) => !/[;{}]/.test(value))).refine((value) => Object.keys(value).length <= 32), appearance: z.enum(["light", "dark"]) });
 export const gitHubPrSchema = z.object({ base: z.string().trim().min(1).max(120), title: z.string().trim().min(1).max(200), body: z.string().max(20_000).default("") });
+/** Ask the chat's own agent to draft a pull request for its project's branch against `base` (the panel's target branch). */
+export const prDraftSchema = z.object({ base: z.string().trim().min(1).max(120).regex(/^[^\s~^:?*[\\]+$/, "Not a branch name") }).strict();
+/** A drafted pull request: it only fills the GitHub panel's form, nothing is created or pushed. */
+export interface PrDraft {
+  title: string;
+  body: string;
+  /** Which harness and model wrote it, for the panel's "Written by" line. */
+  writer: { harness: string; harnessName: string; model: string | null };
+  /** The ref the diff was taken against, or null when none was found and only the conversation was used. */
+  base: string | null;
+  /** The diff was longer than the writer was given. */
+  diffCut: boolean;
+}
 /** A managed checkout of an existing pull request: its number and the task name. */
 export const prCheckoutSchema = z.object({ pr: z.number().int().min(1).max(99_999), name: z.string().trim().min(1).max(64) });
 /** Stack a new PR above #above (that PR's head branch becomes the target), or start a stack on an explicit base. */

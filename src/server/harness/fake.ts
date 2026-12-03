@@ -20,6 +20,8 @@
 //   "brieffail", "briefslow", "briefask", "brieflong" in a chat that is handed off with a model-written briefing: the
 //              writer (which reads the chat as a record) errors, never answers until stopped, stops to ask for an
 //              approval, or writes 40 000 characters
+//   "prfail", "prshape" in a chat whose pull request is written by the agent (the GitHub panel): the writer errors, or
+//              answers without the TITLE/BODY shape
 //   "halfdone" a command that streams some output and then waits for a stop, so the stop closes it with output
 //   "stopstuck" a call left open, and a stop the harness takes but never settles (until the chat closes)
 //   "midcompact" compact the context inside the run, then carry on
@@ -97,6 +99,7 @@ import { commandOutputEvents, extensionMessage, forkCutIndex, historyToItems, is
 import { rememberImage } from "../image-store.js";
 import { jobReports } from "./jobs.js";
 import { seedTranscript, toolRecordText, WRITER_PROMPT_OPENING, type HandoffSeed } from "./handoff.js";
+import { PR_WRITER_OPENING } from "../pr-writer.js";
 import type {
   HarnessAdapter,
   HarnessDiscovery,
@@ -832,6 +835,11 @@ class FakeLiveChat implements LiveChat {
       await this.writerTurn(text, signal);
       return;
     }
+    // The GitHub panel's pull-request writer: the same, for a branch's changes.
+    if (text.startsWith(PR_WRITER_OPENING)) {
+      await this.prWriterTurn(text, signal);
+      return;
+    }
     try {
       if (/\baskexpiry\b/i.test(text)) {
         // A routine approval whose timeout already passed: the sweep must deny it
@@ -1339,6 +1347,29 @@ class FakeLiveChat implements LiveChat {
   }
 
   private partial = "";
+
+  /**
+   * The GitHub panel's pull-request writer. "prfail" in the chat's prompts makes it error and "prshape" answer without
+   * the TITLE/BODY shape; otherwise it writes a draft naming the branch and how many files the stat lists.
+   */
+  private async prWriterTurn(text: string, signal: AbortSignal): Promise<void> {
+    if (/\bprfail\b/i.test(text)) {
+      const error = "The fake PR writer failed";
+      this.emit({ type: "assistant_start", model: this.model });
+      await this.pause(signal);
+      this.record({ role: "assistant", content: [], stopReason: "error", errorMessage: error });
+      this.emit({ type: "assistant_end", text: "", thinking: "", error });
+      return;
+    }
+    if (/\bprshape\b/i.test(text)) {
+      await this.reply("Here is a nice pull request for you.", signal);
+      return;
+    }
+    const branch = /The branch (\S+) in the project/.exec(text)?.[1] ?? "this branch";
+    const stat = /Files changed:\n<<<\n([\s\S]*?)\n>>>/.exec(text)?.[1] ?? "";
+    const files = stat.split("\n").filter((line) => line.includes("|")).length;
+    await this.reply(`TITLE: Describe the work on ${branch}\nBODY:\nFake writer (${this.model}) read ${files} changed file${files === 1 ? "" : "s"}.\n\n## Changes\n\n- What the diff shows.\n\n## Testing\n\n- How it was checked.`, signal);
+  }
 
   /**
    * The writer of a handoff's briefing. Words in the source chat's record choose what it does: "brieffail" errors,

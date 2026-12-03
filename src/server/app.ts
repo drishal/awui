@@ -78,6 +78,7 @@ import {
   raceWinnerSchema,
   taskReviewDecisionSchema,
   gitHubPrSchema,
+  prDraftSchema,
   resumeChatSchema,
   herdrFocusSchema,
   rewindSchema,
@@ -168,7 +169,8 @@ import type { ChatManager } from "./chats/manager.js";
 import type { HarnessRegistry } from "./harness/registry.js";
 import type { HarnessAdapter, NativeSessionSummary } from "./harness/types.js";
 import { briefFrameChars, briefPrompt, isEmptySeed, sideBriefPrompt, sideCut, sideCutThrough, sideDigest, toSeed, turnBrief, WRITER_RECENT_TURNS, writerPrompt, writtenBriefPrompt, writtenBriefRoom, type HandoffSeed } from "./harness/handoff.js";
-import { writeBriefing, WRITER_TIMEOUT_MS } from "./handoff-writer.js";
+import { runWriter, writeBriefing, WRITER_TIMEOUT_MS } from "./handoff-writer.js";
+import { conversationNotes, gatherPrContext, parsePrDraft, prWriterPrompt } from "./pr-writer.js";
 import { BRIEFING_MIN_CHARS, defaultWriter, handoffModelName, handoffNotice, handoffWhere, howAllowed, howFor, type HandoffDone, type HandoffHow, type WriterChoice } from "../shared/handoff.js";
 import { sniffImage } from "./images.js";
 import { deletePaste, resolvePaste, storePaste } from "./paste-store.js";
@@ -220,7 +222,7 @@ import { git } from "./git.js";
 import { commitStaged, GitActionError, stageFiles, unstageFiles } from "./git-actions.js";
 import { runCommand, runShellCommand } from "./run-command.js";
 import { PrWatches, readPrSnapshot, repairPrompt, clipRepairLog } from "./pr-watches.js";
-import type { PermissionModeInfo, RunResult, WorktreeInfo } from "../shared/protocol.js";
+import type { PermissionModeInfo, PrDraft, RunResult, WorktreeInfo } from "../shared/protocol.js";
 
 /** A setup command's limits: a real install can take minutes, and its output is read in a dialog. */
 const SETUP_TIMEOUT_MS = 5 * 60_000;
@@ -2029,6 +2031,30 @@ export async function createApp(deps: AppDeps) {
     const snapshot = await readPrSnapshot(chat.workspace, input.url);
     const watch = await prWatches.add(chat, snapshot);
     res.status(201).json({ watch });
+  });
+  // "Write with <agent>" in the GitHub panel: the chat's own harness and model draft the branch's pull request in a
+  // hidden read-only writer (pr-writer.ts). It spends the user's model, so it needs the write grant; it changes nothing.
+  // A closed request stops the writer.
+  app.post("/api/chats/:id/pr-draft", requireGrant("chat.write"), async (req, res) => {
+    const chat = manager.get(req.params.id);
+    if (chat.owner || chat.side || chat.purpose) throw new ChatError(403, "board_owned", "Draft a pull request from an ordinary chat");
+    const { base } = body(prDraftSchema, req);
+    const adapter = chat.adapter;
+    if (!adapter.capabilities.supportsReadOnlyOpen) throw new ChatError(409, "writer_unavailable", `${adapter.displayName} cannot write a pull request read-only`);
+    const stop = new AbortController();
+    res.on("close", () => { if (!res.writableEnded) stop.abort(); });
+    const snap = chat.snapshot();
+    const context = { ...(await gatherPrContext(chat.workspace, base)), conversation: conversationNotes(snap.items) };
+    if (!context.base && !context.uncommitted && !context.conversation) throw new ChatError(409, "nothing_to_describe", `No branch called ${base} was found, and there is nothing else to describe`);
+    const run = await runWriter(
+      { chats: manager, hide: (sessionId) => routineRuns.hideSession(sessionId), timeoutMs: deps.handoffWriterTimeoutMs ?? WRITER_TIMEOUT_MS },
+      { adapter, model: snap.config.model, workspace: chat.workspace, prompt: prWriterPrompt(context), purpose: "pr-writer", noun: "a pull request", stoppedReason: "The draft was stopped", sessionName: `Pull request draft · ${context.branch ?? chat.workspace.name}`, signal: stop.signal },
+    );
+    if (!run.ok) throw new ChatError(run.stopped ? 409 : 502, run.stopped ? "stopped" : "writer_failed", run.reason);
+    const draft = parsePrDraft(run.text);
+    if (!draft) throw new ChatError(502, "writer_failed", `${adapter.displayName} did not answer with a title and a description`);
+    const answer: PrDraft = { ...draft, writer: { harness: adapter.id, harnessName: adapter.displayName, model: run.model }, base: context.base, diffCut: context.diffCut };
+    res.json(answer);
   });
   app.delete("/api/chats/:id/pr-watch", requireGrant("chat.write"), async (req, res) => {
     const chat = manager.get(req.params.id);
