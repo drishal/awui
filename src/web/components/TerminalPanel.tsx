@@ -89,7 +89,8 @@ export function TerminalPanel({ workspace, onClose }: { workspace: WorkspaceInfo
       // Public method names are deliberately narrow; never forward HTML or commands.
       if (method === "live") setState((current) => current.phase === "starting" ? reduceTerminal(current, { type: "output" }) : current);
       if (method === "failed" || method === "error") setPhase("failed");
-      if (method === "exited") setPhase("exited");
+      // A natural shell exit closes the pane too. Do not send another delete: the server's exit cleanup owns its remaining processes.
+      if (method === "exited") onClose();
       if (method === "connecting") setPhase("starting");
       if (method === "stopped") onClose();
     };

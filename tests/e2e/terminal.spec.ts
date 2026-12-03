@@ -76,6 +76,15 @@ test("the terminal panel runs a command and shows its output", async ({ page }) 
   await run(page, "echo hi");
   await expectScreen(frame, /^hi$/m);
 });
+for (const method of ["Ctrl+D", "exit"] as const) {
+  test(`${method} closes the terminal pane`, async ({ page }) => {
+    await openTerminal(page);
+    if (method === "Ctrl+D") await page.keyboard.press("Control+d");
+    else await run(page, "exit");
+    await expect(page.getByRole("region", { name: /^Terminal for / })).toHaveCount(0);
+  });
+}
+
 
 test("the shell has a real controlling terminal: tty names a pty and ^C interrupts a job", async ({ page }) => {
   const frame = await openTerminal(page);
