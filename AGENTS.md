@@ -412,8 +412,10 @@ if every test passes.
   switch, add, remove, or move animates in the design language, never as an
   instant cut: reuse the existing pieces instead of inventing a new curve.
   A body that opens or folds goes through `Collapse.tsx` (`unfurl` for a
-  container, the plain grow for a sentence), with its chevron turning on
-  `--spring` over the same clock; a sliding face glides (`glide()`,
+  container, the plain grow for a sentence), and its chevron takes the
+  `fold-chevron` class, whose one rule in `motion.css` turns it on `--spring`
+  over the same clock (an area sets only which way it points, never a
+  transition of its own); a sliding face glides (`glide()`,
   `--spring-indicator`); a box handed between mounts morphs (`morph.ts`); a
   whole-surface swap is `viewTransition()`; a popover pops from its anchor;
   arriving rows slide in. What you touch lands on `--spring`, what streams in
