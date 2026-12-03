@@ -415,7 +415,11 @@ if every test passes.
   container, the plain grow for a sentence), and its chevron takes the
   `fold-chevron` class, whose one rule in `motion.css` turns it on `--spring`
   over the same clock (an area sets only which way it points, never a
-  transition of its own); a sliding face glides (`glide()`,
+  transition of its own); a pane opened beside the chat goes through
+  `usePane` (hooks.ts: `is-pane-in` on the spring, `is-pane-out` quick, and
+  nothing when it loads in place); a menu or a dialog keeps itself mounted
+  through its exit (`useLeave`, `useSheetClose`, `.is-leaving`); a sliding
+  face glides (`glide()`,
   `--spring-indicator`); a box handed between mounts morphs (`morph.ts`); a
   whole-surface swap is `viewTransition()`; a popover pops from its anchor;
   arriving rows slide in. What you touch lands on `--spring`, what streams in
