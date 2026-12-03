@@ -67,6 +67,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { id: "tab-move", keys: ["←", "→", "Home", "End"], label: "Move between tabs" },
       { id: "tab-reorder", keys: ["Alt+Shift+←", "Alt+Shift+→"], label: "Move the focused tab left or right (inside its group, pinned or not)" },
       { id: "tab-close", keys: ["Delete"], label: "Close the focused tab (a pinned one stays)" },
+      { id: "header-reorder", keys: ["Alt+Shift+←", "Alt+Shift+→"], label: "Move the focused header icon left or right (or drag it; the palette resets the order)" },
       { id: "list-move", keys: ["↑", "↓"], label: "Move in a picker or search's results" },
       { id: "list-pick", keys: ["Enter"], label: "Pick the highlighted result" },
       { id: "search-open", keys: ["Alt+Enter"], label: "Open a project search result in the file viewer" },

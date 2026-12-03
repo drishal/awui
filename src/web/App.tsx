@@ -130,7 +130,9 @@ import { isBusy, wakeLabel } from "./session-groups.js";
 import { pendingImage, sentAttachments, type PendingImage } from "./images.js";
 
 import { usePaneWidths } from "./pane-widths.js";
+import { useHeaderOrder } from "./header-order.js";
 import { PaneResizer } from "./components/PaneResizer.js";
+import { HeaderTools } from "./components/HeaderTools.js";
 import { useSessions } from "./sessions.js";
 import { useSidebarLayout } from "./sidebar-layout.js";
 import { writeSidebarView } from "./sidebar-view.js";
@@ -421,6 +423,7 @@ export function App() {
   const [wide, setWide] = useState(() => window.matchMedia(SPLIT_QUERY).matches);
   // Every pane on the right is as wide as the person dragged it (pane-widths.ts); the chat takes the rest.
   const panes = usePaneWidths();
+  const headerOrder = useHeaderOrder();
   // The panes beside the chat open on the spring and leave quickly (usePane, motion.css): each keeps the last thing it
   // showed while it slides out.
   const sidePane = usePane(side);
@@ -2436,6 +2439,8 @@ export function App() {
         run: () => void chooseTheme(option),
       });
     }
+    // The way back from a dragged header: offered only once something has moved.
+    if (headerOrder.custom) items.push({ id: "header-order-reset", section: "App", label: "Reset the header's icon order", keywords: "rearrange toolbar icons default", searchOnly: true, run: headerOrder.reset });
     items.push({ id: "settings", section: "App", label: "Settings", run: () => surfaceSwap(() => setSettingsOpen(true)) });
     items.push({ id: "shortcuts", section: "App", label: "Keyboard shortcuts", hint: shortcutHint("shortcuts"), keys: true, keywords: "keys help", run: () => setShortcutsOpen(true) });
     items.push({ id: "sidebar", section: "App", label: collapsed ? "Show sidebar" : "Hide sidebar", searchOnly: true, run: () => collapseSidebar(!collapsed) });
@@ -2926,8 +2931,8 @@ export function App() {
               </>
             )}
           </div>
-          {/* Four groups, set apart by space alone: the worded call to action leads, then the project's tools, then
-              the two panes, then what takes a typed word or a menu. A group with nothing in it is not drawn. */}
+          {/* Set apart by space alone: the worded call to action leads (Review, or a room's actions), then the icon row
+              in the person's order. A group with nothing in it is not drawn. */}
           <div className="head-actions">
             {room.roomId && room.state ? (
               <div className="head-group">
@@ -2957,19 +2962,18 @@ export function App() {
                 </button>
               </div>
             ) : null}
-            {workspace && chatMenu ? (
-              <div className="head-group">
-                {/* On a phone these two fold into the chat menu when there is one (header-tool), so the title keeps its room. */}
-                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null })}><IconFile size={16} /></button>
-                {/* Each opens its pane beside the chat and closes it again, as the document button does. */}
-                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? setToolPanel(null) : openTool("terminal")}><IconTerminal size={16} /></button>
-                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? setToolPanel(null) : openTool("github")}><IconBranch size={16} /></button>
-              </div>
-            ) : null}
-            {!room.roomId && (chat || side) ? (
-              <div className="head-group">
-                {chat ? <ContextButton chatId={chat.chatId} wide={wide} closed={contextClosed} onClick={() => wide ? setContextClosed((value) => !value) : setContextSheet(true)} /> : null}
-                {wide && (chat || side) ? (
+            {/* The icons drag into any order (HeaderTools, header-order.ts); each entry is drawn only where it applies. */}
+            <HeaderTools
+              order={headerOrder.order}
+              onMove={headerOrder.move}
+              items={{
+                // On a phone the project tools fold into the chat menu (header-tool), so the title keeps its room. Each opens
+                // its pane beside the chat and closes it again.
+                document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null })}><IconFile size={16} /></button> : undefined,
+                terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? setToolPanel(null) : openTool("terminal")}><IconTerminal size={16} /></button> : undefined,
+                github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? setToolPanel(null) : openTool("github")}><IconBranch size={16} /></button> : undefined,
+                context: !room.roomId && chat ? <ContextButton chatId={chat.chatId} wide={wide} closed={contextClosed} onClick={() => wide ? setContextClosed((value) => !value) : setContextSheet(true)} /> : undefined,
+                split: !room.roomId && wide && (chat || side) ? (
                   <button
                     type="button"
                     className={`icon-btn split-toggle${side ? " is-on" : ""}`}
@@ -2980,146 +2984,146 @@ export function App() {
                   >
                     <IconSplit size={16} />
                   </button>
-                ) : null}
-              </div>
-            ) : null}
-            <div className="head-group">
-              <button type="button" className="icon-btn palette-open" aria-label="Commands" title={`Commands (${shortcutHint("palette")})`} onClick={() => setPaletteOpen(true)}>
-                <IconSearch size={16} />
-              </button>
-              {chatMenu ? (
-                <div className="menu">
-                  <button ref={chatMenuButton} type="button" className="icon-btn" aria-label="Chat actions" aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen((v) => !v)}>
-                    <IconMore size={18} />
+                ) : undefined,
+                commands: (
+                  <button type="button" className="icon-btn palette-open" aria-label="Commands" title={`Commands (${shortcutHint("palette")})`} onClick={() => setPaletteOpen(true)}>
+                    <IconSearch size={16} />
                   </button>
-                  {menuLeave.render ? (
-                    <>
-                      {menuOpen ? <div className="menu-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" /> : null}
-                      <ul ref={chatMenuList} className={`menu-list${menuLeave.leaving ? " is-leaving" : ""}`} role="menu" onKeyDown={chatMenuKeys.onKeyDown}>
-                        {chat.capabilities.supportsRename ? (
-                          <li role="none">
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setMenuOpen(false);
-                                setRenameOpen(true);
-                              }}
-                            >
-                              Rename
-                            </button>
-                          </li>
-                        ) : null}
-                        {chat.capabilities.supportsCompact ? (
-                          <li role="none">
-                            <button type="button" role="menuitem" disabled={chat.status !== "idle"} onClick={() => void compact()}>
-                              Compact context
-                            </button>
-                          </li>
-                        ) : null}
-                        {chat.side ? (
-                          <li role="none">
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setMenuOpen(false);
-                                setDiscardSide(chat);
-                              }}
-                            >
-                              Discard side chat
-                            </button>
-                          </li>
-                        ) : null}
-                        <li role="none" className="menu-phone-only">
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setMenuOpen(false);
-                              setPaletteOpen(true);
-                            }}
-                          >
-                            Search and commands
-                          </button>
-                        </li>
-                        {workspace ? (
-                          <>
-                            <li role="none" className="menu-phone-only">
-                              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setReadingDocument({ workspaceId: workspace.id, path: null }); }}>
-                                Read a project document
-                              </button>
-                            </li>
-                            <li role="none" className="menu-phone-only">
+                ),
+                menu: chatMenu ? (
+                  <div className="menu">
+                    <button ref={chatMenuButton} type="button" className="icon-btn" aria-label="Chat actions" aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen((v) => !v)}>
+                      <IconMore size={18} />
+                    </button>
+                    {menuLeave.render ? (
+                      <>
+                        {menuOpen ? <div className="menu-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" /> : null}
+                        <ul ref={chatMenuList} className={`menu-list${menuLeave.leaving ? " is-leaving" : ""}`} role="menu" onKeyDown={chatMenuKeys.onKeyDown}>
+                          {chat.capabilities.supportsRename ? (
+                            <li role="none">
                               <button
                                 type="button"
                                 role="menuitem"
                                 onClick={() => {
                                   setMenuOpen(false);
-                                  openTool("terminal");
+                                  setRenameOpen(true);
                                 }}
                               >
-                                Terminal
+                                Rename
                               </button>
                             </li>
-                            <li role="none" className="menu-phone-only">
+                          ) : null}
+                          {chat.capabilities.supportsCompact ? (
+                            <li role="none">
+                              <button type="button" role="menuitem" disabled={chat.status !== "idle"} onClick={() => void compact()}>
+                                Compact context
+                              </button>
+                            </li>
+                          ) : null}
+                          {chat.side ? (
+                            <li role="none">
                               <button
                                 type="button"
                                 role="menuitem"
                                 onClick={() => {
                                   setMenuOpen(false);
-                                  openTool("github");
+                                  setDiscardSide(chat);
                                 }}
                               >
-                                GitHub and pull requests
+                                Discard side chat
                               </button>
                             </li>
-                          </>
-                        ) : null}
-                        {chat.checkpoints.length > 0 ? (
-                          <li role="none">
+                          ) : null}
+                          <li role="none" className="menu-phone-only">
                             <button
                               type="button"
                               role="menuitem"
                               onClick={() => {
                                 setMenuOpen(false);
-                                setTimelineOpen(true);
+                                setPaletteOpen(true);
                               }}
                             >
-                              File timeline
+                              Search and commands
                             </button>
                           </li>
-                        ) : null}
-                        {chat.sessionId ? (
+                          {workspace ? (
+                            <>
+                              <li role="none" className="menu-phone-only">
+                                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setReadingDocument({ workspaceId: workspace.id, path: null }); }}>
+                                  Read a project document
+                                </button>
+                              </li>
+                              <li role="none" className="menu-phone-only">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setMenuOpen(false);
+                                    openTool("terminal");
+                                  }}
+                                >
+                                  Terminal
+                                </button>
+                              </li>
+                              <li role="none" className="menu-phone-only">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setMenuOpen(false);
+                                    openTool("github");
+                                  }}
+                                >
+                                  GitHub and pull requests
+                                </button>
+                              </li>
+                            </>
+                          ) : null}
+                          {chat.checkpoints.length > 0 ? (
+                            <li role="none">
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setMenuOpen(false);
+                                  setTimelineOpen(true);
+                                }}
+                              >
+                                File timeline
+                              </button>
+                            </li>
+                          ) : null}
+                          {chat.sessionId ? (
+                            <li role="none">
+                              <button type="button" role="menuitem" disabled={shareBusy} onClick={() => void shareChat()}>
+                                Share as guest link
+                              </button>
+                            </li>
+                          ) : null}
                           <li role="none">
-                            <button type="button" role="menuitem" disabled={shareBusy} onClick={() => void shareChat()}>
-                              Share as guest link
+                            <button type="button" role="menuitem" disabled={!hasPrompt} onClick={exportChat}>
+                              Export as Markdown
                             </button>
                           </li>
-                        ) : null}
-                        <li role="none">
-                          <button type="button" role="menuitem" disabled={!hasPrompt} onClick={exportChat}>
-                            Export as Markdown
-                          </button>
-                        </li>
-                        {resumable ? (
+                          {resumable ? (
+                            <li role="none">
+                              <button type="button" role="menuitem" disabled={!resume} title={resume?.command ?? noResume ?? undefined} onClick={copyResume}>
+                                Copy resume command
+                              </button>
+                            </li>
+                          ) : null}
                           <li role="none">
-                            <button type="button" role="menuitem" disabled={!resume} title={resume?.command ?? noResume ?? undefined} onClick={copyResume}>
-                              Copy resume command
+                            <button type="button" role="menuitem" onClick={() => void closeChat()}>
+                              {isBusy(chat.status) ? "Stop and close chat" : "Close chat"}
                             </button>
                           </li>
-                        ) : null}
-                        <li role="none">
-                          <button type="button" role="menuitem" onClick={() => void closeChat()}>
-                            {isBusy(chat.status) ? "Stop and close chat" : "Close chat"}
-                          </button>
-                        </li>
-                      </ul>
-                    </>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
+                        </ul>
+                      </>
+                    ) : null}
+                  </div>
+                ) : undefined,
+              }}
+            />
           </div>
         </header>
 

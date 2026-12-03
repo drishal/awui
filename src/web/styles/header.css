@@ -262,9 +262,9 @@ button.chat-path-link:focus-visible {
     radial-gradient(circle at 10px 4px, color-mix(in srgb, var(--accent) 55%, var(--bg)) 3.5px, transparent 4px);
 }
 
-/* The actions: four groups set apart by space alone — the worded call to action, the project's two tools, the two
-   panes, then what takes a typed word or a menu. 4px inside a group and 12px between them; no hairline, so the
-   start screen, which has one group, carries no orphan mark. */
+/* The actions: groups set apart by space alone — the worded call to action (Review, or a room's), then the icon row
+   in the person's order. 4px inside a group and 12px between them; no hairline, so the start screen, which has one
+   group, carries no orphan mark. */
 .head-actions {
   display: flex;
   align-items: center;
@@ -283,6 +283,39 @@ button.chat-path-link:focus-visible {
 /* A group with nothing in it is not drawn, and its 12px gap goes with it. */
 .head-group:empty {
   display: none;
+}
+
+/* The icon row drags into any order (HeaderTools.tsx). Each icon sits in a slot that carries the drag's sideways
+   move, so the button inside keeps its own press. A sideways drag is the row's; a vertical touch stays the page's. */
+.head-tool {
+  display: flex;
+  flex: none;
+  touch-action: pan-y;
+}
+
+/* While one is dragged, the lifted icon follows the pointer at once and the others step aside on the spring. The
+   class goes with the drop, in the same frame as the new order, and the drop's own glide settles the lifted one. */
+.head-tools.is-dragging {
+  cursor: grabbing;
+}
+
+.head-tools.is-dragging .head-tool:not(.is-lifted) {
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+.head-tool.is-lifted {
+  position: relative;
+  z-index: 2;
+}
+
+/* Lifted off the row: the card face and the floating shadow every lifted thing shares, a touch larger than at rest
+   (it outranks the press's give, which would otherwise hold it small for the whole drag). */
+.head-tools .head-tool.is-lifted .icon-btn {
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  transform: scale(1.06);
+  cursor: grabbing;
 }
 
 /* Review is the row's one worded control and the only call to action, so it leads: 32px, the height of the squares
@@ -412,7 +445,8 @@ button.chat-path-link:focus-visible {
    the project, state and harness on its second line; the touch-specific foldout rules in phones.css still hold. */
 @media (max-width: 640px) {
   .chat-header .palette-open,
-  .chat-header .header-tool {
+  .chat-header .header-tool,
+  .chat-header .head-tool:has(> .palette-open, > .header-tool) {
     display: none;
   }
 
