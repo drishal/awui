@@ -6,6 +6,70 @@ check that the fix holds. The rules in AGENTS.md (House style, Web UI) still
 apply: no hard-coded colours, no inline styles (the CSP refuses them), every
 control reachable by keyboard and named for screen readers.
 
+## 0. The procedure for any UI change
+
+Most UI that looks off was written without looking: a new class where one
+already existed, a guessed colour, a 30 px button beside 32 px ones. Models
+(and people) do best with a short list they can check, so every UI change,
+by any agent, follows these steps in order. Skipping one is the usual cause
+of a rework.
+
+1. **Name the neighbour.** Before writing code, write down which existing
+   screen the new part sits beside or resembles (the table in section 2 says
+   where it lives), and open its component and stylesheet.
+2. **List what you will reuse.** Name the components, classes and tokens
+   from the list below that the change uses. Something new needs one
+   sentence saying why nothing on the list fits; a one-off look is a bug.
+3. **Write it from tokens only.** Colours, radii, heights, type sizes and
+   durations are `var(--…)` from `tokens.css` and `motion.css` (section 3).
+   Never a literal colour, never an invented token name: `npm test` runs
+   `tests/unit/ui-guards.test.ts`, which fails on a token nothing defines, a
+   keyframe nothing defines, and any new raw colour or duration, and names
+   what to use instead.
+4. **Give it its motion and its keyboard.** Open, fold, switch, add and
+   remove each go through the existing piece (AGENTS.md, House style).
+   Every control is a real `<button>`, `<a>`, or input with an accessible
+   name, and Tab reaches it.
+5. **Look at it and measure it, beside the neighbour.** Run a sandbox
+   (section 4), then `scripts/ui-shot.mjs` (section 5) on the new part *and*
+   the neighbour from step 1, in dark, `--light`, and `--phone`, and once
+   under a base16 scheme (section 4). Open the PNGs and read them. Heights,
+   radii, padding and font size must equal the neighbour's numbers unless
+   step 2 gave a reason. Fix and shoot again until they do.
+6. **Test what a person does.** An e2e test drives the new control by role
+   and name and asserts what is visible afterwards (section 6). Not a class
+   name, not a token.
+7. **Get a second pair of eyes on the pictures.** A change from a smaller or
+   cheaper model is not done until a stronger model (a delegated reviewer,
+   a second opinion, or the `ui-design-council` skill where the agent has
+   it) has seen the step 5 screenshots next to the neighbour's and found
+   nothing to fix. The reviewer gets the pictures and
+   the numbers, not only the diff.
+
+### What to reuse
+
+Reach for these before writing a rule of your own. `rg -n '^\.<class>\b'
+src/web/styles/` finds a class's rules.
+
+| Need | Use | Where |
+|---|---|---|
+| A button | `btn` (`btn-primary`, `btn-danger`), `icon-btn` for a glyph only; `is-on` for a pressed toggle | `controls.css` |
+| A menu or popover list | `<ul className="menu-list">` with plain `<button>` items (the list styles them), `useMenuKeys`, `useDismiss`, `useLeave` for its exit | `header.css`, `glass.css`, `hooks.ts` |
+| A dropdown | `Select.tsx` (the composer's pill and its menu) | `model-picker.css` (`.pill-trigger`, `.harness-menu`) |
+| Two to five exclusive choices | `Segmented.tsx` (its face glides with `SlidingIndicator.tsx`) | `controls.css`, `indicator.css` |
+| An on/off setting | `Switch.tsx` | `controls.css` |
+| A dialog or a phone sheet | `Dialog.tsx` (its exit is `useSheetClose`) | `banners-dialogs.css`, `phones.css` |
+| A form of settings | Settings' card of rows (`FormRow.tsx`) | `settings.css` |
+| Something that opens and folds | `Collapse.tsx` (`unfurl` for a container), the `fold-chevron` class on its chevron | `motion.css` |
+| A pane beside the chat | `usePane`, `PaneResizer.tsx` | `side-pane.css` |
+| A harness's mark or colour | `HarnessMark.tsx`, `--harness` via `harnessColor()` | `tokens.css` |
+| A save, copy, or confirm answer | `SaveButton.tsx`, `CopyButton.tsx`, `ConfirmButton.tsx`, `HoldButton.tsx` | `controls.css` |
+| A notice | the toast stack (`toast-stack.ts`) | `toasts.css` |
+| A spinner or progress | `Loader.tsx`, `WorkingRing.tsx` | `loader.css` |
+
+The question to ask of every new rule: which existing rule would a person
+expect this to look like, and why is it not that rule?
+
 ## 1. Wrong data, or wrong drawing?
 
 The server decides **what** is shown; the web UI only decides **how**.
@@ -527,6 +591,16 @@ tmux kill-session -t awui-sandbox                # then check: nothing listens o
 With the same variables, `npm run dev` serves the UI from Vite on
 http://127.0.0.1:5173 with hot reload instead.
 
+To see it under a base16 scheme, give the sandbox a settings folder of its
+own instead of the empty one. The theme is re-read on every page load, so
+the same server shows both looks: shoot once, edit `config.yml`, shoot again.
+
+```bash
+mkdir -p $SB/config/themes && cp tests/fixtures/themes/stylix.yaml $SB/config/themes/stylix.yml
+printf 'theme: base16\ntheme_scheme: stylix\n' > $SB/config/config.yml
+# start the server as above, with AWUI_CONFIG_DIR=$SB/config in place of AWUI_CONFIG_DIR=
+```
+
 The fake harness answers scripts chosen by words in the prompt, so any state
 can be produced on demand: `tool`, `edit`, `showcase` (one call of every tool
 kind), `todo`, `ask` (an approval), `quiz` (a question), `formquestion` (one whole HTML form), `subagents`, `planned`,
@@ -553,6 +627,9 @@ come from nixpkgs). For the full set of reference frames, use
 ## 6. Check the fix
 
 - Measure again: the numbers you meant to change changed, and nothing else.
+- `npx vitest run tests/unit/ui-guards.test.ts`: no token or keyframe that
+  nothing defines, and no new raw colour or duration. When you removed one,
+  it asks you to lower that file's count in the test.
 - `npm run typecheck`, then the e2e spec that covers the region (table above):
   `npx playwright test tests/e2e/<spec> --reporter=line` after `npm run build`.
   The whole suite (`npm run test:e2e`, ~3 min) before a commit that moves

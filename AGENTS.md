@@ -31,7 +31,7 @@ Match the task to a guide before opening code:
 | The task | Read first | Then |
 |---|---|---|
 | "Add support for <agent>"; one harness fails to start, resume, stream, or answer approvals | [docs/harnesses.md](docs/harnesses.md) | `src/server/harness/<id>.ts` and its stand-in `tests/fixtures/fake-<id>.mjs` |
-| A part of the web UI is broken or "looks off"; restyle or move one | [docs/ui.md](docs/ui.md) | Its region table: the component and `src/web/styles/<area>.css` |
+| A part of the web UI is broken or "looks off"; restyle or move one; add any new control, card, pane, or menu | [docs/ui.md](docs/ui.md), section 0 (the procedure), then section 2 | Its region table: the component and `src/web/styles/<area>.css` |
 | Messages wrong or out of order in every harness | [docs/ui.md](docs/ui.md), section 1 | `src/server/chats/chat.ts` (the reducer), `src/web/turns.ts` |
 | A new route, setting, or tool rendering; an atui feature | [Making common changes](#making-common-changes) | The files it lists |
 
@@ -454,7 +454,9 @@ if every test passes.
   in the area's own `styles/<area>.css`, in light and dark and under a base16
   theme. Check it against the screens around it (`scripts/ui-shot.mjs`)
   before calling it done. An element that looks unthemed or unfinished is a
-  bug, even when it works.
+  bug, even when it works. The steps are docs/ui.md section 0, with its
+  table of what to reuse; `tests/unit/ui-guards.test.ts` fails on a token or
+  keyframe nothing defines and on any new raw colour or duration.
 - **atui:** the theme comes from the server's tokens (`theme.ts`); mouse and
   keyboard both work; new keys go into the palette and the help strings.
 
@@ -472,6 +474,13 @@ if every test passes.
 - `getBoundingClientRect` includes CSS transforms, including a spring or transition that is still running after `:active` is cleared on mouseup. `ResizeObserver` does not see transform-only changes. Say whether a remasurement mid-release can leave `left` or `width` wrong.
 - When you add motion on a vendor pseudo-element such as `::-webkit-slider-thumb` or `::-moz-range-thumb`, extend the reduced-motion reset so those thumbs do not keep the animation.
 - Prefer a background-relative highlight for gloss. A mix of `--text` can read as a dark band on a light page.
+
+### UI from another model
+- Ask for the pictures, not only the diff: the `ui-shot.mjs` PNGs of the new part beside its neighbour (dark, light, phone, base16) and the measured table. No pictures, no review.
+- Compare the numbers: a control's height, radius, padding and font size equal its neighbour's (`--pill-h`, `--r-control`) unless the change says why.
+- Check the reuse list: every new class or component has a reason nothing in docs/ui.md's "What to reuse" table fit. A second copy of an existing control (a hand-made toggle beside `Switch.tsx`, a menu that is not `menu-list`) is a finding.
+- Check the quality floor: text contrast in light and dark, a visible focus ring, keyboard reach, an accessible name, the phone width with no sideways scroll, and reduced motion turning its motion off.
+- Name a finding by the token or component to use, so a smaller model can act on it without guessing.
 
 ### Tests and docs for UI motion
 - Assert the user-visible result, not an implementation string, class name, or token.
@@ -599,6 +608,26 @@ history (`historyToItems`) both.
 **A new setting.** Add it to `user-config.ts` (schema), `config.ts` (effective
 value), `settings.ts` (read/write, and whether it needs a restart),
 `SettingsDialog.tsx`, `config.example.yml`, and `docs/configuration.md`.
+
+**A UI change** (any model; a smaller one most of all). Follow
+[docs/ui.md](docs/ui.md) section 0 in order and show your work in the
+handback:
+1. The neighbour screen it sits beside, and the components, classes and
+   tokens it reuses (docs/ui.md's "What to reuse" table). A new class or
+   component comes with one sentence on why nothing there fits.
+2. Tokens only. `npx vitest run tests/unit/ui-guards.test.ts` passes, and
+   no count in it went up.
+3. `scripts/ui-shot.mjs` PNGs of the new part and its neighbour in dark,
+   `--light`, `--phone`, and a base16 scheme, opened and looked at, and the
+   measured heights, radii, padding and fonts equal to the neighbour's.
+4. An e2e test that drives it by role and name.
+5. For work by a smaller or cheaper model, a stronger reviewer (a delegate,
+   a second opinion, or the `ui-design-council` skill) has seen those PNGs
+   and found nothing to fix (Review guidance, "UI from another model").
+Do not invent: a token, a colour, a radius, a curve, or a component that
+the table already has. Do not stop at "it works": a control with browser
+defaults, a size one pixel off its neighbours, or a missing motion is
+unfinished.
 
 **atui features.** State and server calls in `src/atui/state.ts`; keys in
 `ui/app.tsx` (the palette, the Ctrl+X leader, `LEADER_HELP`, `VIM_HELP`, and
