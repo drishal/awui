@@ -474,6 +474,11 @@ function latest(saved: Date | null, talkedAt: number | null): string | null {
 
 export async function createApp(deps: AppDeps) {
   const { registry, manager, workspaces, security, theme } = deps;
+  /** An instance's resume line runs its CLI on its own folder (`env CLAUDE_CONFIG_DIR=… claude --resume …`): `env`, so the quoted word stays an assignment. */
+  const withResumeEnv = (harnessId: string, argv: string[]): string[] => {
+    const vars = Object.entries(registry.resumeEnv(harnessId));
+    return vars.length > 0 && argv.length > 0 ? ["env", ...vars.map(([name, value]) => `${name}=${value}`), ...argv] : argv;
+  };
   const marks = deps.marks ?? SessionMarks.inMemory();
   // One store for a hit budget's Needs-you line, shared by the room path and the delegate path, so a
   // budget that keeps refusing new work posts once a day rather than on every refused call.
@@ -1444,10 +1449,10 @@ export async function createApp(deps: AppDeps) {
   app.put("/api/settings", requireGrant("settings.manage"), async (req, res) => {
     const ctx = settingsCtx();
     const patch = body(settingsPatchSchema, req);
-    // A harness's command, arguments and environment are a program this server runs: the machine itself only (Tailscale
-    // Serve arrives over loopback but is another device). writeSettings refuses it again for any other caller.
-    if (patch.harnessLaunch !== undefined && !onThisMachine(req, res)) {
-      throw new ChatError(403, "local_only", "A harness's command, arguments and environment can only be changed on the machine running the server");
+    // A harness's command, arguments and environment, and an instance, are a program this server runs: the machine itself
+    // only (Tailscale Serve arrives over loopback but is another device). writeSettings refuses it again for any other caller.
+    if ((patch.harnessLaunch !== undefined || patch.harnessInstances !== undefined) && !onThisMachine(req, res)) {
+      throw new ChatError(403, "local_only", "A harness's command, arguments, environment and instances can only be changed on the machine running the server");
     }
     const who = requester(req, res);
     const saved = writeSettings(ctx, patch, req.headers["tailscale-user-login"] ? { ...who, tailscaleUser: String(req.headers["tailscale-user-login"]) } : who);
@@ -2420,7 +2425,7 @@ export async function createApp(deps: AppDeps) {
     const ws = await workspaces.get(input.workspaceId);
     const argv = await adapter.resumeCommand({ cwd: ws.path, nativeId });
     if (!argv) throw new ChatError(404, "not_saved", "That session has nothing saved to resume yet");
-    const command = shellLine(ws.path, argv);
+    const command = shellLine(ws.path, withResumeEnv(adapter.id, argv));
   // Copy resume command is read-only: only the explicit hand-over action closes a live writer.
     const live = manager.liveChatFor(adapter.id, nativeId) !== undefined;
     const body: ResumeCommand = { command, live, ...(handovers.has(input.sessionId) ? { held: true as const } : {}) };
@@ -2439,7 +2444,7 @@ export async function createApp(deps: AppDeps) {
     // child's transcript and appear there as an ordinary session (S4).
     if (sideChats.ownsSession(input.sessionId)) throw new ChatError(409, "side_chat_action", "Not available in a side chat.");
     const ws = await workspaces.get(input.workspaceId);
-    const command = shellLine(ws.path, (await adapter.resumeCommand({ cwd: ws.path, nativeId })) ?? []);
+    const command = shellLine(ws.path, withResumeEnv(adapter.id, (await adapter.resumeCommand({ cwd: ws.path, nativeId })) ?? []));
     const live = manager.liveChatFor(adapter.id, nativeId);
     if (live && live.status !== "idle" && live.status !== "error") throw new ChatError(409, "busy", "Stop the run before handing this session to the terminal");
     if (live) await live.dispose("Handed to the harness CLI");

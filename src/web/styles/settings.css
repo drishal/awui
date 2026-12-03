@@ -838,6 +838,59 @@
   color: var(--danger);
 }
 
+/* Instances: one row each (its base's mark, its name, what it copies, Remove), then the form that adds one. */
+.instance-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.instance-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.instance-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  animation: settle-in var(--dur-enter) var(--ease-out);
+}
+
+.instance-mark {
+  justify-self: center;
+  color: var(--muted-text);
+}
+
+.instance-of {
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--muted-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instance-id {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.instance-add {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.instance-add > .settings-add {
+  align-self: center;
+}
+
 /* The line under the list: how often the agents are asked in the background. */
 .agent-check-every {
   display: flex;
@@ -896,6 +949,19 @@
   /* A phone's row is too narrow to indent the launch under the name: it takes the row's whole width. */
   .launch-editor {
     margin-left: 0;
+  }
+
+  /* The add form stacks: the harness and the name on one line, the folder and the button under them. */
+  .instance-add {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .instance-row {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+  }
+
+  .instance-of {
+    display: none;
   }
 
   /* One pane at a time: the rail is the list, and the section it opened is the detail. */

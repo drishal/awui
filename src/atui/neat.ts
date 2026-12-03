@@ -13,7 +13,7 @@
 //       + const a = 2;                  Σ 3 calls · 7.5s · ~640 thought
 //
 // Worked out apart from the drawing so it can be tested.
-import type { AssistantItem, ChatItem, ToolItem } from "../shared/protocol.js";
+import { instanceBaseOf, type AssistantItem, type ChatItem, type ToolItem } from "../shared/protocol.js";
 import { clip } from "./format.js";
 import { spendLabel } from "./footer.js";
 import { relativePath, type Turn } from "../web/turns.js";
@@ -325,5 +325,7 @@ export function tokenCount(chars: number): string {
 
 /** A harness's mark on the prompt card: π for Pi, as neat-render draws it. */
 export function harnessGlyph(harnessId: string): string {
-  return ({ pi: "π", omp: "ω", claude: "✻", hermes: "☤", opencode: "▣", codex: "⌬", dsh: "✦", grok: "✱" } as Record<string, string>)[harnessId] ?? (harnessId[0]?.toUpperCase() ?? "›");
+  const glyphs: Record<string, string> = { pi: "π", omp: "ω", claude: "✻", hermes: "☤", opencode: "▣", codex: "⌬", dsh: "✦", grok: "✱" };
+  // An instance (`claude-work`) wears its base's glyph: the same program on another folder.
+  return glyphs[harnessId] ?? glyphs[instanceBaseOf(harnessId) ?? ""] ?? (harnessId[0]?.toUpperCase() ?? "›");
 }

@@ -189,6 +189,18 @@ herdr: true
 #     # Install the ACP profile's bundle once, pinned to your dsh version:
 #     #   dsh plugin --profile acp add @deepseek-ai/dsh-acp-app@<version>
 #
+# A built-in started again under a name of its own, beside the original: a second
+# account. `of` is the harness it copies (pi, omp, claude, codex, grok or dsh), and the
+# id starts with it. Give it a folder of its own with that harness's folder variable
+# (CLAUDE_CONFIG_DIR, CODEX_HOME, …): one left on its base's folder is never started.
+# Its command falls back to its base's; args and env are its own alone.
+#   instances:
+#     - id: claude-work
+#       of: claude
+#       name: Claude (work)
+#       env:
+#         CLAUDE_CONFIG_DIR: ~/.claude-work
+#
 # The order every menu shows the harnesses in (Settings → Agents drags it; the first
 # one on is where a new page starts), and the harnesses turned off: never probed,
 # never offered. Both apply when saved, with no restart.

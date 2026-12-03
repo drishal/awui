@@ -66,6 +66,8 @@ export interface HarnessCapabilities {
 export interface HarnessStatus {
   id: HarnessId;
   displayName: string;
+  /** The built-in this harness is a named copy of (config.yml's `harnesses.instances`): clients draw its mark and words. */
+  baseId?: HarnessId;
   available: boolean;
   /** Short and comparable, for the menu: 1.0.2, 18.6.1, 2026.9.24. */
   version?: string;
@@ -2684,8 +2686,10 @@ export interface ServerSettingsValues {
   desktopBackground: boolean;
   /** config.yml's own ACP agents, as the Settings dialog lists them (environment values never leave the server). */
   acpAgents: AcpAgentSettings[];
-  /** Each built-in harness's launch (config.yml's `harnesses.<id>` command, args, env names); a change waits for a restart. */
+  /** Each built-in harness's launch (config.yml's `harnesses.<id>` command, args, env names), then each instance's; a change waits for a restart. */
   harnessLaunch: HarnessLaunchSettings[];
+  /** config.yml's instances (`harnesses.instances`): a built-in started again under its own id and name; a change waits for a restart. */
+  harnessInstances: HarnessInstanceSettings[];
   /** config.yml's shared agent profiles: named harness/model/thinking/mode bundles every room and delegation can use. */
   agentProfiles: AgentProfileSettings[];
   /** config.yml's `harnesses.order`: harness ids as the person arranged them (empty: never arranged). The first one on is where a new page starts. */
@@ -2742,6 +2746,24 @@ export interface HarnessLaunchSettings {
   /** Whether this harness takes extra environment variables (Hermes's gateway reads the server's own). */
   takesEnv: boolean;
 }
+
+/** One instance: its id (`claude-work`), the built-in it copies, and the name every menu calls it. */
+export interface HarnessInstanceSettings {
+  id: string;
+  of: InstanceBaseId;
+  name: string;
+}
+
+/** The built-ins an instance may copy: each keeps its sessions and sign-in in one folder a variable moves. */
+export const INSTANCE_BASE_IDS = ["pi", "omp", "claude", "codex", "grok", "dsh"] as const;
+export type InstanceBaseId = (typeof INSTANCE_BASE_IDS)[number];
+/** The built-in an instance's id names (`claude-work` → claude), for a client that has only the id; null for any other id. */
+export function instanceBaseOf(id: string | null | undefined): InstanceBaseId | null {
+  const match = /^(pi|omp|claude|codex|grok|dsh)-[a-z0-9][a-z0-9-]{0,24}$/.exec(id ?? "");
+  return match ? (match[1] as InstanceBaseId) : null;
+}
+/** The variable that moves each one's folder: an instance needs its own, or it would share its base's sessions. */
+export const INSTANCE_FOLDER_VARS: Record<InstanceBaseId, string> = { pi: "PI_CODING_AGENT_DIR", omp: "OMP_AGENT_DIR", claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", grok: "GROK_HOME", dsh: "DSH_HOME" };
 
 export interface AcpAgentSettings {
   id: string;
@@ -2804,7 +2826,8 @@ export interface AcpAgentPatch {
 
 /** One built-in harness's launch as the dialog saves it (harnessLaunchPatchSchema): the whole entry replaced. */
 export interface HarnessLaunchPatch {
-  id: "pi" | "omp" | "hermes" | "claude" | "codex" | "opencode" | "grok" | "dsh";
+  /** A built-in's id, or an instance's (one in config.yml, or one the same save adds). */
+  id: string;
   command?: string;
   args?: string[];
   /** A blank value keeps the one already stored for that name; a name left out is removed. */
@@ -2916,7 +2939,7 @@ export interface NormalizerProbe {
 }
 
 /** Settings that take effect only when the server restarts. */
-export type RestartSetting = "port" | "host" | "username" | "password" | "workspaceRoots" | "allowedHosts" | "allowedTailscaleUsers" | "acpAgents" | "harnessLaunch";
+export type RestartSetting = "port" | "host" | "username" | "password" | "workspaceRoots" | "allowedHosts" | "allowedTailscaleUsers" | "acpAgents" | "harnessLaunch" | "harnessInstances";
 
 export interface ServerSettings {
   /** This browser is on the machine running the server: it may change them (other devices only read). */
@@ -2947,7 +2970,8 @@ export interface ServerSettings {
  */
 export const harnessLaunchPatchSchema = z
   .object({
-    id: z.enum(["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh"]),
+    // A built-in, or an instance: settings.ts refuses an id that is neither once the save's instances are applied.
+    id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,40}$/),
     command: z.string().trim().max(4096).optional(),
     args: z.array(z.string().max(4096)).max(64).optional(),
     env: z
@@ -2960,6 +2984,15 @@ export const harnessLaunchPatchSchema = z
         z.string().max(8192),
       )
       .optional(),
+  })
+  .strict();
+
+/** One instance as the dialog saves it; its launch rides in `harnessLaunch` under its id. */
+export const harnessInstancePatchSchema = z
+  .object({
+    id: z.string().trim().regex(/^(pi|omp|claude|codex|grok|dsh)-[a-z0-9][a-z0-9-]{0,24}$/, "must be the harness it copies, a dash, and a slug"),
+    of: z.enum(INSTANCE_BASE_IDS),
+    name: z.string().trim().min(1).max(48),
   })
   .strict();
 
@@ -3007,7 +3040,9 @@ export const settingsPatchSchema = z
     desktopBackground: z.boolean().optional(),
     /** The whole list, in order: what is missing is removed. A blank env value keeps the stored one. */
     acpAgents: z.array(acpAgentPatchSchema).max(16).optional(),
-    harnessLaunch: z.array(harnessLaunchPatchSchema).max(8).optional(),
+    harnessLaunch: z.array(harnessLaunchPatchSchema).max(24).optional(),
+    /** The whole list, in order: what is missing is removed, with its launch. */
+    harnessInstances: z.array(harnessInstancePatchSchema).max(16).optional(),
     /** The whole list, in order: what is missing is removed. */
     agentProfiles: z.array(agentProfilePatchSchema).max(64).optional(),
     harnessOrder: z.array(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64).optional(),

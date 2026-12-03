@@ -992,7 +992,7 @@ test.describe("a harness's launch in Settings", () => {
   let ctx: { server: ChildProcess; configFile: string; base: string } | null = null;
 
   test.beforeAll(async () => {
-    ctx = await startServer(undefined, false, PORT + 4, "fake,opencode");
+    ctx = await startServer(undefined, false, PORT + 4, "fake,opencode,codex");
   });
 
   test.afterAll(async () => {
@@ -1012,8 +1012,8 @@ test.describe("a harness's launch in Settings", () => {
     await settings.getByRole("tab", { name: "Agents", exact: true }).click();
     const list = settings.getByRole("list", { name: "Agents, in menu order" });
     await expect.poll(() => settings.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
-    // Fake is not a program awui launches: only OpenCode's row offers its launch.
-    await expect(list.getByRole("button", { name: /launch settings$/ })).toHaveCount(1);
+    // Fake is not a program awui launches: only OpenCode's and Codex's rows offer their launch.
+    await expect(list.getByRole("button", { name: /launch settings$/ })).toHaveCount(2);
     const toggle = list.getByRole("button", { name: "OpenCode launch settings" });
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -1044,5 +1044,41 @@ test.describe("a harness's launch in Settings", () => {
     await expect.poll(() => (parseYaml(readFileSync(configFile, "utf8")) as { harnesses?: { opencode?: unknown } } | null)?.harnesses?.opencode).toBeUndefined();
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("an instance adds with its folder, renames keeping it, waits for a restart, and removes with its launch", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const instances = () => (parseYaml(readFileSync(configFile, "utf8")) as { harnesses?: { instances?: unknown } } | null)?.harnesses?.instances;
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("tab", { name: "Agents", exact: true }).click();
+    const form = settings.getByRole("group", { name: "Add an instance" });
+    // Codex is the only built-in here an instance can copy; OpenCode runs one shared server and takes none.
+    await expect(form.getByRole("button", { name: "Harness to copy" })).toContainText("Codex");
+    const add = form.getByRole("button", { name: "Add an instance" });
+    await form.getByRole("textbox", { name: "New instance name" }).fill("Codex (side)");
+    await expect(add).toBeDisabled();
+    await form.getByRole("textbox", { name: "New instance folder" }).fill("~/.codex-side");
+    await add.click();
+    const rows = settings.getByRole("list", { name: "Instances" });
+    await expect(rows.getByRole("textbox", { name: "Instance 1 name" })).toHaveValue("Codex (side)");
+    await expect(rows).toContainText("codex-side");
+
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText(/takes effect after a restart: .*agent instances/)).toBeVisible();
+    expect(instances()).toEqual([{ id: "codex-side", of: "codex", name: "Codex (side)", env: { CODEX_HOME: "~/.codex-side" } }]);
+    expect(await page.content()).not.toContain("~/.codex-side");
+
+    await rows.getByRole("textbox", { name: "Instance 1 name" }).fill("Codex (spare)");
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(instances).toEqual([{ id: "codex-side", of: "codex", name: "Codex (spare)", env: { CODEX_HOME: "~/.codex-side" } }]);
+
+    await rows.getByRole("button", { name: "Remove Codex (spare)" }).click();
+    await expect(settings.getByRole("list", { name: "Instances" })).toHaveCount(0);
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(instances).toBeUndefined();
   });
 });

@@ -3,7 +3,7 @@ import { asHarnessId, HARNESS_ACCENTS, type HarnessId, type HarnessStatus } from
 import path from "node:path";
 import type { HarnessPrefs, ServerConfig } from "../config.js";
 import { withHarnessEnv } from "../platform-win.js";
-import type { LaunchSetting } from "../user-config.js";
+import { INSTANCE_FOLDER_VARS, type HarnessInstance, type InstanceBase, type LaunchSetting } from "../user-config.js";
 import { AcpAdapter } from "./acp.js";
 import { ClaudeAdapter } from "./claude.js";
 import { CodexAdapter } from "./codex.js";
@@ -45,27 +45,30 @@ function launchOf(setting: LaunchSetting | undefined, drop: readonly string[] = 
 
 /** omp's agent and session folders: config.yml's OMP_AGENT_DIR / OMP_SESSION_DIR for omp win over the server's. */
 const OMP_DIR_VARS = ["OMP_AGENT_DIR", "OMP_SESSION_DIR", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] as const;
-function ompDirs(config: ServerConfig): { agentDir: string | null; sessionDir: string | null } {
-  const own = config.launch.omp?.env ?? {};
+function ompDirs(config: ServerConfig, launch: LaunchSetting | undefined): { agentDir: string | null; sessionDir: string | null } {
+  const own = launch?.env ?? {};
   const dir = (value: string | undefined, fallback: string | null) => (value ? path.resolve(value) : fallback);
   return { agentDir: dir(own.OMP_AGENT_DIR, config.ompAgentDir), sessionDir: dir(own.OMP_SESSION_DIR, config.ompSessionDir) };
 }
 
-const factories: Record<string, (config: ServerConfig) => HarnessAdapter> = {
-  pi: (config) => new PiAdapter(launchOf(config.launch.pi)),
+/** A harness built from the config and the launch it runs with (its own, or an instance's in its place). */
+type Factory = (config: ServerConfig, launch: LaunchSetting | undefined) => HarnessAdapter;
+
+const factories: Record<string, Factory> = {
+  pi: (_config, launch) => new PiAdapter(launchOf(launch)),
   // omp's folders are options its reader and writer share, so they come from the variables once and never ride along
   // as variables of their own (buildOmpEnv sets the child's from the options).
-  omp: (config) => new OmpAdapter({ ...ompDirs(config), home: config.home, ...launchOf(config.launch.omp, OMP_DIR_VARS) }),
-  hermes: (config) => new HermesAdapter(config.launch.hermes?.command ? { launcher: config.launch.hermes.command } : {}),
-  claude: (config) => new ClaudeAdapter({ home: config.home, ...(config.claude.subagentPromptCacheTtl ? { subagentPromptCacheTtl: config.claude.subagentPromptCacheTtl } : {}), ...(config.claude.entrypoint ? { entrypoint: config.claude.entrypoint } : {}), ...launchOf(config.launch.claude) }),
-  codex: (config) => new CodexAdapter({ home: config.home, ...launchOf(config.launch.codex) }),
+  omp: (config, launch) => new OmpAdapter({ ...ompDirs(config, launch), home: config.home, ...launchOf(launch, OMP_DIR_VARS) }),
+  hermes: (_config, launch) => new HermesAdapter(launch?.command ? { launcher: launch.command } : {}),
+  claude: (config, launch) => new ClaudeAdapter({ home: config.home, ...(config.claude.subagentPromptCacheTtl ? { subagentPromptCacheTtl: config.claude.subagentPromptCacheTtl } : {}), ...(config.claude.entrypoint ? { entrypoint: config.claude.entrypoint } : {}), ...launchOf(launch) }),
+  codex: (config, launch) => new CodexAdapter({ home: config.home, ...launchOf(launch) }),
   // One shared `opencode serve`: its command and environment, never per-chat arguments.
-  opencode: (config) => {
-    const { command, env } = launchOf(config.launch.opencode);
+  opencode: (_config, launch) => {
+    const { command, env } = launchOf(launch);
     return new OpenCodeAdapter({ ...(command ? { command } : {}), ...(env ? { env } : {}) });
   },
-  grok: (config) => new GrokAdapter({ home: config.home, ...launchOf(config.launch.grok) }),
-  dsh: (config) => new DshAdapter({ home: config.home, stateDir: config.stateDir, ...launchOf(config.launch.dsh) }),
+  grok: (config, launch) => new GrokAdapter({ home: config.home, ...launchOf(launch) }),
+  dsh: (config, launch) => new DshAdapter({ home: config.home, stateDir: config.stateDir, ...launchOf(launch) }),
   // A locked-down pi child: chat-style, read-only (web search + read tools + read-only MCP), its own agent dir.
   awui: (config) => (fakeAwuiEnabled() ? new FakeAwuiAdapter() : new AwuiAdapter(config.stateDir, config.launch.pi?.command)),
   // Test-only adapters, selected with AWUI_HARNESSES=fake,fake-b. The awui entry above becomes a
@@ -74,6 +77,35 @@ const factories: Record<string, (config: ServerConfig) => HarnessAdapter> = {
   "fake-b": () =>
     new FakeAdapter({ id: "fake-b", displayName: "Fake B", chunkDelayMs: fakeDelay(), capabilities: { supportsSteer: false, supportsRewind: false, supportsPermissionMode: false, supportsResumeCommand: false } }),
 };
+
+/**
+ * An instance: its base's adapter, built with the instance's launch, then named as the instance. No adapter reads its
+ * own id or name while it is built (each is a plain field, read when a status or a session is made), so the identity
+ * set here is the one every route, session row and chat sees; `baseId` keeps what it copies (its mark, its words).
+ */
+function asInstance(adapter: HarnessAdapter, instance: HarnessInstance): HarnessAdapter {
+  Object.defineProperties(adapter, {
+    id: { value: asHarnessId(instance.id), enumerable: true },
+    displayName: { value: instance.name, enumerable: true },
+    baseId: { value: adapter.id, enumerable: true },
+    // Its own colour, not its base's: the mark is the same, so the hue is what tells the two apart at a glance.
+    accent: { value: undefined, enumerable: true },
+  });
+  return adapter;
+}
+
+/**
+ * Where a harness keeps its sessions and sign-in: its launch's folder variable, else the server's, else its own
+ * default under home. Two harnesses on one folder would list one session twice and could let two chats write it.
+ */
+function folderOf(config: ServerConfig, base: InstanceBase, launch: LaunchSetting | undefined): string {
+  const name = INSTANCE_FOLDER_VARS[base];
+  const set = launch?.env[name] || process.env[name];
+  if (set) return path.resolve(set);
+  if (base === "omp" && config.ompAgentDir) return config.ompAgentDir;
+  const defaults: Record<InstanceBase, string> = { pi: ".pi/agent", omp: ".omp/agent", claude: ".claude", codex: ".codex", grok: ".grok", dsh: ".dsh" };
+  return path.join(config.home, defaults[base]);
+}
 
 /**
  * Each adapter's colour: its own when it names one of the theme's accents,
@@ -105,6 +137,13 @@ export class HarnessRegistry {
   /** The person's arrangement (Settings → Agents): ids in menu order, and the ones turned off. */
   private order: HarnessId[] = [];
   private off = new Set<HarnessId>();
+  /**
+   * Instances refused before any check, with the reason their status says: one on another harness's folder would list
+   * that harness's sessions as its own and could open one of them as a second writer, so it is never discovered or started.
+   */
+  private refused = new Map<HarnessId, string>();
+  /** Each instance's folder variable, for its resume line (resumeEnv). */
+  private resumeVars = new Map<HarnessId, Record<string, string>>();
   /** The background check (config.yml's `harnesses.check_minutes`), when one is set. */
   private watchTimer: ReturnType<typeof setInterval> | null = null;
   private watchMinutes = 0;
@@ -165,10 +204,26 @@ export class HarnessRegistry {
 
   static fromConfig(config: ServerConfig): HarnessRegistry {
     const registry = new HarnessRegistry();
+    const folders = new Map<string, string>();
     for (const name of config.harnesses) {
       const factory = factories[name];
       if (factory) {
-        registry.register(factory(config));
+        registry.register(factory(config, config.launch[name]));
+        if (name in INSTANCE_FOLDER_VARS) folders.set(folderOf(config, name as InstanceBase, config.launch[name]), registry.get(name)?.displayName ?? name);
+        continue;
+      }
+      const instance = config.instances.find((entry) => entry.id === name);
+      if (instance) {
+        const launch = config.launch[instance.id];
+        registry.register(asInstance((factories[instance.of] as Factory)(config, launch), instance));
+        // One folder, one harness: a second on it is listed, says why, and is never started (see `refused`).
+        const folder = folderOf(config, instance.of, launch);
+        const owner = folders.get(folder);
+        if (owner) registry.refused.set(asHarnessId(instance.id), `Shares its folder with ${owner}: set ${INSTANCE_FOLDER_VARS[instance.of]} to a folder of its own (its gear in Settings → Agents), so its sessions and sign-in are its own.`);
+        else folders.set(folder, instance.name);
+        const folderVar = INSTANCE_FOLDER_VARS[instance.of];
+        const value = launch?.env[folderVar];
+        if (value) registry.resumeVars.set(asHarnessId(instance.id), { [folderVar]: value });
         continue;
       }
       // Not a built-in: config.yml's own ACP agents are harnesses under their own ids.
@@ -239,7 +294,8 @@ export class HarnessRegistry {
   }
 
   private async runDiscover(adapter: HarnessAdapter, accents: Map<HarnessId, string>): Promise<void> {
-    const d = await adapter.discover().catch((error: unknown) => ({
+    const refused = this.refused.get(adapter.id);
+    const d = refused ? { available: false, reason: refused, warnings: [], overrides: {} } : await adapter.discover().catch((error: unknown) => ({
       available: false,
       reason: `Discovery failed: ${error instanceof Error ? error.message : String(error)}`,
       warnings: [],
@@ -249,6 +305,7 @@ export class HarnessRegistry {
     this.statuses.set(adapter.id, {
       id: adapter.id,
       displayName: adapter.displayName,
+      ...(adapter.baseId ? { baseId: adapter.baseId } : {}),
       available: d.available,
       ...("version" in d && d.version ? { version: d.version } : {}),
       ...("versionDetail" in d && d.versionDetail ? { versionDetail: d.versionDetail } : {}),
@@ -282,6 +339,7 @@ export class HarnessRegistry {
     return {
       id: adapter.id,
       displayName: adapter.displayName,
+      ...(adapter.baseId ? { baseId: adapter.baseId } : {}),
       available: false,
       enabled: false,
       ...(last?.version ? { version: last.version } : {}),
@@ -292,6 +350,14 @@ export class HarnessRegistry {
       accent: accents.get(adapter.id) ?? "muted",
       ...(adapter.setupCommand ? { setupCommand: adapter.setupCommand } : {}),
     };
+  }
+
+  /**
+   * What a terminal needs before an instance's resume line (`CLAUDE_CONFIG_DIR=… claude --resume <id>`): its folder
+   * variable alone, which is a path the person chose, never one of its other variables (they may be keys). Empty for a built-in.
+   */
+  resumeEnv(id: string): Record<string, string> {
+    return this.resumeVars.get(asHarnessId(id)) ?? {};
   }
 
   isAvailable(id: string): boolean {

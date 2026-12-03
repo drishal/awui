@@ -2,7 +2,7 @@ import { existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { configDir, launchSettings, THEME_FILE, type UserConfig } from "./user-config.js";
+import { configDir, harnessInstances, launchSettings, THEME_FILE, type HarnessInstance, type UserConfig } from "./user-config.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "./orchestration/limits.js";
 import type { ModelPolicy } from "./orchestration/model-policy.js";
 import { expandHome as expandTilde } from "../shared/desktop.js";
@@ -32,6 +32,8 @@ export interface ServerConfig {
   harnesses: string[];
   /** config.yml's own ACP agents (`harnesses.acp`), each a harness under its own id (acpAgents). */
   acp: AcpAgentConfig[];
+  /** config.yml's instances (`harnesses.instances`): a built-in again under its own id, listed right after its base. */
+  instances: HarnessInstance[];
   launch: ReturnType<typeof launchSettings>;
   /** config.yml's agent list: the order menus draw, and the harnesses turned off (see HarnessRegistry.setPrefs). */
   harnessPrefs: HarnessPrefs;
@@ -259,7 +261,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, file?: UserConf
   // config.yml's own ACP agents are harnesses too: named in AWUI_HARNESSES they win, else they join the built-ins.
   const acp = acpAgents(file, home);
   const named = list(env.AWUI_HARNESSES);
-  const harnessNames = named.length > 0 ? named : ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui", ...acp.map((agent) => agent.id)];
+  const chosen = named.length > 0 ? named : ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui", ...acp.map((agent) => agent.id)];
+  // An instance follows its base: listed right after it whenever the base is, unless AWUI_HARNESSES names it itself.
+  const instances = harnessInstances(file);
+  const harnessNames = chosen.flatMap((name) => [name, ...instances.filter((entry) => entry.of === name && !chosen.includes(entry.id)).map((entry) => entry.id)]);
   let port = DEFAULT_PORT;
   if (env.PORT !== undefined && env.PORT !== "") {
     const parsed = portSchema.safeParse(env.PORT);
@@ -299,6 +304,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, file?: UserConf
     ompSessionDir: env.OMP_SESSION_DIR ? path.resolve(expandHome(env.OMP_SESSION_DIR, home)) : null,
     harnesses: harnessNames,
     acp,
+    instances,
     launch: launchSettings(file, env, home),
     harnessPrefs: harnessPrefs(file),
     orchestration: orchestrationLimits(file),

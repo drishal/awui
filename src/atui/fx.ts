@@ -5,6 +5,7 @@
 // block characters, eased scrolling, a fold unrolling, a one-off flash, the ghost thread a
 // session opens behind, a slow breath for what waits on you, and each
 // harness's spinner.
+import { instanceBaseOf } from "../shared/protocol.js";
 
 /** `#rrggbb` → [r, g, b]; anything else is black. */
 function rgb(hex: string): [number, number, number] {
@@ -177,5 +178,5 @@ const SPINNERS: Record<string, string[]> = {
 
 /** Each harness's own spinner (Claude Code's asterisks for Claude, omp's moon for omp); braille dots otherwise. */
 export function spinnerFor(harnessId: string | null | undefined): string[] {
-  return SPINNERS[harnessId ?? ""] ?? (SPINNERS.pi as string[]);
+  return SPINNERS[harnessId ?? ""] ?? SPINNERS[instanceBaseOf(harnessId) ?? ""] ?? (SPINNERS.pi as string[]);
 }

@@ -263,6 +263,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   launch-draft.ts             Settings → Agents' launch editor, the pure side: a built-in harness's command, arguments (one per line) and
                               its variables as rows whose stored values the page never sees (empty keeps one); the patch and its refusals.
                               components/LaunchEditor.tsx draws it under the row (AgentList's gear, on the unfurl spring).
+  instance-draft.ts           Settings → Agents' instances, the pure side: a built-in harness again under a name of its own, its id fixed at
+                              creation (`claude-work`), its folder variable as its launch's first variable; components/InstanceList.tsx draws it.
   agent-order.ts              Settings → Agents' harness list: the stored order applied, a move, the start harness (the first on and available), and the
                               switch that never turns off the last one on (pure); components/AgentList.tsx drags it with header-order.ts's geometry.
   header-order.ts             The chat header's icon row in the person's order: a stored order made whole, a move among the shown icons written back

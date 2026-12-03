@@ -380,6 +380,16 @@ agent on this machine:
 
 ## Pitfalls already paid for
 
+- **An adapter may run as an instance.** config.yml's `harnesses.instances`
+  builds a second copy of a built-in (pi, omp, claude, codex, grok, dsh) with
+  the instance's launch, then sets its `id`, `displayName` and `baseId` on the
+  built adapter (`asInstance` in `registry.ts`). So never read `this.id` or
+  `this.displayName` in a constructor, never hard-code the id in a session or
+  status, and read the harness's folder from the launch's environment
+  (`options.env`), not `process.env`, or the copy shares the original's sessions.
+  A new built-in that keeps its sessions in one folder a variable moves joins
+  `INSTANCE_FOLDER_VARS` in `protocol.ts`.
+
 - **Version skew.** Users run the stable release, which can trail the main
   branch by weeks. Send only fields the installed version declares, and test
   against the version users have. (Hermes: `display_projection` on resume.)

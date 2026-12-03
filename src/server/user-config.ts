@@ -8,7 +8,7 @@ import path from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
-import { chatWidthSchema, densitySchema, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
+import { chatWidthSchema, densitySchema, INSTANCE_BASE_IDS, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type InstanceBaseId, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
 
 export const CONFIG_FILE = "config.yml";
@@ -119,6 +119,48 @@ const launchSchema = z
     env: harnessEnvSchema.optional(),
   })
   .strict();
+
+/**
+ * The built-ins a second, named copy can run beside: each keeps its sessions and sign-in in one folder a variable moves
+ * (the value here), so an instance with a folder of its own is a separate account. Hermes and OpenCode run one shared
+ * gateway or server for every chat, and Awui is awui's own, so none of them takes an instance.
+ */
+export { INSTANCE_FOLDER_VARS };
+export type InstanceBase = InstanceBaseId;
+export const INSTANCE_BASES = INSTANCE_BASE_IDS;
+/** At most this many instances: each is a harness in every menu and a child process per chat. */
+export const MAX_INSTANCES = 16;
+
+/** An instance's id: its base's, a dash, and a slug of its own (`claude-work`), so it never takes a built-in's or an ACP agent's place. */
+export const INSTANCE_ID = /^(pi|omp|claude|codex|grok|dsh)-[a-z0-9][a-z0-9-]{0,24}$/;
+
+/**
+ * One instance: a built-in harness started a second time under its own id and name, with a launch of its own. Its
+ * command falls back to the base's; its arguments and variables are its own alone (`env` should move the base's
+ * folder, or the registry refuses to start it, since two harnesses on one folder would list and write the same sessions).
+ */
+const instanceSchema = z
+  .object({
+    id: z.string().trim().regex(INSTANCE_ID, "must be the harness it copies, a dash, and a slug (claude-work)"),
+    of: z.enum(INSTANCE_BASES),
+    name: z.string().trim().min(1).max(48),
+    command: commandSchema.optional(),
+    args: z.array(z.string().max(4096).refine((v) => !v.includes("\u0000"), "must not hold a NUL")).max(64).optional(),
+    env: harnessEnvSchema.optional(),
+  })
+  .strict();
+
+const instanceListSchema = z
+  .array(instanceSchema)
+  .max(MAX_INSTANCES)
+  .superRefine((list, ctx) => {
+    const seen = new Set<string>();
+    for (const [index, entry] of list.entries()) {
+      if (!entry.id.startsWith(`${entry.of}-`)) ctx.addIssue({ code: "custom", path: [index, "id"], message: `"${entry.id}" must start with "${entry.of}-", the harness it copies` });
+      if (seen.has(entry.id)) ctx.addIssue({ code: "custom", path: [index, "id"], message: `"${entry.id}" is already defined` });
+      seen.add(entry.id);
+    }
+  });
 
 /**
  * The mesh (docs/mesh.md): named peer machines this one can drive tasks on, with the
@@ -443,6 +485,8 @@ const schema = z
         opencode: z.object({ command: commandSchema.optional(), env: harnessEnvSchema.optional() }).strict().optional(),
         // Any other Agent Client Protocol app: one entry per agent, each registering a harness of its own.
         acp: acpListSchema.optional(),
+        // A built-in started again under a name of its own (a second Claude Code account): one harness per entry.
+        instances: instanceListSchema.optional(),
         // The Settings dialog's agent list: the order every menu draws (the first one on is where a new page starts),
         // and the harnesses turned off (never probed, refused for new work). An id no harness has is ignored.
         order: z.array(harnessRefSchema).max(64).optional(),
@@ -452,6 +496,13 @@ const schema = z
         check_minutes: z.number().int().min(0).max(1440).optional(),
       })
       .strict()
+      // An instance and an ACP agent are both harnesses by id: one id may name only one of them.
+      .superRefine((block, ctx) => {
+        const acp = new Set((block.acp ?? []).map((entry) => entry.id));
+        for (const [index, entry] of (block.instances ?? []).entries()) {
+          if (acp.has(entry.id)) ctx.addIssue({ code: "custom", path: ["instances", index, "id"], message: `"${entry.id}" is already an ACP agent's id` });
+        }
+      })
       .optional(),
     mesh: meshSchema.optional(),
     /**
@@ -513,7 +564,7 @@ export function readUserConfig(dir: string | null): { file: string; config: User
     const block = config.harnesses?.[id];
     return Boolean(block && "env" in block && block.env && Object.keys(block.env).length > 0);
   });
-  const acpVars = (config.harnesses?.acp ?? []).some((entry) => Object.keys(entry.env ?? {}).length > 0);
+  const acpVars = [...(config.harnesses?.acp ?? []), ...(config.harnesses?.instances ?? [])].some((entry) => Object.keys(entry.env ?? {}).length > 0);
   const holdsSecret =
     Boolean(config.auth?.password) || harnessVars || acpVars || Boolean(config.normalizer && (config.normalizer.jev_api_key || config.normalizer.command_code_api_key || config.normalizer.cloudflare_api_token));
   if (holdsSecret && (statSync(file).mode & 0o077) !== 0) {
@@ -576,18 +627,32 @@ const expandTilde = (raw: string, home: string) => (raw === "~" || raw.startsWit
  * expanded (in the command and in each variable's value, so `CLAUDE_CONFIG_DIR: ~/.claude-work` works). A harness
  * with none of them is left out (its name on PATH, as before).
  */
-export function launchSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv, home: string): Partial<Record<LaunchHarnessId, LaunchSetting>> {
-  const out: Partial<Record<LaunchHarnessId, LaunchSetting>> = {};
-  for (const id of LAUNCH_HARNESS_IDS) {
-    const file = c?.harnesses?.[id];
-    const raw = env[BIN_ENV[id]]?.trim() || file?.command;
-    const args = file && "args" in file ? (file.args ?? []) : [];
-    const own = file && "env" in file ? (file.env ?? {}) : {};
-    if (!raw && args.length === 0 && Object.keys(own).length === 0) continue;
+export function launchSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv, home: string): Partial<Record<string, LaunchSetting>> {
+  const out: Partial<Record<string, LaunchSetting>> = {};
+  const put = (id: string, raw: string | undefined, args: string[], own: Record<string, string>) => {
+    if (!raw && args.length === 0 && Object.keys(own).length === 0) return;
     const vars = Object.fromEntries(Object.entries(own).map(([name, value]) => [name, expandTilde(value, home)]));
     out[id] = { ...(raw ? { command: expandTilde(raw, home) } : {}), args, env: vars };
+  };
+  for (const id of LAUNCH_HARNESS_IDS) {
+    const file = c?.harnesses?.[id];
+    put(id, env[BIN_ENV[id]]?.trim() || file?.command, file && "args" in file ? (file.args ?? []) : [], file && "env" in file ? (file.env ?? {}) : {});
   }
+  // An instance runs its own command, else its base's (the base's *_BIN included), with its own arguments and variables only.
+  for (const entry of c?.harnesses?.instances ?? []) put(entry.id, entry.command ?? (env[BIN_ENV[entry.of]]?.trim() || c?.harnesses?.[entry.of]?.command), entry.args ?? [], entry.env ?? {});
   return out;
+}
+
+/** One instance as the registry and the Settings dialog see it: its id, the built-in it copies, and its name. */
+export interface HarnessInstance {
+  id: string;
+  of: InstanceBase;
+  name: string;
+}
+
+/** config.yml's instances, in the file's order. */
+export function harnessInstances(c: UserConfig | undefined): HarnessInstance[] {
+  return (c?.harnesses?.instances ?? []).map((entry) => ({ id: entry.id, of: entry.of, name: entry.name }));
 }
 
 /** Whether to work with herdr: AWUI_HERDR (1 or 0) wins over config.yml's `herdr`, which is on unless false. */

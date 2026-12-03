@@ -227,7 +227,7 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck
               <Collapse open={launchOpen} unfurl>
                 <LaunchEditor
                   name={h.displayName}
-                  defaultCommand={h.id}
+                  defaultCommand={h.baseId ?? h.id}
                   settings={launchSettings}
                   draft={launchDraft}
                   editable={!disabled && (launch?.editable ?? false)}

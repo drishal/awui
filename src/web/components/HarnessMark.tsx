@@ -4,18 +4,20 @@
 // folder, never fetch one from an external registry. They are decoration: the
 // accessible harness name always stays in text.
 import { useState, type CSSProperties } from "react";
-import type { HarnessStatus } from "../../shared/protocol.js";
+import { instanceBaseOf, type HarnessStatus } from "../../shared/protocol.js";
 
 const BUILT_INS: Record<string, true> = { pi: true, omp: true, hermes: true, claude: true, codex: true, opencode: true, grok: true, dsh: true };
 
+/** A built-in's mark, and an instance's (`claude-work` draws Claude Code's: it is the same program on another folder). */
 export function builtInHarnessMark(harnessId: string | undefined): string | undefined {
-  return harnessId && BUILT_INS[harnessId] ? `/harness-marks/${harnessId}.png` : undefined;
+  const id = harnessId && !BUILT_INS[harnessId] ? (instanceBaseOf(harnessId) ?? harnessId) : harnessId;
+  return id && BUILT_INS[id] ? `/harness-marks/${id}.png` : undefined;
 }
 
 // The optional field is additive: built-ins of older running servers have none.
-export function harnessMarkUrl(harness: Pick<HarnessStatus, "id"> & { icon?: string }): string | undefined {
+export function harnessMarkUrl(harness: Pick<HarnessStatus, "id"> & { icon?: string; baseId?: string }): string | undefined {
   if (harness.icon && /^\/api\/harness-marks\/[a-z0-9][a-z0-9-]{0,31}\.png(?:\?v=[a-f0-9]{12})?$/.test(harness.icon)) return harness.icon;
-  return builtInHarnessMark(harness.id);
+  return builtInHarnessMark(harness.baseId ?? harness.id);
 }
 
 /** Mask so a monochrome source takes the harness's accent in both schemes. */
@@ -23,7 +25,7 @@ const tint = (url: string): CSSProperties => ({
   mask: `url("${url}") center / contain no-repeat`,
 });
 
-export function HarnessMark({ harness, size = 16, className }: { harness: (Pick<HarnessStatus, "id"> & { icon?: string }) | string | undefined; size?: number; className?: string }) {
+export function HarnessMark({ harness, size = 16, className }: { harness: (Pick<HarnessStatus, "id"> & { icon?: string; baseId?: string }) | string | undefined; size?: number; className?: string }) {
   const known = typeof harness === "string" || harness === undefined ? undefined : harness;
   const url = known ? harnessMarkUrl(known) : builtInHarnessMark(typeof harness === "string" ? harness : undefined);
   const custom = known?.icon !== undefined && known.icon === url;

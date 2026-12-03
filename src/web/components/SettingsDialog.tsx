@@ -13,9 +13,11 @@
 // section with a way back.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessLaunchPatch, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
+import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessInstanceSettings, HarnessLaunchSettings, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
 import { asHarnessId } from "../../shared/protocol.js";
 import { launchChanged, launchDraftOf, launchIssue, launchPatchOf, type LaunchDraft } from "../launch-draft.js";
+import { instanceLaunchDraft, instancesIssue } from "../instance-draft.js";
+import { InstanceList } from "./InstanceList.js";
 import { api, errorText } from "../api.js";
 import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
@@ -62,6 +64,7 @@ const RESTART_LABEL: Record<RestartSetting, string> = {
   allowedTailscaleUsers: "Tailscale users",
   acpAgents: "ACP agents",
   harnessLaunch: "agent commands and environments",
+  harnessInstances: "agent instances",
 };
 
 /** The dialog's sections, in the order they are read: the rail's list and the pane's headings. */
@@ -257,8 +260,10 @@ interface Draft {
   harnessOrder: string[];
   harnessesOff: string[];
   harnessCheckMinutes: string;
-  /** Each built-in harness's launch (command, arguments, variables), by id. */
+  /** Each built-in harness's launch (command, arguments, variables), then each instance's, by id. */
   harnessLaunch: Record<string, LaunchDraft>;
+  /** config.yml's instances, in order (a new one's launch starts in `harnessLaunch` with its folder). */
+  harnessInstances: HarnessInstanceSettings[];
   /** The tool-card normalizer (config.yml's `normalizer:`): numbers as typed, keys write-only. */
   normalizerEnabled: boolean;
   normalizerBackend: NormalizerBackend;
@@ -278,6 +283,9 @@ interface Draft {
 
 /** The font tokens.css ships as the default (public/fonts), named where the Font setting offers it. */
 const BUNDLED_FONT = "Inter";
+
+/** A new instance's launch compares against this: nothing is saved for it yet. */
+const NOTHING_SAVED: Pick<HarnessLaunchSettings, "command" | "args" | "envNames"> = { command: "", args: [], envNames: [] };
 
 function draftOf(v: ServerSettingsValues): Draft {
   return {
@@ -311,6 +319,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     harnessesOff: v.harnessesOff ?? [],
     harnessCheckMinutes: String(v.harnessCheckMinutes ?? 0),
     harnessLaunch: Object.fromEntries((v.harnessLaunch ?? []).map((s) => [s.id, launchDraftOf(s)])),
+    harnessInstances: v.harnessInstances ?? [],
     normalizerEnabled: v.normalizerEnabled,
     normalizerBackend: v.normalizerBackend,
     normalizerEndpoint: v.normalizerEndpoint,
@@ -376,10 +385,18 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (!same(d.harnessesOff, v.harnessesOff ?? [])) p.harnessesOff = d.harnessesOff;
   const every = d.harnessCheckMinutes.trim() === "" ? 0 : Number(d.harnessCheckMinutes);
   if (every !== (v.harnessCheckMinutes ?? 0)) p.harnessCheckMinutes = every;
+  // Instances first (the server applies them before any launch, so a new one's folder lands in its own entry).
+  const instances = d.harnessInstances.map((row) => ({ ...row, name: row.name.trim() }));
+  if (JSON.stringify(instances) !== JSON.stringify(v.harnessInstances ?? [])) p.harnessInstances = instances;
   // Only the harnesses whose launch changed are sent: each one sent is its whole entry, and only this machine may send one.
-  const launches = (v.harnessLaunch ?? []).flatMap((s) => {
-    const draft = d.harnessLaunch[s.id];
-    return draft && launchChanged(draft, s) ? [launchPatchOf(s.id as HarnessLaunchPatch["id"], draft)] : [];
+  // A new instance compares against nothing saved; a removed one sends nothing (its launch goes with it).
+  const saved = new Map((v.harnessLaunch ?? []).map((s) => [s.id, s]));
+  const kept = new Set(d.harnessInstances.map((row) => row.id));
+  const wasInstance = new Set((v.harnessInstances ?? []).map((row) => row.id));
+  const launches = Object.entries(d.harnessLaunch).flatMap(([id, draft]) => {
+    if (wasInstance.has(id) && !kept.has(id)) return [];
+    const s = saved.get(id) ?? (kept.has(id) ? NOTHING_SAVED : null);
+    return s && launchChanged(draft, s) ? [launchPatchOf(id, draft)] : [];
   });
   if (launches.length > 0) p.harnessLaunch = launches;
   if (d.normalizerEnabled !== v.normalizerEnabled) p.normalizerEnabled = d.normalizerEnabled;
@@ -805,6 +822,8 @@ export function SettingsDialog({
     const named = first ? harnesses.find((h) => h.id === first[0])?.displayName ?? first[0] : null;
     if (first && first[1]) issues.agents ??= `${named}: ${first[1]}`;
   }
+  const instanceIssue = draft ? instancesIssue(draft.harnessInstances) : null;
+  if (draft && editable && instanceIssue) issues.agents ??= instanceIssue;
   if (draft && editable && draft.harnessCheckMinutes.trim() !== "") {
     const every = Number(draft.harnessCheckMinutes);
     if (!Number.isInteger(every) || every < 0 || every > 1440) issues.agents ??= "Check the agents every 0–1440 minutes (0 is never).";
@@ -1378,6 +1397,21 @@ export function SettingsDialog({
                       Use the default order
                     </button>
                   ) : null}
+                </div>
+                <div className="form-row is-stack" data-settings-row="instances" hidden={!shows("agents", "instances")}>
+                  <span className="form-row-text">
+                    <span className="form-label">Instances</span>
+                    <span className="form-desc">An agent started again under a name of its own, on a folder of its own: a second Claude Code account, a Codex with another home. Its sessions and sign-in live in that folder; once running, its gear above sets the rest of its launch. Applies after a restart.</span>
+                  </span>
+                  <InstanceList
+                    rows={draft.harnessInstances}
+                    harnesses={harnesses}
+                    taken={[...harnesses.map((h) => h.id), ...draft.harnessInstances.map((row) => row.id), ...draft.acpAgents.map((row) => row.id)]}
+                    editable={editable && server?.launchEditable === true}
+                    issue={instanceIssue}
+                    onChange={(rows) => update({ harnessInstances: rows })}
+                    onAdd={(row, folder) => update({ harnessInstances: [...draft.harnessInstances, row], harnessLaunch: { ...draft.harnessLaunch, [row.id]: instanceLaunchDraft(row.of, folder) } })}
+                  />
                 </div>
               </div>
               <div className="form-card">
