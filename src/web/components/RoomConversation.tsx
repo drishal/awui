@@ -267,7 +267,7 @@ function ConsultationFold({
   return (
     <div className={`consult${open ? " is-open" : ""} is-${outcome}`} data-testid="consultation">
       <button type="button" className="consult-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <IconChevronDown size={13} className="consult-chevron" />
+        <IconChevronDown size={13} className="fold-chevron consult-chevron" />
         <span className="consult-who">
           {fromName} asked {toName}
         </span>
@@ -276,7 +276,7 @@ function ConsultationFold({
           {outcome === "requested" && runs.length === 0 ? <Spinner size={11} /> : null}
         </span>
       </button>
-      <Collapse open={open}>
+      <Collapse open={open} unfurl>
         <div className="consult-body">
           <blockquote className="consult-question">{consult.question}</blockquote>
           {consult.reason ? <p className="consult-reason">{consult.reason}</p> : null}

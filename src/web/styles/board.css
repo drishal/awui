@@ -538,7 +538,6 @@
 
 .consult-chevron {
   flex: none;
-  transition: transform var(--dur-enter) var(--ease-out);
   color: var(--muted-text);
 }
 
@@ -1198,11 +1197,7 @@
   color: var(--text);
 }
 
-.room-allowlist-head .icon {
-  transition: transform var(--dur-spring) var(--spring);
-}
-
-.room-allowlist-head[aria-expanded="true"] .icon {
+.room-allowlist-head[aria-expanded="true"] .fold-chevron {
   transform: rotate(180deg);
 }
 
@@ -1464,7 +1459,6 @@
 .room-budgets-chevron {
   flex: none;
   color: var(--muted-text);
-  transition: transform var(--dur-spring) var(--spring);
 }
 
 .room-budgets-head[aria-expanded="true"] .room-budgets-chevron {

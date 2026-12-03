@@ -271,9 +271,9 @@ function MemberRow({
         <>
           <button type="button" className="room-allowlist-head" aria-expanded={consultsOpen} aria-controls={consultsId} onClick={() => setConsultsOpen((v) => !v)}>
             May consult {member.consultants.length === 0 ? "nobody" : `${member.consultants.length} ${member.consultants.length === 1 ? "member" : "members"}`}
-            <IconChevronDown size={12} />
+            <IconChevronDown size={12} className="fold-chevron" />
           </button>
-          <Collapse open={consultsOpen}>
+          <Collapse open={consultsOpen} unfurl>
             <div className="room-allowlist" id={consultsId} role="group" aria-label={`Who ${member.name} may consult`}>
               {others.map((other) => {
                 const on = member.consultants.includes(other.id);

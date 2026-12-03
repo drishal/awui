@@ -295,9 +295,9 @@ export function RoomEditor({
                   <span className="form-label">Budgets</span>
                   <span className="form-desc">{budgetSummary}</span>
                 </span>
-                <IconChevronDown size={14} className="room-budgets-chevron" />
+                <IconChevronDown size={14} className="fold-chevron room-budgets-chevron" />
               </button>
-              <Collapse open={budgetsOpen}>
+              <Collapse open={budgetsOpen} unfurl>
                 <div className="room-budgets-body" id={budgetsId}>
                   <p className="form-note">Per message, enforced by the server. A change applies from the next message, not the one running.</p>
                   <div className="room-budget-grid">

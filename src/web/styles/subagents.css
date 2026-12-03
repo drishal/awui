@@ -101,7 +101,6 @@
 .run-chevron {
   flex: none;
   color: var(--muted-text);
-  transition: transform var(--dur-spring) var(--spring);
 }
 
 .run.is-open .run-chevron {

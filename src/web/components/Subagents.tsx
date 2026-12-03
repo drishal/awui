@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import type { ChatItem, SubagentRun, SubagentsInfo, ToolItem } from "../../shared/protocol.js";
 import { api } from "../api.js";
 import { IconAgents, IconCheck, IconChevronDown, IconX, Spinner } from "../icons.js";
+import { Collapse } from "./Collapse.js";
 import { formatDuration } from "../turns.js";
 import { Markdown } from "./Markdown.js";
 import { Dot, dotted } from "./Dot.js";
@@ -72,7 +73,7 @@ function RunRow({ run, onOpen }: { run: SubagentRun; onOpen: () => void }) {
         <span className="run-agent">{run.agent}</span>
         <span className="run-task">{firstLine(run.task)}</span>
         {facts.length > 0 ? <span className="run-meta">{dotted(facts)}</span> : null}
-        <IconChevronDown size={13} className="run-chevron" />
+        <IconChevronDown size={13} className="fold-chevron run-chevron" />
       </button>
       {run.status === "running" && run.activity?.length ? (
         <div className="run-activity" aria-live="polite">
@@ -80,7 +81,7 @@ function RunRow({ run, onOpen }: { run: SubagentRun; onOpen: () => void }) {
           <code>{run.activity[run.activity.length - 1]}</code>
         </div>
       ) : null}
-      {open ? (
+      <Collapse open={open} unfurl>
         <div className="run-body">
           {run.task ? (
             <section>
@@ -120,7 +121,7 @@ function RunRow({ run, onOpen }: { run: SubagentRun; onOpen: () => void }) {
             ) : null}
           </div>
         </div>
-      ) : null}
+      </Collapse>
     </li>
   );
 }

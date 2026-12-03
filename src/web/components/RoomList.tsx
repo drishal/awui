@@ -72,7 +72,7 @@ export function RoomList({
     <li className={`project-group section-group rooms-group${open ? " is-open" : ""}`} data-testid="rooms-group">
       <div className="project-head" role="group" aria-label="Rooms">
         <button type="button" className="project-toggle" aria-expanded={open} onClick={toggle}>
-          <IconChevronDown size={12} className="group-chevron" />
+          <IconChevronDown size={12} className="fold-chevron group-chevron" />
           <IconRooms size={14} />
           <span className="project-name section-name">Rooms</span>
           {live.length > 0 ? <span className="group-count">{live.length}</span> : null}

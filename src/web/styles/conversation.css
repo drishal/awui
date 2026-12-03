@@ -766,7 +766,6 @@
 .process-chevron {
   flex: none;
   transform: rotate(-90deg);
-  transition: transform 0.12s ease;
 }
 
 .process.is-open .process-chevron {
@@ -875,7 +874,6 @@
   align-self: center;
   color: var(--muted-text);
   opacity: 0.6;
-  transition: transform var(--dur-spring) var(--spring);
 }
 
 .drow-head:not(:disabled):hover .drow-chevron,

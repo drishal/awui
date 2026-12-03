@@ -294,11 +294,12 @@ function RowMenu({
                 <li role="none">
                   <button type="button" role="menuitem" aria-expanded={snoozeOpen} onClick={() => setSnoozeOpen((open) => !open)}>
                     <IconClock size={14} /> Snooze
-                    <IconChevronDown size={12} className={`menu-disclosure${snoozeOpen ? " is-open" : ""}`} />
+                    <IconChevronDown size={12} className={`fold-chevron menu-disclosure${snoozeOpen ? " is-open" : ""}`} />
                   </button>
                 </li>
-                {snoozeOpen ? (
-                  <li role="none" className="menu-fold">
+                {/* Always in the list, so the fold can shut on the spring; shut, its Collapse draws nothing. */}
+                <li role="none" className="menu-fold">
+                  <Collapse open={snoozeOpen} unfurl>
                     <div role="group" aria-label="Snooze until">
                       {snoozeReset ? (
                         <button type="button" role="menuitem" onClick={() => pick({ snoozedUntil: snoozeReset + 20_000 })}>
@@ -321,8 +322,8 @@ function RowMenu({
                         Until a time…
                       </button>
                     </div>
-                  </li>
-                ) : null}
+                  </Collapse>
+                </li>
               </>
             )}
             {/* Two rules, three tasks when Move is absent: Select joins the state group; with Move up/down
@@ -785,7 +786,7 @@ function SectionList({
               <span className="section-icon" aria-hidden="true">{icon}</span>
               <span className="project-name section-name">{title}</span>
               {/* After the label, not before the icon: the icon keeps the rows' mark column. */}
-              <IconChevronDown size={12} className="group-chevron" />
+              <IconChevronDown size={12} className="fold-chevron group-chevron" />
               <span className="group-count">
                 {sessions.length}
                 <span className="visually-hidden"> {sessions.length === 1 ? "session" : "sessions"}</span>
@@ -1042,7 +1043,7 @@ function ProjectGroupView({
           {headBranch ? <span className="project-branch">{headBranch}</span> : null}
           {/* Shut, the head still says what its rows would: a run (the ring), else a question waiting (amber). */}
           {!open && sessions.some(isWorking) ? <WorkingRing colored={false} /> : !open && sessions.some((s) => s.asking) ? <span className="session-asking-dot group-asking" role="img" aria-label="Needs you" /> : null}
-          <IconChevronDown size={12} className="group-chevron" />
+          <IconChevronDown size={12} className="fold-chevron group-chevron" />
           {/* The folder's size, always: a number that appeared only while the head hid rows read as an alert
               rather than as the folder's size, and the one column then meant six different things. */}
           <span className="group-count">{sessions.length}</span>
@@ -1156,7 +1157,7 @@ function FocusedHeader({
         {/* A branch says where the folder is out of; on the trunk it is the default, so the head stays quiet. */}
         {/* A folder outside git has no branch at all: nothing to say, not an empty "·". */}
         {!checkout?.branch || isTrunkBranch(checkout.branch) ? null : <span className="project-branch">{checkout.branch}</span>}
-        <IconChevronDown size={12} className="group-chevron" />
+        <IconChevronDown size={12} className="fold-chevron group-chevron" />
       </button>
       <button type="button" className="icon-btn project-new" aria-label={`New chat in ${workspace.name}`} title={`New chat in ${workspace.name} in a new tab`} disabled={!canStartChat} onClick={() => onNewChat(workspace)}>
         <IconPlus size={13} />

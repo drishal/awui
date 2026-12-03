@@ -233,7 +233,7 @@
 .context-count { min-width: 14px; color: var(--muted-text); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
 /* The chevron turns on the spring the body unfurls on (motion.css's .drow-chevron, the dock chip): a slight
    over-turn, then it settles, so the head and the card under it move as one. */
-.context-fold { color: var(--muted-text); transform: rotate(-90deg); transition: transform var(--dur-spring) var(--spring); }
+.context-fold { color: var(--muted-text); transform: rotate(-90deg); }
 .context-section-head[aria-expanded="true"] .context-fold { transform: none; }
 /* A dot, not a coloured heading: the group is asking for you, and the rows say why. */
 .context-attention { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }

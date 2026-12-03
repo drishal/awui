@@ -71,11 +71,11 @@ function Group({
   return (
     <div className={`stack-group${className ? ` ${className}` : ""}${open ? " is-open" : ""}`}>
       <button type="button" className="stack-group-head" aria-expanded={open} onClick={() => setPicked(!open)}>
-        <IconChevronDown size={12} className="stack-chevron" />
+        <IconChevronDown size={12} className="fold-chevron stack-chevron" />
         <span>{title}</span>
         {meta ? <span className="stack-meta">{meta}</span> : null}
       </button>
-      <Collapse open={open}>
+      <Collapse open={open} unfurl>
         <div className="stack-group-body">{children}</div>
       </Collapse>
     </div>
@@ -358,7 +358,7 @@ export function StatusStack({
       }}
     >
       <span className="chip-face">
-        <IconChevronDown size={12} className="chip-chevron" aria-hidden="true" />
+        <IconChevronDown size={12} className="fold-chevron chip-chevron" aria-hidden="true" />
         {hidden ? <span className="chip-label">Show status</span> : null}
         {hidden && count > 0 ? <span className="chip-count">{count}</span> : null}
       </span>

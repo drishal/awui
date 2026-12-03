@@ -61,7 +61,6 @@
   grid-area: chev;
   color: var(--muted-text);
   transform: rotate(-90deg);
-  transition: transform var(--dur-hover) var(--ease-out);
 }
 
 .task-head[aria-expanded="true"] .task-chevron {

@@ -8,6 +8,7 @@ import type { DelegatedTaskView } from "../../shared/protocol.js";
 import { metaText, stateClass, stateWords, taskElapsed, taskLine, tasksMeta } from "../delegated-tasks.js";
 import { useNow } from "../hooks.js";
 import { IconChevronDown } from "../icons.js";
+import { Collapse } from "./Collapse.js";
 import { ago } from "../turns.js";
 import { ConfirmButton } from "./ConfirmButton.js";
 import { TaskReview } from "./TaskReview.js";
@@ -39,7 +40,7 @@ function Row({
   return (
     <li className={`task-row is-${task.state}`} data-testid="task-row">
       <button type="button" className="task-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <IconChevronDown size={12} className="task-chevron" />
+        <IconChevronDown size={12} className="fold-chevron task-chevron" />
         <span className={`task-state is-${stateClass(task)}`}>{stateWords(task)}</span>
         <span className="task-title">{task.title}</span>
         <span className="task-meta">{who}</span>
@@ -55,12 +56,16 @@ function Row({
           <span aria-hidden="true">✕</span>
         </ConfirmButton>
       </div>
-      {open && line ? (
-        <p className="task-line" data-testid="task-line">
-          {line}
-        </p>
+      {line || (finished && task.reviewable) ? (
+        <Collapse open={open} unfurl>
+          {line ? (
+            <p className="task-line" data-testid="task-line">
+              {line}
+            </p>
+          ) : null}
+          {finished && task.reviewable ? <TaskReview chatId={chatId} taskId={task.id} workspaceId={workspaceId} /> : null}
+        </Collapse>
       ) : null}
-      {open && finished && task.reviewable ? <TaskReview chatId={chatId} taskId={task.id} workspaceId={workspaceId} /> : null}
     </li>
   );
 }

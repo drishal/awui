@@ -505,7 +505,6 @@
   align-self: center;
   color: var(--muted-text);
   opacity: 0.6;
-  transition: transform var(--dur-spring) var(--spring);
 }
 
 .tool-row.is-open .tool-chevron {

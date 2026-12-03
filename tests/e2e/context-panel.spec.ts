@@ -364,7 +364,8 @@ test("a group's body unfurls on the shared open spring, and a folded card shuts 
     return { transform: cs.transform, duration: cs.transitionDuration, easing: cs.transitionTimingFunction };
   });
   expect(fold.transform).not.toBe("none");
-  expect(fold.duration, "the chevron turns on --dur-spring, as the dock chip does").toBe("0.38s");
+  // The first transition is the turn (the shared .fold-chevron rule also eases its hover opacity).
+  expect(fold.duration.split(",")[0], "the chevron turns on --dur-open, as every fold chevron does").toBe("0.38s");
   expect(fold.easing, "the same sampled spring, never --ease-spring's bezier").toMatch(/^linear\(/);
 
   // Opened again: the body's measured height grows on the open token's clock and the shared spring.

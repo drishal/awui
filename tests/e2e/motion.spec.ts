@@ -79,3 +79,59 @@ test("the hero sheet moves on its canvas, and holds while the box is in use", as
   await page.waitForTimeout(700);
   expect(await frame(), "reduced motion leaves the sheet where it is").toBe(still);
 });
+
+/** Press a fold's head and sample its body's height and its chevron's turn every frame for half a second. */
+const foldFrames = (head: Locator) =>
+  head.evaluate(async (button) => {
+    const group = button.parentElement as HTMLElement;
+    const chevron = button.querySelector<SVGElement>(".fold-chevron");
+    if (!chevron) throw new Error("no fold chevron");
+    const height = () => group.querySelector(":scope > .collapse")?.getBoundingClientRect().height ?? 0;
+    // The chevron's turn in degrees, read from its matrix: the spring passes through the angles between.
+    const turn = () => {
+      const t = getComputedStyle(chevron).transform;
+      const m = new DOMMatrixReadOnly(t === "none" ? undefined : t);
+      return Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI);
+    };
+    const frames: { height: number; turn: number }[] = [{ height: height(), turn: turn() }];
+    (button as HTMLButtonElement).click();
+    const start = performance.now();
+    while (performance.now() - start < 500) {
+      await new Promise((r) => requestAnimationFrame(r));
+      frames.push({ height: height(), turn: turn() });
+    }
+    return frames;
+  });
+
+test("a status group unfurls and folds on the spring, its chevron turning with it, and cuts under reduced motion", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "make a todo list");
+  const head = page.getByTestId("status-stack").getByRole("button", { name: /^Todos/ });
+  await expect(head).toBeVisible();
+  // An idle chat leaves its todos folded to the head's count; open them first, and let the dock settle.
+  if ((await head.getAttribute("aria-expanded")) === "false") await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+  await page.waitForTimeout(500);
+  const between = (frames: { height: number; turn: number }[], full: number) => ({
+    heights: frames.filter((f) => f.height > 2 && f.height < full - 2).length,
+    turns: frames.filter((f) => Math.abs(f.turn) > 5 && Math.abs(f.turn) < 85).length,
+  });
+
+  const shut = await foldFrames(head);
+  const full = shut[0]?.height ?? 0;
+  expect(full).toBeGreaterThan(20);
+  expect(between(shut, full).heights, "the body shrinks through the heights between").toBeGreaterThan(2);
+  expect(between(shut, full).turns, "the chevron turns, not snaps").toBeGreaterThan(1);
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+
+  const open = await foldFrames(head);
+  expect(between(open, full).heights, "the body grows back in").toBeGreaterThan(2);
+  expect(between(open, full).turns).toBeGreaterThan(1);
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForTimeout(400);
+  expect(between(await foldFrames(head), full)).toEqual({ heights: 0, turns: 0 });
+  expect(between(await foldFrames(head), full)).toEqual({ heights: 0, turns: 0 });
+});

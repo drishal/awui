@@ -97,9 +97,9 @@ function Phase({ phase, working, jobs, lone }: { phase: TodoPhase; working: bool
             {phase.done}/{total}
           </span>
         )}
-        <IconChevronDown size={12} className="todo-phase-chevron" />
+        <IconChevronDown size={12} className="fold-chevron todo-phase-chevron" />
       </button>
-      <Collapse open={open}>
+      <Collapse open={open} unfurl>
         <ul className="todo-branch">
           <TodoRows items={phase.items} working={working} jobs={jobs} />
         </ul>

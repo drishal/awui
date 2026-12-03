@@ -83,7 +83,7 @@ export function TeamList({
       <li className="project-group section-group is-open team-bots-group" data-testid="team-bots-group">
         <div className="project-head" role="group" aria-label="Bots">
           <span className="project-toggle team-group-head">
-            <IconChevronDown size={12} className="group-chevron" />
+            <IconChevronDown size={12} className="fold-chevron group-chevron" />
             <IconAgents size={14} />
             <span className="project-name section-name">Bots</span>
             {team.bots.length > 0 ? <span className="group-count">{team.bots.length}</span> : null}

@@ -22,7 +22,7 @@ export function ContextGroup({ id, label, count, open, attention = false, onTogg
       <h3>{label}</h3>
       {attention ? <span className={`context-attention${attention === "warn" ? " is-warn" : ""}`} aria-hidden="true" /> : null}
       {count ? <span className="context-count">{count}</span> : null}
-      <IconChevronDown size={12} className="context-fold" />
+      <IconChevronDown size={12} className="fold-chevron context-fold" />
     </button>
     {/* The body stays the one content region inside the card (tests and styles key on its class), held
         whole in the collapse so a fold uncovers it instead of mounting it empty and filling it in. */}

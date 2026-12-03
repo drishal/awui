@@ -115,13 +115,7 @@
   transition: background-color var(--dur-hover) ease;
 }
 
-/* Down while the dock is open, up while it is folded (the way back). The turn is the
-   family's open spring, on the same clock as the dock's own expand and collapse, not an
-   instant flip. prefers-reduced-motion (tokens.css) turns the transition off. */
-.chip-chevron {
-  transition: transform var(--dur-spring) var(--spring);
-}
-
+/* Down while the dock is open, up while it is folded (the way back); it turns as every .fold-chevron does (motion.css). */
 .status-stack.is-hidden .chip-chevron {
   transform: rotate(180deg);
 }
@@ -366,10 +360,6 @@
   color: var(--text-2);
   font-size: 13px;
   font-weight: 600;
-}
-
-.stack-chevron {
-  transition: transform 0.12s ease;
 }
 
 /* Every top-level unit is a card of its own, a mini composer: the same face, hairline, radius, and specular,
@@ -886,7 +876,6 @@
   flex: none;
   color: var(--muted-text);
   transform: rotate(-90deg);
-  transition: transform 0.12s ease;
 }
 
 .git-file.is-open .git-file-chevron {
@@ -1071,7 +1060,6 @@
 
 .todo-phase-chevron {
   color: var(--muted-text);
-  transition: transform var(--dur-spring) var(--spring);
 }
 
 .todo-phase-head[aria-expanded="false"] .todo-phase-chevron {

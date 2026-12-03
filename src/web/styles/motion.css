@@ -467,12 +467,14 @@
   animation: slide-in 0.18s var(--ease-out);
 }
 
-/* Chevrons turn on the spring: a slight over-turn, then they settle. */
-.drow-chevron,
-.process-chevron {
+/* Every disclosure's chevron (.fold-chevron, in either panel, the transcript, a menu or a dialog) turns on the
+   open spring over --dur-open, the clock its body unfurls on (Collapse.tsx), so a head and its body land together:
+   a slight over-turn, then still. Each area says only which way its chevron points (-90deg shut, or 180deg open);
+   the motion is this one rule, and no area sets a turn of its own. */
+.fold-chevron {
   transition:
-    transform var(--dur-spring) var(--spring),
-    opacity 0.1s ease;
+    transform var(--dur-open) var(--spring),
+    opacity var(--dur-hover) var(--ease-out);
 }
 
 /* Transcript items that arrive while the chat is on screen. A new turn (the

@@ -1182,12 +1182,9 @@ body.is-resizing .session-active-bg {
   font-family: var(--font-sans);
 }
 
-/* A folder's chevron turns with its rows (Collapse.tsx unfurls them on --spring over --dur-open): the same clock
-   and the same slight over-turn as the transcript's disclosure chevrons, so the head and the list land together. */
 .group-chevron {
   flex: none;
   color: var(--muted-text);
-  transition: transform var(--dur-open) var(--spring);
 }
 
 .project-group:not(.is-open) .group-chevron {
@@ -1922,7 +1919,6 @@ body.is-resizing .session-active-bg {
 /* The switch's chevron does not collapse; it opens the project menu, so it tips up. */
 .focus-group .group-chevron {
   margin-left: 2px;
-  transition: transform var(--dur-spring) var(--spring);
 }
 
 .focus-group .project-toggle[aria-expanded="true"] .group-chevron {
@@ -2050,7 +2046,6 @@ body.is-resizing .session-active-bg {
 .row-menu button > .menu-disclosure {
   margin-left: auto;
   color: var(--muted-text);
-  transition: transform var(--dur-spring) var(--spring);
 }
 
 .row-menu button > .menu-disclosure.is-open {

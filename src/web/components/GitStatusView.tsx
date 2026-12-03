@@ -9,6 +9,7 @@ import { GROUP_LABEL, branchWords, commitWords, countsLine, groupFiles, OPERATIO
 import { ago } from "../turns.js";
 import { useNow, useSheetClose } from "../hooks.js";
 import { IconBranch, IconCheck, IconChevronDown, IconChevronRight, IconRefresh, IconTerminal, IconX } from "../icons.js";
+import { Collapse } from "./Collapse.js";
 import { DiffBadge, DiffView } from "./ToolBody.js";
 import { Dot, dotted } from "./Dot.js";
 
@@ -94,7 +95,7 @@ function FileRow({
   return (
     <li className={`git-file${open ? " is-open" : ""}`}>
       <button type="button" className="git-file-head" aria-expanded={open} onClick={toggle}>
-        <IconChevronDown size={12} className="git-file-chevron" />
+        <IconChevronDown size={12} className="fold-chevron git-file-chevron" />
         <span className={`git-state tone-${stateTone(state)}`} title={state}>
           {stateLetter(state)}
         </span>
@@ -122,14 +123,14 @@ function FileRow({
       >
         {side === "staged" ? "Unstage" : "Stage"}
       </button>
-      {open ? (
+      <Collapse open={open} unfurl>
         <div className="git-file-body">
           {error ? <p className="git-file-msg is-error">{error}</p> : null}
           {!diff && !error ? <p className="git-file-msg">Loading…</p> : null}
           {diff?.diff ? <DiffView diff={diff.diff} /> : null}
           {diff && !diff.diff ? <p className="git-file-msg">{diff.note ?? "No changes to show"}</p> : null}
         </div>
-      ) : null}
+      </Collapse>
     </li>
   );
 }

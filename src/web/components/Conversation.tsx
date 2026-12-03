@@ -142,7 +142,7 @@ function DisclosureRow({
         ) : null}
         {after ? <span className="drow-after">{after}</span> : null}
         {aside ? <span className="drow-aside">{aside}</span> : null}
-        {expandable ? <IconChevronDown size={14} className="drow-chevron" aria-hidden="true" /> : null}
+        {expandable ? <IconChevronDown size={14} className="fold-chevron drow-chevron" aria-hidden="true" /> : null}
       </button>
       {expandable ? (
         <Collapse open={open} unfurl fill from={hideSummaryWhenOpen ? from : undefined} anchor={hideSummaryWhenOpen ? preview : undefined}>
@@ -311,7 +311,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
             <span className="tool-status" role="img" aria-label={outcomeFailed ? "failed" : status}>
               {running ? <Spinner size={14} /> : outcomeFailed ? <IconAlertCircle size={12} /> : null}
             </span>
-            <IconChevronDown size={14} className="tool-chevron" />
+            <IconChevronDown size={14} className="fold-chevron tool-chevron" />
           </button>
         </div>
         {progress ? <TestMeter progress={progress} /> : null}
@@ -1227,7 +1227,7 @@ function ProcessFold({
               {waiting ? <span className="request-wait-dot" /> : <RaySpinner size={14} />}
             </span>
           ) : null}
-          <IconChevronDown size={14} className="process-chevron" />
+          <IconChevronDown size={14} className="fold-chevron process-chevron" />
         </button>
       </div>}
       {thought ? (

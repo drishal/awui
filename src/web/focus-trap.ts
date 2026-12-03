@@ -10,7 +10,8 @@ import type { KeyboardEvent, RefObject } from "react";
 export function focusables(root: HTMLElement | null): HTMLElement[] {
   if (!root) return [];
   return Array.from(root.querySelectorAll<HTMLElement>('button, input:not([type="hidden"]), select, textarea, a[href], [role^="menuitem"]')).filter(
-    (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true" && el.getClientRects().length > 0,
+    // A fold that is shutting stays drawn while it shrinks (Collapse.tsx), but it is inert and never a stop.
+    (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true" && el.getClientRects().length > 0 && !el.closest("[inert]"),
   );
 }
 
