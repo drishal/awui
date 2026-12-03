@@ -141,6 +141,7 @@ import { plainTitle } from "./plain-title.js";
 import { agentStatusText } from "./agent-status.js";
 import { ago } from "./turns.js";
 import { noticeText } from "./notice-name.js";
+import { setStatusPlace, useDockContents, useDockSlot, useStatusInPanel } from "./status-place.js";
 
 // Heavy auxiliary panels load on first use, keeping the chat/streaming hot path small.
 const SettingsDialog = lazy(() => import("./components/SettingsDialog.js").then((m) => ({ default: m.SettingsDialog })));
@@ -520,6 +521,9 @@ export function App() {
   // The tool-call skin is an attribute too (tool-card.css flattens the card under it); the rows that
   // say different words read the same choice from ToolStyleContext.
   const toolStyle = boot?.ui.toolStyle ?? "cards";
+  // Where the composer's status pills sit (config.yml's `status_place`): the composer and the context panel both read it.
+  const statusPlace = boot?.ui.statusPlace ?? null;
+  useLayoutEffect(() => setStatusPlace(statusPlace), [statusPlace]);
   useEffect(() => {
     if (toolStyle === "lines") document.documentElement.setAttribute("data-tool-style", "lines");
     else document.documentElement.removeAttribute("data-tool-style");
@@ -2946,9 +2950,7 @@ export function App() {
             ) : null}
             {!room.roomId && (chat || side) ? (
               <div className="head-group">
-                {chat ? (
-                  <button type="button" className={`icon-btn${wide && !contextClosed ? " is-on" : ""}`} aria-label={!wide ? "Expand chat context" : contextClosed ? "Show chat context" : "Hide chat context"} aria-expanded={wide ? !contextClosed : undefined} title="Active work, agent runs and review context" onClick={() => wide ? setContextClosed((value) => !value) : setContextSheet(true)}><IconSidebar size={16} /></button>
-                ) : null}
+                {chat ? <ContextButton chatId={chat.chatId} wide={wide} closed={contextClosed} onClick={() => wide ? setContextClosed((value) => !value) : setContextSheet(true)} /> : null}
                 {wide && (chat || side) ? (
                   <button
                     type="button"
@@ -3700,6 +3702,26 @@ export function App() {
 const START_HOLD_MS = 3000;
 
 const SPLIT_QUERY = "(min-width: 1180px)";
+
+/**
+ * The header's context button. Where the composer's status pills live in the context panel (status-place.ts), it is
+ * also the way to them, so while the panel is not showing its cards it carries their count: a queued message or a
+ * running job moved out of the dock, and the badge says it is there. Its own component, so a pill's count re-renders
+ * this button rather than the whole app.
+ */
+function ContextButton({ chatId, wide, closed, onClick }: { chatId: string; wide: boolean; closed: boolean; onClick: () => void }) {
+  const inPanel = useStatusInPanel();
+  const showing = useDockSlot(chatId) !== null;
+  const { news } = useDockContents(chatId);
+  const count = inPanel && !showing ? news : 0;
+  const label = !wide ? "Expand chat context" : closed ? "Show chat context" : "Hide chat context";
+  return (
+    <button type="button" className={`icon-btn head-context${wide && !closed ? " is-on" : ""}`} aria-label={count > 0 ? `${label}, ${count} in status` : label} aria-expanded={wide ? !closed : undefined} title="Active work, agent runs and review context" onClick={onClick}>
+      <IconSidebar size={16} />
+      {count > 0 ? <span className="head-badge" aria-hidden="true">{count > 9 ? "9+" : count}</span> : null}
+    </button>
+  );
+}
 
 /** What a mark change did, for its toast. */
 function markToast(change: MarkChange, title: string): string {

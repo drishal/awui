@@ -132,6 +132,41 @@
   padding: 9px 18px 18px;
   background: var(--inset-well);
 }
+
+/* The composer's status pills in the panel (status-place.ts), at the head of its cards: the same cards as the groups
+   below (their face, hairline, radius and lip), so they read as more of this list, not as the dock moved here. No
+   frost: they sit in a scroller now, over the well rather than over the transcript. */
+/* An empty slot (nothing in the stack yet) takes no place in the stack's gap. */
+.context-dock:empty {
+  display: none;
+}
+
+.status-stack.is-in-panel {
+  margin: 0;
+}
+
+.status-stack.is-in-panel .git-row,
+.status-stack.is-in-panel .direnv-row,
+.status-stack.is-in-panel .stack-body > * {
+  background: var(--inset-face);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.status-stack.is-in-panel .git-row::before,
+.status-stack.is-in-panel .direnv-row::before,
+.status-stack.is-in-panel .stack-body > *::before {
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+}
+
+/* The git lane on the groups' 12px edge; a touch row in the phone's sheet, like the groups' heads there. */
+.status-stack.is-in-panel .git-row {
+  padding: 0 12px;
+}
+
+.context-sheet .status-stack.is-in-panel .git-row {
+  min-height: 44px;
+}
 /* ---- one card: the recipe every group and the idle sentence share ----
    A face one step above the panel's well (--inset-face over --inset-well), the shared hairline, the menus'
    radius, and the one specular lip. In a dark scheme that face is still the strip's --dock-face at 92 %, which

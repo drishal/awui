@@ -229,11 +229,27 @@ test.describe("on a phone", () => {
 
 test("a notice card swipes sideways away, and a short swipe springs back", async ({ page }) => {
     await twoFinishInTheBackground(page, "swiped");
+    // Both notices first: the second one landing mid-gesture stacks in front of the first, under the finger.
     await expect(cards(page).filter({ hasText: "swiped one" })).toHaveCount(1, { timeout: 25_000 });
-    const card = cards(page).filter({ hasText: "swiped one" }).first();
-    const box = await card.boundingBox();
+    await expect(cards(page).filter({ hasText: "swiped two" })).toHaveCount(1, { timeout: 25_000 });
+    // The test's mouse rests where its last click left it, and a stack that lands under it fans out as for a hover
+    // (a phone has no such pointer): move it off the page, and swipe the stack as a finger finds it, gathered.
+    await page.mouse.move(0, 0);
+    await expect(page.getByTestId("toast-stack")).toHaveAttribute("data-open", "false");
+    const front = cards(page).filter({ hasText: /swiped (one|two)/ }).last();
+    // The notices ride the dock's top, and the dock settles after this chat's own run (the composer folds back to its
+    // idle height and glides there): a finger aimed at a card mid-glide lands beside it. Aim once it is at rest.
+    let box = await front.boundingBox();
+    await expect
+      .poll(async () => {
+        const before = box;
+        box = await front.boundingBox();
+        return before !== null && box !== null && Math.abs(before.y - box.y) < 0.5;
+      }, { intervals: [250] })
+      .toBe(true);
     if (!box) throw new Error("no card");
     const y = box.y + box.height / 2;
+    const swiped = cards(page).filter({ hasText: /swiped (one|two)/ });
     const cdp = await page.context().newCDPSession(page);
     const drag = async (from: number, to: number) => {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from, y }] });
@@ -243,10 +259,10 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
     };
     // Short: it comes back.
     await drag(box.x + 120, box.x + 90);
-    await expect(cards(page).filter({ hasText: "swiped one" })).toHaveCount(1);
-    // Long: it goes, and other notices (an earlier spec's ask) may stay.
+    await expect(swiped).toHaveCount(2);
+    // Long: the front card goes, and the one behind it (and an earlier spec's ask) stays.
     await drag(box.x + 250, box.x + 100);
-    await expect(cards(page).filter({ hasText: "swiped one" })).toHaveCount(0);
+    await expect(swiped).toHaveCount(1);
   });
 
   /** A finger dragged left along a row, through the DevTools touch input. */

@@ -51,6 +51,7 @@ describe("settings", () => {
       density: null,
       sidebarStyle: null,
       toolStyle: null,
+      statusPlace: null,
       font: null,
       autocollapseSidebar: true,
       showStatusBar: false,
@@ -119,6 +120,12 @@ describe("settings", () => {
     expect(readFileSync(file, "utf8")).not.toContain("font:");
     expect(settingsPatchSchema.safeParse({ font: "comic" }).success).toBe(false);
     expect(settingsPatchSchema.safeParse({ toolStyle: "tiles" }).success).toBe(false);
+    // Where the status pills sit: auto is the default and saved as nothing; panel and composer are written.
+    expect(writeSettings(ctx, { statusPlace: "panel" }).values.statusPlace).toBe("panel");
+    expect(readFileSync(file, "utf8")).toContain("status_place: panel");
+    expect(writeSettings(ctx, { statusPlace: null }).values.statusPlace).toBeNull();
+    expect(readFileSync(file, "utf8")).not.toContain("status_place");
+    expect(settingsPatchSchema.safeParse({ statusPlace: "header" }).success).toBe(false);
   });
 
   it("round-trips sidebar_style and saves the default as no setting at all", () => {

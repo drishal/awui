@@ -1,7 +1,7 @@
 # awui settings: copy to ~/.config/awui/config.yml.
 # Every key is optional. Restart the server after changing port, host, auth,
 # or the lists (systemctl --user restart awui); theme, text_scale, chat_width,
-# density, sidebar_style, tool_style, font, autocollapse_sidebar, and herdr apply on the next page load, and orchestration
+# density, sidebar_style, tool_style, status_place, font, autocollapse_sidebar, and herdr apply on the next page load, and orchestration
 # every couple of seconds. Environment
 # variables (PORT, HOST, AUTH_USERNAME, ...) win over this file.
 
@@ -39,6 +39,9 @@ auth:
 # separated (a line between sessions) or compact (the tight rows older versions
 # drew); tool_style is cards
 # (a run's calls grouped as one card) or lines (the flat list older versions drew);
+# status_place is auto (the composer's status pills — git, direnv, the queue,
+# todos, jobs — sit in the context panel's sheet on a phone and above the
+# composer elsewhere), panel (in the context panel on every screen), or composer;
 # font is bundled (Inter and JetBrains Mono, shipped with awui, the same on every
 # device) or system (each device's own fonts).
 theme: system
@@ -48,6 +51,7 @@ theme: system
 # density: compact
 # sidebar_style: compact
 # tool_style: lines
+# status_place: panel
 # font: system
 
 # Fold the sidebar away in narrow windows (below 1200 px; phones use the

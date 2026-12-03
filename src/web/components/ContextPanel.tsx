@@ -5,7 +5,7 @@
 /* Active work stays in what this chat's own snapshots already describe. Other
  * contexts fetched are bounded readings of its own project; ownership/actions
  * go through the host chat's native APIs, not via a second session model. */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSnapshot, DelegatedTaskView, RaceSummary, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
@@ -19,6 +19,7 @@ import { ContextGroup, ContextList, ContextRow, ContextRowButton, ContextStatus 
 import { ContextPie } from "./ContextRing.js";
 import { contextTone } from "../context-tone.js";
 import { delegatedUsage } from "../context-insight.js";
+import { setDockSlot, useDockContents, useStatusInPanel } from "../status-place.js";
 import { jobEntries, jobInLatestTurn, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, sideChatWantsAttention, taskAttention, taskReadout, tokenCount, validatedFolds, type ContextSectionId } from "../context-panel.js";
 
 export interface ContextActions {
@@ -104,7 +105,12 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
   const inWorkspace = (races ?? []).filter((race) => race.workspaceId === chat.workspace.id);
   // Nothing above the usage card: an empty rail says so once, in words, instead of leaving a silence
   // that reads like a panel still loading. The groups keep their rule — no empty group, no zero count.
-  const idle = runs.length === 0 && !chat.lineage && tasks.length === 0 && jobs.length === 0 && sides.length === 0 && !hasQuestions && inWorkspace.length === 0 && (opinions?.length ?? 0) === 0 && (threads?.length ?? 0) === 0;
+  // Where the composer's pills live here (status-place.ts) they lead the cards; while they draw anything, the panel
+  // is not idle: it opens for them on a desk, and the sheet does not say "nothing here" over them.
+  const inPanel = useStatusInPanel();
+  const dock = useDockContents(inPanel ? chatId : null);
+  const dockRef = useCallback((element: HTMLDivElement | null) => setDockSlot(chatId, element), [chatId]);
+  const idle = !dock.present && runs.length === 0 && !chat.lineage && tasks.length === 0 && jobs.length === 0 && sides.length === 0 && !hasQuestions && inWorkspace.length === 0 && (opinions?.length ?? 0) === 0 && (threads?.length ?? 0) === 0;
   // `expanded` is the room the panel has (no viewer, tool panel or split beside it); `asked` outranks it, and
   // a rail with nothing in it does not claim the width on its own.
   const detail = mode === "sheet" || (expanded && (asked ?? !idle));
@@ -208,6 +214,10 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
 
   const cards = (
     <>
+      {/* The slot first: where the composer's status pills live in the panel (status-place.ts: git, the queue, todos,
+          jobs), it draws them here, the live state of this chat, ahead of the cards. Otherwise it stays empty and
+          takes no room. Mounted only while the cards show, so a folded rail sends them to the header's badge. */}
+      {inPanel ? <div className="context-dock" ref={dockRef} /> : null}
 
       {/* Navigation first: one row per genuine prompt, oldest to newest, the chapter in view marked current.
           The list is the readable outline (the most recent 80); the transcript's tick rail reaches the rest. */}

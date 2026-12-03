@@ -398,10 +398,40 @@ test("the review pill names what it opens, and fits beside the title at 320px", 
   await expect(pill.locator(".review-count")).toHaveText("1");
 });
 
-test("a status group keeps its touch grip row", async ({ page }) => {
+test("the status pills live in the context sheet, and its button counts them", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "make a todo list");
+  // Nothing stacks above the composer on a phone: the prompt box is the only thing under the transcript.
+  await expect(page.locator(".composer .status-stack")).toHaveCount(0);
+  await expect(page.locator(".composer .stack-chip")).toHaveCount(0);
+  // The header's context button says the todos are there, and opens the sheet they now lead.
+  await page.getByRole("button", { name: "Expand chat context, 1 in status", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Active chat context" });
+  const todos = sheet.getByRole("button", { name: /^Todos/ });
+  await expect(todos).toBeVisible();
+  // First in the sheet, ahead of the panel's own cards, and no hide chip: the sheet is what folds them.
+  const order = await sheet.locator(".context-details").evaluate((el) => (el.firstElementChild as HTMLElement).className);
+  expect(order).toBe("context-dock");
+  await expect(sheet.locator(".stack-chip")).toHaveCount(0);
+  await todos.click();
+  await expect(todos).toHaveAttribute("aria-expanded", "true");
+  // Shut, the count is back on the button.
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("button", { name: "Expand chat context, 1 in status", exact: true })).toBeVisible();
+});
+
+// A touch tablet is wider than a phone: its dock stays above the composer, with a finger's chip.
+test.describe("a touch tablet", () => {
+  test.use({ viewport: { width: 834, height: 1112 }, hasTouch: true, isMobile: true });
+
+test("a status group keeps its touch grip row", async ({ page, request }) => {
+  // Made through the API: a tablet's sidebar is a drawer, and this test is about the dock, not getting to it.
+  const root = process.env.AWUI_E2E_ROOT as string;
+  const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/alpha` } })).json()) as { id: string };
+  const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
+  await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "make a todo list", mode: "normal" } });
+  await page.goto(`/#chat=${chat.chatId}`);
   const stack = page.getByTestId("status-stack");
   await expect(stack.getByRole("button", { name: /^Todos/, exact: false })).toHaveAttribute("aria-expanded", "false");
   // A finger cannot find a chip that waits for a hover, so it is always in view and keeps a row of its own.
@@ -464,6 +494,7 @@ test("a lone branch lane's chip sits above the lane, not on its hairline", async
   expect(await page.locator(".status-stack").evaluate((el) => Math.round(el.getBoundingClientRect().height))).toBeGreaterThanOrEqual(44);
   await page.getByRole("button", { name: "Show status" }).click();
   await expect(lane).toBeVisible();
+});
 });
 
 test("the drawer is a modal: the chat behind it is inert, Tab stays inside, and it hands the focus back", async ({ page }) => {

@@ -1756,6 +1756,13 @@ export type SidebarStyle = z.infer<typeof sidebarStyleSchema>;
 /** How a turn's work is drawn: the card that groups a run's calls as one tile, or the flat line list older versions drew. */
 export const toolStyleSchema = z.enum(["cards", "lines"]);
 export type ToolStyle = z.infer<typeof toolStyleSchema>;
+/**
+ * Where the composer's status pills sit (git, direnv, the queue, todos, jobs, delegated work, the chain): `auto` puts
+ * them in the context panel's sheet on a phone and above the composer elsewhere, `panel` in the context panel on every
+ * screen, `composer` above the composer on every screen.
+ */
+export const statusPlaceSchema = z.enum(["auto", "panel", "composer"]);
+export type StatusPlace = z.infer<typeof statusPlaceSchema>;
 /** Which type the web UI sets in: the font it ships (the same on every machine), or this device's system font. */
 export const uiFontSchema = z.enum(["bundled", "system"]);
 export type UiFont = z.infer<typeof uiFontSchema>;
@@ -1773,7 +1780,7 @@ export interface Bootstrap {
   home: string;
   theme: { active: string; problem?: string };
   /** From config.yml: the shared look (theme null lets theme.yml decide, scale null is 100%). Re-read on every page load. */
-  ui: { theme: ThemeChoice | null; themeScheme: string | null; textScale: number | null; chatWidth: ChatWidth | null; density: Density | null; sidebarStyle: SidebarStyle | null; toolStyle: ToolStyle | null; font: UiFont | null; autocollapseSidebar: boolean; showStatusBar: boolean; herdr: boolean };
+  ui: { theme: ThemeChoice | null; themeScheme: string | null; textScale: number | null; chatWidth: ChatWidth | null; density: Density | null; sidebarStyle: SidebarStyle | null; toolStyle: ToolStyle | null; statusPlace: StatusPlace | null; font: UiFont | null; autocollapseSidebar: boolean; showStatusBar: boolean; herdr: boolean };
   pairing: { urls: string[] };
   /** From config.yml's `breakdown:`: which changed paths a card counts as tests and as generated output (shared/breakdown.ts holds the defaults). */
   breakdown: BreakdownRules;
@@ -2639,6 +2646,8 @@ export interface ServerSettingsValues {
   sidebarStyle: SidebarStyle | null;
   /** null is cards. */
   toolStyle: ToolStyle | null;
+  /** null is auto. */
+  statusPlace: StatusPlace | null;
   /** null is the bundled font. */
   font: UiFont | null;
   autocollapseSidebar: boolean;
@@ -2902,6 +2911,7 @@ export const settingsPatchSchema = z
     density: densitySchema.nullable().optional(),
     sidebarStyle: sidebarStyleSchema.nullable().optional(),
     toolStyle: toolStyleSchema.nullable().optional(),
+    statusPlace: statusPlaceSchema.nullable().optional(),
     font: uiFontSchema.nullable().optional(),
     autocollapseSidebar: z.boolean().optional(),
     showStatusBar: z.boolean().optional(),

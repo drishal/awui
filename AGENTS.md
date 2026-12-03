@@ -260,6 +260,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   highlight.ts, file-bus.ts   The file viewer's colours (a small tokenizer, no dependency); opening it from any path on the page.
   shortcuts.ts                Every key the app answers: the shortcut sheet's table, and the palette's hints.
   split-layout.ts             Main/side width ratio and pointer/keyboard separator. Saved only when settled; preserves editor and attached-file identity during Make main, not a transcript store.
+  status-place.ts             Where the composer's status pills sit (config.yml's `status_place`): the context panel's slot the composer
+                              portals its stack into (a phone's sheet under `auto`, everywhere under `panel`), and the counts its button shows.
   project-icons.ts            The badges' icons (SessionsOverview.icons, saves laid over them) as one store; ProjectBadge, ProjectGlyph
                               and ProjectIconDialog draw them and the picker.
   themes.ts                   The theme choices as one list for the theme menu, the palette, and Settings (System, Light, Dark, then

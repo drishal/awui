@@ -8,7 +8,7 @@ import path from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
-import { chatWidthSchema, densitySchema, NORMALIZER_BACKENDS, sidebarStyleSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type Density, type SidebarStyle, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
+import { chatWidthSchema, densitySchema, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
 
 export const CONFIG_FILE = "config.yml";
@@ -35,6 +35,8 @@ export interface UiSettings {
   sidebarStyle: SidebarStyle | null;
   /** How a turn's work is drawn; null: cards. */
   toolStyle: ToolStyle | null;
+  /** Where the composer's status pills sit; null: auto (the context sheet on a phone, above the composer elsewhere). */
+  statusPlace: StatusPlace | null;
   /** The web UI's type; null: the bundled font. */
   font: UiFont | null;
   /** Work with herdr (config.yml's `herdr`, or AWUI_HERDR): atui reads it to report its chats to a herdr pane. */
@@ -317,6 +319,8 @@ const schema = z
     sidebar_style: sidebarStyleSchema.optional(),
     /** How a turn's work is drawn: the card (today's look), or the flat line list older versions drew. */
     tool_style: toolStyleSchema.optional(),
+    /** Where the composer's status pills sit: auto (the context sheet on a phone), panel (the context panel everywhere), or composer. */
+    status_place: statusPlaceSchema.optional(),
     /** The web UI's type: the bundled font (the same on every machine), or each device's system font. */
     font: uiFontSchema.optional(),
     /** Work with herdr (herdr.ts, atui/herdr.ts); on unless false. */
@@ -557,6 +561,7 @@ export function uiSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv = p
     density: c?.density ?? null,
     sidebarStyle: c?.sidebar_style ?? null,
     toolStyle: c?.tool_style ?? null,
+    statusPlace: c?.status_place ?? null,
     font: c?.font ?? null,
     herdr: herdrEnabled(c, env),
   };

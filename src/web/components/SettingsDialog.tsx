@@ -13,7 +13,7 @@
 // section with a way back.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
+import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
 import { asHarnessId } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { Dialog } from "./Dialog.js";
@@ -236,6 +236,7 @@ interface Draft {
   density: Density;
   sidebarStyle: SidebarStyle;
   toolStyle: ToolStyle;
+  statusPlace: StatusPlace;
   font: UiFont;
   autocollapseSidebar: boolean;
   showStatusBar: boolean;
@@ -285,6 +286,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     density: v.density ?? "comfortable",
     sidebarStyle: v.sidebarStyle ?? "separated",
     toolStyle: v.toolStyle ?? "cards",
+    statusPlace: v.statusPlace ?? "auto",
     font: v.font ?? "bundled",
     autocollapseSidebar: v.autocollapseSidebar,
     showStatusBar: v.showStatusBar,
@@ -339,6 +341,9 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   // Cards are the default: saved as no setting at all.
   const toolStyle = d.toolStyle === "cards" ? null : d.toolStyle;
   if (toolStyle !== v.toolStyle) p.toolStyle = toolStyle;
+  // Automatic is the default: saved as no setting at all.
+  const statusPlace = d.statusPlace === "auto" ? null : d.statusPlace;
+  if (statusPlace !== v.statusPlace) p.statusPlace = statusPlace;
   // The bundled font is the default: saved as no setting at all.
   const font = d.font === "bundled" ? null : d.font;
   if (font !== v.font) p.font = font;
@@ -556,6 +561,7 @@ export function SettingsDialog({
         patch.density !== undefined ||
         patch.sidebarStyle !== undefined ||
         patch.toolStyle !== undefined ||
+        patch.statusPlace !== undefined ||
         patch.font !== undefined ||
         patch.autocollapseSidebar !== undefined ||
         patch.showStatusBar !== undefined ||
@@ -569,6 +575,7 @@ export function SettingsDialog({
           density: next.values.density,
           sidebarStyle: next.values.sidebarStyle,
           toolStyle: next.values.toolStyle,
+          statusPlace: next.values.statusPlace,
           font: next.values.font,
           autocollapseSidebar: next.values.autocollapseSidebar,
           showStatusBar: next.values.showStatusBar,
@@ -1070,6 +1077,30 @@ export function SettingsDialog({
                       { value: "lines", label: "Lines", title: "A line per call" },
                     ]}
                     onChange={(toolStyle) => update({ toolStyle })}
+                  />
+                </FormRow>
+                <FormRow
+                  row="status"
+                  hidden={!shows("look", "status")}
+                  label="Status indicators"
+                  desc={
+                    draft.statusPlace === "panel"
+                      ? "Git, direnv, the queue, todos and jobs sit in the context panel on every screen; its button counts them while it is shut."
+                      : draft.statusPlace === "composer"
+                        ? "Git, direnv, the queue, todos and jobs sit above the composer on every screen, phones too."
+                        : "Above the composer on a desk; in the context panel's sheet on a phone, where they would cost the conversation its height."
+                  }
+                >
+                  <Segmented<StatusPlace>
+                    label="Status indicators"
+                    value={draft.statusPlace}
+                    disabled={!editable}
+                    options={[
+                      { value: "auto", label: "Automatic", title: "The context panel on a phone, above the composer elsewhere" },
+                      { value: "panel", label: "Context panel", title: "In the context panel on every screen" },
+                      { value: "composer", label: "Composer", title: "Above the composer on every screen" },
+                    ]}
+                    onChange={(statusPlace) => update({ statusPlace })}
                   />
                 </FormRow>
                 <FormRow row="font" hidden={!shows("look", "font")} label="Font" desc={draft.font === "system" ? "This device's own system font, as other apps here use." : `${BUNDLED_FONT}, shipped with awui, so every device reads the same.`}>

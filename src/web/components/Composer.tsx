@@ -7,6 +7,7 @@
 // an image becomes an `@path` reference when the project has it (matched by
 // name: file-drop.ts), else offers to be added to the project first.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { type ChainStep, type ConfigPatch, type DelegatedTaskView, IMAGE_MIME_TYPES, type HarnessStatus, type ImageAttachment, type InteractionAnswer, MAX_IMAGES, MAX_PASTE_BYTES, type PasteAttachment, type QueueState, type SendMode, type SlashCommand, type UsageLimits } from "../../shared/protocol.js";
 import { api, errorText, idempotencyKey } from "../api.js";
 import type { ChatState } from "../chat-state.js";
@@ -48,6 +49,7 @@ import { durationMs, glide, handheld, land, motionOff, peekBox, pending as pendi
 import { composerFolded } from "../composer-fold.js";
 import { DirenvRow, GitPanel, GitRow } from "./GitStatusView.js";
 import { useGitStatus } from "../git.js";
+import { setDockContents, useDockSlot, useStatusInPanel, type DockContents } from "../status-place.js";
 import { jobProgress } from "../job-progress.js";
 import { chatJobs, FINISHED_SHOWN_MS, shownJobs } from "../jobs.js";
 import { buildTurns } from "../turns.js";
@@ -170,6 +172,13 @@ export function Composer({
   // the frame a chat lands instead of gaining its branch lane a round trip later.
   const { git, direnv, at: gitAt, refresh: refreshGit } = useGitStatus(chat.chatId, chat.status, chat.workspace.path);
   const [gitOpen, setGitOpen] = useState(false);
+  // Where the status pills sit (status-place.ts): in the context panel, they are drawn into its slot while it shows
+  // its cards, and into an element that is never attached while it does not, so the stack keeps its state and count.
+  const inPanel = useStatusInPanel();
+  const dockSlot = useDockSlot(chat.chatId);
+  const parking = useMemo(() => document.createElement("div"), []);
+  const reportDock = useCallback((contents: DockContents) => setDockContents(chat.chatId, contents), [chat.chatId]);
+  useEffect(() => () => setDockContents(chat.chatId, { news: 0, present: false }), [chat.chatId]);
   // Images are per chat like the text draft: the composer remounts on a tab switch
   // (App.tsx keys it by chatId), and a draft's pictures must come back with it.
   const [images, setImages] = useState<PendingImage[]>(() => draftImages(chat.chatId));
@@ -957,7 +966,8 @@ export function Composer({
           }}
         />
       ) : null}
-      <StatusStack
+      {(() => {
+        const stack = <StatusStack
         chatId={chat.chatId}
         workspaceId={chat.workspace.id}
         queue={chat.queue}
@@ -979,7 +989,11 @@ export function Composer({
         {...(onReview ? { onReview } : {})}
         {...(onOpenTask ? { onOpenTask } : {})}
         {...(onCancelTask ? { onCancelTask } : {})}
-      />
+        inPanel={inPanel}
+        onContents={reportDock}
+      />;
+        return inPanel ? createPortal(stack, dockSlot ?? parking) : stack;
+      })()}
       {gitOpen && git ? <GitPanel chatId={chat.chatId} git={git} at={gitAt} onRefresh={refreshGit} onClose={() => setGitOpen(false)} /> : null}
       {stopped && !busy && pending.length === 0 && !closed ? (
         <LimitRecovery

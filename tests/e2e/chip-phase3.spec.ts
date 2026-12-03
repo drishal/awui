@@ -97,12 +97,16 @@ test("fine pointer: open chip hover/press clip stays on the 999px pill, not the 
 });
 
 test.describe("coarse pointer", () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  // A touch tablet: a phone keeps no dock above the composer (status-place.ts), a tablet does, with a finger's chip.
+  test.use({ viewport: { width: 834, height: 1112 }, hasTouch: true, isMobile: true });
 
-  test("chip face stays at dock tint at rest and is never blurred", async ({ page }) => {
-    await signInAndOpen(page);
-    await newChat(page);
-    await sendAndWait(page, "make a todo list");
+  test("chip face stays at dock tint at rest and is never blurred", async ({ page, request }) => {
+    // Made through the API: a tablet's sidebar is a drawer, and this test is about the dock, not getting to it.
+    const root = process.env.AWUI_E2E_ROOT as string;
+    const ws = (await (await request.post("/api/workspaces/open", { data: { path: `${root}/alpha` } })).json()) as { id: string };
+    const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
+    await request.post(`/api/chats/${chat.chatId}/messages`, { data: { text: "make a todo list", mode: "normal" } });
+    await page.goto(`/#chat=${chat.chatId}`);
     const face = page.getByTestId("status-stack").locator(".chip-face").first();
     await expect(face).toBeVisible();
     await expect.poll(() => bgAlpha(page, ".status-stack .chip-face")).toBeCloseTo(0.92, 2);

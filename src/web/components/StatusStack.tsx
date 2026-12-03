@@ -27,6 +27,7 @@ import { Collapse } from "./Collapse.js";
 import type { ChatJob } from "../jobs.js";
 import { DelegatedTasks } from "./DelegatedTasks.js";
 import { tasksMeta } from "../delegated-tasks.js";
+import type { DockContents } from "../status-place.js";
 import type { DelegatedTaskView } from "../../shared/protocol.js";
 
 /** The kind word a recap row carries as its accessible name's first word: the group header counts the rows, so
@@ -103,6 +104,8 @@ export function StatusStack({
   tasks = [],
   onOpenTask,
   onCancelTask,
+  inPanel = false,
+  onContents,
 }: {
   chatId: string;
   workspaceId: string;
@@ -139,9 +142,15 @@ export function StatusStack({
   /** Open a task's child chat; Cancel stops it. Both absent where there is no room for a third chat. */
   onOpenTask?: (task: DelegatedTaskView) => void;
   onCancelTask?: (task: DelegatedTaskView) => void;
+  /** Drawn in the context panel (status-place.ts), not above the composer: always open, and no hide chip, since the panel is what folds it. */
+  inPanel?: boolean;
+  /** What the stack holds: the panel's idle check, and the header's badge while the cards are out of sight. */
+  onContents?: (contents: DockContents) => void;
 }) {
   const key = `stack.${chatId}`;
-  const [hidden, setHidden] = useState(() => load<boolean>(key, false));
+  const [hiddenSaved, setHidden] = useState(() => load<boolean>(key, false));
+  // The panel is the fold there: a stack someone hid above the composer still shows in it.
+  const hidden = !inPanel && hiddenSaved;
   // A phone's dock is a shelf: a card starts shut on its head (the title and its count) and opens on a tap, so the
   // conversation keeps the screen. A desk has the height to open its groups, but its todos wait for a run to work:
   // the head's count says all a settled chat needs, and the transcript keeps the height.
@@ -212,6 +221,10 @@ export function StatusStack({
   const showTasks = tasks.length > 0 && onOpenTask !== undefined && onCancelTask !== undefined;
   const count = (background.length > 0 ? 1 : 0) + (jobs ? 1 : 0) + (notice ? 1 : 0) + queued.length + (todos.length > 0 ? 1 : 0) + (lost ? 1 : 0) + chain.length + (tasks.length > 0 ? 1 : 0) + (recap ? 1 : 0);
   const empty = count === 0;
+  // The newest turn's recap is not news: it is there after almost every turn, and a badge that never leaves says nothing.
+  const news = count - (recap ? 1 : 0);
+  const present = !empty || Boolean(base) || Boolean(top);
+  useEffect(() => onContents?.({ news, present }), [news, present, onContents]);
   // The card grows in when something first arrives and shrinks away when the last thing goes, showing what it
   // last held while it shrinks. One already there when the chat opens is simply there.
   const lastCard = useRef<React.ReactNode>(null);
@@ -510,8 +523,8 @@ export function StatusStack({
   if (empty && !lingering && !base && !top) return null;
 
   return (
-    <div className={`status-stack${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}${hidden && !peek ? " is-idle" : ""}${countPeek ? " is-count-peek" : ""}`} data-testid={empty ? undefined : "status-stack"}>
-      <div className="stack-chip-slot">{chip}</div>
+    <div className={`status-stack${inPanel ? " is-in-panel" : ""}${empty ? " is-base-only" : ""}${hidden ? " is-hidden" : ""}${hidden && !peek ? " is-idle" : ""}${countPeek ? " is-count-peek" : ""}`} data-testid={empty ? undefined : "status-stack"}>
+      {inPanel ? null : <div className="stack-chip-slot">{chip}</div>}
       {!empty || lingering ? (
         <Collapse open={!empty && (shownAtMount || entered)}>
           <div className="stack-panel">{card ?? lastCard.current}</div>

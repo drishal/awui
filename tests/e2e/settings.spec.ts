@@ -387,6 +387,54 @@ test.describe("shared look in config.yml", () => {
     await expect(page.locator("html")).not.toHaveAttribute("data-tool-style", "lines");
   });
 
+  test("status_place moves the composer's pills into the context panel on a desk, and back", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const opened = await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } });
+    const workspaceId = ((await opened.json()) as { id: string }).id;
+    const created = await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } });
+    const chatId = (JSON.parse(await created.text()) as { chatId: string }).chatId;
+    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "make a todo list", mode: "normal" } });
+    await page.goto(`${base}/#chat=${chatId}`);
+    const composer = page.locator(".composer");
+    const panel = page.getByRole("complementary", { name: "Chat context" });
+    // Automatic on a desk: the todos sit above the composer, as they always have.
+    await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
+
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Appearance");
+    const row = settings.getByRole("group", { name: "Status indicators" });
+    await expect(row.getByRole("button", { name: "Automatic" })).toHaveAttribute("aria-pressed", "true");
+    await row.getByRole("button", { name: "Context panel" }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).toContain("status_place: panel");
+    await settings.getByRole("button", { name: "Close" }).click();
+
+    // At once: the panel opens for them and they lead its cards; the composer has no stack and no chip left.
+    await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
+    await expect(composer.locator(".status-stack")).toHaveCount(0);
+    // Hiding the panel sends the count to its button, and showing it brings the cards back.
+    await page.getByRole("button", { name: "Hide chat context", exact: true }).click();
+    await page.getByRole("button", { name: "Show chat context, 1 in status", exact: true }).click();
+    await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
+    // And on the next page load.
+    await page.reload();
+    await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
+
+    // Back to automatic leaves no setting behind, and the todos return above the composer.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openSection(settings, "Appearance");
+    await settings.getByRole("group", { name: "Status indicators" }).getByRole("button", { name: "Automatic" }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).not.toContain("status_place");
+    await settings.getByRole("button", { name: "Close" }).click();
+    await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
+    await expect(panel.getByRole("button", { name: /^Todos/ })).toHaveCount(0);
+  });
+
   test("the normalizer backend uses the styled picker and cancels its keyboard selection", async ({ page }) => {
     const { base } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/`);

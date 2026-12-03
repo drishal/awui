@@ -467,3 +467,28 @@ button.chat-path-link:focus-visible {
 .menu-list button:disabled {
   color: var(--muted-text);
 }
+
+/* The context button's count: where the composer's status pills live in the context panel (status-place.ts) and the
+   panel is not showing them, a queued message or a running job shows here as a number on the button's corner, the
+   rail badge's recipe. */
+.head-context {
+  position: relative;
+}
+
+.head-badge {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
