@@ -375,15 +375,28 @@ test("the focus head has a separate All projects back button beside its switch, 
   expect(await betaRow.getAttribute("title")).toBe(`${root}/beta`);
 });
 
+// A run that waits for a stop (the rail test's Working sibling) is stopped however its test ends, pass or fail, so no
+// later test on this shard's server sees a run that never settles.
+let waitingForStop: string | null = null;
+test.afterEach(async ({ request }) => {
+  if (!waitingForStop) return;
+  await request.post(`/api/chats/${waitingForStop}/abort`);
+  waitingForStop = null;
+});
+
 test("a collapsed sidebar leaves a 44 px rail on a wide screen, and nothing narrower", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "settled for the rail");
-  // Working and Waiting are exclusive buckets: a slow sibling supplies the first, an approval the second.
+  // Working and Waiting are exclusive buckets: a sibling that runs until it is stopped supplies the first (a slow
+  // one could settle before the rail is read on a busy machine), an approval the second.
   await newChat(page);
-  await send(page, "slow stream for the rail");
+  await send(page, "halfdone stream for the rail");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  const working = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("chat"));
+  expect(working).toBeTruthy();
+  waitingForStop = working;
   await newChat(page);
   await page.getByRole("button", { name: "New chat in a new tab" }).click();
   await send(page, "please ask first, for the rail");
@@ -425,7 +438,7 @@ test("a collapsed sidebar leaves a 44 px rail on a wide screen, and nothing narr
   await expect(running.locator(".rail-badge")).not.toHaveCSS("box-shadow", "none");
   await expect(running.locator(".rail-badge")).toHaveCSS("color", await paintedColor(page, "--text-2"));
   await running.click();
-  await expect(page.getByRole("menu", { name: "Running", exact: true }).getByRole("menuitem", { name: /slow stream for the rail/ })).toBeVisible();
+  await expect(page.getByRole("menu", { name: "Running", exact: true }).getByRole("menuitem", { name: /halfdone stream for the rail/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(needs).toBeVisible();
 

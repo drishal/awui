@@ -837,7 +837,8 @@ test("compaction has a live row and a lasting boundary after it finishes", async
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "before compaction");
-  await send(page, "/compact");
+  // Held for seconds: the panel below is opened and read while the compaction still runs.
+  await send(page, "/compact slow");
   await expect(page.getByTestId("compaction-live")).toHaveText("Compacting context…");
   await page.getByTestId("context-ring").click();
   const panel = page.getByRole("dialog", { name: "Context and usage" });

@@ -22,6 +22,7 @@
 //              approval, or writes 40 000 characters
 //   "prfail", "prshape" in a chat whose pull request is written by the agent (the GitHub panel): the writer errors, or
 //              answers without the TITLE/BODY shape
+//   "/compact slow" a compaction held for three seconds (any other compaction takes a quarter second)
 //   "halfdone" a command that streams some output and then waits for a stop, so the stop closes it with output
 //   "stopstuck" a call left open, and a stop the harness takes but never settles (until the chat closes)
 //   "midcompact" compact the context inside the run, then carry on
@@ -758,12 +759,14 @@ class FakeLiveChat implements LiveChat {
     this.emit({ type: "title", title: name });
   }
 
-  async compact(): Promise<void> {
+  async compact(instructions?: string): Promise<void> {
     if (this.running) throw new Error("Agent is busy");
     this.emit({ type: "compacting", active: true });
     // A real compaction takes a while. Three chunks (45 ms) is a flicker no one can
     // see or assert; hold it long enough that the status is a state, not a frame.
-    await sleep(Math.max(250, this.delayMs * 3));
+    // `/compact slow` holds it for seconds, for a test that opens a panel while it runs:
+    // a quarter second is gone before a busy machine has drawn the click.
+    await sleep(/\bslow\b/i.test(instructions ?? "") ? 3000 : Math.max(250, this.delayMs * 3));
     this.session.messages = [{ role: "compactionSummary", summary: "fake", tokensBefore: 0 }];
     this.emit({ type: "compacting", active: false });
     this.emit({ type: "notice", level: "info", text: "Compacted conversation" });

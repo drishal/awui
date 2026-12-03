@@ -492,7 +492,7 @@ if every test passes.
   whose output arrives a line at a time), `toolchain` (three calls in one live card, with the last one at its tail),
   `afterreply` (the answer, then a tool call after it), `unfinished` (a call whose result never comes: the run
   settles with it open), `halfdone` (a command that has streamed some output and waits for a stop), `brieffail` / `briefslow` / `briefask` / `brieflong` (in a chat that is handed off with a model-written briefing: the writer errors, never answers until stopped, stops to ask for an approval, or writes 40 000 characters), `prfail` / `prshape` (in a chat whose pull request the GitHub panel has its agent write: the writer errors, or answers without the TITLE/BODY shape), `stopstuck` (a call left open and a stop the harness
-  takes but never settles), `midcompact` (compact inside a run, then carry on),
+  takes but never settles), `midcompact` (compact inside a run, then carry on), `/compact slow` (a compaction held three seconds, to act while it runs),
   `contended` (refuse a prompt while a run is going), `testrun` (a command
   printing a Vitest summary with one failure), `toolfail` (a command call that
   errors), `longlog` (a command printing forty lines, past a framed call's cap), `imagecall` (a read of a picture, its result an image block), `manycalls`
