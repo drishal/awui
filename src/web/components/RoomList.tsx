@@ -9,6 +9,7 @@ import { load, save } from "../storage.js";
 import { ago } from "../turns.js";
 import { shortTokens, tokensOf } from "../usage.js";
 import { IconArchive, IconChevronDown, IconPlus, IconRefresh, IconRooms } from "../icons.js";
+import { Collapse } from "./Collapse.js";
 
 const STATUS_LABEL: Record<RoomSummary["status"], string> = {
   idle: "Idle",
@@ -90,7 +91,7 @@ export function RoomList({
           </button>
         </span>
       </div>
-      {open ? (
+      <Collapse open={open} unfurl>
         <ul className="session-sublist" aria-label="Rooms">
           {error ? <li className="sidebar-note is-warning">{error}</li> : null}
           {live.map((room) => (
@@ -155,7 +156,7 @@ export function RoomList({
             : null}
           {loading && rooms === null ? <li className="sidebar-note">Loading rooms…</li> : null}
         </ul>
-      ) : null}
+      </Collapse>
     </li>
   );
 }

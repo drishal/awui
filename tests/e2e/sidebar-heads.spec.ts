@@ -23,6 +23,67 @@ const painted = (page: Page, token: string): Promise<string> =>
     return `rgb(${r}, ${g}, ${b})`;
   }, token);
 
+/** Press a folder's toggle and sample its rows' height and its chevron's turn every frame for half a second. */
+const foldFrames = (page: Page) =>
+  page.evaluate(async () => {
+    const group = document.querySelector<HTMLElement>('[data-testid="project-group"]');
+    const toggle = group?.querySelector<HTMLButtonElement>(".project-toggle");
+    const chevron = group?.querySelector<SVGElement>(".group-chevron");
+    if (!group || !toggle || !chevron) throw new Error("no folder");
+    const height = () => group.querySelector(".collapse")?.getBoundingClientRect().height ?? 0;
+    // The chevron's turn in degrees, read from its matrix: 0 open, -90 folded, the spring passing between.
+    const turn = () => {
+      const m = new DOMMatrixReadOnly(getComputedStyle(chevron).transform === "none" ? undefined : getComputedStyle(chevron).transform);
+      return Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI);
+    };
+    const frames: { height: number; turn: number }[] = [{ height: height(), turn: turn() }];
+    toggle.click();
+    const start = performance.now();
+    while (performance.now() - start < 500) {
+      await new Promise((r) => requestAnimationFrame(r));
+      frames.push({ height: height(), turn: turn() });
+    }
+    return frames;
+  });
+
+test("a folder's rows unfurl and fold with its chevron, and cut at once under reduced motion", async ({ page }) => {
+  await useProjectsView(page);
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "a row for the folding folder");
+  await showSidebar(page);
+  if (await page.getByTestId("focused-project").count()) await showAllProjects(page);
+  const group = sidebar(page).getByTestId("project-group").first();
+  const toggle = group.locator(".project-toggle").first();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const between = (frames: { height: number; turn: number }[], full: number) => ({
+    heights: frames.filter((f) => f.height > 2 && f.height < full - 2).length,
+    turns: frames.filter((f) => f.turn < -5 && f.turn > -85).length,
+  });
+
+  // Folding: the rows shrink away over several frames and the chevron turns through the angles between.
+  const shut = await foldFrames(page);
+  const full = shut[0]?.height ?? 0;
+  expect(full).toBeGreaterThan(20);
+  expect(between(shut, full).heights, "the rows pass through heights between open and shut").toBeGreaterThan(2);
+  expect(between(shut, full).turns, "the chevron turns, not snaps").toBeGreaterThan(1);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(group.locator(".session")).toHaveCount(0);
+
+  // Opening: the rows grow back the same way, and land at their full height.
+  const open = await foldFrames(page);
+  expect(between(open, full).heights, "the rows grow in").toBeGreaterThan(2);
+  expect(between(open, full).turns).toBeGreaterThan(1);
+  await expect.poll(() => group.locator(".collapse").evaluate((el) => Math.round(el.getBoundingClientRect().height))).toBe(Math.round(full));
+
+  // Reduced motion: the same press is the plain cut, no frame in between.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const cut = await foldFrames(page);
+  expect(between(cut, full)).toEqual({ heights: 0, turns: 0 });
+  const back = await foldFrames(page);
+  expect(between(back, full)).toEqual({ heights: 0, turns: 0 });
+});
+
 test("a calendar heading is a sentence-case signpost, not a title", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

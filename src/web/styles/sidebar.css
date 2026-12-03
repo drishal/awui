@@ -893,12 +893,12 @@ body.is-resizing .session-active-bg {
    from the folder's badge, so a long list reads as folders holding chats rather than one flat column. The line is
    centred under the badge (the head's 8px inset plus half its 10px mark court) and stops short of the last row;
    the rows, their date labels, "Show more" and the active wash all move in by the same indent. */
-.folder-group > .session-sublist {
+.folder-group > .collapse > .collapse-inner > .session-sublist {
   --tree-indent: 14px;
   padding-left: var(--tree-indent);
 }
 
-.folder-group > .session-sublist::before {
+.folder-group > .collapse > .collapse-inner > .session-sublist::before {
   content: "";
   position: absolute;
   /* Under the badge's centre: the head's inset (--folder-inset, which the comfortable pitch widens) plus half the
@@ -912,7 +912,7 @@ body.is-resizing .session-active-bg {
 }
 
 /* The badge is the folder's colour on the line too: the current folder's line takes a touch of the accent. */
-.folder-group.is-current > .session-sublist::before {
+.folder-group.is-current > .collapse > .collapse-inner > .session-sublist::before {
   background: color-mix(in srgb, var(--accent) 35%, var(--hairline));
 }
 
@@ -1182,10 +1182,12 @@ body.is-resizing .session-active-bg {
   font-family: var(--font-sans);
 }
 
+/* A folder's chevron turns with its rows (Collapse.tsx unfurls them on --spring over --dur-open): the same clock
+   and the same slight over-turn as the transcript's disclosure chevrons, so the head and the list land together. */
 .group-chevron {
   flex: none;
   color: var(--muted-text);
-  transition: transform 0.12s ease;
+  transition: transform var(--dur-open) var(--spring);
 }
 
 .project-group:not(.is-open) .group-chevron {

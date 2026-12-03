@@ -44,6 +44,7 @@ import { plainTitle } from "../plain-title.js";
 import { drawsMarkColumn, rowState, rowSubline, rowTitle, runElapsed, type TagFact } from "../session-state.js";
 import { matchSpan } from "../sidebar-filter.js";
 import { type Box, firstLineBox, glide, handoff, MORPH_IN_MS } from "../morph.js";
+import { Collapse } from "./Collapse.js";
 import { boxOf } from "../measure.js";
 import { setBackdropSource } from "../backdrop-live.js";
 
@@ -802,12 +803,12 @@ function SectionList({
           </span>
         )}
       </div>
-      {open ? (
+      <Collapse open={open} unfurl>
         <ul className="session-sublist">
           <ActiveWash />
           {sessions.map(row)}
         </ul>
-      ) : null}
+      </Collapse>
     </li>
   );
 }
@@ -1057,7 +1058,7 @@ function ProjectGroupView({
           <IconPlus size={13} />
         </button>
       </div>
-      {open ? (
+      <Collapse open={open} unfurl>
         <ul className="session-sublist">
           <ActiveWash />
           {rows}
@@ -1072,7 +1073,7 @@ function ProjectGroupView({
             </li>
           ) : null}
         </ul>
-      ) : null}
+      </Collapse>
     </li>
   );
 }
