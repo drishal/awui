@@ -25,8 +25,14 @@ afterEach(async () => {
 
 const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "list_profiles", "pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "schedule_heartbeat", "memory_propose", "routine_propose"];
 
+/**
+ * The wake window these tests run with: the server's 2.5 s, cut so a test that waits past it does not idle. Still
+ * well beyond a fake child's whole run, so three near-simultaneous finishes land inside one window.
+ */
+const WAKE_MS = 600;
+
 async function setup(options: Parameters<typeof makeTestApp>[0] = {}) {
-  const app = await makeTestApp(options);
+  const app = await makeTestApp({ wakeCoalesceMs: WAKE_MS, ...options });
   t = app;
   const agent = await signedIn(app);
   const ws = (await agent.post("/api/workspaces/open").send({ path: app.project })).body as WorkspaceInfo;
@@ -978,7 +984,9 @@ describe("finish delivery", () => {
   });
 
   it("coalesces three near-simultaneous finishes into one message", async () => {
-    const { app, agent, chat, token } = await setup();
+    // The window itself is under test: the server's own, so three delegations made one after another on a busy
+    // machine still finish inside it.
+    const { app, agent, chat, token } = await setup({ wakeCoalesceMs: 2_500 });
     const tasks = [];
     for (const role of ["one", "two", "three"]) tasks.push(await delegate(agent, token, { brief: `check the lockfile ${role}`, title: `Check ${role}` }));
     await waitUntil(() => reportPrompts(app, chat.chatId).length > 0, 8000, "one report for three tasks");
@@ -995,7 +1003,7 @@ describe("finish delivery", () => {
     const waited = await call(agent, token, "thread_wait", { taskIds: [started.taskId], waitMs: 10_000 });
     expect((waited.body.data as { tasks: DelegatedTaskView[] }).tasks[0]?.outcome).toBe("done");
     // Past the coalescing window: the read was the delivery, so nothing is sent.
-    await sleep(3000);
+    await sleep(WAKE_MS * 2);
     expect(reportPrompts(app, chat.chatId)).toEqual([]);
     const store = JSON.parse(readFileSync(path.join(app.stateDir, "orchestration", "tasks.json"), "utf8")) as { tasks: Array<{ id: string; wake: { pendingSince: number | null; skipped: string | null } }> };
     expect(store.tasks.find((task) => task.id === started.taskId)?.wake).toMatchObject({ pendingSince: null, skipped: "read by the parent" });
@@ -1218,7 +1226,7 @@ describe("budgets", () => {
     const started = await delegate(agent, token, { brief: "check the changelog" });
     // Reading the result does not overwrite the reason: there was never a pending report.
     await call(agent, token, "thread_wait", { taskIds: [started.taskId], waitMs: 10_000 });
-    await sleep(3000);
+    await sleep(WAKE_MS * 2);
     expect(reportPrompts(app, chat.chatId)).toEqual([]);
     expect(taskRecords(app).find((task) => task.id === started.taskId)?.wake).toMatchObject({ pendingSince: null, skipped: "wakes are off" });
   });

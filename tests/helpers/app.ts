@@ -113,6 +113,8 @@ export async function makeTestApp(options: {
   handoffWriterTimeoutMs?: number;
   /** How long a repeat of a handoff with the same Idempotency-Key waits for the first. */
   handoffWaitMs?: number;
+  /** How long a parent's finished delegated tasks gather before one report wakes it (the server's default is 2.5 s). */
+  wakeCoalesceMs?: number;
   /** Serve the Settings routes over a config.yml in this test's own settings folder. */
   withSettings?: boolean;
   /** A built web folder to serve (the compressed static assets); null in most tests. */
@@ -286,6 +288,7 @@ export async function makeTestApp(options: {
     limits,
     ...(options.handoffWriterTimeoutMs !== undefined ? { handoffWriterTimeoutMs: options.handoffWriterTimeoutMs } : {}),
     ...(options.handoffWaitMs !== undefined ? { handoffWaitMs: options.handoffWaitMs } : {}),
+    ...(options.wakeCoalesceMs !== undefined ? { orchestrationWakeCoalesceMs: options.wakeCoalesceMs } : {}),
     ...(options.orchestrationPeers ? { orchestrationPeers: options.orchestrationPeers } : {}),
     ...(meshDeps ? { mesh: meshDeps } : {}),
     notifier,

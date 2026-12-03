@@ -251,7 +251,9 @@ describe("board runs", () => {
       const room = await makeRoom(a, ws.id, [{ botId: lead.id, handle: "atlas" }]);
       // The fake's ask waits for an answer forever; the turn's wall clock is what ends it,
       // and the card must not outlive the turn (a phantom "waiting for you").
-      await a.patch(`/api/rooms/${room.room.id}`).send({ budgets: { turnWallClockMs: 10_000 } });
+      // Set through the manager: the route's 10 s floor is the person's, and the store takes two seconds, which
+      // keeps this test from idling eight seconds for a turn it only needs to see end.
+      await t.boards.patchRoom(room.room.id, { budgets: { turnWallClockMs: 2_000 } });
       await send(a, room.room.id, "ask");
       const asking = await waitRecords(a, room.room.id, (s) => s.pending.length > 0);
       expect(asking.pending).toHaveLength(1);

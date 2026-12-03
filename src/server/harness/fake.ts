@@ -881,7 +881,18 @@ class FakeLiveChat implements LiveChat {
         // A provider wait, as Hermes reports one: the harness's own status line, then cleared.
         this.emit({ type: "extension_status", key: "fake:status", text: "Provider temporarily unavailable — retrying in 2s (cycle 1/5)" });
         if (signal.aborted) throw new Aborted();
-        await sleep(1500);
+        // A stop ends the wait at once, as a real harness's retry timer does: a plain sleep held every close of a
+        // chat whose prompt merely contained the word (a handoff's briefing does) for the full second and a half.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, 1500);
+          function done() {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+          }
+          signal.addEventListener("abort", done, { once: true });
+        });
+        if (signal.aborted) throw new Aborted();
         this.emit({ type: "extension_status", key: "fake:status", text: null });
       }
       if (/\blongcode\b/i.test(text)) {

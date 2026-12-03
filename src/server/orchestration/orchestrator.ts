@@ -195,6 +195,8 @@ export interface OrchestratorDeps {
   trees?: WorktreeService;
   /** `<stateDir>/orchestration/tasks.json`; null keeps the records in memory only (tests). */
   file: string | null;
+  /** How long a parent's finished children gather before one report wakes it (WAKE_COALESCE_MS; tests shorten it). */
+  wakeCoalesceMs?: number;
   /** `<stateDir>/orchestration/decisions.json`; null keeps the records in memory only (tests). */
   decisionsFile?: string | null;
   /**
@@ -2899,7 +2901,7 @@ export class Orchestrator {
     task.wake.pendingSince = Date.now();
     task.wake.deliveredAt = null;
     task.wake.attempts = 0;
-    this.scheduleFlush(this.wakeKeyOf(task), WAKE_COALESCE_MS);
+    this.scheduleFlush(this.wakeKeyOf(task), this.deps.wakeCoalesceMs ?? WAKE_COALESCE_MS);
   }
 
   /** One timer per parent: reports queued inside its window flush together, and a second timer would only wait. */

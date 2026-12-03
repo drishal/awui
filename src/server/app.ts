@@ -347,6 +347,8 @@ export interface AppDeps {
   handoffWriterTimeoutMs?: number;
   /** How long a repeat of a handoff request with the same Idempotency-Key waits for the first (default a writer's timeout and a little more). */
   handoffWaitMs?: number;
+  /** How long a parent's finished delegated tasks gather before one report wakes it (default 2.5 s; tests shorten it). */
+  orchestrationWakeCoalesceMs?: number;
   /**
    * The mesh peers a delegation may name (manager.ts), read at each use. Absent leaves every
    * peer task refused with mesh_off; production wires it from config.yml's `mesh:` block.
@@ -858,6 +860,7 @@ export async function createApp(deps: AppDeps) {
     ...(projectTrees ? { trees: projectTrees } : {}),
     ...(integrationLedger ? { review: integrationLedger } : {}),
     file: deps.stateDir ? path.join(deps.stateDir, "orchestration", "tasks.json") : null,
+    ...(deps.orchestrationWakeCoalesceMs !== undefined ? { wakeCoalesceMs: deps.orchestrationWakeCoalesceMs } : {}),
     decisionsFile: deps.stateDir ? path.join(deps.stateDir, "orchestration", "decisions.json") : null,
     routineProposalsFile: deps.stateDir ? path.join(deps.stateDir, "orchestration", "routine-proposals.json") : null,
     // A person's Accept on a `routine_propose` card creates through the dialog's own save, below.
