@@ -110,6 +110,18 @@
   .terminal-head {
     padding: 10px 8px 10px 14px;
   }
+
+  /* The sheet rises by itself (above) and sinks back the same way; the slot around it does not drift sideways as a
+     desk's pane does, and a transform on it would also make it the fixed sheet's containing block. */
+  .work-panel-slot.is-pane-in,
+  .work-panel-slot.is-pane-out {
+    animation: none;
+  }
+
+  .work-panel-slot.is-pane-out .terminal-window {
+    pointer-events: none;
+    animation: rise-leave var(--dur-hover) var(--ease-out) forwards;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -11,6 +11,7 @@ import {
   IconStash, IconStop, IconSwap, IconTerminal, IconTool, IconUndo, IconX,
 } from "../icons.js";
 import { rankItems, type PaletteItem } from "../palette.js";
+import { useSheetClose } from "../hooks.js";
 
 const PAGE = 8;
 
@@ -121,6 +122,9 @@ function iconFor(id: string): ReactNode {
 
 export function CommandPalette({ items, onClose, onPreviewEnd }: { items: PaletteItem[]; onClose: () => void; /** Undo what a highlighted item's `preview` showed. */ onPreviewEnd?: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Escape and a click outside play the dialog's exit first (motion.css); choosing a command closes at once, so the
+  // surface it opens is never drawn under a palette still on its way out.
+  const { leaving, close: dismiss } = useSheetClose(onClose);
   const listRef = useRef<HTMLUListElement>(null);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -184,14 +188,14 @@ export function CommandPalette({ items, onClose, onPreviewEnd }: { items: Palett
   return (
     <dialog
       ref={ref}
-      className="palette"
+      className={`palette${leaving ? " is-leaving" : ""}`}
       aria-label="Commands"
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        dismiss();
       }}
       onClick={(e) => {
-        if (e.target === ref.current) onClose();
+        if (e.target === ref.current) dismiss();
       }}
     >
       <div className="palette-body">

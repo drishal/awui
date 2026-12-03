@@ -95,6 +95,7 @@ export function SidePane({
   onOpenChat,
   onClose,
   onSignedOut,
+  motion = "",
 }: {
   /** A chat to show at once (Open beside); none: the picker. */
   initial: ChatSnapshot | null;
@@ -115,6 +116,8 @@ export function SidePane({
   onOpenChat: (chatId: string) => void;
   onClose: () => void;
   onSignedOut: () => void;
+  /** The pane's arrival or exit class (App's usePane): it springs in when opened and slides out when closed. */
+  motion?: string;
 }) {
   const { chat, setChat, conn } = useChatStream({ onSignedOut, hash: false });
   const [opening, setOpening] = useState<ProjectSession | null>(null);
@@ -181,7 +184,7 @@ export function SidePane({
   };
 
   return (
-    <section className="side-pane" data-pane="side" aria-label="Chat beside">
+    <section className={`side-pane${motion}`} data-pane="side" aria-label="Chat beside">
       <header className="side-head">
         {chat ? (
           <div className="side-title">

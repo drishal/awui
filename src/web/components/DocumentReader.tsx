@@ -22,7 +22,7 @@ function SourceTable({ text, separator }: { text: string; separator: string }) {
   </div>;
 }
 
-export function DocumentReader({ workspace, request, onClose }: { workspace: WorkspaceInfo; request: string | null; onClose: () => void }) {
+export function DocumentReader({ workspace, request, motion = "", onClose }: { workspace: WorkspaceInfo; request: string | null; /** The pane's arrival or exit class (App's usePane). */ motion?: string; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<string[]>([]);
   const [searching, setSearching] = useState(false);
@@ -86,7 +86,7 @@ export function DocumentReader({ workspace, request, onClose }: { workspace: Wor
       if (selected) select(selected);
     }
   };
-  return <section className="document-reader" aria-label="Project document" onKeyDown={e => { if (e.key === "Escape" && !query) { e.stopPropagation(); onClose(); } }}>
+  return <section className={`document-reader${motion}`} aria-label="Project document" onKeyDown={e => { if (e.key === "Escape" && !query) { e.stopPropagation(); onClose(); } }}>
     <header className="document-head">
       <IconFile size={16} />
       <h2>{path || "Read a document"}</h2>

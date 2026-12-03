@@ -278,7 +278,8 @@
 
 /* Dialogs rise into place over a fading backdrop, a little past it and back. No scale, so their text stays sharp
    while they move (see the pops above). */
-.dialog[open] {
+.dialog[open],
+.palette[open] {
   animation: dialog-in var(--dur-spring) var(--spring);
 }
 
@@ -293,16 +294,19 @@
    opacity animates is drawn by the compositor as a filter group, and the blur then drops out for a frame or two
    (the scrim reads as a plain, more transparent dim) whenever something else repaints — a click inside Settings,
    a panel opening. Animating the filter and the colour themselves keeps the blur applied for the whole move. */
-.dialog[open]::backdrop {
+.dialog[open]::backdrop,
+.palette[open]::backdrop {
   animation: scrim-in 0.22s ease;
 }
 
 /* Exit is a short inert phase, so Escape/click never strands focus or accepts actions. */
-.dialog[open].is-leaving {
+.dialog[open].is-leaving,
+.palette[open].is-leaving {
   pointer-events: none;
   animation: dialog-out var(--dur-hover) var(--ease-out) forwards;
 }
-.dialog[open].is-leaving::backdrop {
+.dialog[open].is-leaving::backdrop,
+.palette[open].is-leaving::backdrop {
   animation: scrim-out var(--dur-hover) ease-out forwards;
 }
 @keyframes scrim-in {
@@ -321,6 +325,34 @@
 }
 @keyframes dialog-out {
   to { opacity: 0; transform: translateY(8px); }
+}
+
+/* A pane beside the chat (the document reader, the terminal, the chat beside, the wide context panel) that a person
+   opens from the header: it lands from the side it lives on, on the spring, and leaves the same way, quick and eased
+   out (usePane in hooks.ts keeps it mounted through the exit). Opacity and a short drift, never a width or a scale, so
+   the chat beside it reflows once and the pane's text stays sharp. A pane already open when the page loads, or one
+   that remounts while open, wears neither class. */
+.is-pane-in {
+  animation: pane-in var(--dur-spring) var(--spring);
+}
+
+.is-pane-out {
+  pointer-events: none;
+  animation: pane-out var(--dur-hover) var(--ease-out) forwards;
+}
+
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+@keyframes pane-out {
+  to {
+    opacity: 0;
+    transform: translateX(16px);
+  }
 }
 @keyframes fade-out {
   to { opacity: 0; }

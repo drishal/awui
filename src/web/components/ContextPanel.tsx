@@ -49,6 +49,8 @@ export interface ContextRailProps extends ContextActions {
   onClose: () => void;
   /** The composer shows the branch, diff, and context ring while this is true; the rail never repeats them. */
   composerVisible: boolean;
+  /** The pane's arrival or exit class when its header button opens or shuts it (App's usePane); the inline panel only. */
+  motion?: string;
 }
 
 type Props = ContextRailProps;
@@ -73,7 +75,7 @@ function ChapterMarkView({ mark }: { mark: ChapterMark }) {
   );
 }
 
-export function ContextPanel({ chat, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
+export function ContextPanel({ chat, motion = "", expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
   // The rail is always there, being 240–280px wide is a choice: its rows are the reason for the width, so an
   // empty rail keeps its 40px and one with something to say opens by itself. `asked` is the person overruling
   // that — true when they opened an empty rail, false when they folded a busy one away.
@@ -331,7 +333,7 @@ export function ContextPanel({ chat, expanded = true, activeChapterId = null, on
   const openDetail = () => { setToggling(true); setAsked(true); onOpen(); };
   const closeDetail = () => { setToggling(true); setAsked(false); onClose(); };
   return <aside
-    className={`context-panel${detail ? " is-expanded" : " is-collapsed"}`}
+    className={`context-panel${detail ? " is-expanded" : " is-collapsed"}${motion}`}
     aria-label="Chat context"
     // The rail's width animates for a person's own fold only (the stylesheet listens for this attribute):
     // a session switch changes the width because the new chat has other rows, and sliding it re-lays-out

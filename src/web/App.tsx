@@ -29,6 +29,8 @@ import { RoomHeadActions, RoomHeadSub } from "./components/RoomHeader.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { landTitle, viewTransition } from "./morph.js";
+import { useLeave, usePane } from "./hooks.js";
+import { useMenuKeys } from "./menu-focus.js";
 import type {
   SessionMarkState,
   ChatSnapshot,
@@ -335,6 +337,8 @@ export function App() {
   /** The races panel: one comparison by id (just started, or reopened), or the list. */
   const [racesOpen, setRacesOpen] = useState<{ raceId: string | null } | null>(null);
   const [contextClosed, setContextClosed] = useState(false);
+  /** The wide context panel opens and shuts from its header button as a pane (usePane): on the spring, then out quickly. */
+  const contextPane = usePane(contextClosed ? null : true);
   const [contextSheet, setContextSheet] = useState(false);
   /** The prompt turn in view, as Conversation's one scroll answer reads it: the Chapters card marks it. */
   const [activeChapter, setActiveChapter] = useState<string | null>(null);
@@ -343,11 +347,11 @@ export function App() {
   const chapterNonce = useRef(0);
   const [toolPanel, setToolPanel] = useState<null | "terminal" | "github">(null);
   const [toolWorkspace, setToolWorkspace] = useState<WorkspaceInfo | null>(null);
+  // No whole-surface swap: the terminal is a pane with its own arrival and the GitHub panel a dialog with its own rise,
+  // and both still move while a run streams (a view transition would not start then).
   const openTool = (kind: "terminal" | "github", ws = workspace) => {
-    surfaceSwap(() => {
-      setToolWorkspace(ws);
-      setToolPanel(kind);
-    });
+    setToolWorkspace(ws);
+    setToolPanel(kind);
   };
   const [pickerOpen, setPickerOpen] = useState(false);
   /** Bumped when a folder is picked by hand (the picker, a project's +): the sidebar's list follows that folder. */
@@ -356,6 +360,13 @@ export function App() {
   const [query, setQuery] = useState("");
   const [opening, setOpening] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  /** The chat menu furls back into its ⋯ as it closes (motion.css's .menu-list.is-leaving). */
+  const menuLeave = useLeave(menuOpen);
+  // Its keys are every menu's (menu-focus.ts): the first item takes the focus, the arrows rove, and Escape from
+  // anywhere closes it and hands the focus back to the ⋯.
+  const chatMenuList = useRef<HTMLUListElement>(null);
+  const chatMenuButton = useRef<HTMLButtonElement>(null);
+  const chatMenuKeys = useMenuKeys(chatMenuList, { open: menuOpen, close: () => setMenuOpen(false), opener: chatMenuButton });
   const [renameOpen, setRenameOpen] = useState(false);
   /** The guest link's URL once created (Share); null when the dialog is closed. */
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -392,6 +403,7 @@ export function App() {
   const [readingDocument, setReadingDocument] = useState<{ workspaceId: string; path: string | null } | null>(null);
   useDocumentRequests((path) => { if (chat) { setViewer(null); setReadingDocument({ workspaceId: chat.workspace.id, path }); } });
   if (readingDocument && (!chat || chat.workspace.id !== readingDocument.workspaceId || room.roomId)) setReadingDocument(null);
+  const documentPane = usePane(readingDocument);
   /** The saved prompts' manager: open, perhaps starting a new prompt from a draft. */
   const [promptsOpen, setPromptsOpen] = useState<{ draft?: string } | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -408,6 +420,10 @@ export function App() {
   const [wide, setWide] = useState(() => window.matchMedia(SPLIT_QUERY).matches);
   const splitViewport = useRef<HTMLDivElement>(null);
   const split = useSplitLayout(splitViewport, toolPanel === "terminal");
+  // The panes beside the chat open on the spring and leave quickly (usePane, motion.css): each keeps the last thing it
+  // showed while it slides out. The GitHub panel is a dialog with its own rise and exit, so only the terminal is a pane.
+  const sidePane = usePane(side);
+  const terminalPane = usePane(toolPanel === "terminal" && toolWorkspace ? toolWorkspace : null);
   const mainDraft = useRef<(() => void) | null>(null);
   const sideDraft = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -2971,13 +2987,13 @@ export function App() {
               </button>
               {chatMenu ? (
                 <div className="menu">
-                  <button type="button" className="icon-btn" aria-label="Chat actions" aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen((v) => !v)}>
+                  <button ref={chatMenuButton} type="button" className="icon-btn" aria-label="Chat actions" aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen((v) => !v)}>
                     <IconMore size={18} />
                   </button>
-                  {menuOpen ? (
+                  {menuLeave.render ? (
                     <>
-                      <div className="menu-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />
-                      <ul className="menu-list" role="menu" onKeyDown={(e) => e.key === "Escape" && setMenuOpen(false)}>
+                      {menuOpen ? <div className="menu-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" /> : null}
+                      <ul ref={chatMenuList} className={`menu-list${menuLeave.leaving ? " is-leaving" : ""}`} role="menu" onKeyDown={chatMenuKeys.onKeyDown}>
                         {chat.capabilities.supportsRename ? (
                           <li role="none">
                             <button
@@ -3151,10 +3167,10 @@ export function App() {
           </div>
         ) : null}
 
-        <div className={`context-work${readingDocument ? " has-document" : ""}`}>
+        <div className={`context-work${documentPane.value ? " has-document" : ""}`}>
         <div
           ref={splitViewport}
-          className={`chat-split${side ? " is-split" : ""}${toolPanel && toolWorkspace ? ` has-work-panel is-${toolPanel}` : ""}${readingDocument && workspace ? " has-document-panel" : ""}${split.dragging ? " is-dragging" : ""}`}
+          className={`chat-split${sidePane.value ? " is-split" : ""}${toolPanel && toolWorkspace ? ` has-work-panel is-${toolPanel}` : terminalPane.value ? " has-work-panel is-terminal" : ""}${documentPane.value && workspace ? " has-document-panel" : ""}${split.dragging ? " is-dragging" : ""}`}
           style={split.style}
         >
           <div className="chat-body" data-pane="main">
@@ -3358,7 +3374,7 @@ export function App() {
             )}
             {splash && (splash.leaving || splashReady) ? <SwitchSplash target={splash.target} leaving={splash.leaving} /> : null}
           </div>
-          {side ? <div
+          {sidePane.value ? <div
             ref={split.ref}
             className="split-resize"
             role="separator"
@@ -3378,12 +3394,19 @@ export function App() {
             onKeyDown={split.key}
             onDoubleClick={split.toggle}
           /> : null}
-          {toolPanel && toolWorkspace && chat ? <div className="work-panel-slot"><LazyPanel>{toolPanel === "terminal" ? <TerminalPanel workspace={toolWorkspace} onClose={() => surfaceSwap(() => setToolPanel(null))} /> : <GitHubPanel workspace={toolWorkspace} chat={chat} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => surfaceSwap(() => setToolPanel(null))} />}</LazyPanel></div> : null}
-          {readingDocument && workspace ? <DocumentReader key={`${readingDocument.workspaceId}:${readingDocument.path ?? "picker"}`} workspace={workspace} request={readingDocument.path} onClose={() => setReadingDocument(null)} /> : null}
-          {side ? (
+          {toolPanel === "github" && toolWorkspace && chat ? <div className="work-panel-slot"><LazyPanel><GitHubPanel workspace={toolWorkspace} chat={chat} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => setToolPanel(null)} /></LazyPanel></div> : terminalPane.value && chat ? <div className={`work-panel-slot${terminalPane.motion}`}><LazyPanel><TerminalPanel workspace={terminalPane.value} onClose={() => setToolPanel(null)} /></LazyPanel></div> : null}
+          {(() => {
+            // A leaving reader keeps its own project's folder: a chat switch to another project closes it, and the
+            // new chat's folder must not be asked for the old document while it slides out.
+            const doc = documentPane.value;
+            const where = doc ? overview.workspaces.find((w) => w.id === doc.workspaceId) ?? workspace : null;
+            return doc && where ? <DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion={documentPane.motion} onClose={() => setReadingDocument(null)} /> : null;
+          })()}
+          {sidePane.value ? (
             <SidePane
-              initial={side.initial}
-              generation={side.n}
+              initial={sidePane.value.initial}
+              generation={sidePane.value.n}
+              motion={sidePane.motion}
               overview={overview}
               harnesses={boot.harnesses}
               maxChars={boot.limits.maxMessageChars}
@@ -3402,7 +3425,7 @@ export function App() {
             />
           ) : null}
         </div>
-          {chat && (!wide ? contextSheet : !contextClosed) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
+          {chat && (!wide ? contextSheet : contextPane.render) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} motion={wide ? contextPane.motion : ""} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
             // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
             setContextSheet(false);
             setChapterJump({ id, nonce: ++chapterNonce.current });

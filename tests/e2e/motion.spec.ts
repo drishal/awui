@@ -1,6 +1,6 @@
 // Gentle motion: a turn that arrives live rises in (a loaded history does not),
 // and none of it runs when the system asks for reduced motion.
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 const animation = (el: Locator) => el.evaluate((node) => ({ name: getComputedStyle(node).animationName, duration: getComputedStyle(node).animationDuration }));
@@ -134,4 +134,68 @@ test("a status group unfurls and folds on the spring, its chevron turning with i
   await page.waitForTimeout(400);
   expect(between(await foldFrames(head), full)).toEqual({ heights: 0, turns: 0 });
   expect(between(await foldFrames(head), full)).toEqual({ heights: 0, turns: 0 });
+});
+
+/** Click `button` and read `surface`'s opacity every frame for half a second: null once it has left the page. */
+const surfaceFrames = (page: Page, button: string, surface: string) =>
+  page.evaluate(
+    async ({ button, surface }) => {
+      const target = document.querySelector<HTMLElement>(button);
+      if (!target) throw new Error(`no ${button}`);
+      const read = () => {
+        const el = document.querySelector(surface);
+        return el ? Number(getComputedStyle(el).opacity) : null;
+      };
+      const frames: (number | null)[] = [read()];
+      target.click();
+      const start = performance.now();
+      while (performance.now() - start < 500) {
+        await new Promise((r) => requestAnimationFrame(r));
+        frames.push(read());
+      }
+      return frames;
+    },
+    { button, surface },
+  );
+/** Frames strictly between gone and fully there: the surface moving, not cut. */
+const moving = (frames: (number | null)[]) => frames.filter((o) => o !== null && o > 0.02 && o < 0.98).length;
+
+test("every surface the chat header opens arrives and leaves with motion, and cuts under reduced motion", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "a chat for the header's surfaces");
+  const head = ".chat-header .head-actions";
+  const surfaces = [
+    { name: "document reader", open: `${head} [aria-label="Read a project document"]`, close: `${head} [aria-label="Read a project document"]`, surface: ".document-reader" },
+    { name: "chat beside", open: `${head} .split-toggle`, close: `${head} .split-toggle`, surface: ".side-pane" },
+    { name: "command palette", open: `${head} .palette-open`, close: ".palette", surface: "dialog.palette" },
+    { name: "chat menu", open: `${head} [aria-label="Chat actions"]`, close: ".chat-header .menu-backdrop", surface: ".chat-header .menu-list" },
+  ];
+  // The context panel is open beside the chat to begin with, so its button shuts it first.
+  const context = { name: "context panel", button: `${head} .head-context`, surface: ".context-panel" };
+
+  for (const s of surfaces) {
+    const opened = await surfaceFrames(page, s.open, s.surface);
+    expect(opened[0], `${s.name} starts shut`).toBeNull();
+    expect(moving(opened), `${s.name} arrives through the frames between`).toBeGreaterThan(1);
+    expect(opened.at(-1), `${s.name} lands whole`).toBe(1);
+    await page.waitForTimeout(200);
+    const closed = await surfaceFrames(page, s.close, s.surface);
+    expect(moving(closed), `${s.name} leaves through the frames between`).toBeGreaterThan(0);
+    expect(closed.at(-1), `${s.name} is gone once it has left`).toBeNull();
+  }
+  const shut = await surfaceFrames(page, context.button, context.surface);
+  expect(moving(shut), "the context panel leaves with motion").toBeGreaterThan(0);
+  expect(shut.at(-1)).toBeNull();
+  const back = await surfaceFrames(page, context.button, context.surface);
+  expect(moving(back), "the context panel arrives with motion").toBeGreaterThan(1);
+  expect(back.at(-1)).toBe(1);
+
+  // Reduced motion: each surface is there or gone, never between.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const s of surfaces) {
+    expect(moving(await surfaceFrames(page, s.open, s.surface)), `${s.name} opens at once`).toBe(0);
+    await page.waitForTimeout(200);
+    expect(moving(await surfaceFrames(page, s.close, s.surface)), `${s.name} shuts at once`).toBe(0);
+  }
 });

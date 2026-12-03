@@ -69,8 +69,8 @@ test.describe("project reading on a phone", () => {
     await page.getByRole("menuitem", { name: "Read a project document", exact: true }).click();
     const reader = page.getByRole("region", { name: "Project document" });
     await expect(reader).toBeVisible();
-    const box = await reader.boundingBox();
-    expect(box?.width).toBe(390);
+    // Measured once it has landed: it arrives on the spring, and a frame of that drift is not its width.
+    await expect.poll(async () => Math.round((await reader.boundingBox())?.width ?? 0)).toBe(390);
     await reader.getByRole("button", { name: "Close document" }).click();
     await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
   });

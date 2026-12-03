@@ -63,6 +63,37 @@ export function useLeave(open: boolean): { render: boolean; leaving: boolean } {
   return { render, leaving: !open && render };
 }
 
+/** How long a pane's arrival is marked: the open spring (--dur-spring) with a frame of margin, then it is plain again. */
+const ARRIVE_MS = 420;
+
+/**
+ * A pane beside the chat (the document reader, the terminal, the chat beside, the context panel) that a person opens
+ * and closes. `render` keeps it mounted through its exit, `value` is the last open value (so a leaving pane still draws
+ * what it showed), and `motion` is the class it wears: ` is-pane-in` for the open spring right after it was opened,
+ * ` is-pane-out` for the quick exit (motion.css), and nothing otherwise. Only a change from shut to open arrives: a
+ * pane that is open from the first render (a restored layout) or remounts while open (another document, another chat)
+ * appears in place, as content loaded at once never animates.
+ */
+export function usePane<T>(value: T | null): { render: boolean; value: T | null; motion: "" | " is-pane-in" | " is-pane-out" } {
+  const open = value !== null;
+  const { render, leaving } = useLeave(open);
+  const last = useRef(value);
+  if (value !== null) last.current = value;
+  const [shown, setShown] = useState(open);
+  const [arriving, setArriving] = useState(false);
+  // Read in render, as useLeave does: the commit that opens the pane is the one that marks it arriving.
+  if (open !== shown) {
+    setShown(open);
+    setArriving(open);
+  }
+  useEffect(() => {
+    if (!arriving) return;
+    const timer = window.setTimeout(() => setArriving(false), ARRIVE_MS);
+    return () => window.clearTimeout(timer);
+  }, [arriving]);
+  return { render, value: open ? value : render ? last.current : null, motion: leaving ? " is-pane-out" : arriving ? " is-pane-in" : "" };
+}
+
 export interface DismissOptions {
   /** Close on Escape. Off by default: not every surface is keyboard-dismissed. */
   escape?: boolean;

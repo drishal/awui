@@ -118,14 +118,6 @@
   min-height: 0;
   border-left: 1px solid var(--hairline-strong);
   background: var(--bg);
-  animation: side-in 0.22s var(--ease-out);
-}
-
-@keyframes side-in {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
 }
 
 .side-head {
