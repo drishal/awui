@@ -16,7 +16,9 @@ export default defineConfig({
   globalSetup: "./tests/e2e/global-setup.ts",
   use: {
     baseURL: `http://127.0.0.1:${E2E_PORT}`,
-    trace: "retain-on-failure",
+    // A failed test keeps its trace's DOM snapshots and action log; the screencast is left out, since recording it
+    // for every test cost a tenth of the suite's CPU, and the suite is CPU-bound once it runs in shards.
+    trace: { mode: "retain-on-failure", screenshots: false },
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 });

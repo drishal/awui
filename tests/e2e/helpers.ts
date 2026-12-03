@@ -48,8 +48,10 @@ export async function signInAndOpen(page: Page, project = "alpha"): Promise<void
   const dialog = page.getByRole("dialog", { name: "Choose a project folder" });
   // The picker opens wherever the server last had a folder open (shared across
   // tests), so name the folder outright instead of trusting its start point.
-  await dialog.getByLabel("Or type a path").fill(`${process.env.AWUI_E2E_ROOT as string}/${project}`);
-  await dialog.getByRole("button", { name: "Open", exact: true }).click();
+  const path = dialog.getByLabel("Or type a path");
+  await path.fill(`${process.env.AWUI_E2E_ROOT as string}/${project}`);
+  // Enter submits the form at once; a click on Open would first wait out the dialog's entrance (~0.5 s, every test).
+  await path.press("Enter");
   await expect(dialog).toBeHidden();
   // The folder picked, not the one the dialog started in: a chat sent now belongs to it.
   await expect(page.getByRole("heading", { name: new RegExp(`^What should .* (do in|work on) ${project}\\?$`) })).toBeVisible();

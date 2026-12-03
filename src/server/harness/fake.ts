@@ -1226,13 +1226,15 @@ class FakeLiveChat implements LiveChat {
         return;
       }
       if (/\bmermaidwide\b/i.test(text)) {
-        // Natural width beyond the transcript: Pele's controls should let the reader zoom and pan.
-        await this.say("A wide flow:\n\n```mermaid\nflowchart LR\n  A[One] --> B[Two] --> C[Three] --> D[Four]\n  D --> E[Five] --> F[Six] --> G[Seven] --> H[Eight]\n  H --> I[Nine] --> J[Ten] --> K[Eleven] --> L[Twelve]\n```\n", signal, true);
+        // Natural width beyond the transcript: Pele's controls should let the reader zoom and pan. Streamed at
+        // the normal pace: nothing here watches the diagram grow, and eight characters a chunk took 11 s.
+        await this.say("A wide flow:\n\n```mermaid\nflowchart LR\n  A[One] --> B[Two] --> C[Three] --> D[Four]\n  D --> E[Five] --> F[Six] --> G[Seven] --> H[Eight]\n  H --> I[Nine] --> J[Ten] --> K[Eleven] --> L[Twelve]\n```\n", signal);
         return;
       }
       if (/\bmermaidtypes\b/i.test(text)) {
-        // Four lazy-loaded families in one answer: the loader and CSP path must work beyond flowcharts.
-        await this.say("Four diagram kinds:\n\n```mermaid\nsequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Reply\n```\n\n```mermaid\nstateDiagram-v2\n  [*] --> Idle\n  Idle --> Done\n```\n\n```mermaid\nclassDiagram\n  class Agent\n  Agent : +run()\n```\n\n```mermaid\npie title Jobs\n  \"Done\": 8\n  \"Open\": 2\n```\n", signal, true);
+        // Four lazy-loaded families in one answer: the loader and CSP path must work beyond flowcharts. The normal
+        // pace, too: the slow one spent 16 s streaming four small fences.
+        await this.say("Four diagram kinds:\n\n```mermaid\nsequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Reply\n```\n\n```mermaid\nstateDiagram-v2\n  [*] --> Idle\n  Idle --> Done\n```\n\n```mermaid\nclassDiagram\n  class Agent\n  Agent : +run()\n```\n\n```mermaid\npie title Jobs\n  \"Done\": 8\n  \"Open\": 2\n```\n", signal);
         return;
       }
       if (/\bmermaidbad\b/i.test(text)) {
