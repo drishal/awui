@@ -31,7 +31,15 @@
   view-transition-name: none;
 }
 
-/* Everything unnamed already swapped in the DOM; with no fade of its own it reads as the cut it was. */
+/* The page itself is never photographed: unnamed content stays live under the transition, so it cuts over at
+   once and keeps what a photo loses. A snapshot flattens the dialog's frosted ::backdrop, and a Settings section
+   change showed the page behind it sharp for the length of the swap. */
+:root {
+  view-transition-name: none;
+}
+
+/* Where an engine still captures the root, everything unnamed already swapped in the DOM; with no fade of its
+   own it reads as the cut it was. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;

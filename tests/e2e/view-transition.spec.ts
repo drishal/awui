@@ -3,19 +3,31 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openChat, send, showSidebar, signInAndOpen } from "./helpers.js";
 
-type VtWindow = { __vtPanes: string[] };
+type VtWindow = { __vtPanes: string[]; __vtShots: string[][] };
 
 const paneNames = (page: Page) => page.evaluate(() => (window as unknown as VtWindow).__vtPanes.slice());
 const clearPaneNames = (page: Page) => page.evaluate(() => {
   (window as unknown as VtWindow).__vtPanes.length = 0;
+  (window as unknown as VtWindow).__vtShots.length = 0;
 });
+/** What each transition photographed: the view-transition pseudo-elements animating once it was ready. */
+const shots = (page: Page) => page.evaluate(() => (window as unknown as VtWindow).__vtShots.slice());
 
 /** Record the detail pane's `view-transition-name` at the moment a transition starts, so a test can tell both
  *  whether one started and what it was allowed to photograph. */
 const spyOnViewTransitions = async (page: Page) => {
   await page.addInitScript(() => {
     const names: string[] = [];
+    const photographed: string[][] = [];
     Object.defineProperty(window, "__vtPanes", { value: names, configurable: true });
+    Object.defineProperty(window, "__vtShots", { value: photographed, configurable: true });
+    const record = (t: ViewTransition) => {
+      void t.ready.then(() => {
+        const pseudo = document.getAnimations().map((a) => (a.effect instanceof KeyframeEffect ? a.effect.pseudoElement : null));
+        photographed.push(pseudo.filter((p): p is string => Boolean(p?.startsWith("::view-transition"))));
+      }, () => photographed.push([]));
+      return t;
+    };
     const wrap = () => {
       const start = document.startViewTransition;
       if (typeof start !== "function") return;
@@ -24,8 +36,8 @@ const spyOnViewTransitions = async (page: Page) => {
         names.push(pane instanceof HTMLElement ? getComputedStyle(pane).viewTransitionName : "");
         // A test can hold the update back (window.__vtHold), so it reads the pane while the swap is still running.
         const held = (window as unknown as { __vtHold?: { promise: Promise<void> } }).__vtHold;
-        if (held) return start.call(this, async () => { await held.promise; await update(); });
-        return start.call(this, update);
+        if (held) return record(start.call(this, async () => { await held.promise; await update(); }));
+        return record(start.call(this, update));
       } as typeof document.startViewTransition;
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wrap, { once: true });
@@ -94,6 +106,12 @@ test("a Settings section change swaps only its detail pane, guarded like every o
   // Motion on, nothing streaming: one transition, and the pane is the only thing it names.
   await openSection("Layout");
   await expect.poll(() => paneNames(page)).toEqual(["settings-detail"]);
+  // Only the pane is photographed. A snapshot of the page itself would flatten the dialog's frosted backdrop,
+  // and the chat behind it showed sharp for the length of the swap.
+  await expect.poll(() => shots(page)).toHaveLength(1);
+  const [photo = []] = await shots(page);
+  expect(photo.some((p) => p.includes("(settings-detail)"))).toBe(true);
+  expect(photo.filter((p) => p.includes("(root)"))).toEqual([]);
   // The name is the swap's, not the pane's: it leaves with the transition.
   await expect.poll(() => page.locator(".settings-pane").evaluate((el) => getComputedStyle(el).viewTransitionName)).toBe("none");
   await page.keyboard.press("Escape");
