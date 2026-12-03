@@ -2579,12 +2579,17 @@ test("opening a thought expands its folded line down into the paragraph, on the 
           }
           return null;
         };
-        const preview = glyph(row.querySelector(".drow-summary"))!;
+        // Heights are read against the row's own head, not the viewport: a short thread sits on the dock, so a row that
+        // opens there moves the rows above it up while its own words come down.
+        const head = row.querySelector<HTMLElement>(".drow-head")!;
+        const local = (at: { x: number; y: number }) => ({ x: at.x, y: at.y - head.getBoundingClientRect().top });
+        const preview = local(glyph(row.querySelector(".drow-summary"))!);
         const frames: Array<{ edge: number; x: number; y: number; mask: string; gliding: boolean }> = [];
-        row.querySelector<HTMLElement>(".drow-head")!.click();
+        head.click();
         const tick = () => {
           const fold = row.querySelector<HTMLElement>(".collapse");
-          const at = glyph(row.querySelector(".thought-body"));
+          const found = glyph(row.querySelector(".thought-body"));
+          const at = found ? local(found) : null;
           if (fold && at) frames.push({ edge: fold.getBoundingClientRect().height, ...at, mask: getComputedStyle(fold).maskImage, gliding: fold.classList.contains("is-from") });
           if (frames.length > 5 && fold?.classList.contains("is-settled")) return resolve({ preview, frames });
           if (frames.length > 200) return resolve({ preview, frames });
@@ -2631,11 +2636,14 @@ test("opening a thought expands its folded line down into the paragraph, on the 
         const ys: number[] = [];
         let hiddenWhileGliding = true;
         let landed: { x: number; y: number } | null = null;
-        row.querySelector<HTMLElement>(".drow-head")!.click();
+        // Against the row's head, as on the way down: the rows above move while a short thread's row shuts.
+        const head = row.querySelector<HTMLElement>(".drow-head")!;
+        const local = (at: { x: number; y: number } | null) => (at ? { x: at.x, y: at.y - head.getBoundingClientRect().top } : null);
+        head.click();
         const tick = () => {
           const fold = row.querySelector<HTMLElement>(".collapse");
-          if (!fold) return resolve({ ys, hiddenWhileGliding, landed, preview: glyph(row.querySelector(".drow-summary")) });
-          const at = glyph(row.querySelector(".thought-body"));
+          if (!fold) return resolve({ ys, hiddenWhileGliding, landed, preview: local(glyph(row.querySelector(".drow-summary"))) });
+          const at = local(glyph(row.querySelector(".thought-body")));
           if (at && fold.classList.contains("is-from")) {
             ys.push(at.y);
             landed = at;

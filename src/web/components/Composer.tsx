@@ -931,8 +931,25 @@ export function Composer({
     return buildComposerRecap(turns, chat.workspace.path);
   }, [chat.items, chat.status, chat.runStartedAt, chat.workspace.path]);
 
+  // The transcript scrolls on under the dock (conversation.css): its column learns the dock's height, so the thread
+  // keeps that much room below its last line and the jump pill stands just above the dock, whatever the dock holds.
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = root.current;
+    const column = el?.parentElement;
+    if (!el || !column || hero || typeof ResizeObserver === "undefined") return;
+    const measure = () => column.style.setProperty("--dock-h", `${Math.round(el.getBoundingClientRect().height)}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      column.style.removeProperty("--dock-h");
+    };
+  }, [hero]);
+
   return (
-    <div className={`composer${hero ? " is-hero" : ""}`}>
+    <div ref={root} className={`composer${hero ? " is-hero" : ""}`}>
       {!closed ? (
         <div
           className="composer-resize"

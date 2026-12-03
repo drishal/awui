@@ -121,12 +121,6 @@
   }
 
 
-  /* The pill keeps its 32px circle and its float shadow; on a phone it sits 10px off the right edge and
-     clear of the home indicator, and the ring of the page around it stays what keeps its edge legible. */
-  .jump {
-    right: 10px;
-    bottom: calc(14px + env(safe-area-inset-bottom));
-  }
 
   .sticky-prompt {
     padding-inline: 16px;

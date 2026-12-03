@@ -6,6 +6,33 @@
   min-height: 0;
 }
 
+/* The transcript scrolls on under the dock instead of stopping at a line above it: the scroll area reaches the
+   column's floor (the composer measures itself into --dock-h on the column), the thread keeps that much room under
+   its last line so a row at rest still clears the dock, and the floor's own fade (::after) dissolves the text into
+   the page over the 32px above the dock's top, then holds the page solid behind the dock's cards. It stops short of
+   the scrollbar, which keeps its whole track, and takes no pointer. The composer stands over it (z3). */
+.conversation-wrap:has(~ .composer:not(.is-hero)) {
+  margin-bottom: calc(-1 * var(--dock-h, 0px));
+}
+
+.conversation-wrap:has(~ .composer:not(.is-hero)) .thread {
+  padding-bottom: calc(6px + var(--dock-h, 0px));
+}
+
+.conversation-wrap:has(~ .composer:not(.is-hero))::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  /* The dock's box starts with its own padding above the first card, so the fade runs 14px into it: the text is gone
+     at the card's edge, with no band of bare page between. */
+  height: calc(var(--dock-h, 0px) + 32px);
+  background: linear-gradient(to bottom, transparent, var(--bg) 46px);
+  pointer-events: none;
+}
+
 /* The transcript runs under the header, which fades it out instead of cutting a line: two rows long, starting with
    10px of page at the edge, so a row that leaves is gone before it is dimmed and one half out is dimmed between its
    lines, not sliced through a glyph. The fade sits above the rows (z 2) and below the sticky prompt (4), the jump
@@ -77,11 +104,10 @@
   padding-bottom: var(--gap-turn);
 }
 
-/* The thread's last turn keeps the room the jump pill floats in, and no more: the pill is 32px in the transcript's
-   bottom corner with a 4px ring and 12px of edge below it, so 44px clears it. Anything past that is a band of empty
-   page between the answer and the dock above the next prompt. */
+/* The jump pill floats over the transcript's fade above the dock and only shows away from the end, so the last turn
+   keeps no room for it: at the end the answer sits one turn gap above the dock. */
 .thread > .turn:last-child {
-  padding-bottom: calc(var(--gap-turn) + 28px);
+  padding-bottom: var(--gap-turn);
 }
 
 /* Compaction is a lasting history boundary, not a dismissible info notice.
@@ -2232,21 +2258,43 @@
 /* The way back to the newest turn: a 32px circle in the right gutter, lifted 12px off the bottom edge so it
    no longer sits half over the last row, with a ring of the page around it (the transcript scrolls under the
    pill) and the float shadow so it reads as above the rows rather than as part of them. */
+/* "Jump to latest": a small labelled pill centred on the chat's column, floating just above the dock over the
+   transcript's fade (so it reads over the last lines, never on the dock's cards). Centred by auto margins, not a
+   transform, so the press dip and its arrival own the transform. */
 .jump {
   position: absolute;
-  right: max(8px, calc((100% - var(--chat-col)) / 2 - 56px));
-  bottom: 12px;
+  right: 10px;
+  bottom: calc(var(--dock-h, 0px) + 8px);
+  left: 0;
   z-index: 5;
-  display: inline-grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: max-content;
+  height: 26px;
+  margin-inline: auto;
+  padding: 0 11px 0 8px;
   border: 1px solid var(--hairline-strong);
   border-radius: 999px;
-  background: var(--card);
-  box-shadow: var(--shadow-float), 0 0 0 4px var(--bg);
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  backdrop-filter: blur(10px) saturate(1.2);
+  box-shadow: var(--shadow-float);
   color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-hover) ease-out, color var(--dur-hover) ease-out, border-color var(--dur-hover) ease-out;
+}
+
+.jump:hover {
+  border-color: color-mix(in srgb, var(--text) 26%, transparent);
+  background: var(--card);
+  color: var(--text);
+}
+
+.jump > .icon {
+  flex: none;
 }
 
 /* The prompt of the turn being read, once it has scrolled off the top (StickyPrompt). It overlays the

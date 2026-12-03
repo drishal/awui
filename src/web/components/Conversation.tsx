@@ -32,7 +32,7 @@ import {
   type WorkSegment,
 } from "../turns.js";
 import { Dot } from "./Dot.js";
-import { useNow } from "../hooks.js";
+import { useLeave, useNow } from "../hooks.js";
 import { callDuration, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
 import { testProgress } from "../../shared/output-facts.js";
 import { TestMeter } from "./TestMeter.js";
@@ -1687,6 +1687,8 @@ export function Conversation({
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const [showJump, setShowJump] = useState(false);
+  // The pill stays drawn through its exit, so leaving is a quick sink, not a cut.
+  const jumpShown = useLeave(showJump);
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const cache = useRef(new Map<string, Turn>());
   const turns = useMemo(() => {
@@ -2198,9 +2200,10 @@ export function Conversation({
         hidden={find !== null}
         onBeforeGo={leaveEnd}
       />
-      {showJump ? (
-        <button type="button" className="jump" aria-label="Jump to latest" title="Jump to latest" onClick={jump}>
-          <IconChevronDown size={16} />
+      {jumpShown.render ? (
+        <button type="button" className={`jump${jumpShown.leaving ? " is-leaving" : ""}`} tabIndex={jumpShown.leaving ? -1 : undefined} onClick={jump}>
+          <IconChevronDown size={14} aria-hidden="true" />
+          <span>Jump to latest</span>
         </button>
       ) : null}
     </div>

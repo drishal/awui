@@ -376,6 +376,15 @@ a literal colour.
   retains a native Back/focus path.
   Keep a row of controls one height: mismatched heights and radii are what makes a
   part "look off".
+- **The transcript's floor** (`conversation.css`, `Composer.tsx`): the transcript scrolls on under the dock
+  instead of stopping at a line above it. The composer measures its own box into `--dock-h` on its column (a
+  `ResizeObserver`, so a dock that grows with todos or a branch lane moves the floor with it); the scroll area
+  reaches the column's floor with a negative margin of that height, the thread keeps that much room under its last
+  line, and the wrap's `::after` fades the text into `--bg` over the 32 px above the dock's box (solid 14 px into
+  it, where its first card begins), stopping 10 px short of the scrollbar. **Jump to latest** is a 26 px labelled pill
+  centred on the column (auto margins, never a transform) `8px` above the dock over that fade: card at 88 % with a
+  blur, `--shadow-float`, rising in on `--spring` and sinking out quickly (`useLeave`). At the end of the chat it is
+  gone, so the last turn keeps only `--gap-turn` under it.
 - **Fields, checkboxes, radios** (`controls.css`): a text field (`.input`) is a
   `--bg` well with a `--hairline-strong` edge that firms under the pointer; on focus
   the edge turns `--accent` with a 1 px accent ring and a soft 18 % accent halo that
