@@ -408,6 +408,19 @@ if every test passes.
   `styles/tokens.css`). Browser storage goes through `storage.ts` (`awui.` prefix);
   requests through `api.ts`. Every interactive element works by keyboard and
   has an accessible name: the e2e tests select by role and name.
+- **Every interaction gets its motion.** Anything a person can open, fold,
+  switch, add, remove, or move animates in the design language, never as an
+  instant cut: reuse the existing pieces instead of inventing a new curve.
+  A body that opens or folds goes through `Collapse.tsx` (`unfurl` for a
+  container, the plain grow for a sentence), with its chevron turning on
+  `--spring` over the same clock; a sliding face glides (`glide()`,
+  `--spring-indicator`); a box handed between mounts morphs (`morph.ts`); a
+  whole-surface swap is `viewTransition()`; a popover pops from its anchor;
+  arriving rows slide in. What you touch lands on `--spring`, what streams in
+  is eased out, leaving is quick and never sprung (`styles/motion.css`'s
+  header). Reduced motion must still turn it off, and a new token or effect
+  is named in `docs/ui.md`. A feature that adds an interaction without its
+  motion is unfinished.
 - **atui:** the theme comes from the server's tokens (`theme.ts`); mouse and
   keyboard both work; new keys go into the palette and the help strings.
 
