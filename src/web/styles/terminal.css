@@ -113,9 +113,16 @@
 
   /* The sheet rises by itself (above) and sinks back the same way; the slot around it does not drift sideways as a
      desk's pane does, and a transform on it would also make it the fixed sheet's containing block. */
-  .work-panel-slot.is-pane-in,
-  .work-panel-slot.is-pane-out {
+  .work-panel-slot.is-terminal.is-pane-in,
+  .work-panel-slot.is-terminal.is-pane-out {
     animation: none;
+  }
+
+  /* The sheet is fixed, so its slot in the chat's row takes no width at all. */
+  .chat-split > .work-panel-slot.is-terminal {
+    flex: 0 0 0;
+    min-width: 0;
+    border-left: 0;
   }
 
   .work-panel-slot.is-pane-out .terminal-window {

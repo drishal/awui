@@ -1,4 +1,47 @@
-/* GitHub project actions stay in a single dialog: status then deliberate writes. */
+/* GitHub project actions in one pane beside the chat: status, then deliberate writes. The head stays put and the
+   body scrolls, as the document reader's does. */
+.github-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+  color: var(--text);
+}
+.github-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+.github-head > .icon { flex: none; color: var(--muted-text); }
+.github-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: clip;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.github-body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 16px 24px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.github-body h3 { margin: 22px 0 8px; font-size: 13px; font-weight: 600; }
+.github-body > p { font-size: 13px; }
+@media (pointer: coarse) {
+  .github-head .icon-btn { min-width: 44px; min-height: 44px; }
+}
 .github-status { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--text); margin-bottom: 8px; }
 .github-status > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .github-remote { overflow-wrap: anywhere; }
@@ -36,5 +79,4 @@
 .tour-nav { display: flex; flex-wrap: wrap; gap: 8px; }
 .pr-tour-body { min-width: 0; }
 .pr-tour .notice { margin: 0; }
-.github-dialog:has(.pr-tour) { height: min(88dvh, 820px); }
 @media (max-width: 560px) { .pr-tour-heading { display: grid; gap: 8px; } .pr-tour-heading > button { justify-self: start; } }

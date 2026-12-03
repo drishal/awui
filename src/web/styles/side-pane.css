@@ -1,107 +1,101 @@
-/* ---- a chat beside the main one ---------------------------------------------------------- */
+/* ---- the panes beside the chat ------------------------------------------------------------
+   The chat and every pane opened beside it (a work pane — the terminal or the GitHub panel —, a document, the chat
+   beside) are one flex row. Each pane is as wide as the person last dragged it (`--pane-<kind>`, written on
+   .context-work by pane-widths.ts), else a share of the room, and the chat takes what is left. When the window is
+   too narrow for all of them, every pane gives up width in proportion, down to its own minimum. */
 
 .chat-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  position: relative;
+  display: flex;
   flex: 1;
+  min-width: 0;
   min-height: 0;
-}
-
-.chat-split.is-split {
-  grid-template-columns: var(--main-split-width, minmax(0, 1fr)) 9px minmax(0, 1fr);
-}
-
-.chat-split.is-split.has-work-panel {
-  grid-template-columns: var(--main-split-width, minmax(0, 1fr)) 9px minmax(360px, 1.6fr) minmax(320px, 1fr);
-  transition: grid-template-columns 0.16s var(--ease-out);
-}
-
-.chat-split.is-split.has-work-panel.is-dragging {
-  transition: none;
+  overflow: hidden;
 }
 
 .chat-split > .chat-body {
-  min-width: 0;
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
+  /* PaneResizer leaves the chat MAIN_MIN (360px); a window too narrow for that still never pushes it to nothing. */
+  min-width: min(360px, 34%);
   min-height: 0;
 }
 
-.split-resize {
+.chat-split > .work-panel-slot,
+.chat-split > .document-reader,
+.chat-split > .side-pane {
   position: relative;
-  height: 100%;
-  cursor: col-resize;
-  touch-action: none;
-  outline-offset: 2px;
+  min-height: 0;
 }
 
-.split-resize::before {
-  content: "";
-  position: absolute;
-  inset: 0 -16px;
-}
-
-@media (pointer: coarse) {
-  .split-resize::before {
-    inset: 0 -23px;
-  }
-}
-
-.split-resize::after {
-  content: "";
-  position: absolute;
-  inset: 0 4px;
-  background: var(--hairline-strong);
-}
-
-.split-resize:hover::after,
-.split-resize:focus-visible::after,
-.chat-split.is-dragging .split-resize::after {
-  background: var(--accent);
-}
-
-.chat-split.has-work-panel:not(.is-split) {
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 46%);
-}
-
-.split-resize {
-  grid-column: 2;
-}
+.chat-split > .work-panel-slot.is-terminal { flex: 0 1 var(--pane-terminal, 42%); min-width: 320px; }
+.chat-split > .work-panel-slot.is-github { flex: 0 1 var(--pane-github, clamp(380px, 32%, 520px)); min-width: 340px; }
+.chat-split > .document-reader { flex: 0 1 var(--pane-document, 42%); min-width: 300px; }
+.chat-split > .side-pane { flex: 0 1 var(--pane-side, 50%); min-width: 320px; }
 
 .work-panel-slot {
-  min-width: 0;
-  min-height: 0;
+  display: flex;
   border-left: 1px solid var(--hairline);
 }
 
-.chat-split.has-work-panel.is-split .work-panel-slot {
-  grid-column: 3;
-}
-
-.chat-split.has-work-panel.is-split .side-pane {
-  grid-column: 4;
-}
-
 .work-panel-slot > .terminal-window {
-  width: 100%;
-  min-width: 320px;
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  border-left: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chat-split.has-work-panel {
-    transition: none;
-  }
+/* ---- a pane's handle: the sidebar's resizer, on the pane's inner edge ---------------------- */
+.pane-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 6;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
 }
-/* A work panel has its own surface, not an unbounded overlay over the conversation. */
-.chat-split.has-work-panel > .chat-body,
-.chat-split.has-work-panel > .side-pane {
-  min-width: 0;
+
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background var(--dur-hover) var(--ease-out);
 }
-@media (max-width: 640px) {
-  /* A phone's terminal is already a bottom sheet; GitHub keeps a native dialog. */
-  .chat-split.is-github.has-work-panel > .chat-body {
-    visibility: hidden;
-  }
+
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+.pane-resizer.is-dragging::after {
+  background: var(--accent);
+}
+
+.pane-resizer:focus-visible {
+  outline: none;
+}
+
+@media (pointer: coarse) {
+  .pane-resizer { width: 14px; }
+}
+
+/* A drag crosses frames (the terminal, an agent's page): they would take the pointer from the handle. The width is
+   final on release, so nothing inside a pane re-lays-out its own content mid-drag either. */
+body.is-resizing iframe {
+  pointer-events: none;
+}
+
+/* A phone has no room for two columns: a pane takes the whole width (the terminal is a bottom sheet of its own), and
+   there is nothing to drag. */
+@media (max-width: 819px) {
+  .pane-resizer { display: none; }
+  .chat-split.is-github > .chat-body,
+  .chat-split.is-github > .side-pane { display: none; }
+  .chat-split > .work-panel-slot.is-github { flex: 1 1 auto; min-width: 0; border-left: 0; }
 }
 
 .split-toggle.is-on {

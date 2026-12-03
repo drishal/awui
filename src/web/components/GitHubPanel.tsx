@@ -2,11 +2,12 @@
 // No remote URL or credentials are fabricated here. The server identifies the
 // actual branch, PR, and stack layers; this panel presents the confirmed outcome
 // only, and every write (push, create, merge, archive) is one deliberate action.
+// It is a pane beside the chat (App's work slot), not a dialog: the conversation stays readable while a PR is
+// written, and the pane is resized from its inner edge like every other pane on the right.
 import { useEffect, useState } from "react";
 import type { ChatSnapshot, PrStack, WorkspaceInfo } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
-import { Dialog } from "./Dialog.js";
-import { IconBranch, IconRefresh } from "../icons.js";
+import { IconBranch, IconRefresh, IconX } from "../icons.js";
 import { PrTour } from "./PrTour.js";
 
 interface Status {
@@ -147,7 +148,17 @@ export function GitHubPanel({ workspace, chat, onClose, onOpen }: { workspace: W
         </li>)}
       </ul>;
 
-  return <Dialog title={`GitHub for ${workspace.name}`} onClose={onClose} className="dialog-wide">
+  return <section className="github-pane" aria-label={`GitHub for ${workspace.name}`} onKeyDown={(e) => {
+    // Escape inside a field belongs to the field (a draft PR description is not thrown away by a stray key).
+    const field = e.target instanceof HTMLElement && e.target.closest("input, textarea, select");
+    if (e.key === "Escape" && !field && !e.defaultPrevented) { e.stopPropagation(); onClose(); }
+  }}>
+    <header className="github-head">
+      <IconBranch size={16} />
+      <h2>GitHub for {workspace.name}</h2>
+      <button type="button" className="icon-btn" aria-label="Close GitHub panel" onClick={onClose}><IconX size={16} /></button>
+    </header>
+    <div className="github-body">
     <div className="github-status">
       <div><IconBranch size={16} /> <strong>{status?.branch ?? "Loading…"}</strong>{status?.upstream ? <span className="muted"> → {status.upstream}</span> : null}</div>
       <button type="button" className="icon-btn" aria-label="Refresh GitHub status" disabled={busy !== null} onClick={() => void refresh()}><IconRefresh size={14} /></button>
@@ -220,5 +231,6 @@ export function GitHubPanel({ workspace, chat, onClose, onOpen }: { workspace: W
       <button className="btn btn-primary" disabled={busy !== null || !status?.available || !title.trim() || !base.trim()} onClick={() => void create()}>{busy === "pr" ? "Creating pull request…" : "Create pull request"}</button>
       {!status?.available ? <p className="muted">The server must have gh installed and an authenticated account configured. awui never reads those credentials.</p> : null}
     </>}
-  </Dialog>;
+    </div>
+  </section>;
 }

@@ -129,7 +129,8 @@ import { projectScoped } from "./harness-policy.js";
 import { isBusy, wakeLabel } from "./session-groups.js";
 import { pendingImage, sentAttachments, type PendingImage } from "./images.js";
 
-import { useSplitLayout } from "./split-layout.js";
+import { usePaneWidths } from "./pane-widths.js";
+import { PaneResizer } from "./components/PaneResizer.js";
 import { useSessions } from "./sessions.js";
 import { useSidebarLayout } from "./sidebar-layout.js";
 import { writeSidebarView } from "./sidebar-view.js";
@@ -347,8 +348,8 @@ export function App() {
   const chapterNonce = useRef(0);
   const [toolPanel, setToolPanel] = useState<null | "terminal" | "github">(null);
   const [toolWorkspace, setToolWorkspace] = useState<WorkspaceInfo | null>(null);
-  // No whole-surface swap: the terminal is a pane with its own arrival and the GitHub panel a dialog with its own rise,
-  // and both still move while a run streams (a view transition would not start then).
+  // No whole-surface swap: the terminal and the GitHub panel are panes with their own arrival, and both still move
+  // while a run streams (a view transition would not start then).
   const openTool = (kind: "terminal" | "github", ws = workspace) => {
     setToolWorkspace(ws);
     setToolPanel(kind);
@@ -418,12 +419,12 @@ export function App() {
   // discard an unsent image/file attachment. Quotes still target main.
   // Two chats side by side need the room: below this the pane is not offered (and one open closes).
   const [wide, setWide] = useState(() => window.matchMedia(SPLIT_QUERY).matches);
-  const splitViewport = useRef<HTMLDivElement>(null);
-  const split = useSplitLayout(splitViewport, toolPanel === "terminal");
+  // Every pane on the right is as wide as the person dragged it (pane-widths.ts); the chat takes the rest.
+  const panes = usePaneWidths();
   // The panes beside the chat open on the spring and leave quickly (usePane, motion.css): each keeps the last thing it
-  // showed while it slides out. The GitHub panel is a dialog with its own rise and exit, so only the terminal is a pane.
+  // showed while it slides out.
   const sidePane = usePane(side);
-  const terminalPane = usePane(toolPanel === "terminal" && toolWorkspace ? toolWorkspace : null);
+  const workPane = usePane(toolPanel && toolWorkspace ? { kind: toolPanel, workspace: toolWorkspace } : null);
   const mainDraft = useRef<(() => void) | null>(null);
   const sideDraft = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -2960,8 +2961,9 @@ export function App() {
               <div className="head-group">
                 {/* On a phone these two fold into the chat menu when there is one (header-tool), so the title keeps its room. */}
                 <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null })}><IconFile size={16} /></button>
-                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}`} aria-label="Terminal" title="Open a project terminal" onClick={() => openTool("terminal")}><IconTerminal size={16} /></button>
-                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}`} aria-label="GitHub and pull requests" title="Push or create a pull request" onClick={() => openTool("github")}><IconBranch size={16} /></button>
+                {/* Each opens its pane beside the chat and closes it again, as the document button does. */}
+                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? setToolPanel(null) : openTool("terminal")}><IconTerminal size={16} /></button>
+                <button type="button" className={`icon-btn${chatMenu ? " header-tool" : ""}${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? setToolPanel(null) : openTool("github")}><IconBranch size={16} /></button>
               </div>
             ) : null}
             {!room.roomId && (chat || side) ? (
@@ -3167,11 +3169,9 @@ export function App() {
           </div>
         ) : null}
 
-        <div className={`context-work${documentPane.value ? " has-document" : ""}`}>
+        <div className={`context-work${documentPane.value ? " has-document" : ""}`} style={panes.style}>
         <div
-          ref={splitViewport}
-          className={`chat-split${sidePane.value ? " is-split" : ""}${toolPanel && toolWorkspace ? ` has-work-panel is-${toolPanel}` : terminalPane.value ? " has-work-panel is-terminal" : ""}${documentPane.value && workspace ? " has-document-panel" : ""}${split.dragging ? " is-dragging" : ""}`}
-          style={split.style}
+          className={`chat-split${sidePane.value ? " is-split" : ""}${workPane.value ? ` has-work-panel is-${workPane.value.kind}` : ""}${documentPane.value && workspace ? " has-document-panel" : ""}`}
         >
           <div className="chat-body" data-pane="main">
             {splash && !splash.leaving ? null : room.roomId ? (
@@ -3374,39 +3374,25 @@ export function App() {
             )}
             {splash && (splash.leaving || splashReady) ? <SwitchSplash target={splash.target} leaving={splash.leaving} /> : null}
           </div>
-          {sidePane.value ? <div
-            ref={split.ref}
-            className="split-resize"
-            role="separator"
-            aria-label="Resize chat panes"
-            aria-orientation="vertical"
-            aria-valuemin={toolPanel === "terminal" ? 30 : 25}
-            aria-valuemax={toolPanel === "terminal" ? 50 : 75}
-            aria-valuenow={split.value}
-            aria-valuetext={`Main chat ${split.value}%`}
-            tabIndex={0}
-            title="Drag to resize · arrows · Shift for large steps · Enter to reset"
-            onPointerDown={split.start}
-            onPointerMove={split.move}
-            onPointerUp={split.end}
-            onPointerCancel={split.end}
-            onLostPointerCapture={split.end}
-            onKeyDown={split.key}
-            onDoubleClick={split.toggle}
-          /> : null}
-          {toolPanel === "github" && toolWorkspace && chat ? <div className="work-panel-slot"><LazyPanel><GitHubPanel workspace={toolWorkspace} chat={chat} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => setToolPanel(null)} /></LazyPanel></div> : terminalPane.value && chat ? <div className={`work-panel-slot${terminalPane.motion}`}><LazyPanel><TerminalPanel workspace={terminalPane.value} onClose={() => setToolPanel(null)} /></LazyPanel></div> : null}
+          {workPane.value && chat ? <div className={`work-panel-slot is-${workPane.value.kind}${workPane.motion}`}>
+            <PaneResizer kind={workPane.value.kind} label={workPane.value.kind === "github" ? "Resize the GitHub panel" : "Resize the terminal"} width={panes.widths[workPane.value.kind] ?? null} onCommit={panes.commit} />
+            <LazyPanel>{workPane.value.kind === "github"
+              ? <GitHubPanel workspace={workPane.value.workspace} chat={chat} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => setToolPanel(null)} />
+              : <TerminalPanel workspace={workPane.value.workspace} onClose={() => setToolPanel(null)} />}</LazyPanel>
+          </div> : null}
           {(() => {
             // A leaving reader keeps its own project's folder: a chat switch to another project closes it, and the
             // new chat's folder must not be asked for the old document while it slides out.
             const doc = documentPane.value;
             const where = doc ? overview.workspaces.find((w) => w.id === doc.workspaceId) ?? workspace : null;
-            return doc && where ? <DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion={documentPane.motion} onClose={() => setReadingDocument(null)} /> : null;
+            return doc && where ? <DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion={documentPane.motion} resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /> : null;
           })()}
           {sidePane.value ? (
             <SidePane
               initial={sidePane.value.initial}
               generation={sidePane.value.n}
               motion={sidePane.motion}
+              resizer={<PaneResizer kind="side" label="Resize the chat beside" width={panes.widths.side ?? null} onCommit={panes.commit} />}
               overview={overview}
               harnesses={boot.harnesses}
               maxChars={boot.limits.maxMessageChars}
@@ -3425,7 +3411,7 @@ export function App() {
             />
           ) : null}
         </div>
-          {chat && (!wide ? contextSheet : contextPane.render) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} motion={wide ? contextPane.motion : ""} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
+          {chat && (!wide ? contextSheet : contextPane.render) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} motion={wide ? contextPane.motion : ""} resizer={wide ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
             // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
             setContextSheet(false);
             setChapterJump({ id, nonce: ++chapterNonce.current });

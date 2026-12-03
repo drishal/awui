@@ -1,19 +1,5 @@
-/* Read-only project document beside the transcript. Same 280–380px readable side column
-   as work surfaces; an outline is present only where the document actually has headings. */
-.chat-split.has-document-panel {
-  grid-template-columns: minmax(340px, 1fr) minmax(360px, 46%);
-}
-.chat-split.has-document-panel.is-split {
-  grid-template-columns: var(--main-split-width, minmax(0, 1fr)) 9px minmax(330px, 1fr) minmax(0, 1fr);
-}
-.chat-split.has-document-panel.is-split > .document-reader { grid-column: 3; }
-.chat-split.has-document-panel.is-split > .side-pane { grid-column: 4; }
-.chat-split.has-document-panel.is-split.has-work-panel {
-  grid-template-columns: var(--main-split-width, minmax(0, 1fr)) 9px minmax(220px, .85fr) minmax(280px, 1.1fr) minmax(260px, 1fr);
-}
-.chat-split.has-document-panel.is-split.has-work-panel > .work-panel-slot { grid-column: 3; }
-.chat-split.has-document-panel.is-split.has-work-panel > .document-reader { grid-column: 4; }
-.chat-split.has-document-panel.is-split.has-work-panel > .side-pane { grid-column: 5; }
+/* Read-only project document beside the transcript, a pane of the chat's row (side-pane.css sizes it); an outline
+   is present only where the document actually has headings. */
 .context-work.has-document > .context-panel { display: none; }
 .document-reader {
   display: flex;
@@ -234,17 +220,8 @@
   .document-content { padding-inline: 20px; }
 }
 @media (max-width: 819px) {
-  .chat-split.has-document-panel, .chat-split.has-document-panel.is-split, .chat-split.has-document-panel.is-split.has-work-panel {
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
-  .chat-split.has-document-panel > .chat-body,
-  .chat-split.has-document-panel > .split-resize,
-  .chat-split.has-document-panel > .side-pane,
-  .chat-split.has-document-panel > .work-panel-slot { display: none; }
-  .document-reader, .chat-split.has-document-panel.is-split > .document-reader, .chat-split.has-document-panel.is-split.has-work-panel > .document-reader {
-    grid-column: 1;
-    border-left: 0;
-  }
+  .chat-split.has-document-panel > :not(.document-reader) { display: none; }
+  .chat-split > .document-reader { flex: 1 1 auto; min-width: 0; border-left: 0; }
   .document-head { min-height: 44px; }
   .document-content { padding: 20px; }
   .document-outline { display: block; flex-basis: 130px; padding-inline: 7px; }

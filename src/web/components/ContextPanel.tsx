@@ -51,6 +51,8 @@ export interface ContextRailProps extends ContextActions {
   composerVisible: boolean;
   /** The pane's arrival or exit class when its header button opens or shuts it (App's usePane); the inline panel only. */
   motion?: string;
+  /** The handle on the expanded detail's inner edge (App's PaneResizer); the folded 40px rail is never resized. */
+  resizer?: React.ReactNode;
 }
 
 type Props = ContextRailProps;
@@ -75,7 +77,7 @@ function ChapterMarkView({ mark }: { mark: ChapterMark }) {
   );
 }
 
-export function ContextPanel({ chat, motion = "", expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
+export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
   // The rail is always there, being 240–280px wide is a choice: its rows are the reason for the width, so an
   // empty rail keeps its 40px and one with something to say opens by itself. `asked` is the person overruling
   // that — true when they opened an empty rail, false when they folded a busy one away.
@@ -343,6 +345,7 @@ export function ContextPanel({ chat, motion = "", expanded = true, activeChapter
       if (e.target === e.currentTarget && e.propertyName === "flex-basis") setToggling(false);
     }}
   >
+    {detail ? resizer : null}
     <div className={`context-top${detail ? " is-expanded" : ""}`}>
       {detail ? <h2 className="context-eyebrow">Active work</h2> : null}
       {/* The sidebar's two silhouettes describe the panel's fold; the chevron names a row or a heading instead. */}

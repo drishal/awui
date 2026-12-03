@@ -35,7 +35,8 @@
 }
 /* The detail is a reading column, not a second page: it never takes more than a fifth of a wide
    window, so the transcript keeps its measure and the rail's own rows stay on one line. */
-.context-panel.is-expanded { flex-basis: clamp(240px, 20vw, 280px); }
+/* A person may drag it wider (PaneResizer, `--pane-context`); the default is the fifth of the window above. */
+.context-panel.is-expanded { flex-basis: var(--pane-context, clamp(240px, 20vw, 280px)); }
 
 .context-work > .context-panel > .loader { margin: auto; padding: 14px; }
 .context-work > .context-panel > .loader .loader-label { white-space: normal; text-align: center; }
@@ -374,7 +375,6 @@
   .context-row-button { width: 30px; height: 30px; opacity: 1; }
   .context-foot-button { padding-block: 9px; }
 }
-@media (max-width: 819px) { .context-work > .chat-split { min-width: 0; }.chat-split { grid-template-columns: minmax(0, 1fr) !important; } }
 @media (prefers-reduced-motion: reduce) {
   .context-panel { transition: none; }
   .context-pie .context-arc { transition: none; }

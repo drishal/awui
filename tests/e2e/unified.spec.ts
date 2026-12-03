@@ -238,7 +238,7 @@ test("a chat opens beside the main one, streams and takes messages there, and sw
   await expect(side.getByTestId("turn")).toHaveCount(2);
   await expect(side.getByTestId("side-status")).toHaveText("Idle", { timeout: 20_000 });
   await side.getByRole("textbox", { name: "Message" }).fill("draft stays with its chat while swapping");
-  const separator = page.getByRole("separator", { name: "Resize chat panes", exact: true });
+  const separator = page.getByRole("separator", { name: "Resize the chat beside", exact: true });
   await separator.focus();
   const widthBefore = (await page.locator('[data-pane="main"]').boundingBox())?.width ?? 0;
   await separator.press("ArrowRight");
