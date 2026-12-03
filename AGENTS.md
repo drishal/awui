@@ -428,6 +428,17 @@ if every test passes.
   header). Reduced motion must still turn it off, and a new token or effect
   is named in `docs/ui.md`. A feature that adds an interaction without its
   motion is unfinished.
+- **Every new element wears the design language.** A control, card, row,
+  chip, field, pane, or menu added anywhere is styled like its neighbours
+  from the first commit, never left with browser defaults or a one-off look:
+  reuse the existing classes and components first (`btn`, `icon-btn`,
+  `is-on`, the form-card and row of Settings, the cards and chips of the Git
+  sheet, `menu-list`), and when something new is needed, build it from the
+  tokens (surfaces, hairlines, radii, `--pill-h`, type sizes, `--font-mono`)
+  in the area's own `styles/<area>.css`, in light and dark and under a base16
+  theme. Check it against the screens around it (`scripts/ui-shot.mjs`)
+  before calling it done. An element that looks unthemed or unfinished is a
+  bug, even when it works.
 - **atui:** the theme comes from the server's tokens (`theme.ts`); mouse and
   keyboard both work; new keys go into the palette and the help strings.
 
