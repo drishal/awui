@@ -69,10 +69,15 @@ test.describe("shared look in config.yml", () => {
     await expect(settings.getByRole("tab", { name: "This device", exact: true })).toHaveAttribute("aria-selected", "true");
     await openSection(settings, "Appearance");
     const section = settings.locator("#settings-panel-look");
-    await expect(section).toHaveCSS("border-radius", "12px");
-    await expect(section).toHaveCSS("padding", "16px");
-    await expect(section.locator("h3")).toHaveCSS("font-size", "11px");
-    await expect(section.locator("h3")).toHaveCSS("font-weight", "700");
+    // A section is a page of the room: its name a heading on the pane, its fields in one card under it.
+    await expect(section.locator(".form-card")).toHaveCSS("border-radius", "12px");
+    await expect(section.locator("h3")).toHaveCSS("font-size", "17px");
+    await expect(section.locator("h3")).toHaveCSS("font-weight", "600");
+    // A room, not a pop-up: nearly the window, the section a capped reading column inside it.
+    const viewport = page.viewportSize();
+    const room = await settings.boundingBox();
+    if (viewport && room) expect(room.width).toBeGreaterThanOrEqual(Math.min(1240, viewport.width - 64) - 2);
+    expect((await section.boundingBox())?.width ?? 0).toBeLessThanOrEqual(881);
     await settings.getByRole("button", { name: "Theme", exact: true }).click();
     await settings.getByRole("listbox", { name: "Theme" }).getByRole("option", { name: "Dark" }).click();
     const slider = settings.getByRole("slider", { name: "Chat text size" });

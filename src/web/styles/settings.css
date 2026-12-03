@@ -1,17 +1,20 @@
 /* ---- settings ------------------------------------------------------------- */
 /* Two panes in one dialog: a rail of sections with a search field over it, and
    the open section scrolling on its own under a Save bar that never moves. The
-   frame keeps one size on wide screens (Appearance's, the tallest), so switching
-   sections never makes it jump; a phone's sheet still follows its content. */
+   frame keeps one size on wide screens, so switching sections never makes it jump;
+   a phone's sheet still follows its content. It is a room, not a pop-up: nearly the
+   window (about 56px of page around it, up to 1240 wide), the rail wide enough for every
+   section's name, and the section a centred reading column of at most 880px. */
 .settings-dialog {
-  width: min(900px, calc(100vw - 32px));
+  width: min(1240px, calc(100vw - 64px));
 }
 
 .settings-dialog .dialog-body {
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
-  height: min(70vh, 720px);
+  /* The dialog's own head and the Save bar (about 120px) sit around this, leaving some 56px of page above and below. */
+  height: min(calc(100dvh - 230px), 880px);
   min-height: 0;
   max-height: none;
   /* The panes bleed to the dialog's edges; the head above them keeps its padding. */
@@ -33,10 +36,10 @@
   flex-direction: column;
   grid-row: 2;
   grid-column: 1;
-  gap: 8px;
+  gap: 12px;
   min-height: 0;
   margin-left: -18px;
-  padding: 12px 10px 12px 18px;
+  padding: 16px 12px 16px 18px;
   border-right: 1px solid var(--hairline);
   background: var(--surface);
   overflow-y: auto;
@@ -75,14 +78,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 0 10px;
+  min-height: 36px;
+  padding: 0 12px;
   border: 0;
   border-radius: var(--r-control);
   background: transparent;
   color: var(--text-2);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   text-align: left;
   cursor: pointer;
 }
@@ -135,7 +138,7 @@
   grid-column: 2;
   min-height: 0;
   margin-right: -18px;
-  padding: 14px 18px 40px;
+  padding: 28px 40px 56px;
   overflow-y: auto;
   /* Rows fade out at the bottom edge rather than being cut (as in the palette). The fade is short and the
      room under the last row is longer than it, so the last control is read at full strength: a 64px fade
@@ -146,37 +149,63 @@
   scroll-padding-block-end: 44px;
 }
 
-/* Settings reads as sections, not one flat list: each group gets its own quiet card. The face is a step
-   off the dialog's own (--surface-2): on --surface a section was white-on-white in light (1.02:1) and only
-   a shadow deep enough to double as a second background would have lifted it, so light gets a real face and
-   a real edge from the tokens instead of a scheme-specific rule. */
+/* A section is a page of the room: its name as a heading and a line about it on the pane, then its fields in
+   one card. Only the fields sit on a face: a step off the dialog's own (--surface-2), since on --surface a card
+   was white-on-white in light (1.02:1), so light gets a real face and a real edge from the tokens instead of a
+   scheme-specific rule. The column is centred and capped, so a wide window adds margin, not line length. */
+.settings-pane > *,
+.settings-pane .settings-form > * {
+  width: 100%;
+  max-width: 880px;
+  margin-inline: auto;
+}
+
 .settings-pane .form-section {
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface-2);
+  gap: 10px;
+  padding: 0;
 }
 
 .settings-pane .form-section + .form-section {
-  margin-top: 12px;
+  margin-top: 32px;
 }
 
 .settings-pane .form-section h3 {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .settings-pane .form-section > .form-note {
+  max-width: 72ch;
+  margin: 0 0 8px;
   color: var(--muted-text);
-  font-size: 12.5px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
-/* The section is the card now; the field list inside it needs only its row dividers. */
 .settings-pane .form-section > .form-card {
-  border-radius: 0;
-  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
   box-shadow: none;
+}
+
+/* Rows with room: the words on two calm lines, the control on the row's middle. */
+.settings-pane .form-row {
+  gap: 10px 32px;
+  min-height: 64px;
+  padding: 14px 18px;
+}
+
+.settings-pane .form-label {
+  font-size: 14px;
+}
+
+.settings-pane .form-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 /* Phones show one pane at a time; this is the way back from a section to the list. */
@@ -634,6 +663,17 @@
   .settings-pane {
     grid-column: 1;
     margin-left: -18px;
+    /* A phone's sheet has no margin to spare: the desktop room's gutters and taller rows go. */
+    padding: 14px 18px 40px;
+  }
+
+  .settings-pane .form-section + .form-section {
+    margin-top: 20px;
+  }
+
+  .settings-pane .form-row {
+    min-height: 54px;
+    padding: 10px 14px;
   }
 
   .settings-dialog.is-detail .settings-rail {
