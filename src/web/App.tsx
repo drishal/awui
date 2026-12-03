@@ -1088,6 +1088,15 @@ export function App() {
   /** The start screen's Send: create the chat, then post the message to its id (the render closure still holds no chat). */
   const [startBusy, setStartBusy] = useState(false);
   const startingRef = useRef(false);
+  // A start that landed lets go of the guard only once its swap has rendered. Released in the send's own
+  // `finally`, it opened before React drew the chat: on a busy machine a second Enter fell in that gap, found the
+  // start screen still holding its words, and made a second chat.
+  const releaseStartAfterCommit = useRef(false);
+  useEffect(() => {
+    if (!releaseStartAfterCommit.current) return;
+    releaseStartAfterCommit.current = false;
+    startingRef.current = false;
+  });
   // One key pair per start attempt: a start retried after a lost answer reuses them, so it can
   // neither make a second chat nor send the prompt twice. Any change to what it would send is a
   // new attempt, with new keys.
@@ -1218,6 +1227,7 @@ export function App() {
     startAttempt.current = keys;
     setStartBusy(true);
     setBanner(null);
+    let landed = false;
     try {
       const ws = await enterWorkspace(target);
       const body: Record<string, string | boolean> = { harnessId: startHarness, workspaceId: ws.id };
@@ -1271,12 +1281,15 @@ export function App() {
         showChat(snapshot);
       }
       void refreshSessions();
+      landed = true;
       return true;
     } catch (e) {
       if (token === nav.current) fail(e);
       return false;
     } finally {
-      startingRef.current = false;
+      // setStartBusy always schedules a render, so the effect above is sure to run after this one commits.
+      if (landed) releaseStartAfterCommit.current = true;
+      else startingRef.current = false;
       setStartBusy(false);
     }
   };
