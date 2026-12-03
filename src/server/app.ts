@@ -1450,6 +1450,7 @@ export async function createApp(deps: AppDeps) {
       const back = registry.setPrefs(savedHarnessPrefs(ctx));
       await Promise.all(back.map((id) => registry.recheck(id, true)));
     }
+    if (patch.harnessCheckMinutes !== undefined) registry.watch(savedHarnessPrefs(ctx).checkMinutes);
     res.json(withDefaultOrder(saved));
   });
 
@@ -2280,6 +2281,16 @@ export async function createApp(deps: AppDeps) {
   // blocked, so a gateway that finished starting (or a CLI just installed) stops being
   // greyed out without a page reload. The registry throttles that ask (registry.ts): a
   // signed-in device cannot force a discovery, including a Hermes CLI spawn, per request.
+  // Settings' Check again: this harness asked now, past the routes' throttle (registry.checkAgain bounds it to one
+  // ask per harness every two seconds). settings.manage, since a forced ask spawns the harness's CLI.
+  app.post("/api/harnesses/:id/check", requireGrant("settings.manage"), async (req, res) => {
+    const adapter = adapterOr404(req.params.id);
+    const status = await registry.checkAgain(adapter.id);
+    if (!status) throw new ChatError(404, "unknown_harness", "Unknown harness");
+    const bytes = harnessMarks.read(status.id);
+    res.json(bytes ? { ...status, icon: `${markUrl(status.id)}?v=${markRevision(bytes)}` } : status);
+  });
+
   app.get("/api/harnesses/:id/status", requireGrant("chat.read"), async (req, res) => {
     const adapter = adapterOr404(req.params.id);
     const status = await registry.recheck(adapter.id);

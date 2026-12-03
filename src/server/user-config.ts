@@ -438,6 +438,9 @@ const schema = z
         // and the harnesses turned off (never probed, refused for new work). An id no harness has is ignored.
         order: z.array(harnessRefSchema).max(64).optional(),
         disabled: z.array(harnessRefSchema).max(64).optional(),
+        // How often every harness that is on is asked again in the background (its version, whether it can start):
+        // minutes, 0 or absent for never (a harness is still asked when a page loads, at most once a minute).
+        check_minutes: z.number().int().min(0).max(1440).optional(),
       })
       .strict()
       .optional(),

@@ -254,6 +254,7 @@ interface Draft {
   /** config.yml's `harnesses.order` (empty: never arranged) and `harnesses.disabled`. */
   harnessOrder: string[];
   harnessesOff: string[];
+  harnessCheckMinutes: string;
   /** The tool-card normalizer (config.yml's `normalizer:`): numbers as typed, keys write-only. */
   normalizerEnabled: boolean;
   normalizerBackend: NormalizerBackend;
@@ -304,6 +305,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     agentProfiles: agentProfileRowsOf(v.agentProfiles),
     harnessOrder: v.harnessOrder ?? [],
     harnessesOff: v.harnessesOff ?? [],
+    harnessCheckMinutes: String(v.harnessCheckMinutes ?? 0),
     normalizerEnabled: v.normalizerEnabled,
     normalizerBackend: v.normalizerBackend,
     normalizerEndpoint: v.normalizerEndpoint,
@@ -367,6 +369,8 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (JSON.stringify(d.agentProfiles) !== JSON.stringify(agentProfileRowsOf(v.agentProfiles))) p.agentProfiles = agentProfilePatchOf(d.agentProfiles);
   if (!same(d.harnessOrder, v.harnessOrder ?? [])) p.harnessOrder = d.harnessOrder;
   if (!same(d.harnessesOff, v.harnessesOff ?? [])) p.harnessesOff = d.harnessesOff;
+  const every = d.harnessCheckMinutes.trim() === "" ? 0 : Number(d.harnessCheckMinutes);
+  if (every !== (v.harnessCheckMinutes ?? 0)) p.harnessCheckMinutes = every;
   if (d.normalizerEnabled !== v.normalizerEnabled) p.normalizerEnabled = d.normalizerEnabled;
   if (d.normalizerBackend !== v.normalizerBackend) p.normalizerBackend = d.normalizerBackend;
   if (d.normalizerEndpoint.trim() !== v.normalizerEndpoint) p.normalizerEndpoint = d.normalizerEndpoint.trim();
@@ -783,6 +787,10 @@ export function SettingsDialog({
   if (draft && editable && draft.agentProfiles.length > 1) {
     const names = draft.agentProfiles.map((row) => row.name.trim().toLowerCase()).filter(Boolean);
     if (new Set(names).size !== names.length) issues.agents = "Two shared profiles share a name.";
+  }
+  if (draft && editable && draft.harnessCheckMinutes.trim() !== "") {
+    const every = Number(draft.harnessCheckMinutes);
+    if (!Number.isInteger(every) || every < 0 || every > 1440) issues.agents ??= "Check the agents every 0–1440 minutes (0 is never).";
   }
   if (draft && editable) {
     const thresholds = [draft.normalizerMinChoiceProbability, draft.normalizerMinNoul];
@@ -1321,7 +1329,26 @@ export function SettingsDialog({
                     disabled={!editable}
                     onOrder={(ids) => update({ harnessOrder: [...ids] })}
                     onToggle={(id, on) => update({ harnessesOff: [...setHarnessOn(harnesses.map((h) => h.id), draft.harnessesOff, id, on)] })}
+                    onCheck={async (id) => {
+                      const status = await api<HarnessStatus>(`/api/harnesses/${encodeURIComponent(id)}/check`, { method: "POST" }).catch(() => null);
+                      if (status) onHarnessesSaved(harnesses.map((h) => (h.id === status.id ? status : h)));
+                    }}
                   />
+                  <label className="agent-check-every">
+                    Check every
+                    <input
+                      className="input settings-number"
+                      type="number"
+                      min={0}
+                      max={1440}
+                      step={1}
+                      aria-label="Check the agents every so many minutes"
+                      value={draft.harnessCheckMinutes}
+                      disabled={!editable}
+                      onChange={(e) => update({ harnessCheckMinutes: e.target.value })}
+                    />
+                    minutes in the background (0 is never; a page still asks when it loads)
+                  </label>
                   {draft.harnessOrder.length > 0 ? (
                     <button type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => update({ harnessOrder: [] })}>
                       Use the default order

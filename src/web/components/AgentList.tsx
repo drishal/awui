@@ -3,13 +3,14 @@
 // the rows it passes step aside on the spring, Escape lets go). The grip's ↑/↓ moves a row by one. The first row
 // that is on and available is where a new page starts, and says so. Whatever changes the order, each row glides
 // from where it was drawn (FLIP), so nothing jumps. The order and the switches are part of the dialog's draft and
-// saved with the rest of the form; the server applies them without a restart.
+// saved with the rest of the form; the server applies them without a restart. Each row's Check again asks that
+// harness at once (its version, whether it can start) and is not part of the draft: it saves nothing.
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { HarnessStatus } from "../../shared/protocol.js";
 import { harnessLine, moveId, startHarnessOf } from "../agent-order.js";
 import { clampToolDrag, toolShift, toolSlot, type ToolRect } from "../header-order.js";
 import { harnessColor } from "../harness-colors.js";
-import { IconGrip } from "../icons.js";
+import { IconGrip, IconRefresh } from "../icons.js";
 import { motionOff } from "../morph.js";
 import { HarnessMark } from "./HarnessMark.js";
 import { Switch } from "./Switch.js";
@@ -21,6 +22,8 @@ interface Props {
   disabled: boolean;
   onOrder: (ids: readonly string[]) => void;
   onToggle: (id: string, on: boolean) => void;
+  /** Ask this harness again now; resolves once the new status is in the page. */
+  onCheck: (id: string) => Promise<void>;
 }
 
 interface Press {
@@ -31,8 +34,20 @@ interface Press {
   started: boolean;
 }
 
-export function AgentList({ harnesses, off, disabled, onOrder, onToggle }: Props) {
+export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck }: Props) {
   const list = useRef<HTMLOListElement>(null);
+  const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  const check = (id: string) => {
+    if (checking.has(id)) return;
+    setChecking((s) => new Set(s).add(id));
+    void onCheck(id).finally(() =>
+      setChecking((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      }),
+    );
+  };
   const press = useRef<Press | null>(null);
   const [drag, setDrag] = useState<{ from: number; dy: number; to: number; rects: ToolRect[] } | null>(null);
   const ids = harnesses.map((h) => h.id);
@@ -154,6 +169,19 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle }: Props
               </span>
               <span className="agent-line" title={h.versionDetail ?? h.reason ?? undefined}>{harnessLine(h, isOff)}</span>
             </span>
+            {isOff ? null : (
+              <button
+                type="button"
+                className={`ghost-icon agent-check${checking.has(h.id) ? " is-busy" : ""}`}
+                aria-label={`Check ${h.displayName} again`}
+                aria-busy={checking.has(h.id) || undefined}
+                title="Ask it again now: its version, and whether it can start"
+                disabled={disabled}
+                onClick={() => check(h.id)}
+              >
+                <IconRefresh size={14} />
+              </button>
+            )}
             <span className="agent-switch" title={lastOn ? "One agent always stays on: a new page needs one to start in" : undefined}>
               <Switch label={`${h.displayName} on`} checked={!isOff} disabled={disabled || lastOn} onChange={(on) => onToggle(h.id, on)} />
             </span>

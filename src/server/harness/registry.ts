@@ -27,6 +27,8 @@ function fakeAwuiEnabled(): boolean {
 }
 /** How long a refused harness's verdict is trusted before a route asks it again (discovery can spawn a CLI). */
 const RECHECK_MS = 5_000;
+/** Settings' Check again asks at once, but never more than once in this long per harness: a held button is not a spawn per click. */
+const CHECK_AGAIN_MS = 2_000;
 
 const factories: Record<string, (config: ServerConfig) => HarnessAdapter> = {
   pi: (config) => new PiAdapter(config.launch.pi),
@@ -76,6 +78,35 @@ export class HarnessRegistry {
   /** The person's arrangement (Settings → Agents): ids in menu order, and the ones turned off. */
   private order: HarnessId[] = [];
   private off = new Set<HarnessId>();
+  /** The background check (config.yml's `harnesses.check_minutes`), when one is set. */
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private watchMinutes = 0;
+
+  /**
+   * Ask every harness that is on again every `minutes` (0 stops it), so a CLI installed, updated or signed out
+   * after start shows as it is without a page asking first. Applied live from Settings; the timer never holds the
+   * process open.
+   */
+  watch(minutes: number): void {
+    if (minutes === this.watchMinutes && (minutes === 0) === (this.watchTimer === null)) return;
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = null;
+    this.watchMinutes = minutes;
+    if (minutes <= 0) return;
+    this.watchTimer = setInterval(() => void this.refreshStatus().catch(() => undefined), minutes * 60_000);
+    this.watchTimer.unref?.();
+  }
+
+  /**
+   * Settings' Check again: ask this harness now, past the routes' throttle, but at most once every
+   * CHECK_AGAIN_MS (a second press inside it gets the answer just given). A harness that is off is not asked.
+   */
+  async checkAgain(id: string): Promise<HarnessStatus | undefined> {
+    const adapter = this.get(id);
+    if (!adapter) return undefined;
+    const fresh = Date.now() - (this.checkedAt.get(adapter.id) ?? 0) < CHECK_AGAIN_MS;
+    return this.recheck(id, !fresh);
+  }
 
   /**
    * Apply config.yml's agent list, live: a harness turned off is never probed again, reads as unavailable to every
@@ -83,7 +114,7 @@ export class HarnessRegistry {
    * already running keeps running. Returns the harnesses this turned back on, which the caller asks again, since
    * their last verdict (if any) is from before they were off.
    */
-  setPrefs(prefs: HarnessPrefs): HarnessId[] {
+  setPrefs(prefs: Pick<HarnessPrefs, "order" | "disabled">): HarnessId[] {
     const known = new Set(this.adapters.keys());
     const was = this.off;
     this.order = prefs.order.map((id) => asHarnessId(id)).filter((id) => known.has(id));
@@ -242,6 +273,7 @@ export class HarnessRegistry {
   }
 
   async shutdown(): Promise<void> {
+    this.watch(0);
     await Promise.allSettled(this.list().map((a) => a.shutdown()));
   }
 }

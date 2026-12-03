@@ -118,6 +118,7 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
     agentProfiles: agentProfiles(c),
     harnessOrder: harnessPrefs(c).order,
     harnessesOff: harnessPrefs(c).disabled,
+    harnessCheckMinutes: harnessPrefs(c).checkMinutes,
     // The tool-card normalizer: every default is the dialog's too, and a key is only ever a flag here.
     ...(() => {
       const n = normalizerConfigOf(c.normalizer, environmentOf(ctx));
@@ -322,6 +323,8 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   // The agent list: written as arranged; an empty list (never arranged, nothing off) is no key at all.
   if (patch.harnessOrder !== undefined) set(["harnesses", "order"], [...new Set(patch.harnessOrder)]);
   if (patch.harnessesOff !== undefined) set(["harnesses", "disabled"], [...new Set(patch.harnessesOff)]);
+  // Never (0) is the default, so it saves as no key at all.
+  if (patch.harnessCheckMinutes !== undefined) set(["harnesses", "check_minutes"], patch.harnessCheckMinutes || null);
   const harnesses = doc.getIn(["harnesses"]) as { items?: unknown[] } | undefined;
   if (harnesses && Array.isArray(harnesses.items) && harnesses.items.length === 0) doc.deleteIn(["harnesses"]);
   const auth = doc.getIn(["auth"]) as { items?: unknown[] } | undefined;

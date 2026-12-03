@@ -874,6 +874,17 @@ test.describe("shared look in config.yml", () => {
     await page.keyboard.press("ArrowUp");
     await expect.poll(firstTwo).toEqual(["fake-b", "fake"]);
 
+    // Check again asks the harness now: the icon turns while it runs, and the row keeps its version after.
+    const checkAgain = list.getByRole("button", { name: "Check Fake again" });
+    await checkAgain.click();
+    await expect(checkAgain).not.toHaveAttribute("aria-busy", "true");
+    await expect(list.getByRole("listitem").nth(1)).not.toContainText("Not available");
+    // The background check's interval is part of the draft, checked before a save.
+    const every = settings.getByRole("spinbutton", { name: "Check the agents every so many minutes" });
+    await every.fill("5000");
+    await expect(settings.getByText("Check the agents every 0–1440 minutes (0 is never).")).toBeVisible();
+    await every.fill("30");
+
     // Off: the row recedes and says so. Everything but Fake B goes off, and the last one on cannot be turned off.
     const others = list.getByRole("listitem").filter({ hasNot: page.getByRole("switch", { name: "Fake B on" }) });
     for (const row of await others.all()) await row.getByRole("switch").click();
@@ -885,6 +896,7 @@ test.describe("shared look in config.yml", () => {
     const yaml = readFileSync(configFile, "utf8");
     expect(yaml).toMatch(/order:\s*\n\s*- fake-b\n\s*- fake/);
     expect(yaml).toMatch(/disabled:\s*\n\s*- fake\n/);
+    expect(yaml).toContain("check_minutes: 30");
     await page.keyboard.press("Escape");
     await expect(settings).toBeHidden();
 

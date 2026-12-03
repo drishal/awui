@@ -192,6 +192,9 @@ herdr: true
 # never offered. Both apply when saved, with no restart.
 #   order: [claude, pi, codex]
 #   disabled: [grok, dsh]
+# How often every harness that is on is asked again in the background (its version,
+# whether it can start), in minutes; 0 or absent is never. Applied when saved.
+#   check_minutes: 30
 #
 # Any other Agent Client Protocol agent: one entry per app, each a harness of its
 # own (see docs/harnesses.md, "Any ACP agent from config"). Up to 16; the id is a

@@ -241,6 +241,9 @@ async function main(): Promise<void> {
     process.exit(EXIT_CONFIG);
   }
   const registry = HarnessRegistry.fromConfig(config);
+  // The background check (config.yml's `harnesses.check_minutes`); Settings re-applies it on save. Only the server
+  // watches: doctor and `setup mcp` build a registry of their own for one look.
+  registry.watch(config.harnessPrefs.checkMinutes);
   for (const status of await registry.refreshStatus()) {
     const state = status.available ? `available (${status.versionDetail ?? status.version ?? "unknown version"})` : `unavailable: ${status.reason}`;
     console.log(`  ${status.displayName}: ${state}`);

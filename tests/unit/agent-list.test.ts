@@ -3,7 +3,7 @@
 // save route applying them live.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { arrangeHarnesses, harnessLine, moveId, setHarnessOn, startHarnessOf } from "../../src/web/agent-order.js";
 import { HarnessRegistry } from "../../src/server/harness/registry.js";
 import type { HarnessAdapter } from "../../src/server/harness/types.js";
@@ -84,6 +84,49 @@ describe("HarnessRegistry's agent list", () => {
   });
 });
 
+describe("checking the agents again", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("asks a harness at once from Check again, but at most once in two seconds, and never one that is off", async () => {
+    const a = counting("a");
+    const registry = new HarnessRegistry();
+    registry.register(a.adapter);
+    await registry.refreshStatus();
+    expect(a.state.calls).toBe(1);
+    // Inside two seconds of the last ask: the answer just given.
+    expect(await registry.checkAgain("a")).toMatchObject({ available: true });
+    expect(a.state.calls).toBe(1);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 2_500);
+    await registry.checkAgain("a");
+    expect(a.state.calls).toBe(2);
+    vi.restoreAllMocks();
+    registry.setPrefs({ order: [], disabled: ["a"] });
+    expect(await registry.checkAgain("a")).toMatchObject({ enabled: false });
+    expect(a.state.calls).toBe(2);
+    expect(await registry.checkAgain("nope")).toBeUndefined();
+  });
+
+  it("asks every harness that is on in the background, and stops when set to never", async () => {
+    vi.useFakeTimers();
+    const a = counting("a");
+    const b = counting("b");
+    const registry = new HarnessRegistry();
+    registry.register(a.adapter);
+    registry.register(b.adapter);
+    registry.setPrefs({ order: [], disabled: ["b"] });
+    registry.watch(5);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(a.state.calls).toBe(1);
+    expect(b.state.calls).toBe(0);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(a.state.calls).toBe(2);
+    registry.watch(0);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(a.state.calls).toBe(2);
+  });
+});
+
 describe("the agent list over the routes", () => {
   let t: TestApp;
   afterEach(async () => t?.close());
@@ -117,5 +160,20 @@ describe("the agent list over the routes", () => {
     const back = (await agent.get("/api/harnesses").expect(200)).body as HarnessStatus[];
     expect(back.map((h) => [h.id, h.available, h.enabled ?? true])).toEqual([["fake", true, true], ["fake-b", true, true]]);
     expect(((await agent.get("/api/bootstrap").expect(200)).body as Bootstrap).startHarness).toBeNull();
+  });
+
+  it("saves the background check's interval, and Check again answers one harness's status", async () => {
+    t = await makeTestApp({ withSettings: true });
+    const agent = await signedIn(t);
+    const saved = await agent.put("/api/settings").send({ harnessCheckMinutes: 15 }).expect(200);
+    expect(saved.body.values.harnessCheckMinutes).toBe(15);
+    expect(readFileSync(path.join(t.root, "settings", "config.yml"), "utf8")).toContain("check_minutes: 15");
+    await agent.put("/api/settings").send({ harnessCheckMinutes: 2000 }).expect(400);
+    await agent.put("/api/settings").send({ harnessCheckMinutes: 0 }).expect(200);
+    expect(readFileSync(path.join(t.root, "settings", "config.yml"), "utf8")).not.toContain("check_minutes");
+
+    const checked = (await agent.post("/api/harnesses/fake/check").expect(200)).body as HarnessStatus;
+    expect(checked).toMatchObject({ id: "fake", available: true });
+    await agent.post("/api/harnesses/nope/check").expect(404);
   });
 });

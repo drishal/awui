@@ -2690,6 +2690,8 @@ export interface ServerSettingsValues {
   harnessOrder: string[];
   /** config.yml's `harnesses.disabled`: the harnesses turned off (never probed, never offered for new work). */
   harnessesOff: string[];
+  /** config.yml's `harnesses.check_minutes`: minutes between background checks of every harness that is on; 0 is never. */
+  harnessCheckMinutes: number;
   /**
    * The optional tool-card normalizer (config.yml's `normalizer:` block): off by default, and off
    * means no request is ever built. Flat keys because a settings patch names each one on its own.
@@ -2952,6 +2954,7 @@ export const settingsPatchSchema = z
     agentProfiles: z.array(agentProfilePatchSchema).max(64).optional(),
     harnessOrder: z.array(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64).optional(),
     harnessesOff: z.array(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64).optional(),
+    harnessCheckMinutes: z.number().int().min(0).max(1440).optional(),
     // The tool-card normalizer (config.yml's `normalizer:` block). A remote backend needs its key
     // before the feature can be turned on; the local one needs its endpoint.
     normalizerEnabled: z.boolean().optional(),

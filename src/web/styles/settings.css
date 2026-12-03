@@ -729,6 +729,32 @@
   flex: none;
 }
 
+/* Check again: a quiet ghost icon until the row is hovered or it has focus; while the ask runs it turns in place. */
+.agent-check {
+  flex: none;
+  opacity: 0.55;
+  transition: opacity var(--dur-hover) ease, background-color var(--dur-hover) ease, color var(--dur-hover) ease;
+}
+
+.agent-row:hover .agent-check,
+.agent-check:focus-visible,
+.agent-check.is-busy {
+  opacity: 1;
+}
+
+.agent-check.is-busy > .icon {
+  animation: spin 0.9s linear infinite;
+}
+
+/* The line under the list: how often the agents are asked in the background. */
+.agent-check-every {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted-text);
+}
+
 /* Shared agent profiles: one block each, the seat's identity above its defaults. */
 .agent-profiles {
   display: flex;

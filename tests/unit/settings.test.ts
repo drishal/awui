@@ -63,6 +63,7 @@ describe("settings", () => {
       agentProfiles: [],
       harnessOrder: [],
       harnessesOff: [],
+      harnessCheckMinutes: 0,
       acpAgents: [],
       // The tool-card normalizer's defaults: off, the local backend, nothing to send to yet.
       normalizerEnabled: false,
