@@ -142,10 +142,19 @@ export function pullRequestChecksParse(raw: string): GitHubCheck[] {
   });
 }
 
+/**
+ * gh's refusal for a repository it cannot place on GitHub: no remote at all, or remotes on another host (GitLab, a
+ * bare server). That is a fact about the project, not a server failure, so it is a 409 the panel can show.
+ */
+function noGitHubRemote(error: unknown): ChatError | null {
+  if (!(error instanceof Error) || !/no git remotes found|none of the git remotes|known GitHub host/i.test(error.message)) return null;
+  return new ChatError(409, "no_github_remote", "This project has no GitHub remote, so there is no pull request or check to show");
+}
+
 export async function pullRequestChecks(ws: WorkspaceInfo): Promise<GitHubCheck[]> {
   return pullRequestChecksParse(await runGh(["pr", "checks", "--json", "name,state,link,bucket"], ws.path).catch((error: unknown) => {
     if (error instanceof Error && /no pull requests found|not found/i.test(error.message)) return "[]";
-    throw error;
+    throw noGitHubRemote(error) ?? error;
   }));
 }
 
@@ -153,6 +162,6 @@ export async function pullRequestChecks(ws: WorkspaceInfo): Promise<GitHubCheck[
 export async function pullRequestChecksFor(ws: WorkspaceInfo, pr: number): Promise<GitHubCheck[]> {
   return pullRequestChecksParse(await runGh(["pr", "checks", String(pr), "--json", "name,state,link,bucket"], ws.path).catch((error: unknown) => {
     if (error instanceof Error && /no pull requests found|not found/i.test(error.message)) return "[]";
-    throw error;
+    throw noGitHubRemote(error) ?? error;
   }));
 }

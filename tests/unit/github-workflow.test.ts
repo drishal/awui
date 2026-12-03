@@ -54,4 +54,11 @@ describe("GitHub git and CLI workflow", () => {
     expect(await currentPullRequest({ id: "w", path: workspace, name: "repo" })).toMatchObject({ url: pr.url, title: "Audit", isDraft: true });
     expect(await pullRequestChecks({ id: "w", path: workspace, name: "repo" })).toEqual([{ name: "tests", state: "pass", link: "https://github.com/example/repo/actions/42" }]);
   });
+
+  it("words a project with no GitHub remote as a refusal, not a server failure", async () => {
+    // gh's own words for a repository it cannot place on GitHub (a GitLab remote here).
+    writeFileSync(gh, `#!/usr/bin/env node\nif(process.argv[2]==="pr"){process.stderr.write("none of the git remotes configured for this repository point to a known GitHub host.\\n");process.exit(1)}process.exit(0);\n`);
+    process.env.PATH = `${workspace}:${process.env.PATH ?? ""}`;
+    await expect(pullRequestChecks({ id: "w", path: workspace, name: "repo" })).rejects.toMatchObject({ status: 409, code: "no_github_remote" });
+  });
 });
