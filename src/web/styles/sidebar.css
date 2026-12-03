@@ -677,43 +677,14 @@
   accent-color: var(--accent);
 }
 
-/* Both choices are drawn, not native controls: radio rings, and an accent-filled checkbox whose
-   check is CSS, not SVG, so the page's CSP allows it. */
-.filter-row input[type="radio"] {
-  appearance: none;
-  border: 1.5px solid var(--muted);
-  border-radius: 50%;
-  background: transparent;
-}
-
-.filter-row input[type="radio"]:checked {
-  border-color: var(--accent);
-  background: radial-gradient(var(--accent) 0 3.5px, transparent 4px);
-}
-
+/* Both choices are the app's drawn ones (controls.css), a size smaller to sit in the menu's rows. */
 .filter-row input[type="checkbox"] {
-  position: relative;
-  appearance: none;
-  border: 1.5px solid var(--muted);
   border-radius: 4px;
-  background: transparent;
 }
 
-.filter-row input[type="checkbox"]:checked {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-.filter-row input[type="checkbox"]:checked::after {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 3px;
-  width: 5px;
+.filter-row input[type="checkbox"]::after {
+  width: 6px;
   height: 3px;
-  border-left: 2px solid var(--surface);
-  border-bottom: 2px solid var(--surface);
-  transform: rotate(-45deg);
 }
 
 .filter-count {

@@ -260,15 +260,17 @@ test("the filter is a glyph in the field, and its popover is a short rail-wide d
   await expect(checkbox).toHaveCSS("appearance", "none");
   await expect(checkbox).toHaveCSS("border-radius", "4px");
   await checkbox.check();
-  expect(await checkbox.evaluate((el) => ({
-    after: getComputedStyle(el, "::after").content,
-    fill: getComputedStyle(el).backgroundColor,
-    mark: getComputedStyle(el, "::after").borderLeftColor,
-  }))).toEqual({
-    after: '""',
-    fill: await painted(page, "--accent"),
-    mark: await painted(page, "--surface"),
-  });
+  // The fill eases in: read it once it has landed.
+  const checked = { after: '""', fill: await painted(page, "--accent"), mark: await painted(page, "--accent-fg") };
+  await expect
+    .poll(() =>
+      checkbox.evaluate((el) => ({
+        after: getComputedStyle(el, "::after").content,
+        fill: getComputedStyle(el).backgroundColor,
+        mark: getComputedStyle(el, "::after").borderLeftColor,
+      })),
+    )
+    .toEqual(checked);
   await checkbox.uncheck();
   // An unchecked radio is a ring, not a filled disc (Chromium rounds the declared 1.5px border to 1px).
   const radio = popover.getByRole("radio", { name: /^Running/ });

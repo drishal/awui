@@ -253,6 +253,11 @@
   font-size: 12.5px;
 }
 
+/* The hint is words, not a line of the file. */
+.settings-dialog .form-control textarea::placeholder {
+  font-family: var(--font-sans);
+}
+
 .settings-actions {
   display: flex;
   flex-wrap: wrap;

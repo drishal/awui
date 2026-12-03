@@ -172,6 +172,9 @@
   text-underline-offset: 2px;
 }
 
+/* A text field: a well a shade into the page, its hairline firming under the pointer, and on focus an accent
+   edge with a soft halo that eases in (the ring every field shares, in place of the page's outline ring, which
+   a text field would show on every click). Invalid reads in --danger; disabled recedes. */
 .input,
 .select {
   min-height: 34px;
@@ -181,10 +184,184 @@
   background: var(--bg);
   color: var(--text);
   max-width: 100%;
+  transition:
+    border-color var(--dur-hover) ease-out,
+    box-shadow var(--dur-spring) var(--ease-out),
+    background-color var(--dur-hover) ease-out;
 }
 
 .input {
   width: 100%;
+}
+
+.input::placeholder {
+  color: var(--muted-text);
+  opacity: 0.7;
+}
+
+.input:hover:not(:disabled, :focus),
+.select:hover:not(:disabled, :focus) {
+  border-color: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.input[aria-invalid="true"]:focus {
+  box-shadow:
+    0 0 0 1px var(--danger),
+    0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.input:disabled,
+.select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* A number field steps with ↑/↓ and the wheel; the OS's spin arrows are not drawn. */
+.input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.input[type="number"]::-webkit-inner-spin-button,
+.input[type="number"]::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+
+/* A text area grows with what is typed (two lines at least, sixteen at most, then it scrolls), so no OS resize
+   grip sits in its corner. A browser without field-sizing keeps a vertical drag. */
+textarea.input {
+  min-height: calc(1.5em * 2 + 14px);
+  line-height: 1.5;
+  resize: vertical;
+  scrollbar-width: thin;
+}
+
+/* A rows attribute is the least it shows, as it was before it grew. */
+textarea.input[rows="3"] { min-height: calc(1.5em * 3 + 14px); }
+textarea.input[rows="4"] { min-height: calc(1.5em * 4 + 14px); }
+textarea.input[rows="5"] { min-height: calc(1.5em * 5 + 14px); }
+textarea.input[rows="6"] { min-height: calc(1.5em * 6 + 14px); }
+textarea.input[rows="7"] { min-height: calc(1.5em * 7 + 14px); }
+textarea.input[rows="8"] { min-height: calc(1.5em * 8 + 14px); }
+
+@supports (field-sizing: content) {
+  textarea.input {
+    field-sizing: content;
+    max-height: calc(1.5em * 16 + 14px);
+    resize: none;
+  }
+}
+
+/* Every checkbox and radio but the Switch is drawn, not the OS's: a box (or ring) on the field's well whose
+   hairline firms under the pointer, filling with the accent when on while the tick (a CSS L, so the page's CSP
+   allows it) or the dot springs in. A press dips it. :where keeps the specificity at zero, so an area's size or
+   margin still wins. */
+:where(input[type="checkbox"]:not(.switch), input[type="radio"]) {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid color-mix(in srgb, var(--text) 30%, transparent);
+  border-radius: 5px;
+  background: var(--bg);
+  vertical-align: -3px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition:
+    background-color var(--dur-hover) ease-out,
+    border-color var(--dur-hover) ease-out,
+    scale var(--dur-press) var(--spring-press);
+}
+
+:where(input[type="radio"]) {
+  border-radius: 50%;
+}
+
+:where(input[type="checkbox"]:not(.switch), input[type="radio"]):hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--text) 10%);
+}
+
+:where(input[type="checkbox"]:not(.switch), input[type="radio"]):active:not(:disabled) {
+  scale: 0.88;
+}
+
+:where(input[type="checkbox"]:not(.switch))::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 4px;
+  border-bottom: 2px solid var(--accent-fg);
+  border-left: 2px solid var(--accent-fg);
+  opacity: 0;
+  transform: translate(-50%, -65%) rotate(-45deg) scale(0.3);
+  transition:
+    transform var(--dur-spring) var(--spring),
+    opacity var(--dur-hover) ease-out;
+}
+
+:where(input[type="radio"])::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--accent-fg);
+  opacity: 0;
+  transform: scale(0.3);
+  transition:
+    transform var(--dur-spring) var(--spring),
+    opacity var(--dur-hover) ease-out;
+}
+
+:where(input[type="checkbox"]:not(.switch), input[type="radio"]):checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+:where(input[type="checkbox"]:not(.switch)):checked::after {
+  opacity: 1;
+  transform: translate(-50%, -65%) rotate(-45deg) scale(1);
+}
+
+:where(input[type="radio"]):checked::after {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Some, not all: a dash in place of the tick. */
+:where(input[type="checkbox"]:not(.switch)):indeterminate {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+:where(input[type="checkbox"]:not(.switch)):indeterminate::after {
+  width: 8px;
+  height: 0;
+  border-left: 0;
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+
+:where(input[type="checkbox"]:not(.switch), input[type="radio"]):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .select-small {
@@ -571,7 +748,6 @@
 }
 
 .form-control textarea {
-  resize: vertical;
   line-height: 1.5;
 }
 

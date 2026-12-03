@@ -376,6 +376,20 @@ a literal colour.
   retains a native Back/focus path.
   Keep a row of controls one height: mismatched heights and radii are what makes a
   part "look off".
+- **Fields, checkboxes, radios** (`controls.css`): a text field (`.input`) is a
+  `--bg` well with a `--hairline-strong` edge that firms under the pointer; on focus
+  the edge turns `--accent` with a 1 px accent ring and a soft 18 % accent halo that
+  eases in on `--ease-out` (it replaces the page's outline ring, which a text field
+  shows on every click); `aria-invalid="true"` draws it in `--danger`; disabled
+  recedes to 55 %. A number field has no OS spin arrows (↑/↓ still step). A
+  `textarea.input` grows with its text (`field-sizing: content`, its `rows` as the
+  least it shows, sixteen lines at most, then it scrolls) instead of carrying a resize
+  grip. Every checkbox but the `Switch` and every radio is drawn: a 16 px box (or
+  ring) on the same well, filled with `--accent` when on while the tick (a CSS L, so
+  the CSP allows it) or the dot springs in on `--spring`, a dash for indeterminate,
+  and a press dip on `--spring-press`. These rules sit under `:where()` at zero
+  specificity, so an area's own size or margin wins (the sidebar's filter menu draws
+  them at 14 px). Never add `accent-color` or a native look back.
 - **Motion:** short and eased out; `prefers-reduced-motion` turns it all off
   (the rule at the end of `tokens.css`).
 - **Colour jobs (one hue, one job):** identity `--harness` (a dot, a chip wash,
