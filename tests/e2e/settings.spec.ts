@@ -829,6 +829,83 @@ test.describe("shared look in config.yml", () => {
     // The scrim eases its blur in (scrim-in), so the value is read once it has settled.
     await expect.poll(() => settings.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(`blur(${token})`);
   });
+
+  // Settings → Agents lists every harness: a grip drags (or ↑/↓ moves) one into a new place, the first one on is where
+  // awui starts and says "Default", and a switch turns one off, which takes it out of every menu once saved.
+  test("the agent list reorders, sets the default, and turns a harness off, live", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    const rowNames = () => list.getByRole("listitem").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-harness")));
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Agents");
+    const list = settings.getByRole("list", { name: "Agents, in menu order" });
+    await expect(list).toBeVisible();
+    // An earlier test in this file may have added an ACP agent: only the two fakes' places are this test's.
+    const ids = await rowNames();
+    expect(ids.slice(0, 2)).toEqual(["fake", "fake-b"]);
+    const total = ids.length;
+    const firstTwo = async () => (await rowNames()).slice(0, 2);
+    await expect(list.getByRole("listitem").first().getByText("Default", { exact: true })).toBeVisible();
+
+    // Drag Fake B's grip above Fake: Fake steps down while it is held, and the drop glides into place.
+    const grip = list.getByRole("button", { name: new RegExp(`^Move Fake B, 2 of ${total}`) });
+    await expect(grip).toBeEnabled();
+    // The section slides in when picked: measure the rows once it has come to rest.
+    await expect.poll(() => settings.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+    const box = await grip.boundingBox();
+    const first = await list.getByRole("listitem").first().boundingBox();
+    if (!box || !first) throw new Error("no rows");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, first.y + 4, { steps: 10 });
+    await expect.poll(async () => (await list.getByRole("listitem").first().boundingBox())?.y ?? 0).toBeGreaterThan(first.y + 20);
+    await page.mouse.up();
+    await expect.poll(firstTwo).toEqual(["fake-b", "fake"]);
+    await expect(list.getByRole("listitem").first().getByText("Default", { exact: true })).toBeVisible();
+
+    // ↓ on a grip moves its row back down, and the focus stays on it; ↑ takes it up again.
+    await list.getByRole("button", { name: new RegExp(`^Move Fake B, 1 of ${total}`) }).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(firstTwo).toEqual(["fake", "fake-b"]);
+    await expect(list.getByRole("button", { name: new RegExp(`^Move Fake B, 2 of ${total}`) })).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(firstTwo).toEqual(["fake-b", "fake"]);
+
+    // Off: the row recedes and says so. Everything but Fake B goes off, and the last one on cannot be turned off.
+    const others = list.getByRole("listitem").filter({ hasNot: page.getByRole("switch", { name: "Fake B on" }) });
+    for (const row of await others.all()) await row.getByRole("switch").click();
+    await expect(list.getByRole("listitem").nth(1)).toContainText("Off");
+    await expect(list.getByRole("switch", { name: "Fake B on" })).toBeDisabled();
+
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.locator(".settings-foot-state").filter({ hasText: /Saved/ })).toBeVisible();
+    const yaml = readFileSync(configFile, "utf8");
+    expect(yaml).toMatch(/order:\s*\n\s*- fake-b\n\s*- fake/);
+    expect(yaml).toMatch(/disabled:\s*\n\s*- fake\n/);
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+
+    // The page stands on Fake B at once, and the sidebar no longer offers Fake: with one harness on, its title is
+    // that harness, with no menu to open. A fresh page starts there too.
+    const sidebar = page.getByRole("complementary", { name: "Sessions" });
+    await expect(sidebar.locator(".harness-row-name").first()).toHaveText("Fake B");
+    await expect(sidebar.getByRole("button", { name: /^Harness: / })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("complementary", { name: "Sessions" }).locator(".harness-row-name").first()).toHaveText("Fake B");
+
+    // The way back: every one on, the default order.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openSection(settings, "Agents");
+    for (const row of await others.all()) await row.getByRole("switch").click();
+    await settings.getByRole("button", { name: "Use the default order" }).click();
+    await expect.poll(rowNames).toEqual(ids);
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.locator(".settings-foot-state").filter({ hasText: /Saved/ })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).not.toMatch(/disabled:|order:/);
+  });
 });
 
 // The Awui harness's providers have their own Save beside the form's, so the server here has it registered: a

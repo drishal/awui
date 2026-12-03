@@ -33,6 +33,8 @@ export interface ServerConfig {
   /** config.yml's own ACP agents (`harnesses.acp`), each a harness under its own id (acpAgents). */
   acp: AcpAgentConfig[];
   launch: ReturnType<typeof launchSettings>;
+  /** config.yml's agent list: the order menus draw, and the harnesses turned off (see HarnessRegistry.setPrefs). */
+  harnessPrefs: HarnessPrefs;
   /** The orchestration surface's bounds: config.yml's `orchestration:` over the defaults (orchestrationLimits). */
   /** Optional model allow/deny policy for agent orchestration; no restrictions by default. */
   modelPolicy: ModelPolicy;
@@ -238,6 +240,17 @@ export function agentProfiles(c: UserConfig | undefined): AgentProfileConfig[] {
   }));
 }
 
+export interface HarnessPrefs {
+  /** Harness ids in the order the person arranged them; empty when they never did (the registry's own order). */
+  order: string[];
+  disabled: string[];
+}
+
+/** config.yml's `harnesses.order` and `harnesses.disabled`, read as stated (the registry ignores an unknown id). */
+export function harnessPrefs(c: UserConfig | undefined): HarnessPrefs {
+  return { order: [...new Set(c?.harnesses?.order ?? [])], disabled: [...new Set(c?.harnesses?.disabled ?? [])] };
+}
+
 /** `file`: config.yml's settings that are not environment variables (the harnesses' launch). */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, file?: UserConfig): ServerConfig {
   const home = homedir();
@@ -285,6 +298,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, file?: UserConf
     harnesses: harnessNames,
     acp,
     launch: launchSettings(file, env, home),
+    harnessPrefs: harnessPrefs(file),
     orchestration: orchestrationLimits(file),
     modelPolicy: orchestrationModelPolicy(file),
     claude: claudeSettings(file),

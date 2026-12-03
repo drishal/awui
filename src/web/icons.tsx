@@ -206,6 +206,17 @@ export const IconMore = (p: IconProps) => (
     <circle cx="12.5" cy="8" r="0.9" fill="currentColor" />
   </Svg>
 );
+/** A drag handle: two columns of three dots, the row picks up from here. */
+export const IconGrip = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="6" cy="4" r="0.9" fill="currentColor" />
+    <circle cx="10" cy="4" r="0.9" fill="currentColor" />
+    <circle cx="6" cy="8" r="0.9" fill="currentColor" />
+    <circle cx="10" cy="8" r="0.9" fill="currentColor" />
+    <circle cx="6" cy="12" r="0.9" fill="currentColor" />
+    <circle cx="10" cy="12" r="0.9" fill="currentColor" />
+  </Svg>
+);
 export const IconWarning = (p: IconProps) => (
   <Svg {...p}>
     <path d="M8 2l6.25 11H1.75z" />

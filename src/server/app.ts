@@ -179,7 +179,7 @@ import { searchProject } from "./project-search.js";
 import type { Security } from "./security.js";
 import { makeRequireGrant, InviteStore, invitesFileOf, isGrant, GRANTS, type Grant, type GrantsOf as GrantsOfFn } from "./grants.js";
 import type { ThemeStore } from "./theme.js";
-import { normalizerSettings, readSettings, savedAcpAgent, writeSettings, type Requester, type SettingsContext } from "./settings.js";
+import { normalizerSettings, readSettings, savedAcpAgent, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
 import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
 import { readAwuiConfig, writeAwuiConfig } from "./awui-settings.js";
@@ -222,7 +222,7 @@ import { git } from "./git.js";
 import { commitStaged, GitActionError, stageFiles, unstageFiles } from "./git-actions.js";
 import { runCommand, runShellCommand } from "./run-command.js";
 import { PrWatches, readPrSnapshot, repairPrompt, clipRepairLog } from "./pr-watches.js";
-import type { PermissionModeInfo, PrDraft, RunResult, WorktreeInfo } from "../shared/protocol.js";
+import type { PermissionModeInfo, PrDraft, RunResult, ServerSettings, WorktreeInfo } from "../shared/protocol.js";
 
 /** A setup command's limits: a real install can take minutes, and its output is read in a dialog. */
 const SETUP_TIMEOUT_MS = 5 * 60_000;
@@ -1374,6 +1374,13 @@ export async function createApp(deps: AppDeps) {
 
   const harnessMarks = new HarnessMarkStore(deps.stateDir);
   let statusAt = 0;
+  /** Every harness's status in the person's order, a custom ACP agent's uploaded icon riding on its row (built-ins draw the web's own mark). */
+  const harnessStatuses = () =>
+    registry.status().map((h) => {
+      const bytes = harnessMarks.read(h.id);
+      return bytes ? { ...h, icon: `${markUrl(h.id)}?v=${markRevision(bytes)}` } : h;
+    });
+
   app.get("/api/bootstrap", async (req, res) => {
     if (Date.now() - statusAt > 60_000 || req.query.refresh === "1") {
       await registry.refreshStatus();
@@ -1391,16 +1398,14 @@ export async function createApp(deps: AppDeps) {
       grants: await grantsOf(req, res),
       // A custom ACP agent's uploaded icon rides on its status row; built-ins draw the
       // web's own mark and carry none (the state folder decides, per id).
-      harnesses: registry.status().map((h) => {
-        const bytes = harnessMarks.read(h.id);
-        return bytes ? { ...h, icon: `${markUrl(h.id)}?v=${markRevision(bytes)}` } : h;
-      }),
+      harnesses: harnessStatuses(),
       roots: workspaces.rootList,
       home: deps.home,
       theme: { active: t.name ?? "built-in", ...(t.problem ? { problem: t.problem } : {}) },
       ui: browserSettings(),
       breakdown: breakdownRules(userConfig()),
       agentProfiles: agentProfiles(userConfig()),
+      startHarness: registry.arranged() ? (registry.status().find((h) => h.enabled !== false && h.available)?.id ?? null) : null,
       pairing: { urls: deps.pairingUrls },
       limits: { maxMessageChars: MAX_MESSAGE_CHARS },
       // What an older terminal client may rely on: `/btw` and `/side` exist here.
@@ -1429,12 +1434,29 @@ export async function createApp(deps: AppDeps) {
   const requireThisMachine = (req: Request, res: Response): void => {
     if (!requester(req, res).local || res.locals.hostKind === "remote" || req.headers["tailscale-user-login"]) throw new ChatError(403, "local_only", "Changing this machine's git checkout or pull requests needs the machine itself");
   };
+  // The harnesses' own order rides along: the agent list's "Use the default order" goes back to it, and the
+  // statuses the page holds already come in the person's order.
+  const withDefaultOrder = (settings: ServerSettings): ServerSettings => ({ ...settings, harnessDefaultOrder: registry.list().map((a) => String(a.id)) });
   app.get("/api/settings", requireGrant("settings.manage"), (_req, res) => {
-    res.json(readSettings(settingsCtx(), true));
+    res.json(withDefaultOrder(readSettings(settingsCtx(), true)));
   });
-  app.put("/api/settings", requireGrant("settings.manage"), (req, res) => {
+  app.put("/api/settings", requireGrant("settings.manage"), async (req, res) => {
     const ctx = settingsCtx();
-    res.json(writeSettings(ctx, body(settingsPatchSchema, req), requester(req, res)));
+    const patch = body(settingsPatchSchema, req);
+    const saved = writeSettings(ctx, patch, requester(req, res));
+    // The agent list applies at once: a harness turned off stops being offered, and one turned back on is asked again
+    // before the answer, so the list the dialog reads next already says whether it is available.
+    if (patch.harnessOrder !== undefined || patch.harnessesOff !== undefined) {
+      const back = registry.setPrefs(savedHarnessPrefs(ctx));
+      await Promise.all(back.map((id) => registry.recheck(id, true)));
+    }
+    res.json(withDefaultOrder(saved));
+  });
+
+  // Every harness's status in the person's order (turned-off ones marked), as the bootstrap carries it: what the
+  // Settings dialog reads back after the agent list changes, so menus redraw without a reload.
+  app.get("/api/harnesses", requireGrant("chat.read"), (_req, res) => {
+    res.json(harnessStatuses());
   });
 
   // The awui harness's own providers (its isolated agent dir's models.json).

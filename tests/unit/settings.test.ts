@@ -61,6 +61,8 @@ describe("settings", () => {
       orchestrationAllowedModels: [],
       orchestrationDeniedModels: [],
       agentProfiles: [],
+      harnessOrder: [],
+      harnessesOff: [],
       acpAgents: [],
       // The tool-card normalizer's defaults: off, the local backend, nothing to send to yet.
       normalizerEnabled: false,

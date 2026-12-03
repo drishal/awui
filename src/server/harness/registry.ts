@@ -1,6 +1,6 @@
 // Adding a harness = one adapter file + one entry in `factories`.
 import { asHarnessId, HARNESS_ACCENTS, type HarnessId, type HarnessStatus } from "../../shared/protocol.js";
-import type { ServerConfig } from "../config.js";
+import type { HarnessPrefs, ServerConfig } from "../config.js";
 import { AcpAdapter } from "./acp.js";
 import { ClaudeAdapter } from "./claude.js";
 import { CodexAdapter } from "./codex.js";
@@ -73,6 +73,33 @@ export class HarnessRegistry {
   private checkedAt = new Map<HarnessId, number>();
   /** A discovery already running, so a second tab joins it instead of spawning another CLI. */
   private inflight = new Map<HarnessId, Promise<void>>();
+  /** The person's arrangement (Settings → Agents): ids in menu order, and the ones turned off. */
+  private order: HarnessId[] = [];
+  private off = new Set<HarnessId>();
+
+  /**
+   * Apply config.yml's agent list, live: a harness turned off is never probed again, reads as unavailable to every
+   * route (no new chat, resume, delegation, or session listing starts it), and draws as off in Settings; a chat
+   * already running keeps running. Returns the harnesses this turned back on, which the caller asks again, since
+   * their last verdict (if any) is from before they were off.
+   */
+  setPrefs(prefs: HarnessPrefs): HarnessId[] {
+    const known = new Set(this.adapters.keys());
+    const was = this.off;
+    this.order = prefs.order.map((id) => asHarnessId(id)).filter((id) => known.has(id));
+    this.off = new Set(prefs.disabled.map((id) => asHarnessId(id)).filter((id) => known.has(id)));
+    return [...was].filter((id) => !this.off.has(id));
+  }
+
+  /** Whether the person turned this harness off in Settings. */
+  isOff(id: string): boolean {
+    return this.off.has(asHarnessId(id));
+  }
+
+  /** Whether the person arranged the list (the first one on is then where a new page starts). */
+  arranged(): boolean {
+    return this.order.length > 0;
+  }
 
   register(adapter: HarnessAdapter): void {
     this.adapters.set(adapter.id, adapter);
@@ -91,6 +118,7 @@ export class HarnessRegistry {
       if (!agent) throw new Error(`Unknown harness in AWUI_HARNESSES: ${name}`);
       registry.register(new AcpAdapter(agent, { home: config.home, stateDir: config.stateDir }));
     }
+    if (config.harnessPrefs) registry.setPrefs(config.harnessPrefs);
     return registry;
   }
 
@@ -104,7 +132,8 @@ export class HarnessRegistry {
 
   async refreshStatus(): Promise<HarnessStatus[]> {
     const accents = assignAccents(this.list());
-    await Promise.all(this.list().map((adapter) => this.discoverOne(adapter, accents)));
+    // A harness turned off is left alone: no CLI of its is spawned to ask for a version.
+    await Promise.all(this.list().filter((adapter) => !this.off.has(adapter.id)).map((adapter) => this.discoverOne(adapter, accents)));
     return this.status();
   }
 
@@ -119,6 +148,7 @@ export class HarnessRegistry {
   async recheck(id: string, force = false): Promise<HarnessStatus | undefined> {
     const adapter = this.get(id);
     if (!adapter) return undefined;
+    if (this.off.has(adapter.id)) return this.offStatus(adapter, assignAccents(this.list()));
     const running = this.inflight.get(adapter.id);
     if (running) {
       await running;
@@ -135,6 +165,7 @@ export class HarnessRegistry {
    * request). Routes that would refuse work gate on this rather than on `isAvailable`.
    */
   async available(id: string): Promise<boolean> {
+    if (this.off.has(asHarnessId(id))) return false;
     if (this.statuses.get(asHarnessId(id))?.available === true) return true;
     return (await this.recheck(id))?.available === true;
   }
@@ -172,13 +203,41 @@ export class HarnessRegistry {
     });
   }
 
+  /**
+   * Every harness's status in the person's order (the arranged ones first, then the rest in registration order). A
+   * harness turned off is listed too, marked `enabled: false`, so Settings can turn it back on and an old session
+   * can still name its harness; every menu that starts work leaves it out.
+   */
   status(): HarnessStatus[] {
+    const accents = assignAccents(this.list());
+    const rank = new Map(this.order.map((id, i) => [id, i]));
     return this.list()
-      .map((a) => this.statuses.get(a.id))
+      .map((a, i) => ({ a, i, at: rank.get(a.id) ?? this.order.length + i }))
+      .sort((x, y) => x.at - y.at)
+      .map(({ a }) => (this.off.has(a.id) ? this.offStatus(a, accents) : this.statuses.get(a.id)))
       .filter((s): s is HarnessStatus => s !== undefined);
   }
 
+  /** A harness turned off: its last known version kept for the Settings row, never a fresh probe. */
+  private offStatus(adapter: HarnessAdapter, accents: Map<HarnessId, string>): HarnessStatus {
+    const last = this.statuses.get(adapter.id);
+    return {
+      id: adapter.id,
+      displayName: adapter.displayName,
+      available: false,
+      enabled: false,
+      ...(last?.version ? { version: last.version } : {}),
+      reason: "Turned off in Settings",
+      warnings: [],
+      capabilities: adapter.capabilities,
+      overrides: last?.overrides ?? {},
+      accent: accents.get(adapter.id) ?? "muted",
+      ...(adapter.setupCommand ? { setupCommand: adapter.setupCommand } : {}),
+    };
+  }
+
   isAvailable(id: string): boolean {
+    if (this.off.has(asHarnessId(id))) return false;
     return this.statuses.get(asHarnessId(id))?.available === true;
   }
 

@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseDocument } from "yaml";
 import type { RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
-import { acpAgents, agentProfiles, ConfigError, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, type AcpAgentConfig } from "./config.js";
+import { acpAgents, agentProfiles, ConfigError, harnessPrefs, type HarnessPrefs, DEFAULT_PORT, expandHome, loadConfig, normalizeAuthority, USERNAME_PATTERN, type AcpAgentConfig } from "./config.js";
 import { checkUserConfig, CONFIG_FILE, configEnv, UserConfigError, type UserConfig } from "./user-config.js";
 import { normalizerConfigOf, type NormalizerConfig } from "./normalizer/config.js";
 
@@ -116,6 +116,8 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
       authMethod: entry.auth_method ?? null,
     })),
     agentProfiles: agentProfiles(c),
+    harnessOrder: harnessPrefs(c).order,
+    harnessesOff: harnessPrefs(c).disabled,
     // The tool-card normalizer: every default is the dialog's too, and a key is only ever a flag here.
     ...(() => {
       const n = normalizerConfigOf(c.normalizer, environmentOf(ctx));
@@ -201,6 +203,12 @@ export function savedAcpAgent(ctx: SettingsContext, id: string): AcpAgentConfig 
   const file = fileOf(ctx);
   if (!file) return null;
   return acpAgents(parseConfig(readFile(file), file), ctx.home).find((entry) => entry.id === id) ?? null;
+}
+
+/** The agent list as config.yml states it now, for the running registry to apply after a save (no restart). */
+export function savedHarnessPrefs(ctx: SettingsContext): HarnessPrefs {
+  const file = fileOf(ctx);
+  return harnessPrefs(file ? parseConfig(readFile(file), file) : undefined);
 }
 
 export function readSettings(ctx: SettingsContext, editable: boolean): ServerSettings {
@@ -311,6 +319,9 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
       ...(entry.note ? { note: entry.note } : {}),
     })));
   }
+  // The agent list: written as arranged; an empty list (never arranged, nothing off) is no key at all.
+  if (patch.harnessOrder !== undefined) set(["harnesses", "order"], [...new Set(patch.harnessOrder)]);
+  if (patch.harnessesOff !== undefined) set(["harnesses", "disabled"], [...new Set(patch.harnessesOff)]);
   const harnesses = doc.getIn(["harnesses"]) as { items?: unknown[] } | undefined;
   if (harnesses && Array.isArray(harnesses.items) && harnesses.items.length === 0) doc.deleteIn(["harnesses"]);
   const auth = doc.getIn(["auth"]) as { items?: unknown[] } | undefined;

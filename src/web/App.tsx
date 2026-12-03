@@ -555,7 +555,10 @@ export function App() {
     else document.documentElement.removeAttribute("data-font");
   }, [uiFont]);
 
-  const available = useMemo(() => boot?.harnesses.filter((h) => h.available) ?? [], [boot]);
+  // Every menu that starts work offers only the harnesses that are on (Settings → Agents), in the person's order;
+  // Settings itself and the history views (usage, races) still name a turned-off one.
+  const offered = useMemo(() => boot?.harnesses.filter((h) => h.enabled !== false) ?? [], [boot]);
+  const available = useMemo(() => offered.filter((h) => h.available), [offered]);
   // A harness that comes back after this page loaded (a Hermes gateway finishing its
   // start, a CLI just installed) is asked about again instead of staying greyed out.
   useHarnessRecheck(boot, (rows) => setBoot((prev) => (prev ? mergeHarnesses(prev, rows) : prev)));
@@ -2411,7 +2414,7 @@ export function App() {
     });
 
     items.push({ id: "usage", section: "App", label: "Usage across chats", hint: "tokens, cost", keywords: "spend dashboard stats", run: () => setUsageOpen(true) });
-    for (const h of boot.harnesses) {
+    for (const h of offered) {
       items.push({
         id: `h:${h.id}`,
         section: "App",
@@ -2653,7 +2656,7 @@ export function App() {
       {railed ? (
         <SidebarRail
           overview={overview}
-          harnesses={boot.harnesses}
+          harnesses={offered}
           harnessId={harnessId}
           onHarness={chooseHarness}
           onExpand={() => collapseSidebar(false)}
@@ -2720,7 +2723,7 @@ export function App() {
           ) : null
         }
         open={drawerOpen}
-        harnesses={boot.harnesses}
+        harnesses={offered}
         harnessId={harnessId}
         onHarness={chooseHarness}
         workspace={workspace}
@@ -2804,6 +2807,15 @@ export function App() {
           section={settingsSection}
           harnesses={boot.harnesses}
           onHarnessMark={(id, src) => setBoot((b) => (b ? { ...b, harnesses: b.harnesses.map((h) => (h.id === id ? { ...h, icon: src ?? undefined } : h)) } : b))}
+          onHarnessesSaved={(harnesses) => {
+            setBoot((b) => (b ? { ...b, harnesses } : b));
+            // The shown harness was turned off: the page moves to the first one still on, as a fresh page would.
+            const current = harnesses.find((h) => h.id === harnessId);
+            if (!current || current.enabled === false) {
+              const next = harnesses.find((h) => h.enabled !== false && h.available) ?? harnesses.find((h) => h.enabled !== false);
+              if (next) chooseHarness(next.id);
+            }
+          }}
           onPair={() => {
             setSettingsOpen(false);
             setPairOpen(true);
@@ -3246,7 +3258,7 @@ export function App() {
                     key={chat.chatId}
                     hero
                     chat={chat}
-                    harnesses={boot.harnesses}
+                    harnesses={offered}
                     maxChars={boot.limits.maxMessageChars}
                     placeholder={`Ask ${chatHarness?.displayName ?? "the agent"} to…`}
                     onSend={send}
@@ -3289,7 +3301,7 @@ export function App() {
                     retry: (through, item) => void rerun(through, item, item.text, false),
                     edit: (through, item, text, undoFiles) => rerun(through, item, text, undoFiles),
                   }}
-                  {...(chat.capabilities.supportsHandoff || boot.harnesses.filter((h) => h.available && h.id !== chat.harnessId).length > 0
+                  {...(chat.capabilities.supportsHandoff || available.filter((h) => h.id !== chat.harnessId).length > 0
                     ? { onOpinion: (through: number) => setOpinionTurn(through) }
                     : {})}
                   opinionsFor={(through) => opinions.filter((opinion) => opinion.turn === through)}
@@ -3306,7 +3318,7 @@ export function App() {
                 <Composer
                   key={chat.chatId}
                   chat={chat}
-                  harnesses={boot.harnesses}
+                  harnesses={offered}
                   maxChars={boot.limits.maxMessageChars}
                   onSend={send}
                   onRefreshModels={refreshModels}
@@ -3335,7 +3347,7 @@ export function App() {
               <StartScreen
                 key={landing ? landing.key : `${startSeed ? "seeded" : "plain"}${restoreSerial ? `:${restoreSerial}` : ""}`}
                 landing={holding ? landing : null}
-                harnesses={boot.harnesses}
+                harnesses={offered}
                 harnessId={harnessId}
                 onHarness={chooseHarness}
                 models={startModels}
@@ -3398,7 +3410,7 @@ export function App() {
               motion={sidePane.motion}
               resizer={<PaneResizer kind="side" label="Resize the chat beside" width={panes.widths.side ?? null} onCommit={panes.commit} />}
               overview={overview}
-              harnesses={boot.harnesses}
+              harnesses={offered}
               maxChars={boot.limits.maxMessageChars}
               limits={limits}
               main={{ chatId: chat?.chatId ?? null, sessionId: chat?.sessionId ?? null, snapshot: chat }}
@@ -3462,11 +3474,11 @@ export function App() {
       />
 
       {pickerOpen ? <WorkspacePicker worktrees={workspace && !room.roomId ? () => setWorktreeOpen(true) : undefined} recent={recent} onOpen={async (p) => { await openWorkspace(p); }} onClose={() => setPickerOpen(false)} error={pickerError} /> : null}
-      {workerPlanOpen && chat ? <LazyPanel overlay><WorkerPlanEditor chatId={chat.chatId} plan={chat.plan ?? null} harnesses={boot.harnesses} leadHarness={chat.harnessId} models={chat.config.models} workspaceId={chat.workspace.id} onClose={() => setWorkerPlanOpen(false)} onPlan={(plan) => {
+      {workerPlanOpen && chat ? <LazyPanel overlay><WorkerPlanEditor chatId={chat.chatId} plan={chat.plan ?? null} harnesses={offered} leadHarness={chat.harnessId} models={chat.config.models} workspaceId={chat.workspace.id} onClose={() => setWorkerPlanOpen(false)} onPlan={(plan) => {
         setChat((current) => current && current.chatId === chat.chatId ? { ...current, plan: plan ?? undefined } : current);
       }} /></LazyPanel> : null}
       {worktreeOpen && workspace ? <LazyPanel overlay><WorktreePicker workspace={workspace} onOpen={async (path) => { await openWorkspace(path); }} onCompare={() => setCompareOpen(true)} onClose={() => setWorktreeOpen(false)} onSeeded={(text) => toasts.push({ key: "worktree-seeded", text, ms: 8000 })} /></LazyPanel> : null}
-      {compareOpen && workspace ? <LazyPanel overlay><CompareDialog workspace={workspace} harnesses={boot.harnesses} initialHarness={harnessId} initialModel={startModel} onClose={() => setCompareOpen(false)} onDone={(snapshots, raceId) => {
+      {compareOpen && workspace ? <LazyPanel overlay><CompareDialog workspace={workspace} harnesses={offered} initialHarness={harnessId} initialModel={startModel} onClose={() => setCompareOpen(false)} onDone={(snapshots, raceId) => {
         const first = snapshots[0];
         if (first) showChat(first, { newTab: true });
         const second = snapshots[1];
@@ -3503,7 +3515,7 @@ export function App() {
       ) : null}
       {starterTeamOpen ? (
         <StarterTeamDialog
-          harnesses={boot.harnesses}
+          harnesses={offered}
           workspaces={boardWorkspaces}
           defaultWorkspaceId={room.state?.room.workspaceId ?? workspace?.id ?? null}
           onCreated={(created) => {
@@ -3533,7 +3545,7 @@ export function App() {
           bot={botEditor.botId ? botsList?.find((b) => b.id === botEditor.botId) ?? null : null}
           focus={botEditor.focus ?? null}
           bots={botsList ?? []}
-          harnesses={boot.harnesses}
+          harnesses={offered}
           workspaces={boardWorkspaces}
           sharedProfiles={boot.agentProfiles}
           defaultWorkspaceId={room.state?.room.workspaceId ?? workspace?.id ?? null}
@@ -3614,7 +3626,7 @@ export function App() {
         <SecondOpinionDialog
           turn={opinionTurn}
           from={chat.harnessId}
-          harnesses={boot.harnesses}
+          harnesses={offered}
           onSubmit={askOpinion}
           onClose={() => setOpinionTurn(null)}
         />
@@ -3638,7 +3650,7 @@ export function App() {
           harnessId={chat.harnessId}
           status={chat.status}
           followUp={chat.capabilities.supportsFollowUp}
-          harnesses={boot.harnesses}
+          harnesses={offered}
           onSent={(targetChatId) => {
             // The batch went elsewhere: show that chat beside this one, and leave the review open here.
             void api<ChatSnapshot>(`/api/chats/${targetChatId}`)
@@ -3676,7 +3688,7 @@ export function App() {
           overview={overview}
           rooms={roomsList}
           bots={botsList}
-          harnesses={boot.harnesses}
+          harnesses={offered}
           onOpenSession={(s, ws) => {
             // The board reaches every harness, so the scope follows the card it opens, as Team's does.
             if (s.harnessId !== harnessId) chooseHarness(s.harnessId);
@@ -3694,7 +3706,7 @@ export function App() {
       {viewer && searchWorkspace ? <FileViewer workspace={searchWorkspace} request={viewer.request} changes={chat ? changes : []} onClose={() => setViewer(null)} /> : null}
       {chatSearch !== null ? (
         <ChatSearch
-          harnesses={boot.harnesses.filter((h) => h.available)}
+          harnesses={available}
           initialQuery={chatSearch}
           onOpen={(r, word, ws) => {
             setFindAsk({ query: word, nonce: Date.now(), sessionId: r.session.id, chatId: r.session.liveChatId ?? null });

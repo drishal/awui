@@ -340,8 +340,9 @@ export function createAtui(server: Server, opts: AtuiOptions) {
     const b = await server.call<Bootstrap>("/api/bootstrap");
     // Team keeps the whole list: a bot may run on the web-only Awui harness, and its card says so.
     setTeamHarnesses(b.harnesses);
-    // A web-only harness (the awui chat surface) never appears in a terminal's pickers.
-    b.harnesses = b.harnesses.filter((h) => !h.capabilities.webOnly);
+    // A web-only harness (the awui chat surface) never appears in a terminal's pickers, nor one turned off in
+    // Settings → Agents. The list comes in the person's order, so the first available one is where atui starts.
+    b.harnesses = b.harnesses.filter((h) => !h.capabilities.webOnly && h.enabled !== false);
     const t = await server.call<ThemeInfo>("/api/theme").catch(() => null);
     batch(() => {
       setBoot(b);

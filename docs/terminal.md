@@ -7,7 +7,7 @@
 ```bash
 npm link                     # puts atui on PATH (or: ln -s "$PWD/bin/atui" ~/.local/bin/atui; or the binary's: awui install tui)
 cd ~/code/some-project && atui
-atui --harness omp           # the harness for new chats
+atui --harness omp           # the harness for new chats (without it: the first one on in Settings → Agents)
 atui --resume                # this project's newest session (or --resume <id>)
 atui --chat <id>             # attach to a chat open on the server
 atui --url http://127.0.0.1:4790   # another server (or $AWUI_URL)

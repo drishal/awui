@@ -260,6 +260,8 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
                               and the dashboard's cards; the one-line clamp a card shows.
   highlight.ts, file-bus.ts   The file viewer's colours (a small tokenizer, no dependency); opening it from any path on the page.
   shortcuts.ts                Every key the app answers: the shortcut sheet's table, and the palette's hints.
+  agent-order.ts              Settings → Agents' harness list: the stored order applied, a move, the start harness (the first on and available), and the
+                              switch that never turns off the last one on (pure); components/AgentList.tsx drags it with header-order.ts's geometry.
   header-order.ts             The chat header's icon row in the person's order: a stored order made whole, a move among the shown icons written back
                               with the hidden ones left in place, and the drag's slot and step-aside geometry (pure); components/HeaderTools.tsx drags it.
   pane-widths.ts              Every pane beside the chat (side chat, terminal, GitHub, document, Active work) as wide as last dragged: bounds that leave the chat 360px, keys, widths saved per browser only once set; components/PaneResizer.tsx is the handle on each pane's inner edge.

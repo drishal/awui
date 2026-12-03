@@ -187,6 +187,12 @@ herdr: true
 #     # Install the ACP profile's bundle once, pinned to your dsh version:
 #     #   dsh plugin --profile acp add @deepseek-ai/dsh-acp-app@<version>
 #
+# The order every menu shows the harnesses in (Settings → Agents drags it; the first
+# one on is where a new page starts), and the harnesses turned off: never probed,
+# never offered. Both apply when saved, with no restart.
+#   order: [claude, pi, codex]
+#   disabled: [grok, dsh]
+#
 # Any other Agent Client Protocol agent: one entry per app, each a harness of its
 # own (see docs/harnesses.md, "Any ACP agent from config"). Up to 16; the id is a
 # lowercase slug and may not be one of the built-in harness ids. env values are

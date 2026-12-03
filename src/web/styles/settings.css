@@ -600,6 +600,135 @@
   }
 }
 
+/* Your agents: one row per harness on the well of the card, a grip, the mark in its own colour, the name and its
+   state, and the switch at the end. The first one on wears "Default". A row picked up by its grip lifts on the card
+   face with the floating shadow; the rows it passes step aside on the spring (AgentList.tsx; the drop glides). */
+.agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 12px 6px 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--inset-well);
+  transition: background-color var(--dur-hover) ease, border-color var(--dur-hover) ease, opacity var(--dur-hover) ease;
+}
+
+.agent-list.is-dragging {
+  cursor: grabbing;
+}
+
+.agent-list.is-dragging .agent-row:not(.is-lifted) {
+  transition: transform var(--dur-spring) var(--spring), background-color var(--dur-hover) ease;
+}
+
+.agent-row.is-lifted {
+  z-index: 2;
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: var(--shadow-float);
+  scale: 1.01;
+}
+
+.agent-grip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--muted-text);
+  cursor: grab;
+  touch-action: none;
+  transition: background-color var(--dur-hover) ease, color var(--dur-hover) ease;
+}
+
+.agent-grip:hover:not(:disabled),
+.agent-grip:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.agent-row.is-lifted .agent-grip {
+  cursor: grabbing;
+  color: var(--text);
+}
+
+.agent-grip:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.agent-mark {
+  flex: none;
+  color: var(--harness, var(--muted-text));
+}
+
+.agent-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agent-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.agent-default {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.agent-line {
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--muted-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Not available (not installed, signed out): the reason reads as a caution, not as off. */
+.agent-row.is-blocked .agent-line {
+  color: color-mix(in srgb, var(--warn) 80%, var(--muted-text));
+}
+
+/* Off: the row recedes, the switch still at full strength to turn it back on. */
+.agent-row.is-off .agent-mark,
+.agent-row.is-off .agent-text {
+  opacity: 0.5;
+}
+
+.agent-switch {
+  display: flex;
+  flex: none;
+}
+
 /* Shared agent profiles: one block each, the seat's identity above its defaults. */
 .agent-profiles {
   display: flex;

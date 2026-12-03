@@ -55,6 +55,9 @@ const commandSchema = z
 export const BUILT_IN_HARNESS_IDS = ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui", "fake", "fake-b"] as const;
 
 /** An ACP agent's id: a slug, so it reads the same in a URL, an env list, and the sidebar. */
+/** A harness named in the agent list: a built-in id or an ACP agent's slug (an unknown one is ignored, not refused). */
+const harnessRefSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "must be a harness id");
+
 const acpIdSchema = z
   .string()
   .trim()
@@ -431,6 +434,10 @@ const schema = z
         opencode: z.object({ command: commandSchema.optional() }).strict().optional(),
         // Any other Agent Client Protocol app: one entry per agent, each registering a harness of its own.
         acp: acpListSchema.optional(),
+        // The Settings dialog's agent list: the order every menu draws (the first one on is where a new page starts),
+        // and the harnesses turned off (never probed, refused for new work). An id no harness has is ignored.
+        order: z.array(harnessRefSchema).max(64).optional(),
+        disabled: z.array(harnessRefSchema).max(64).optional(),
       })
       .strict()
       .optional(),

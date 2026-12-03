@@ -30,6 +30,7 @@ function sameStatus(a: HarnessStatus, b: HarnessStatus): boolean {
   return a.id === b.id
     && a.displayName === b.displayName
     && a.available === b.available
+    && a.enabled === b.enabled
     && a.version === b.version
     && a.versionDetail === b.versionDetail
     && a.reason === b.reason
@@ -55,7 +56,8 @@ function sameRecord(a: object, b: object): boolean {
  */
 export function useHarnessRecheck(boot: Bootstrap | null, onFresh: (rows: HarnessStatus[]) => void): void {
   const blocked = (boot?.harnesses ?? [])
-    .filter((harness) => !harness.available)
+    // One turned off in Settings is off on purpose, not blocked: it is never asked about.
+    .filter((harness) => !harness.available && harness.enabled !== false)
     .map((harness) => harness.id)
     .join(",");
   // The callback is app state, not a dependency: a new identity each render must not restart the poll.

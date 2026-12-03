@@ -38,9 +38,13 @@ export function useBootstrap(targets: BootstrapTargets) {
         setBoot(b);
         onTheme(t, b.ui.theme);
         setHarnessId((prev) => {
-          const available = b.harnesses.filter((h) => h.available);
+          // The person's arranged list decides where a page starts (its first harness on and available); without one,
+          // the browser's last pick, else the first available. A harness turned off is never the start.
+          if (b.startHarness) return b.startHarness;
+          const offered = b.harnesses.filter((h) => h.enabled !== false);
+          const available = offered.filter((h) => h.available);
           if (prev && available.some((h) => h.id === prev)) return prev;
-          return available[0]?.id ?? b.harnesses[0]?.id ?? null;
+          return available[0]?.id ?? offered[0]?.id ?? null;
         });
         const last = load<string[]>("recentWorkspaces", [])[0];
         if (last) {

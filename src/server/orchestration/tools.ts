@@ -992,7 +992,8 @@ export async function listProfiles(
   const harnesses: HarnessCapabilities[] = [];
   // A read-only harness is never a delegation target: the child would carry the tools it denies.
   for (const adapter of ctx.registry.list()) {
-    if (adapter.capabilities.readOnlyHarness) continue;
+    // A harness the person turned off in Settings is not offered as a delegation target either.
+    if (adapter.capabilities.readOnlyHarness || ctx.registry.isOff(adapter.id)) continue;
     const capability = await harnessFor(ctx, adapter);
     harnesses.push(capability);
     profiles.push({

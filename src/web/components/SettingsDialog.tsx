@@ -25,6 +25,8 @@ import { SaveButton, type SaveFace } from "./SaveButton.js";
 import { Switch } from "./Switch.js";
 import { TEXT_SCALES } from "./Sidebar.js";
 import { IconPlus, IconRefresh, IconX } from "../icons.js";
+import { arrangeHarnesses, setHarnessOn } from "../agent-order.js";
+import { AgentList } from "./AgentList.js";
 import { InvitationsPanel } from "./InvitationsPanel.js";
 import { PeersPanel } from "./PeersPanel.js";
 import { ConnectorsPanel } from "./ConnectorsPanel.js";
@@ -249,6 +251,9 @@ interface Draft {
   acpAgents: AcpAgentRow[];
   /** config.yml's `agent_profiles` entries as the form edits them. */
   agentProfiles: AgentProfileRow[];
+  /** config.yml's `harnesses.order` (empty: never arranged) and `harnesses.disabled`. */
+  harnessOrder: string[];
+  harnessesOff: string[];
   /** The tool-card normalizer (config.yml's `normalizer:`): numbers as typed, keys write-only. */
   normalizerEnabled: boolean;
   normalizerBackend: NormalizerBackend;
@@ -297,6 +302,8 @@ function draftOf(v: ServerSettingsValues): Draft {
     desktopBackground: v.desktopBackground,
     acpAgents: acpRowsOf(v.acpAgents),
     agentProfiles: agentProfileRowsOf(v.agentProfiles),
+    harnessOrder: v.harnessOrder ?? [],
+    harnessesOff: v.harnessesOff ?? [],
     normalizerEnabled: v.normalizerEnabled,
     normalizerBackend: v.normalizerBackend,
     normalizerEndpoint: v.normalizerEndpoint,
@@ -358,6 +365,8 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (JSON.stringify(d.acpAgents) !== JSON.stringify(acpRowsOf(v.acpAgents))) p.acpAgents = acpPatchOf(d.acpAgents);
   // Shared agent profiles compare the same way: the form's empty fields are its own spelling.
   if (JSON.stringify(d.agentProfiles) !== JSON.stringify(agentProfileRowsOf(v.agentProfiles))) p.agentProfiles = agentProfilePatchOf(d.agentProfiles);
+  if (!same(d.harnessOrder, v.harnessOrder ?? [])) p.harnessOrder = d.harnessOrder;
+  if (!same(d.harnessesOff, v.harnessesOff ?? [])) p.harnessesOff = d.harnessesOff;
   if (d.normalizerEnabled !== v.normalizerEnabled) p.normalizerEnabled = d.normalizerEnabled;
   if (d.normalizerBackend !== v.normalizerBackend) p.normalizerBackend = d.normalizerBackend;
   if (d.normalizerEndpoint.trim() !== v.normalizerEndpoint) p.normalizerEndpoint = d.normalizerEndpoint.trim();
@@ -417,6 +426,7 @@ export function SettingsDialog({
   section,
   harnesses,
   onHarnessMark,
+  onHarnessesSaved,
   onPair,
   signedInAs,
   onSignOut,
@@ -445,6 +455,8 @@ export function SettingsDialog({
   harnesses: Bootstrap["harnesses"];
   /** A custom agent's stored mark changed: selectors follow the server's small PNG. */
   onHarnessMark: (id: string, src: string | null) => void;
+  /** The agent list was saved: every harness's status as the server now has it (order, on or off). */
+  onHarnessesSaved: (harnesses: HarnessStatus[]) => void;
   /** The file's look settings changed: the open page follows without a reload. */
   onUiSaved: (ui: Partial<Bootstrap["ui"]>) => void;
   /** A surface behind this dialog streams: a section change is a swap, and a run's rows must not be photographed. */
@@ -553,6 +565,10 @@ export function SettingsDialog({
       setDraft(draftOf(next.values));
       setSaved(true);
       showFace("form", "saved", true);
+      // The server applied the agent list already; the page's menus follow without a reload.
+      if (patch.harnessOrder !== undefined || patch.harnessesOff !== undefined) {
+        void api<HarnessStatus[]>("/api/harnesses").then(onHarnessesSaved).catch(() => undefined);
+      }
       if (
         patch.theme !== undefined ||
         patch.themeScheme !== undefined ||
@@ -1293,6 +1309,26 @@ export function SettingsDialog({
             <section className="form-section" id="settings-panel-agents" role="tabpanel" aria-labelledby="settings-agents" hidden={current !== "agents"}>
               <h3 id="settings-agents">Agents</h3>
               <p className="form-note">The limits behind it — tasks per chat, how deep delegation goes, the wall clock, the call and wake budgets — live in config.yml under orchestration.</p>
+              <div className="form-card">
+                <div className="form-row is-stack" data-settings-row="agent-list" hidden={!shows("agents", "agent-list")}>
+                  <span className="form-row-text">
+                    <span className="form-label">Your agents</span>
+                    <span className="form-desc">The harnesses awui offers, in the order every menu shows them. Drag one by its grip (or press ↑/↓ on it) to move it; the first one on is where awui starts. One that is off is never started or probed and leaves every menu; a chat already running keeps going. Applies when saved, no restart.</span>
+                  </span>
+                  <AgentList
+                    harnesses={arrangeHarnesses(arrangeHarnesses(harnesses, server?.harnessDefaultOrder ?? []), draft.harnessOrder)}
+                    off={draft.harnessesOff}
+                    disabled={!editable}
+                    onOrder={(ids) => update({ harnessOrder: [...ids] })}
+                    onToggle={(id, on) => update({ harnessesOff: [...setHarnessOn(harnesses.map((h) => h.id), draft.harnessesOff, id, on)] })}
+                  />
+                  {draft.harnessOrder.length > 0 ? (
+                    <button type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => update({ harnessOrder: [] })}>
+                      Use the default order
+                    </button>
+                  ) : null}
+                </div>
+              </div>
               <div className="form-card">
                 <FormRow row="delegate" hidden={!shows("agents", "delegate")} label="Agents delegate to other agents" desc="A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools." toggle>
                   <Switch label="Agents delegate to other agents" checked={draft.orchestrationEnabled} disabled={!editable} onChange={(orchestrationEnabled) => update({ orchestrationEnabled })} />

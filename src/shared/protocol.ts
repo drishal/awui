@@ -79,6 +79,8 @@ export interface HarnessStatus {
   overrides: Record<string, "set" | "unset">;
   /** The theme colour token (`link`, `thinking`, …) its dot, badge, spinner, and chip use. */
   accent: string;
+  /** False when the person turned it off in Settings → Agents: listed (for Settings and old sessions), never offered for new work. */
+  enabled?: false;
   /** The terminal command that logs it in to a provider (`opencode auth login`), when it has one. */
   setupCommand?: string;
   /**
@@ -1786,6 +1788,11 @@ export interface Bootstrap {
   breakdown: BreakdownRules;
   /** From config.yml's `agent_profiles:`: the shared seats every room and delegation can use. */
   agentProfiles: AgentProfileSettings[];
+  /**
+   * Where a new page starts: the first harness that is on and available in the order the person arranged in Settings →
+   * Agents. Null (or absent, from an older server) when they never arranged it: the browser keeps its own last pick.
+   */
+  startHarness?: string | null;
   limits: { maxMessageChars: number };
   /**
    * What this server can do that a client of an older server must not assume it can. Absent means
@@ -2679,6 +2686,10 @@ export interface ServerSettingsValues {
   acpAgents: AcpAgentSettings[];
   /** config.yml's shared agent profiles: named harness/model/thinking/mode bundles every room and delegation can use. */
   agentProfiles: AgentProfileSettings[];
+  /** config.yml's `harnesses.order`: harness ids as the person arranged them (empty: never arranged). The first one on is where a new page starts. */
+  harnessOrder: string[];
+  /** config.yml's `harnesses.disabled`: the harnesses turned off (never probed, never offered for new work). */
+  harnessesOff: string[];
   /**
    * The optional tool-card normalizer (config.yml's `normalizer:` block): off by default, and off
    * means no request is ever built. Flat keys because a settings patch names each one on its own.
@@ -2889,6 +2900,8 @@ export interface ServerSettings {
   envOverrides: Array<keyof ServerSettingsValues>;
   /** A supervisor (systemd) brings the server back after it exits, so it can restart itself. */
   canRestart: boolean;
+  /** Every harness id in the server's own order, what "Use the default order" goes back to (absent from an older server). */
+  harnessDefaultOrder?: string[];
 }
 
 /** One ACP agent as the dialog saves it (config.yml's `harnesses.acp` entry, camelCase on the wire). */
@@ -2937,6 +2950,8 @@ export const settingsPatchSchema = z
     acpAgents: z.array(acpAgentPatchSchema).max(16).optional(),
     /** The whole list, in order: what is missing is removed. */
     agentProfiles: z.array(agentProfilePatchSchema).max(64).optional(),
+    harnessOrder: z.array(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64).optional(),
+    harnessesOff: z.array(z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)).max(64).optional(),
     // The tool-card normalizer (config.yml's `normalizer:` block). A remote backend needs its key
     // before the feature can be turned on; the local one needs its endpoint.
     normalizerEnabled: z.boolean().optional(),
