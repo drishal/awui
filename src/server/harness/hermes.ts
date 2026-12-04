@@ -651,9 +651,11 @@ class HermesLiveChat implements LiveChat {
   private running = false;
   private disposed = false;
   /**
-   * What sits between the user and the turn: a steer Hermes holds for its next tool boundary, and a
-   * follow-up it runs as the next turn. Hermes keeps the real one and never echoes it, so this list is
-   * awui's own view (`supportsQueueEdit` stays false: nothing here can take the text back).
+   * What waits behind the running turn: a follow-up Hermes runs as the next turn. A steer is not
+   * listed: it shows at once as the person's own row, because Hermes gives no event for the tool
+   * boundary where it reads the text, so a "waiting" list could only clear when the turn ends and
+   * would still claim a message waits after the model has read it. Hermes keeps the real queue and
+   * nothing here can take the text back (`supportsQueueEdit` stays false).
    */
   private queue: QueueState = { steering: [], followUp: [] };
   /**
@@ -690,17 +692,6 @@ class HermesLiveChat implements LiveChat {
   /** The queue as the chat's snapshot reads it: a copy, so no client can write into the live lists. */
   private emitQueue(): void {
     this.emit({ type: "queue", queue: { steering: [...this.queue.steering], followUp: [...this.queue.followUp] } });
-  }
-
-  /**
-   * Hermes splices a steer into the running turn's next tool result and has no event for that
-   * (nor for a leftover it drops when the turn ends), so the turn ending is the whole of what
-   * awui can see: the list empties then.
-   */
-  private clearSteering(): void {
-    if (this.queue.steering.length === 0) return;
-    this.queue.steering = [];
-    this.emitQueue();
   }
 
   /**
@@ -826,7 +817,6 @@ class HermesLiveChat implements LiveChat {
     // A turn that ends without `message.complete` (reclaimed session, crash) still settles the UI.
     if (!this.running && wasRunning) {
       this.statusLine("");
-      this.clearSteering();
       this.emit({ type: "settled" });
     }
   }
@@ -953,7 +943,6 @@ class HermesLiveChat implements LiveChat {
         });
         this.running = false;
         this.statusLine("");
-        this.clearSteering();
         this.emit({ type: "settled" });
         break;
       }
@@ -1371,12 +1360,13 @@ class HermesLiveChat implements LiveChat {
    * turn and no interruption. The gateway answers `queued` when a live turn took it, and `rejected`
    * when nothing could (the turn ended first, or its agent has no steer).
    *
-   * An accepted steer is not a user row: it is a correction inside the running turn, so it waits in
-   * the read-only Steering list until the run ends (Hermes never echoes it, and it has no event for
-   * the tool boundary where the text is spliced in). A refused one (a fence the turn moved past
-   * included) is never dropped quietly into the next prompt: the chat says so, and the text waits as
-   * a follow-up. Images and "/" commands cannot be steered (Hermes's steer is text), so they wait for
-   * their own turn, as a follow-up does.
+   * An accepted steer is shown at once as the person's own row inside this run, the way Hermes
+   * Desktop shows it (its inline `steer:` note): the harness never echoes the row and has no event
+   * for the tool boundary where it reads the text. A "waiting" list instead could only be cleared
+   * when the turn ended, so it still claimed the message waited after the model had read it. A
+   * refused steer (a fence the turn moved past included) is never dropped quietly into the next
+   * prompt: the chat says so, and the text waits as a follow-up. Images and "/" commands cannot be
+   * steered (Hermes's steer is text), so they wait for their own turn, as a follow-up does.
    */
   async steer(text: string, images?: ImageAttachment[]): Promise<void> {
     const id = this.requireSession();
@@ -1389,8 +1379,8 @@ class HermesLiveChat implements LiveChat {
       refusal = steerRefusal(error);
     }
     if (refusal === null) {
-      this.queue.steering.push(text);
-      this.emitQueue();
+      // `chat.ts` reads this echo as an interjection of the running turn, not a prompt of its own.
+      this.emit({ type: "user_message", text });
       return;
     }
     this.emit({ type: "notice", level: "warning", text: `Could not steer: ${refusal}. The message is queued as a follow-up.` });

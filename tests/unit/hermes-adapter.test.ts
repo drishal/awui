@@ -242,8 +242,11 @@ describe("hermes adapter (scripted gateway)", () => {
     await chat.send("use the other file", "steer");
     expect(recorded().steers).toEqual([{ text: "use the other file", status: "queued" }]);
     expect(recorded().busySubmits).toEqual([]);
-    // A correction inside the run, not a prompt of its own: no bubble, and the list empties with the turn.
-    expect(userTexts(chat)).toEqual(["hold please"]);
+    // The person's words show at once as a row inside the run (Hermes Desktop's inline note), never
+    // as a pending Steering entry: nothing can tell when Hermes reads the text at its tool boundary.
+    expect(userTexts(chat)).toEqual(["hold please", "use the other file"]);
+    expect(chat.snapshot().items.find((i) => i.kind === "user" && i.text === "use the other file")).toMatchObject({ interjected: true });
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
     await until(() => chat.status === "idle");
     expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
   });
