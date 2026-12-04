@@ -10,7 +10,7 @@ headers, strict CSP) is exactly what it is in a tab. What it adds is desktop
 plumbing:
 
 - a window that survives a reload, with external links opened in your browser;
-- a tray (Open, New chat, Sessions, Quit);
+- a tray (Open, New chat, Sessions, Force reload, Quit);
 - running in the background: closing the window hides it to the tray (Settings →
   Desktop app, `desktop_background` in config.yml, on by default) and the app
   keeps going. Quit from the tray or with `Ctrl+Q`; with the setting off, closing

@@ -273,7 +273,7 @@ function buildMenu(open: (target: Target) => void, reload: () => void): Menu {
 }
 
 /** The tray: the app's state at a glance, and a way back in (to a window hidden there, too). */
-function createTray(open: (target: Target | null) => void): Tray {
+function createTray(open: (target: Target | null) => void, forceReload: () => void): Tray {
   const tray = new Tray(nativeImage.createFromPath(path.join(appRoot(), "assets", "icon.png")));
   tray.setToolTip("awui");
   tray.setContextMenu(
@@ -282,6 +282,10 @@ function createTray(open: (target: Target | null) => void): Tray {
       { type: "separator" },
       { label: "New chat", click: () => open({ kind: "new" }) },
       { label: "Sessions", click: () => open({ kind: "sessions" }) },
+      { type: "separator" },
+      // The page again, over the HTTP cache (the View menu's Reload keeps it): for a page a new
+      // build has left stale, reachable with the window hidden in the tray.
+      { label: "Force reload", click: forceReload },
       { type: "separator" },
       { role: "quit" },
     ]),
@@ -451,7 +455,7 @@ async function main(): Promise<void> {
   if (process.platform === "linux") await drainActivationRequests(path.join(stateFolder(), "desktop"), (link) => open(link ? (targetFromLink(link) ?? { kind: "home" }) : null));
   win = createWindow(server, { kind: "home" });
   wire(win);
-  tray = createTray(open);
+  tray = createTray(open, () => win?.webContents.reloadIgnoringCache());
   // macOS: the dock icon brings back a window hidden by its close button.
   app.on("activate", () => open(null));
 
