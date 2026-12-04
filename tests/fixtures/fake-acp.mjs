@@ -19,6 +19,8 @@
 // Every prompt, session handshake, config value, auth method, permission answer,
 // $FAKE_ACP_DIE_ON_INIT prints that text on stderr and exits 7 at `initialize`: an agent that
 // says something on stderr and dies, which a failure message must not repeat.
+// $FAKE_ACP_AUTH_REQUIRED: session/new answers with the documented
+// authentication-required JSON-RPC error instead of starting a session.
 // and cancel is recorded in $FAKE_ACP_STATE so a test can see what went out.
 // $FAKE_ACP_NO_LIST drops sessionCapabilities.list (an agent with no session history surface);
 // session/list answers from the "sessions" array in $FAKE_ACP_SESSIONS when it is set.
@@ -378,6 +380,12 @@ async function handle(frame) {
     return;
   }
   if (method === "session/new" || method === "session/load" || method === "session/resume") {
+    if (process.env.FAKE_ACP_AUTH_REQUIRED && method === "session/new") {
+      // ACP's documented auth-required error: readiness must distinguish this
+      // from an agent that cannot initialize at all. No session ID is issued.
+      fail(frame.id, -32000, "Authentication required");
+      return;
+    }
     sessionId = method === "session/new" ? `sess-${randomUUID()}` : String(frame.params?.sessionId ?? "");
     mounted = frame.params?.mcpServers ?? [];
     record("mcpServers", { method, servers: mounted });

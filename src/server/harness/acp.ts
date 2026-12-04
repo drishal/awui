@@ -157,6 +157,8 @@ export interface AcpProbe {
   mcpHttp: boolean;
   /** The auth methods it offers, by id: what `authMethod` in config.yml may name. */
   authMethods: string[];
+  /** The methods retained from initialization with their labels, for a sign-in hint after the readiness probe. */
+  signInMethods: Array<{ id: string; name: string }>;
 }
 
 function probeFrom(init: Obj): AcpProbe {
@@ -179,6 +181,10 @@ function probeFrom(init: Obj): AcpProbe {
     image: prompt.image === true,
     mcpHttp: mcp.http === true,
     authMethods: methods,
+    signInMethods: (Array.isArray(init.authMethods) ? init.authMethods : [])
+      .filter(isObj)
+      .map((method) => ({ id: str(method.id), name: str(method.name) || str(method.id) }))
+      .filter((method) => method.id),
   };
 }
 
@@ -884,9 +890,9 @@ export class AcpAdapter implements HarnessAdapter {
   /**
    * One handshake, no model call: whether the configured command actually speaks
    * ACP, what it calls itself, what it advertises, and which sign-in methods it
-   * offers. The Settings dialog's Test uses this, and so does discovery.
+   * offers. The Settings dialog's Test can ask for one empty-session readiness attempt; discovery remains initialize-only.
    */
-  async probeAgent(cwd: string): Promise<{ probe: AcpProbe; warnings: string[] }> {
+  async probeAgent(cwd: string, session = false): Promise<{ probe: AcpProbe; warnings: string[]; needsSignIn: boolean; ready: boolean }> {
     const rpc = new AcpClient({ key: this.childKey, label: this.displayName, command: this.cliCommand, args: this.childArgs, env: this.childEnv(), cwd, onFrame: () => undefined, errorText });
     try {
       const init = await rpc.request<Obj>("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "awui", version: CLIENT_VERSION } }, READY_TIMEOUT_MS);
@@ -894,7 +900,30 @@ export class AcpAdapter implements HarnessAdapter {
       const warnings: string[] = [];
       if (probe.protocolVersion !== null && probe.protocolVersion !== PROTOCOL_VERSION) warnings.push(`It speaks ACP protocol ${probe.protocolVersion}; awui expects ${PROTOCOL_VERSION}.`);
       if (this.agent.authMethod && !probe.authMethods.includes(this.agent.authMethod)) warnings.push(`config.yml names the auth method "${this.agent.authMethod}", which this agent does not offer.`);
-      return { probe, warnings };
+      if (!session) return { probe, warnings, needsSignIn: false, ready: true };
+      // The one-off empty session attempts no prompt or model call. It is never
+      // mounted as a chat, and the probe's own child is always closed below.
+      // A sign-in refusal is actionable, not a failed readiness probe.
+      if (this.agent.authMethod && probe.authMethods.includes(this.agent.authMethod)) {
+        await rpc.request("authenticate", { methodId: this.agent.authMethod }, READY_TIMEOUT_MS);
+      }
+      let needsSignIn = false;
+      let ready: boolean;
+      try {
+        await rpc.request("session/new", { cwd: path.resolve(this.options.home), mcpServers: [] }, READY_TIMEOUT_MS);
+        ready = true;
+      } catch (error) {
+        const code = error instanceof Error ? (error as { code?: unknown }).code : undefined;
+        const text = error instanceof Error ? error.message : String(error);
+        needsSignIn = /authenticat(?:ion|e).*req|sign.*in.*req/i.test(text);
+        if (!needsSignIn) {
+          const ended = rpc.exitStatus();
+          if (ended) throw new Error(`${this.displayName} exited during the session/new handshake (${ended.signal ? `signal ${ended.signal}` : `exit code ${ended.code}`})`);
+          throw error;
+        }
+        ready = false;
+      }
+      return { probe, warnings, needsSignIn, ready };
     } catch (error) {
       // A child that died is described by how it ended, never by its stderr tail: what an agent
       // prints there is the user's command output and may hold a secret, and a Test is answerable

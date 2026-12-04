@@ -104,7 +104,7 @@ export class AcpClient {
         formatId: (n) => `c${n}`,
         encode: (id, payload) => ({ jsonrpc: "2.0", id, ...payload }),
         answeredId,
-        outcome: (frame) => (frame.error !== undefined ? { error: new Error(this.errorText(frame.error)) } : { value: frame.result }),
+        outcome: (frame) => (frame.error !== undefined ? { error: Object.assign(new Error(this.errorText(frame.error)), { code: isObj(frame.error) && typeof frame.error.code === "number" ? frame.error.code : null }) } : { value: frame.result }),
       },
       (frame) => this.write(frame),
     );

@@ -1527,8 +1527,9 @@ export async function createApp(deps: AppDeps) {
     res.json(commandsFound(commands, deps.home));
   });
 
-  // The Settings dialog's Test for a saved ACP agent: one `initialize` handshake, no
-  // model call, no session. Its stored environment is used server-side only.
+  // The Settings dialog's Test for a saved ACP agent: one `initialize` handshake,
+  // then one session attempt with no MCP servers and no prompt. No live chat is
+  // mounted. Its stored environment is used server-side only.
   app.post("/api/settings/acp/test", requireGrant("settings.manage"), async (req, res) => {
     const ctx = settingsCtx();
     const { id } = body(acpTestSchema, req);
@@ -1536,7 +1537,7 @@ export async function createApp(deps: AppDeps) {
     if (!agent) throw new ChatError(404, "unknown_acp_agent", `config.yml has no ACP agent "${id}"`);
     const adapter = new AcpAdapter(agent, { home: ctx.home, stateDir: deps.stateDir ?? ctx.home });
     try {
-      const { probe, warnings } = await adapter.probeAgent(ctx.home);
+      const { probe, warnings, needsSignIn, ready } = await adapter.probeAgent(ctx.home, true);
       // What it advertises, in awui's words: no path, no token, no stderr.
       res.json({
         agentName: probe.agentName,
@@ -1547,6 +1548,9 @@ export async function createApp(deps: AppDeps) {
         mcpHttp: probe.mcpHttp,
         authMethods: probe.authMethods,
         warnings,
+        ready,
+        needsSignIn,
+        signInMethods: probe.signInMethods,
       } satisfies AcpAgentProbe);
     } catch (error) {
       // The reason is the agent's own words or how its child ended: probeAgent never repeats a stderr

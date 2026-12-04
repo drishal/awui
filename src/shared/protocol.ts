@@ -2906,7 +2906,7 @@ export interface HarnessLaunchPatch {
   env?: Record<string, string>;
 }
 
-/** What one `initialize` handshake told the Settings dialog's Test, with no model call. */
+/** What the initialize handshake and an opt-in empty-session Test revealed, with no prompt or model call. */
 export interface AcpAgentProbe {
   /** The agent's own name and version, as it introduced itself. */
   agentName: string | null;
@@ -2919,6 +2919,12 @@ export interface AcpAgentProbe {
   mcpHttp: boolean;
   authMethods: string[];
   warnings: string[];
+  /** Whether a session could be started with no prompt or model call. */
+  ready?: boolean;
+  /** Whether session creation said authentication is required. */
+  needsSignIn?: boolean;
+  /** Sign-in method names the agent advertised, with no credentials. */
+  signInMethods?: Array<{ id: string; name: string }>;
 }
 
 /** How an MCP server is reached: a program it runs, an HTTP endpoint, or an entry awui could not classify. */

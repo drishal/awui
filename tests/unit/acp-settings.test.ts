@@ -49,7 +49,7 @@ async function liveChat(agent: AcpAgentConfig): Promise<LiveChat> {
 }
 
 describe("the ACP agents settings route", () => {
-  it("tests a saved agent with one handshake and reports what it advertises, and leaves no child", async () => {
+  it("tests a saved agent's session readiness and reports what it advertises, and leaves no child", async () => {
     config(`harnesses:\n  acp:\n    - id: acp-fake\n      command: ${script}\n`);
     const agent = await signedIn(t);
     const res = await agent.post("/api/settings/acp/test").send({ id: "acp-fake" }).expect(200);
@@ -61,6 +61,9 @@ describe("the ACP agents settings route", () => {
       images: true,
       mcpHttp: true,
       authMethods: ["agent-login", "api-key"],
+      ready: true,
+      needsSignIn: false,
+      signInMethods: [{ id: "agent-login", name: "Sign in with the agent" }, { id: "api-key", name: "API key" }],
       warnings: [],
     });
     expect(liveAcpChildren()).toBe(0);
@@ -108,9 +111,11 @@ describe("the ACP agents settings route", () => {
     expect(remoteSave.status).toBe(403);
     expect(remoteSave.body.code).toBe("local_only");
     expect(readFileSync(configFile, "utf8")).toBe(before);
-    const ordinarySave = await request(t.server).put("/api/settings").set("Host", host).set("Cookie", cookie).send({ herdr: false });
+    const ordinarySave = await request(t.server).put("/api/settings").set("Host", host).set("Cookie", cookie).send({ host: "0.0.0.0", username: USER, password: PASS });
+    // Keep the existing LAN listener and its test login; this is not an ACP-agent command write.
     expect((await local.put("/api/settings").send({ acpAgents: [{ id: "custom", command: script }] })).status).toBe(200);
     expect(readFileSync(configFile, "utf8")).toContain(script);
+    expect(ordinarySave.status, `ordinary write response: ${JSON.stringify(ordinarySave.body)}`).toBe(200);
   });
 
   it("validates command detection tokens without starting a program", () => {
@@ -121,6 +126,27 @@ describe("the ACP agents settings route", () => {
     expect(acpDetectSchema.safeParse({ commands: Array.from({ length: 33 }, (_, i) => `unknown-${i}`) }).success).toBe(false);
     expect(acpDetectSchema.safeParse({ commands: Array.from({ length: 32 }, (_, i) => `unknown-${i}`) }).success).toBe(true);
     expect(commandsFound(["/app/does-not-exist/acp-agent"])).toEqual({ found: { "/app/does-not-exist/acp-agent": false } });
+  });
+
+  it("tests a saved agent through session/new and reports that it needs sign-in, without a child left", async () => {
+    config(`harnesses:\n  acp:\n    - id: acp-sign-in\n      command: ${script}\n      env:\n        FAKE_ACP_AUTH_REQUIRED: "1"\n`);
+    const agent = await signedIn(t);
+    const res = await agent.post("/api/settings/acp/test").send({ id: "acp-sign-in" });
+    expect(res.body, `response ${res.status}: ${JSON.stringify(res.body)}`).toMatchObject({ ready: false, needsSignIn: true });
+    expect(res.body).toEqual({
+      agentName: "Fake ACP",
+      version: "0.9.1",
+      resume: true,
+      replay: true,
+      images: true,
+      mcpHttp: true,
+      authMethods: ["agent-login", "api-key"],
+      needsSignIn: true,
+      ready: false,
+      signInMethods: [{ id: "agent-login", name: "Sign in with the agent" }, { id: "api-key", name: "API key" }],
+      warnings: [],
+    });
+    expect(liveAcpChildren()).toBe(0);
   });
 
   it("names an entry config.yml does not have", async () => {
