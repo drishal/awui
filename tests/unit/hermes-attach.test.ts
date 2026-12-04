@@ -168,16 +168,17 @@ describe("a Hermes home whose gateway is running", () => {
     await until(() => chat.status === "idle");
   });
 
-  it("lists an accepted steer under Steering until the turn ends, and never as a bubble", async () => {
+  it("shows an accepted steer at once as a row inside the run, never as a pending Steering entry", async () => {
     const { chat } = await openChat();
-    // A turn held open on an approval: it is still going when the steer arrives, so the list can be read.
+    // A turn held open on an approval: it is still going when the steer arrives, so the row can be read.
     await chat.send("ask please", "normal");
     await until(() => chat.snapshot().pending.length === 1);
     await chat.send("use the other file", "steer");
-    await until(() => chat.snapshot().queue.steering.length === 1);
-    expect(chat.snapshot().queue).toEqual({ steering: ["use the other file"], followUp: [] });
-    // A correction inside the run, not a prompt of its own: no user row while the turn goes.
-    expect(chat.snapshot().items.some((i) => i.kind === "user" && i.text === "use the other file")).toBe(false);
+    await until(() => chat.snapshot().items.some((i) => i.kind === "user" && i.text === "use the other file"));
+    // A correction inside the run, shown at once (Hermes Desktop's inline note) and marked as one: a
+    // pending list could only clear at the turn's end and would outlive the model's reading of it.
+    expect(chat.snapshot().items.find((i) => i.kind === "user" && i.text === "use the other file")).toMatchObject({ interjected: true });
+    expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
     const steer = canonical().filter((call) => call.name === "session.steer");
     expect(steer).toHaveLength(1);
     expect(steer[0]?.params).toMatchObject({ session_id: "4242", text: "use the other file", execution_generation: expect.any(Number) });
@@ -185,7 +186,8 @@ describe("a Hermes home whose gateway is running", () => {
     const request = chat.snapshot().pending[0];
     expect(chat.answer(request?.id as string, { kind: "select", value: "once" })).toContain("once");
     await until(() => chat.status === "idle");
-    // The turn is over: Hermes read the steer at a tool boundary or dropped it, and either way the list is empty.
+    // The row stays where it joined the turn; the turn's end changes nothing about it.
+    expect(chat.snapshot().items.filter((i) => i.kind === "user" && i.text === "use the other file")).toHaveLength(1);
     expect(chat.snapshot().queue).toEqual({ steering: [], followUp: [] });
   });
 

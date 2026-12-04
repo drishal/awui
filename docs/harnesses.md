@@ -415,17 +415,19 @@ agent on this machine:
   `LiveChat.answer`, so a harness question whose id happened to start with one of
   them could not be answered at all: the person's answer would be refused with
   "already answered or cancelled". Use any other shape for the harness's own ids.
-- **A mid-turn steer is a list entry, not a user row.** Hermes splices the text into the
-  running turn's next tool result. It never echoes the row and it has no event for the
-  tool boundary, so the adapter keeps its own `QueueState` and emits `queue`: the chat's
-  Steering list shows the text until the run ends, and no bubble opens mid-turn. The list
-  is read-only, so `supportsQueueEdit` stays false (Hermes holds the text itself and takes
-  nothing back). Clear `steering` when the turn ends, on `settled` and `message.complete`.
-  A follow-up is listed the same way, and its user row is emitted when its own turn starts
-  (`message.start`), because that row opens that turn and not the one running. A refused
-  or failed steer (a stale `execution_generation`, nothing running to take it) becomes a
-  `notice` plus that same follow-up: never a silent demotion to the next prompt. Pi and
-  omp do this from their harness's own `queue_update` frames.
+- **A mid-turn steer is a user row at once, not a list entry.** Hermes splices the text
+  into the running turn's next tool result. It never echoes the row and it has no
+  event for the tool boundary, so the adapter emits `user_message` as soon as
+  `session.steer` answers `queued`: `chat.ts` marks it an interjection of the run
+  (Hermes Desktop shows the same note). A "waiting" list instead could only be
+  cleared when the turn ended, so it kept claiming the message waited after the
+  model had read it. The Steering list stays empty, and `supportsQueueEdit` stays
+  false (Hermes holds the text itself and takes nothing back).
+  A follow-up is listed in `queue.followUp`, and its user row is emitted when its own
+  turn starts (`message.start`), because that row opens that turn and not the one
+  running. A refused or failed steer (a stale `execution_generation`, nothing running
+  to take it) becomes a `notice` plus that same follow-up: never a silent demotion to
+  the next prompt. Pi and omp do this from their harness's own `queue_update` frames.
 - **Keep the child's environment its own.** Strip variables that belong to a
   different harness (omp and `PI_*`), set the ones that keep it quiet
   (`GROK_DISABLE_AUTOUPDATER=1`), and never pass flags that loosen its
