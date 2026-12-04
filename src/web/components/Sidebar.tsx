@@ -44,7 +44,7 @@ import { SnoozeUntil } from "./SnoozeUntil.js";
 import { plainTitle } from "../plain-title.js";
 import { drawsMarkColumn, rowState, rowSubline, rowTitle, runElapsed, type TagFact } from "../session-state.js";
 import { matchSpan } from "../sidebar-filter.js";
-import { type Box, firstLineBox, glide, handoff, MORPH_IN_MS } from "../morph.js";
+import { type Box, firstLineBox, glide, handoff, land, MORPH_IN_MS, pending } from "../morph.js";
 import { Collapse } from "./Collapse.js";
 import { boxOf } from "../measure.js";
 import { setBackdropSource } from "../backdrop-live.js";
@@ -876,6 +876,9 @@ function useListKeys(list: RefObject<HTMLUListElement | null>) {
 }
 
 /** How many frames the wash follows a row that keeps moving (a fold above it, its own body growing). */
+
+
+/** How many frames the wash follows a row that keeps moving (a fold above it, its own body growing). */
 const WASH_FOLLOW_FRAMES = 120;
 
 /** One active wash per visible list. Its identity is the actual row marked aria-current. */
@@ -921,7 +924,10 @@ function ActiveWash() {
     const laidOut = row ? row.getBoundingClientRect() : null;
     if (!row || !laidOut || laidOut.height < 1 || laidOut.width < 1) {
       el.hidden = true;
-      previous.current = { row: null, box: null };
+      // Its last visible box wanted the row where it was. A different list's wash, the one whose row the click
+      // just carried, claims it in `land`: the highlight is one thing across this list's siblings, not one per
+      // list, so it travels instead of two of them being on the page at once.
+      handoff("session-active", previous.current.box);
       stopFollowing();
       return;
     }
@@ -929,8 +935,15 @@ function ActiveWash() {
     const box = place(el, row);
     const from = previous.current;
     const onscreen = (r: Box) => r.top + r.height > 0 && r.top < window.innerHeight;
-    if (from.row && from.row !== row && from.box && onscreen(box) && onscreen(from.box)) {
+    // `land` is the cross-list case: the open row just moved here, so the highlight did too, and the list it
+    // left has already handed its last box over. Without one, the wash must come from its own old row, or else
+    // from nothing (the first draw, a jump whose other end was off screen).
+    const handed = pending("session-active") && !from.row;
+    if (from.row && from.row !== row && from.box && onscreen(from.box)) {
       el.dataset.moved = "true";
+      // The wash was already somewhere visible, and it belongs to a different row now: glide from there. If that
+      // fails (both ends off screen, a row mid-fold, the row already travelling), the wash just stays where it was
+      // and there's no third party to ask; nothing is left double-highlighted.
       glide(from.box, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
     } else {
       el.dataset.moved = "false";
