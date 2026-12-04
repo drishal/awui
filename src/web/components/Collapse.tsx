@@ -15,7 +15,7 @@
 // lands, then still. Nothing travels under reduced motion: the body is there at its
 // final height.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { motionOff } from "../morph.js";
+import { motionOff, tokenMs } from "../morph.js";
 
 /** How long a small disclosure's grow takes (motion.css's .collapse), and how long a closed body stays mounted. */
 const COLLAPSE_MS = 290;
@@ -26,13 +26,8 @@ const UNFURL_FALLBACK_MS = 380;
 /** An unfurl's shut: the same spring coming down, inside the time a closed body stays mounted. */
 const SHUT_MS = 260;
 
-/** A custom property's time in milliseconds (0.38s → 380), so a grow is the token's clock, not a second number. */
-function timeOf(el: Element, name: string, fallback: number): number {
-  const text = getComputedStyle(el).getPropertyValue(name).trim();
-  const value = Number.parseFloat(text);
-  if (!Number.isFinite(value) || value <= 0) return fallback;
-  return text.endsWith("ms") ? value : value * 1000;
-}
+/** How long an open body waits for the frame that grows it before a timer grows it instead. */
+const LOST_FRAME_MS = 120;
 
 /** How far the soft edge reaches into the text as it fills down (px): wide while the edge starts, gone as it lands. */
 const FILL_FADE = 26;
@@ -135,7 +130,7 @@ export function Collapse({
     // The open spring a popover lands on: --dur-open's clock on --spring (motion.css).
     const tokens = getComputedStyle(document.documentElement);
     const easing = tokens.getPropertyValue("--spring").trim() || getComputedStyle(el).getPropertyValue("--ease-spring").trim() || "ease-out";
-    const duration = timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS);
+    const duration = tokenMs(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS);
     const grow = el.animate([{ height: "0px" }, { height: `${height}px` }], { duration, easing });
     // The edge's fade closes up on a plain ease-out (a spring's overshoot would reach a negative length), over the same clock.
     const fade = fill ? el.animate([{ "--fill-fade": `${FILL_FADE}px` }, { "--fill-fade": "0px" }], { duration, easing: "ease-out" }) : null;
@@ -177,12 +172,20 @@ export function Collapse({
       setMounted(true);
       setSettled(false);
       // The mount paints at 0fr (this effect runs before that paint); the next frame grows it, as a transition, not a jump.
-      const frame = requestAnimationFrame(() => setExpanded(true));
+      // An unfurl needs no frame of its own: the layout effect above measures the body whole and runs the grow,
+      // so it opens here and then — waiting for a frame only left the body shut under a head that already said
+      // open whenever the browser ran no frame (a throttled or hidden window).
+      const frame = unfurl ? null : requestAnimationFrame(() => setExpanded(true));
+      if (unfurl) setExpanded(true);
+      // A plain disclosure's frame can be lost the same way, and then nothing would ever grow it: a timer
+      // backs the frame up, and whichever lands first wins (setting the same value twice changes nothing).
+      const lost = window.setTimeout(() => setExpanded(true), LOST_FRAME_MS);
       // Done growing: an unfurl rides the open token, a small disclosure the rows' own transition; still, at once.
-      const grown = unfurl ? timeOf(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS) : COLLAPSE_MS;
+      const grown = unfurl ? tokenMs(document.documentElement, "--dur-open", UNFURL_FALLBACK_MS) : COLLAPSE_MS;
       const done = window.setTimeout(() => setSettled(true), motionOff() ? 0 : grown + 40);
       return () => {
-        cancelAnimationFrame(frame);
+        if (frame !== null) cancelAnimationFrame(frame);
+        window.clearTimeout(lost);
         window.clearTimeout(done);
       };
     }

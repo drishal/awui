@@ -19,6 +19,17 @@ const KEEP_MS = 2500;
 
 const boxes = new Map<string, { box: Box; at: number }>();
 
+/**
+ * A custom property's time in milliseconds (0.38s → 380), so a move runs on a token's clock rather than a
+ * second number. Falls back when the token is missing or unreadable.
+ */
+export function tokenMs(el: Element, name: string, fallback: number): number {
+  const text = getComputedStyle(el).getPropertyValue(name).trim();
+  const value = Number.parseFloat(text);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  return text.endsWith("ms") ? value : value * 1000;
+}
+
 /** No motion at all: the browser cannot animate an element, or the user asked for none. */
 export function motionOff(): boolean {
   if (typeof Element === "undefined" || typeof Element.prototype.animate !== "function") return true;

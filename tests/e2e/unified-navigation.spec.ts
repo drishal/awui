@@ -1,5 +1,12 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+
+declare global {
+  interface Window {
+    /** The page's own frame scheduler, put back after a test holds every frame. */
+    __awuiFrames?: typeof window.requestAnimationFrame;
+  }
+}
 
 async function unified(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -23,6 +30,29 @@ async function rowAction(page: Page, title: string, action: string) {
 async function listOption(page: Page, name: string) {
   await sidebar(page).getByRole("button", { name: "Session list options", exact: true }).click();
   await page.getByRole("menu", { name: "Session list options" }).getByRole(name === "Group by project" ? "menuitemcheckbox" : "menuitem", { name, exact: true }).click();
+}
+
+/** Nothing in the inbox is travelling: other tests share this server, and one of their live chats moves rows. */
+async function quiet(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const list = document.querySelector(".unified-session-list");
+        if (!list || list.querySelector(".session.is-gliding")) return false;
+        return ![...list.querySelectorAll(".collapse")].some((body) => body.getAnimations().some((a) => a.playState === "running"));
+      }),
+    )
+    .toBe(true);
+}
+
+/**
+ * Press a section's head without the pointer. This test is about what a fold does to the rows under it, and a
+ * shared server's live chats move rows under a pointer mid-click; the head itself is pressed elsewhere.
+ */
+async function press(head: Locator): Promise<void> {
+  await head.evaluate((el) => {
+    if (el instanceof HTMLButtonElement) el.click();
+  });
 }
 
 test("the inbox names each row's harness, settles and snoozes into folds, and selects in bulk", async ({ page }) => {
@@ -136,6 +166,84 @@ test("an inbox row sits under what it needs, and goes back to the rest when that
   const idle = sidebar(page).getByTestId("inbox-idle");
   await expect(idle.getByRole("button", { name: /^Idle, \d+ session/ })).toBeVisible();
   await expect(idle.locator(".session-title", { hasText: "a call for the sections" })).toHaveCount(1);
+});
+
+test("every category folds and comes back with its rows drawn, and no wash outlives its row", async ({ page }) => {
+  await signInAndOpen(page);
+  // One row in each category: what is kept, what asks, what runs, what is settled and what rests.
+  await newChat(page);
+  await sendAndWait(page, "pinned by the fold check");
+  await newChat(page);
+  await sendAndWait(page, "settled by the fold check");
+  await newChat(page);
+  await sendAndWait(page, "idle by the fold check");
+  await newChat(page);
+  await send(page, "halfdone running by the fold check");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  runningChat = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("chat"));
+  await newChat(page);
+  await send(page, "ask by the fold check");
+  await expect(page.getByTestId("approval-card")).toBeVisible();
+  await unified(page);
+  await rowAction(page, "pinned by the fold check", "Pin");
+  await rowAction(page, "settled by the fold check", "Settle");
+
+  const heads: Array<[string, string]> = [
+    ["inbox-pinned", "Pinned"],
+    ["inbox-needs", "Needs you"],
+    ["inbox-working", "Working"],
+    ["inbox-done", "Done"],
+    ["inbox-idle", "Idle"],
+  ];
+  for (const [id, name] of heads) {
+    const section = sidebar(page).getByTestId(id);
+    const head = section.getByRole("button", { name: new RegExp(`^${name}, \\d+ session`) });
+    await expect(head, `${name} has a head`).toBeVisible();
+    await quiet(page);
+    if ((await head.getAttribute("aria-expanded")) === "false") await press(head);
+    await expect(section.locator(".session-item").first()).toBeVisible();
+    // Folded, the rows are gone; folded back, they are laid out again — with the frames held, so a body that
+    // waited for one to grow would still be shut under a head that says open.
+    await quiet(page);
+    await press(head);
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    await page.evaluate(() => {
+      window.__awuiFrames = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = () => 0;
+    });
+    await press(head);
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+    await page.waitForTimeout(150);
+    // Drawn, not merely laid out: a body that stayed shut clips its rows away, and their own boxes still measure.
+    const drawn = await section.locator(".session-item").evaluateAll((rows) =>
+      rows.map((row) => {
+        const box = row.getBoundingClientRect();
+        const clip = row.closest(".collapse-inner")?.getBoundingClientRect();
+        return { height: box.height, clipped: !clip || box.height < 1 || box.top < clip.top - 1 || box.bottom > clip.bottom + 1 };
+      }),
+    );
+    expect(drawn.length, `${name} still holds its rows`).toBeGreaterThan(0);
+    expect(drawn.filter((row) => row.clipped), `${name} draws every row`).toEqual([]);
+    await page.evaluate(() => {
+      if (window.__awuiFrames) window.requestAnimationFrame = window.__awuiFrames;
+    });
+  }
+
+  // A wash marks the open row and nothing else: none is left painting where its row is not, and no second
+  // wash claims a row that belongs to a section's own list.
+  const stray = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>(".unified-session-list .session-active-bg")]
+      .filter((wash) => !wash.hidden)
+      .flatMap((wash) => {
+        const row = wash.parentElement?.querySelector('.session[aria-current="true"]');
+        const box = wash.getBoundingClientRect();
+        const rowBox = row?.getBoundingClientRect();
+        const own = row?.closest(".session-item")?.parentElement === wash.parentElement;
+        const onRow = rowBox !== undefined && Math.abs(rowBox.top - box.top) <= 1 && Math.abs(rowBox.height - box.height) <= 1;
+        return own && onRow ? [] : [`${wash.parentElement?.className}: own=${own} onRow=${onRow}`];
+      }),
+  );
+  expect(stray).toEqual([]);
 });
 
 test("Search sessions opens Browse from the panel and the collapsed rail", async ({ page }) => {

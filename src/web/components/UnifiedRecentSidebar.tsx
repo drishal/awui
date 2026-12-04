@@ -4,7 +4,7 @@
 // (the server's `inbox` mark), leaving it when settled. Rows are the classic SessionRow with the harness's
 // own logo in the leading column, so they keep every native open/resume/reclaim action and row menu.
 // Team opens the classic list's Team page; nothing here keeps a second session store.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSession } from "../../shared/protocol.js";
 import { Sidebar, SessionRow, ActiveWash, SectionList, useListKeys, type SidebarProps } from "./Sidebar.js";
 import { heldPlaces, inboxByProject, inboxPlaces, inboxSections, stableOrder, useInboxGrouped, useUnifiedNavigation, type InboxPlace } from "../unified-navigation.js";
@@ -20,9 +20,13 @@ import { useSelectionMode, enterSelection, leaveSelection, setSelectionOrder } f
 import { useFocusTrap } from "../focus-trap.js";
 import { useMenuKeys } from "../menu-focus.js";
 import { useDismiss, useLeave, useNow } from "../hooks.js";
+import { glide, tokenMs, type Box } from "../morph.js";
 
 /** How many settled sessions the fold draws before it offers more: the rest are a browse away. */
 const SETTLED_PAGE = 12;
+
+/** A row's travel between categories when the open token cannot be read: --dur-open's own 0.38s. */
+const ROW_MOVE_MS = 380;
 
 /** A nav row at the panel's top: an icon, its words, and its key on hover (the Codex and Claude sidebars' recipe). */
 function NavRow({ icon, label, hint, keys, onClick, disabled = false }: { icon: React.ReactNode; label: string; hint?: string; keys?: string; onClick: () => void; disabled?: boolean }) {
@@ -128,6 +132,58 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
   const list = useRef<HTMLUListElement>(null);
   const aside = useRef<HTMLElement>(null);
   const onKeys = useListKeys(list);
+  // Where each row was drawn last. A row that changes category is a new node under a new head, so nothing about
+  // it says where it came from: the boxes do, and a row that moved glides from the one it had, on the same
+  // spring and clock a fold opens on.
+  const drawn = useRef(new Map<string, Box>());
+  const seen = useRef({ scrollTop: 0, width: 0, top: 0, left: 0 });
+  useLayoutEffect(() => {
+    const root = list.current;
+    if (!root) return;
+    const before = drawn.current;
+    const next = new Map<string, Box>();
+    const frame = root.getBoundingClientRect();
+    // A list that scrolled, moved, was dragged wider, or is mid-fold is already travelling: its rows must not
+    // be sent somewhere else on top of that, and a box read in the middle of one is no place to start from.
+    const steady =
+      root.scrollTop === seen.current.scrollTop &&
+      root.clientWidth === seen.current.width &&
+      frame.top === seen.current.top &&
+      frame.left === seen.current.left &&
+      !document.body.classList.contains("is-resizing") &&
+      !Array.from(root.querySelectorAll(".collapse")).some((body) => body.getAnimations().some((a) => a.playState === "running"));
+    seen.current = { scrollTop: root.scrollTop, width: root.clientWidth, top: frame.top, left: frame.left };
+    const duration = tokenMs(document.documentElement, "--dur-open", ROW_MOVE_MS);
+    for (const el of root.querySelectorAll<HTMLElement>(".session-item > .session[data-session-id]")) {
+      const id = el.dataset.sessionId;
+      if (!id) continue;
+      // The row's place as laid out, transforms aside: an entry lift or a glide of its own is not where it is
+      // going, and reading them as a box is how a move of four pixels came out of nothing.
+      let top = 0;
+      let left = 0;
+      let at: HTMLElement | null = el;
+      for (; at && at !== root; at = at.offsetParent as HTMLElement | null) {
+        top += at.offsetTop;
+        left += at.offsetLeft;
+      }
+      // A row whose offset parents do not lead back to the list is not laid out under it: nothing to place.
+      if (at !== root) continue;
+      const box: Box = { top: frame.top + root.clientTop - root.scrollTop + top, left: frame.left + root.clientLeft + left, width: el.offsetWidth, height: el.offsetHeight };
+      // A row still travelling keeps the glide it has: a second one would restart it from where it is not.
+      if (el.getAnimations().some((a) => a.id === "morph:inbox-row" && a.playState === "running")) continue;
+      const from = before.get(id);
+      next.set(id, box);
+      // A row whose menu is open stays where it is: the menu is placed from the row's box, and a row
+      // travelling under the pointer moves the item they are reaching for.
+      if (!steady || !from || el.closest(".session-item")?.classList.contains("is-menu-open")) continue;
+      if (Math.abs(from.top - box.top) < 1 && Math.abs(from.left - box.left) < 1) continue;
+      // `is-gliding` (unified-navigation.css) holds the row at full strength where it was: drawn again under a
+      // new head, its entry fade and lift would hide the first frames of the move it is in the middle of.
+      el.classList.add("is-gliding");
+      if (!glide(from, el, { duration, spring: true, id: "morph:inbox-row", while: "is-gliding" })) el.classList.remove("is-gliding");
+    }
+    drawn.current = steady ? next : new Map();
+  });
   // Drawer mode, as the classic panel's: Escape closes from anywhere (focus may still be on the menu button that
   // opened it), unless an open popover inside the drawer takes that Escape first.
   useDismiss(aside, props.open, () => {

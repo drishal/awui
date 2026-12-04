@@ -229,6 +229,14 @@
   margin-top: calc(var(--section-gap) + 2px);
 }
 
+/* A row travelling to another category (UnifiedRecentSidebar.tsx, morph:inbox-row) keeps its full strength: it
+   is drawn again under a new head, and the entry fade of a newly drawn row would hide the first frames of the
+   move it is in the middle of. */
+.session-item:has(> .session.is-gliding) {
+  opacity: 1;
+  transition: none;
+}
+
 .unified-session-list > .inbox-project + .inbox-project {
   margin-top: 4px;
 }

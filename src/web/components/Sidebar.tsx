@@ -163,15 +163,20 @@ function RowMenu({
   const keys = useMenuKeys(list, { open: true, close: onClose, opener, version: snoozeOpen ? 1 : 0 });
   // Below when it fits there, else above when it fits there, else on the roomier side, scrolling. The list's
   // own scroller is its ceiling: a menu on a row near the top opens inside the list, never over the head.
-  const roomBelow = window.innerHeight - anchor.bottom - 12;
-  const ceiling = (document.querySelector<HTMLElement>(".sidebar .session-list")?.getBoundingClientRect().top ?? 8) + 4;
-  // A flipped menu clears the whole row, not only the ⋯ on its subline: even the title being acted on stays
-  // readable. The row's `.session` is the opener's sibling in `li.session-item`, or the opener on a right-click.
-  const fromRow = opener.current?.closest<HTMLElement>(".session-item")?.querySelector<HTMLElement>(".session") ?? opener.current?.closest<HTMLElement>(".session");
-  const rowTop = fromRow?.getBoundingClientRect().top ?? anchor.top;
-  const roomAbove = rowTop - 12;
-  const below = height <= roomBelow || (height > roomAbove && roomBelow >= roomAbove);
-  const room = below ? roomBelow : Math.max(0, Math.min(roomAbove, rowTop - 4 - ceiling));
+  // Decided once per opening (and again when the snooze choices change its height), never re-read from a row
+  // that is travelling: a list that reorders under an open menu would otherwise flip the menu from one side to
+  // the other while the pointer is on its way to an item.
+  const { below, room, rowTop } = useMemo(() => {
+    const roomBelow = window.innerHeight - anchor.bottom - 12;
+    const ceiling = (document.querySelector<HTMLElement>(".sidebar .session-list")?.getBoundingClientRect().top ?? 8) + 4;
+    // A flipped menu clears the whole row, not only the ⋯ on its subline: even the title being acted on stays
+    // readable. The row's `.session` is the opener's sibling in `li.session-item`, or the opener on a right-click.
+    const fromRow = opener.current?.closest<HTMLElement>(".session-item")?.querySelector<HTMLElement>(".session") ?? opener.current?.closest<HTMLElement>(".session");
+    const top = fromRow?.getBoundingClientRect().top ?? anchor.top;
+    const roomAbove = top - 12;
+    const under = height <= roomBelow || (height > roomAbove && roomBelow >= roomAbove);
+    return { below: under, room: under ? roomBelow : Math.max(0, Math.min(roomAbove, top - 4 - ceiling)), rowTop: top };
+  }, [anchor, height]);
   // Under the ⋯ button it lines up with the button's right edge; at a right-click's
   // point (no width) it opens rightwards, since the sidebar sits at the window's left.
   const across = anchor.width === 0 ? { left: Math.max(8, Math.min(anchor.left, window.innerWidth - 240)), right: "auto" } : { left: "auto", right: Math.max(8, window.innerWidth - anchor.right) };
@@ -870,10 +875,14 @@ function useListKeys(list: RefObject<HTMLUListElement | null>) {
   };
 }
 
+/** How many frames the wash follows a row that keeps moving (a fold above it, its own body growing). */
+const WASH_FOLLOW_FRAMES = 120;
+
 /** One active wash per visible list. Its identity is the actual row marked aria-current. */
 function ActiveWash() {
   const ref = useRef<HTMLLIElement>(null);
   const previous = useRef<{ row: HTMLElement | null; box: Box | null }>({ row: null, box: null });
+  const following = useRef<number | null>(null);
   const place = (el: HTMLElement, row: HTMLElement): Box => {
     const box = row.getBoundingClientRect();
     const parent = el.parentElement?.getBoundingClientRect();
@@ -885,15 +894,38 @@ function ActiveWash() {
     });
     return box;
   };
+  /**
+   * This list's own open row. A section's rows belong to the wash inside that section's sublist, so the list's
+   * own wash must not reach down into them: two washes claimed one row and painted its box twice, and the
+   * outer one kept painting it where the row no longer was (a fold that took the rows away).
+   */
+  const ownRow = (list: HTMLElement): HTMLElement | null => {
+    for (const item of Array.from(list.children)) {
+      if (!item.matches(".session-item")) continue;
+      const row = item.querySelector<HTMLElement>('.session[aria-current="true"]');
+      if (row) return row;
+    }
+    return null;
+  };
+  const stopFollowing = () => {
+    if (following.current !== null) cancelAnimationFrame(following.current);
+    following.current = null;
+  };
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    const row = el.parentElement?.querySelector<HTMLElement>('.session[aria-current="true"]') ?? null;
-    el.hidden = !row;
-    if (!row) {
+    const list = el?.parentElement;
+    if (!el || !list) return;
+    const row = ownRow(list);
+    // A row that is not laid out has no box to mark — its section is folded, or its body has not grown yet —
+    // and the wash must not keep painting the one it had.
+    const laidOut = row ? row.getBoundingClientRect() : null;
+    if (!row || !laidOut || laidOut.height < 1 || laidOut.width < 1) {
+      el.hidden = true;
       previous.current = { row: null, box: null };
+      stopFollowing();
       return;
     }
+    el.hidden = false;
     const box = place(el, row);
     const from = previous.current;
     const onscreen = (r: Box) => r.top + r.height > 0 && r.top < window.innerHeight;
@@ -915,13 +947,41 @@ function ActiveWash() {
       }
     }
     previous.current = { row, box };
+    // Follow the row for as long as a fold is moving it. A fold above it, or its own body growing, moves it for
+    // the length of that animation and no render follows, so a box read in the middle of one is the box the
+    // wash would keep: a rectangle over the wrong rows, or one a few pixels off its own. Every other move
+    // (a row inserted above it, the rail remeasured) is one jump the wash's own spring already carries.
+    stopFollowing();
+    let frames = 0;
+    let still = 0;
+    let last = box;
+    const step = () => {
+      following.current = null;
+      const now = row.getBoundingClientRect();
+      const moved = Math.abs(now.top - last.top) > 0.5 || Math.abs(now.left - last.left) > 0.5 || Math.abs(now.height - last.height) > 0.5 || Math.abs(now.width - last.width) > 0.5;
+      // A glide is carrying the wash from one row to another; re-placing under it would fight its transform.
+      const gliding = el.getAnimations().some((a) => a.id === "morph:session-active" && a.playState === "running");
+      const folding = Array.from((el.closest<HTMLElement>(".session-list") ?? list).querySelectorAll(".collapse")).some((body) => body.getAnimations().some((a) => a.playState === "running"));
+      if (moved && !gliding && folding) {
+        // No spring while it follows: the wash is glued to a row that is itself moving.
+        el.dataset.placing = "true";
+        place(el, row);
+        previous.current = { row, box: now };
+        still = 0;
+      } else still++;
+      last = now;
+      if (still < 2 && frames++ < WASH_FOLLOW_FRAMES) following.current = requestAnimationFrame(step);
+      else requestAnimationFrame(() => { if (following.current === null) delete el.dataset.placing; });
+    };
+    following.current = requestAnimationFrame(step);
   });
+  useEffect(() => () => stopFollowing(), []);
   useEffect(() => {
     const el = ref.current;
     const list = el?.parentElement;
     if (!el || !list || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      const row = list.querySelector<HTMLElement>('.session[aria-current="true"]');
+      const row = ownRow(list);
       if (row) previous.current = { row, box: place(el, row) };
     });
     observer.observe(list);
