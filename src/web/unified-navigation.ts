@@ -41,41 +41,48 @@ export function stableOrder(previous: readonly string[], next: readonly string[]
   return [...held, ...next.filter((id) => available.has(id))];
 }
 
-/** An attention section the inbox draws as its own list: the person's pins, what needs an answer, what runs. */
-export type InboxPlace = "pinned" | "needs" | "working" | "open";
+/**
+ * A section the inbox draws as its own list. The places are named for what a person reads (the All-work board's
+ * words), while the marks behind them stay the server's: `needs` is the `asking` mark, `done` the `settled` one.
+ */
+export type InboxPlace = "pinned" | "needs" | "working" | "done" | "idle";
 
 /** The inbox's places: what needs a person, then what runs, then the rest, with the two folds at its foot. */
 export interface InboxSections {
   pinned: ProjectSession[];
   needs: ProjectSession[];
   working: ProjectSession[];
-  /** The remainder: inbox rows that are not pinned, asking, running, settled, snoozed or archived. */
-  open: ProjectSession[];
+  /**
+   * The rest: inbox rows that are not pinned, asking, running, settled, snoozed or archived. Usually idle, but a
+   * session that ended in an error or was closed is here too and keeps its own words on its row.
+   */
+  idle: ProjectSession[];
   snoozed: ProjectSession[];
-  settled: ProjectSession[];
+  /** Sessions settled here: finished for now, out of the list until a run starts in one again. */
+  done: ProjectSession[];
 }
 
 /**
  * Which sessions the unified sidebar lists, and where. A session belongs to the inbox once a person ran a turn
  * in it here (the server's `inbox` mark), or while it is pinned, asks for an answer, or works: an old session
  * found on disk is browsed (Ctrl+Shift+H), never listed, until someone works in it. Archived ones leave the
- * list; settled and snoozed ones wait in folds at its foot (a question wakes a snoozed one, as the server does).
- * The open rows keep the classic sidebar's attention lists (needs you, working) over one remainder: a person
- * reads what wants them without reading every row's mark.
+ * list; settled ones sit under Done and snoozed ones in a fold at its foot (a question wakes a snoozed one).
+ * The rows keep the classic sidebar's attention lists (needs you, working) over one rest: a person reads what
+ * wants them without reading every row's mark.
  */
 export function inboxSections(sessions: readonly ProjectSession[], opts: { working: (s: ProjectSession) => boolean; now?: number }): InboxSections {
   const now = opts.now ?? Date.now();
-  const out: InboxSections = { pinned: [], needs: [], working: [], open: [], snoozed: [], settled: [] };
+  const out: InboxSections = { pinned: [], needs: [], working: [], idle: [], snoozed: [], done: [] };
   for (const s of sessions) {
     if (s.archived) continue;
     const working = opts.working(s);
     if (!s.inbox && !s.pinned && !s.asking && !working) continue;
     if ((s.snoozedUntil ?? 0) > now && !s.asking) out.snoozed.push(s);
-    else if (s.settled && !s.asking && !working) out.settled.push(s);
+    else if (s.settled && !s.asking && !working) out.done.push(s);
     else if (s.pinned) out.pinned.push(s);
     else if (s.asking) out.needs.push(s);
     else if (working) out.working.push(s);
-    else out.open.push(s);
+    else out.idle.push(s);
   }
   const rank = (s: ProjectSession) => (s.asking ? 0 : opts.working(s) ? 1 : 2);
   const byAttention = (a: ProjectSession, b: ProjectSession) => rank(a) - rank(b) || recency(b) - recency(a);
@@ -83,16 +90,16 @@ export function inboxSections(sessions: readonly ProjectSession[], opts: { worki
   out.pinned.sort(byAttention);
   out.needs.sort(byRecency);
   out.working.sort(byRecency);
-  out.open.sort(byRecency);
+  out.idle.sort(byRecency);
   out.snoozed.sort((a, b) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0));
-  out.settled.sort(byRecency);
+  out.done.sort(byRecency);
   return out;
 }
 
 /** Every row the inbox draws above its folds, in draw order, each with the place it sits in. */
 export function inboxPlaces(sections: InboxSections): Array<{ id: string; place: InboxPlace }> {
   const out: Array<{ id: string; place: InboxPlace }> = [];
-  for (const place of ["pinned", "needs", "working", "open"] as const) for (const s of sections[place]) out.push({ id: s.id, place });
+  for (const place of ["pinned", "needs", "working", "done", "idle"] as const) for (const s of sections[place]) out.push({ id: s.id, place });
   return out;
 }
 

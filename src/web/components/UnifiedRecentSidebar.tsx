@@ -10,7 +10,7 @@ import { Sidebar, SessionRow, ActiveWash, SectionList, useListKeys, type Sidebar
 import { heldPlaces, inboxByProject, inboxPlaces, inboxSections, stableOrder, useInboxGrouped, useUnifiedNavigation, type InboxPlace } from "../unified-navigation.js";
 import { isWorking as statusWorking } from "../session-groups.js";
 import { projectTag, SHOW_MORE } from "../recent-view.js";
-import { IconAgents, IconCheck, IconCheckSquare, IconClock, IconMore, IconPin, IconPlus, IconRefresh, IconSearch, IconSettings, IconSidebar, IconWarning, IconX } from "../icons.js";
+import { IconAgents, IconCheck, IconCheckSquare, IconClock, IconDot, IconMore, IconPin, IconPlus, IconRefresh, IconSearch, IconSettings, IconSidebar, IconWarning, IconX } from "../icons.js";
 import { WorkingRing } from "./WorkingRing.js";
 import { shortcutHint } from "../shortcuts.js";
 import { projectSlots } from "../project-badge.js";
@@ -112,12 +112,13 @@ function InboxOptions({ grouped, onGrouped, onSelect, onRefresh }: { grouped: bo
 
 function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
   const [grouped, setGrouped] = useInboxGrouped();
-  const [settledOpen, setSettledOpen] = useState(() => load<boolean>("inboxSettledOpen", false));
+  const [doneOpen, setDoneOpen] = useState(() => load<boolean>("inboxDoneOpen", false));
   const [snoozedOpen, setSnoozedOpen] = useState(() => load<boolean>("inboxSnoozedOpen", false));
   // The attention lists fold like the project folders: open until the person closes them, then they stay closed.
   const [pinnedOpen, setPinnedOpen] = useState(() => load<boolean>("inboxPinnedOpen", true));
   const [needsOpen, setNeedsOpen] = useState(() => load<boolean>("inboxNeedsOpen", true));
   const [workingOpen, setWorkingOpen] = useState(() => load<boolean>("inboxWorkingOpen", true));
+  const [idleOpen, setIdleOpen] = useState(() => load<boolean>("inboxIdleOpen", true));
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set(load<string[]>("inboxFolded", [])));
   const [settledLimit, setSettledLimit] = useState(SETTLED_PAGE);
   const [hold, setHold] = useState({ focus: false, pointer: false });
@@ -189,13 +190,17 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
       const s = byId.get(id);
       return s && laid.places.get(id) === place ? [s] : [];
     });
-  // The attention lists above the remainder, named as the classic sidebar names them.
+  // The categories, in the order a person reads them: what is kept, what wants an answer, what runs, what finished
+  // and what rests. The names are the All-work board's, so the two surfaces agree.
   const pinnedRows = inPlace("pinned");
   const needsRows = inPlace("needs");
   const workingRows = inPlace("working");
-  const openRows = inPlace("open");
-  const settled = sections.settled.slice(0, settledLimit);
-  useEffect(() => setSelectionOrder([...rows, ...sections.snoozed, ...settled].map((s) => s.id)), [[...rows, ...sections.snoozed, ...settled].map((s) => s.id).join("\0")]);
+  const idleRows = inPlace("idle");
+  const doneRows = sections.done.slice(0, settledLimit);
+  // The rest gets its head only when there is something to tell it apart from: alone, an "Idle" heading over every
+  // row is one more line of chrome saying what the list already says.
+  const separated = pinnedRows.length + needsRows.length + workingRows.length + sections.done.length > 0;
+  useEffect(() => setSelectionOrder([...rows, ...doneRows, ...sections.snoozed].map((s) => s.id)), [[...rows, ...doneRows, ...sections.snoozed].map((s) => s.id).join("\0")]);
 
   const slots = useMemo(() => projectSlots(props.overview.workspaces.map((w) => w.name)), [props.overview.workspaces]);
   const harness = (s: ProjectSession) => props.harnesses.find((h) => h.id === s.harnessId);
@@ -337,15 +342,29 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
               : (
                   <>
                     {pinnedRows.length > 0 ? (
-                      <SectionList className="pinned-group inbox-attention" testId="inbox-pinned" icon={<IconPin size={14} />} title="Pinned" sessions={pinnedRows} showHarness={false} open={pinnedOpen} onToggle={fold(pinnedOpen, "inboxPinnedOpen", setPinnedOpen)} row={(s) => row(s)} />
+                      <SectionList className="pinned-group" testId="inbox-pinned" icon={<IconPin size={14} />} title="Pinned" sessions={pinnedRows} showHarness={false} open={pinnedOpen} onToggle={fold(pinnedOpen, "inboxPinnedOpen", setPinnedOpen)} row={(s) => row(s)} />
                     ) : null}
                     {needsRows.length > 0 ? (
-                      <SectionList className="needs-group inbox-attention" testId="inbox-needs" icon={<IconWarning size={14} />} title="Needs you" sessions={needsRows} showHarness={false} open={needsOpen} onToggle={fold(needsOpen, "inboxNeedsOpen", setNeedsOpen)} row={(s) => row(s)} />
+                      <SectionList className="needs-group" testId="inbox-needs" icon={<IconWarning size={14} />} title="Needs you" sessions={needsRows} showHarness={false} open={needsOpen} onToggle={fold(needsOpen, "inboxNeedsOpen", setNeedsOpen)} row={(s) => row(s)} />
                     ) : null}
                     {workingRows.length > 0 ? (
-                      <SectionList className="working-group inbox-attention" testId="inbox-working" icon={<WorkingRing colored={false} still />} title="Working" sessions={workingRows} showHarness={false} open={workingOpen} onToggle={fold(workingOpen, "inboxWorkingOpen", setWorkingOpen)} row={(s) => row(s)} />
+                      <SectionList className="working-group" testId="inbox-working" icon={<WorkingRing colored={false} still />} title="Working" sessions={workingRows} showHarness={false} open={workingOpen} onToggle={fold(workingOpen, "inboxWorkingOpen", setWorkingOpen)} row={(s) => row(s)} />
                     ) : null}
-                    {openRows.map((s) => row(s))}
+                    {sections.done.length > 0 ? (
+                      <SectionList className="inbox-done" testId="inbox-done" icon={<IconCheck size={14} />} title="Done" sessions={doneRows} showHarness={false} open={doneOpen} onToggle={fold(doneOpen, "inboxDoneOpen", setDoneOpen)} row={(s) => row(s)} />
+                    ) : null}
+                    {doneOpen && sections.done.length > settledLimit ? (
+                      <li>
+                        <button type="button" className="show-more" onClick={() => setSettledLimit((n) => n + SHOW_MORE)}>
+                          Show {Math.min(SHOW_MORE, sections.done.length - settledLimit)} more done
+                        </button>
+                      </li>
+                    ) : null}
+                    {idleRows.length > 0 && separated ? (
+                      <SectionList className="inbox-idle" testId="inbox-idle" icon={<IconDot size={14} />} title="Idle" sessions={idleRows} showHarness={false} open={idleOpen} onToggle={fold(idleOpen, "inboxIdleOpen", setIdleOpen)} row={(s) => row(s)} />
+                    ) : (
+                      idleRows.map((s) => row(s))
+                    )}
                   </>
                 )}
             {!props.sessionsLoading && count === 0 ? (
@@ -369,26 +388,6 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
                 showHarness={false}
                 row={(s) => row(s)}
               />
-            ) : null}
-            {sections.settled.length > 0 ? (
-              <SectionList
-                className="inbox-fold is-settled"
-                testId="inbox-settled"
-                icon={<IconCheck size={13} />}
-                title="Settled"
-                sessions={settled}
-                open={settledOpen}
-                onToggle={fold(settledOpen, "inboxSettledOpen", setSettledOpen)}
-                showHarness={false}
-                row={(s) => row(s)}
-              />
-            ) : null}
-            {settledOpen && sections.settled.length > settledLimit ? (
-              <li>
-                <button type="button" className="show-more" onClick={() => setSettledLimit((n) => n + SHOW_MORE)}>
-                  Show {Math.min(SHOW_MORE, sections.settled.length - settledLimit)} more settled
-                </button>
-              </li>
             ) : null}
             <li className="list-tray" role="presentation" aria-hidden="true" />
           </ul>

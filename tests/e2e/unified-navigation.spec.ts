@@ -47,30 +47,30 @@ test("the inbox names each row's harness, settles and snoozes into folds, and se
   await rowAction(page, "a fake session for the inbox", "Settle");
   await rowAction(page, "a fake b session for the inbox", "Snooze");
   await page.getByRole("menuitem", { name: "For an hour", exact: true }).click();
-  const settled = sidebar(page).getByTestId("inbox-settled");
+  const settled = sidebar(page).getByTestId("inbox-done");
   const snoozed = sidebar(page).getByTestId("inbox-snoozed");
-  await expect(settled.getByRole("button", { name: /^Settled, \d+ session/ })).toBeVisible();
+  await expect(settled.getByRole("button", { name: /^Done, \d+ session/ })).toBeVisible();
   await expect(settled).not.toContainText("a fake session for the inbox");
-  await settled.getByRole("button", { name: /^Settled, / }).click();
+  await settled.getByRole("button", { name: /^Done, / }).click();
   await expect(settled).toContainText("a fake session for the inbox");
   await snoozed.getByRole("button", { name: /^Snoozed, / }).click();
   await expect(snoozed.locator(".session-item", { hasText: "a fake b session for the inbox" }).locator(".session-wake")).toHaveCount(1);
   // Every way out has its way back.
   await rowAction(page, "a fake session for the inbox", "Unsettle");
-  await expect(list.locator(":scope > .session-item")).toContainText(["a fake session for the inbox"]);
+  await expect(list.locator(".session-item", { hasText: "a fake session for the inbox" })).toHaveCount(1);
   await rowAction(page, "a fake b session for the inbox", "Wake now");
 
   await listOption(page, "Select sessions");
-  const rows = list.locator(":scope > .session-item > .session").filter({ hasText: "for the inbox" });
+  const rows = list.locator(".session-item > .session").filter({ hasText: "for the inbox" });
   await expect(rows).toHaveCount(2);
   await rows.first().click();
   await rows.last().click({ modifiers: ["Shift"] });
   await expect(sidebar(page).getByRole("group", { name: "Selected sessions" })).toContainText("2 selected");
   await sidebar(page).getByRole("button", { name: "Settle", exact: true }).click();
   await expect(sidebar(page).getByRole("group", { name: "Selected sessions" })).toHaveCount(0);
-  // Other tests share this server and leave their own sessions in the inbox: only this test's rows must have gone.
-  await expect(rows).toHaveCount(0);
-  await expect(settled).toContainText("a fake b session for the inbox");
+  // Other tests share this server and leave their own sessions in the inbox: only this test's two rows must have
+  // left the open lists, and Done (left open above) is where they now read.
+  await expect(settled.locator(".session-item", { hasText: "for the inbox" })).toHaveCount(2);
 });
 
 test("a chat joins the inbox once a message is sent, and the inbox groups by project or goes back to classic", async ({ page }) => {
@@ -130,6 +130,12 @@ test("an inbox row sits under what it needs, and goes back to the rest when that
   await needsHead.click();
   await expect(needsHead).toHaveAttribute("aria-expanded", "true");
   await expect(needs.locator(".session-title", { hasText: "ask about the sections" })).toBeVisible();
+
+  // With a head above it, the rest is told apart by name: the stopped row sits under Idle rather than looking
+  // like part of the section above it.
+  const idle = sidebar(page).getByTestId("inbox-idle");
+  await expect(idle.getByRole("button", { name: /^Idle, \d+ session/ })).toBeVisible();
+  await expect(idle.locator(".session-title", { hasText: "a call for the sections" })).toHaveCount(1);
 });
 
 test("Search sessions opens Browse from the panel and the collapsed rail", async ({ page }) => {
