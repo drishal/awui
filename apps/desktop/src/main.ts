@@ -243,7 +243,7 @@ function createWindow(server: Server, target: Target): BrowserWindow {
 }
 
 /** The app menu: the shell's own items, then the roles Electron does for us. */
-function buildMenu(open: (target: Target) => void, reload: () => void): Menu {
+function buildMenu(open: (target: Target) => void, reload: () => void, forceReload: () => void): Menu {
   const items: MenuItemConstructorOptions[] = [
     ...(process.platform === "darwin" ? [{ role: "appMenu" } as MenuItemConstructorOptions] : []),
     {
@@ -259,6 +259,10 @@ function buildMenu(open: (target: Target) => void, reload: () => void): Menu {
       label: "View",
       submenu: [
         { label: "Reload", accelerator: "CmdOrCtrl+R", click: reload },
+        // The same force reload the tray offers, on the muscle-memory chord: Ctrl+F5, not
+        // Electron's `reload` role, whose CmdOrCtrl+Shift+R is oddly a hard reload on some
+        // platforms only. A menu item carries the accelerator wherever the window is focused.
+        { label: "Force Reload", accelerator: "CmdOrCtrl+F5", click: forceReload },
         { role: "resetZoom" },
         { role: "zoomIn" },
         { role: "zoomOut" },
@@ -489,7 +493,7 @@ async function main(): Promise<void> {
     }
   };
   setInterval(() => void pollNotes(), NOTES_POLL_MS);
-  Menu.setApplicationMenu(buildMenu(open, () => win?.webContents.reload()));
+  Menu.setApplicationMenu(buildMenu(open, () => win?.webContents.reload(), () => win?.webContents.reloadIgnoringCache()));
 
   // A link that opened the app the first time, and one handed to a later launch.
   const firstLink = linkFrom(process.argv);
