@@ -34,7 +34,7 @@ describe("ACP command lines", () => {
   });
 
   it("joins and splits the same arguments", () => {
-    const lines = [
+    const lines: Array<[string, string[]]> = [
       ["gemini", ["--acp"]],
       ["~/bin/my agent", ["--acp", "a name", "$HOME", "a'b", 'a"b', "a\\b", ""]],
       ["kimi", ["acp", "--literal", "*", "x;y", "a&&b"]],
