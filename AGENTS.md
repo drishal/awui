@@ -69,6 +69,9 @@ Server changes that the browser sees need e2e too.
 
 ```
 src/shared/protocol.ts        Wire types and Zod request schemas: the only contract between server and clients.
+src/shared/acp-command.ts      The custom ACP agent's one-line command form: literal argument splitting/joining and unique
+                              reserved-harness-safe slugs; no shell expansion.
+src/shared/acp-presets.ts      Dated, reviewed ACP invocation catalogue used by the web form; no live registry request.
 src/shared/html-render.ts     Agent-rendered pages: bootstrap markup, theme payload, frame-height math (no harness types).
 src/shared/awui-mcp.ts        awui's tool servers and tools as OpenCode names them (`awui-r-<id>`, `<server>_<tool>`); one scheme for server and clients.
 src/shared/approval.ts        Which requests are plain approvals, and their Approve/Deny answers (the card and push notes).

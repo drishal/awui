@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { BUILT_IN_HARNESS_IDS } from "../shared/acp-command.js";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
 import { chatWidthSchema, densitySchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
@@ -52,7 +53,7 @@ const commandSchema = z
   .max(4096)
   .refine((v) => !/[\u0000-\u001f]/.test(v), "must not hold control characters");
 /** Harness ids awui already ships: a config.yml ACP entry may not take one over. */
-export const BUILT_IN_HARNESS_IDS = ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui", "fake", "fake-b"] as const;
+export { BUILT_IN_HARNESS_IDS };
 
 /** An ACP agent's id: a slug, so it reads the same in a URL, an env list, and the sidebar. */
 /** A harness named in the agent list: a built-in id or an ACP agent's slug (an unknown one is ignored, not refused). */

@@ -88,6 +88,15 @@ stack's checklist; a markdown plan is a notice; `plan_removed` empties it),
 `session/request_permission` becomes the usual approval card, with the agent's own
 option names and ids.
 
+The Settings dialog's known-agent catalogue is a dated static list in
+`src/shared/acp-presets.ts`, not a live registry request. Its entries point to
+the official ACP or CLI documentation. Review the snapshot before adding or
+updating an entry, including its command and optional environment names.
+
+`src/shared/acp-command.ts` supplies the custom-command form. It supports
+quote grouping and literal escapes, without shell expansion, pipelines or
+variable assignment. It also keeps slugs out of the built-in harness ids.
+
 **What is not there.** ACP has no steer, follow-up, rename, compact, or rewind, and
 awui does not invent them: those buttons stay off. Usage across chats has no rows,
 `supportsResumeCommand` is off (awui does not know the agent's own resume
