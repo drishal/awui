@@ -7,10 +7,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSession } from "../../shared/protocol.js";
 import { Sidebar, SessionRow, ActiveWash, SectionList, useListKeys, type SidebarProps } from "./Sidebar.js";
-import { inboxByProject, inboxSections, stableOrder, useInboxGrouped, useUnifiedNavigation } from "../unified-navigation.js";
+import { heldPlaces, inboxByProject, inboxPlaces, inboxSections, stableOrder, useInboxGrouped, useUnifiedNavigation, type InboxPlace } from "../unified-navigation.js";
 import { isWorking as statusWorking } from "../session-groups.js";
 import { projectTag, SHOW_MORE } from "../recent-view.js";
-import { IconAgents, IconCheck, IconCheckSquare, IconClock, IconMore, IconPlus, IconRefresh, IconSearch, IconSettings, IconSidebar, IconX } from "../icons.js";
+import { IconAgents, IconCheck, IconCheckSquare, IconClock, IconMore, IconPin, IconPlus, IconRefresh, IconSearch, IconSettings, IconSidebar, IconWarning, IconX } from "../icons.js";
+import { WorkingRing } from "./WorkingRing.js";
 import { shortcutHint } from "../shortcuts.js";
 import { projectSlots } from "../project-badge.js";
 import { ProjectBadge } from "./ProjectBadge.js";
@@ -113,10 +114,14 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
   const [grouped, setGrouped] = useInboxGrouped();
   const [settledOpen, setSettledOpen] = useState(() => load<boolean>("inboxSettledOpen", false));
   const [snoozedOpen, setSnoozedOpen] = useState(() => load<boolean>("inboxSnoozedOpen", false));
+  // The attention lists fold like the project folders: open until the person closes them, then they stay closed.
+  const [pinnedOpen, setPinnedOpen] = useState(() => load<boolean>("inboxPinnedOpen", true));
+  const [needsOpen, setNeedsOpen] = useState(() => load<boolean>("inboxNeedsOpen", true));
+  const [workingOpen, setWorkingOpen] = useState(() => load<boolean>("inboxWorkingOpen", true));
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set(load<string[]>("inboxFolded", [])));
   const [settledLimit, setSettledLimit] = useState(SETTLED_PAGE);
   const [hold, setHold] = useState({ focus: false, pointer: false });
-  const [order, setOrder] = useState<string[]>([]);
+  const [laid, setLaid] = useState<{ ids: string[]; places: Map<string, InboxPlace> }>({ ids: [], places: new Map() });
   const now = useNow(true, 60_000);
   const selection = useSelectionMode();
   const list = useRef<HTMLUListElement>(null);
@@ -144,21 +149,51 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
     () => inboxSections(props.overview.sessions, { working, now }),
     [props.overview.sessions, props.activeSessionId, props.activeChatId, props.activeStatus, now],
   );
-  // Rows hold still under a pointer or the keyboard: a status change must not move the row being clicked. A pin
-  // is the person's own move, so a change in which rows are pinned reorders at once.
-  const ranked = [...sections.pinned, ...sections.open].map((s) => s.id);
-  const pins = sections.pinned.map((s) => s.id).join("\0");
-  const placedPins = useRef(pins);
+  // Rows hold still under a pointer or the keyboard: a status change must not move the row being clicked, nor
+  // carry it into another section. The person's own marks (pin, settle, snooze, archive) are deliberate, so a
+  // change in them reorders and moves sections at once.
+  const places = useMemo(() => inboxPlaces(sections), [sections]);
+  const ranked = places.map((p) => p.id);
+  // Both the order and the place matter: a row can start running without changing its position in the list, and
+  // it must still move to its section.
+  const lay = places.map((p) => `${p.id}\0${p.place}`).join("\0");
+  const marks = useMemo(
+    () =>
+      props.overview.sessions
+        .filter((s) => s.pinned || s.settled || s.snoozedUntil || s.archived)
+        .map((s) => `${s.id}:${s.pinned ? 1 : 0}${s.settled ? 1 : 0}${s.snoozedUntil ?? 0}${s.archived ? 1 : 0}`)
+        .join("\0"),
+    [props.overview.sessions],
+  );
+  const placedMarks = useRef(marks);
   useEffect(() => {
-    const deliberate = placedPins.current !== pins;
-    placedPins.current = pins;
-    setOrder((previous) => stableOrder(previous.filter((id) => ranked.includes(id)), ranked, !deliberate && (hold.focus || hold.pointer) && previous.length > 0));
-  }, [ranked.join("\0"), pins, hold.focus, hold.pointer]);
+    const deliberate = placedMarks.current !== marks;
+    placedMarks.current = marks;
+    const holding = !deliberate && (hold.focus || hold.pointer);
+    setLaid((previous) => {
+      const still = holding && previous.ids.length > 0;
+      return {
+        ids: stableOrder(previous.ids.filter((id) => ranked.includes(id)), ranked, still),
+        places: heldPlaces(previous.places, places, still),
+      };
+    });
+  }, [lay, marks, hold.focus, hold.pointer]);
   const byId = new Map(props.overview.sessions.map((s) => [s.id, s]));
-  const rows = order.flatMap((id) => {
+  const rows = laid.ids.flatMap((id) => {
     const s = byId.get(id);
     return s ? [s] : [];
   });
+  /** The rows the list draws in one place, in the order it holds them. */
+  const inPlace = (place: InboxPlace) =>
+    laid.ids.flatMap((id) => {
+      const s = byId.get(id);
+      return s && laid.places.get(id) === place ? [s] : [];
+    });
+  // The attention lists above the remainder, named as the classic sidebar names them.
+  const pinnedRows = inPlace("pinned");
+  const needsRows = inPlace("needs");
+  const workingRows = inPlace("working");
+  const openRows = inPlace("open");
   const settled = sections.settled.slice(0, settledLimit);
   useEffect(() => setSelectionOrder([...rows, ...sections.snoozed, ...settled].map((s) => s.id)), [[...rows, ...sections.snoozed, ...settled].map((s) => s.id).join("\0")]);
 
@@ -299,7 +334,20 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
                     />
                   );
                 })
-              : rows.map((s) => row(s))}
+              : (
+                  <>
+                    {pinnedRows.length > 0 ? (
+                      <SectionList className="pinned-group inbox-attention" testId="inbox-pinned" icon={<IconPin size={14} />} title="Pinned" sessions={pinnedRows} showHarness={false} open={pinnedOpen} onToggle={fold(pinnedOpen, "inboxPinnedOpen", setPinnedOpen)} row={(s) => row(s)} />
+                    ) : null}
+                    {needsRows.length > 0 ? (
+                      <SectionList className="needs-group inbox-attention" testId="inbox-needs" icon={<IconWarning size={14} />} title="Needs you" sessions={needsRows} showHarness={false} open={needsOpen} onToggle={fold(needsOpen, "inboxNeedsOpen", setNeedsOpen)} row={(s) => row(s)} />
+                    ) : null}
+                    {workingRows.length > 0 ? (
+                      <SectionList className="working-group inbox-attention" testId="inbox-working" icon={<WorkingRing colored={false} still />} title="Working" sessions={workingRows} showHarness={false} open={workingOpen} onToggle={fold(workingOpen, "inboxWorkingOpen", setWorkingOpen)} row={(s) => row(s)} />
+                    ) : null}
+                    {openRows.map((s) => row(s))}
+                  </>
+                )}
             {!props.sessionsLoading && count === 0 ? (
               <li className="inbox-empty">
                 <span className="inbox-empty-title">No active sessions</span>

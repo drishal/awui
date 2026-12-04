@@ -223,6 +223,12 @@
   margin-top: 8px;
 }
 
+/* The attention lists (Pinned, Needs you, Working) are places of their own above the remainder: the same break
+   the classic sidebar puts between its sections, so the rows under them read as a second list, not their tail. */
+.unified-session-list > .section-group + .session-item {
+  margin-top: calc(var(--section-gap) + 2px);
+}
+
 .unified-session-list > .inbox-project + .inbox-project {
   margin-top: 4px;
 }

@@ -41,9 +41,15 @@ export function stableOrder(previous: readonly string[], next: readonly string[]
   return [...held, ...next.filter((id) => available.has(id))];
 }
 
-/** The inbox's places: pinned rows first, the open ones, then the two folds at its foot. */
+/** An attention section the inbox draws as its own list: the person's pins, what needs an answer, what runs. */
+export type InboxPlace = "pinned" | "needs" | "working" | "open";
+
+/** The inbox's places: what needs a person, then what runs, then the rest, with the two folds at its foot. */
 export interface InboxSections {
   pinned: ProjectSession[];
+  needs: ProjectSession[];
+  working: ProjectSession[];
+  /** The remainder: inbox rows that are not pinned, asking, running, settled, snoozed or archived. */
   open: ProjectSession[];
   snoozed: ProjectSession[];
   settled: ProjectSession[];
@@ -54,11 +60,12 @@ export interface InboxSections {
  * in it here (the server's `inbox` mark), or while it is pinned, asks for an answer, or works: an old session
  * found on disk is browsed (Ctrl+Shift+H), never listed, until someone works in it. Archived ones leave the
  * list; settled and snoozed ones wait in folds at its foot (a question wakes a snoozed one, as the server does).
- * Open rows read attention first: a question, then a run, then the newest activity.
+ * The open rows keep the classic sidebar's attention lists (needs you, working) over one remainder: a person
+ * reads what wants them without reading every row's mark.
  */
 export function inboxSections(sessions: readonly ProjectSession[], opts: { working: (s: ProjectSession) => boolean; now?: number }): InboxSections {
   const now = opts.now ?? Date.now();
-  const out: InboxSections = { pinned: [], open: [], snoozed: [], settled: [] };
+  const out: InboxSections = { pinned: [], needs: [], working: [], open: [], snoozed: [], settled: [] };
   for (const s of sessions) {
     if (s.archived) continue;
     const working = opts.working(s);
@@ -66,16 +73,37 @@ export function inboxSections(sessions: readonly ProjectSession[], opts: { worki
     if ((s.snoozedUntil ?? 0) > now && !s.asking) out.snoozed.push(s);
     else if (s.settled && !s.asking && !working) out.settled.push(s);
     else if (s.pinned) out.pinned.push(s);
+    else if (s.asking) out.needs.push(s);
+    else if (working) out.working.push(s);
     else out.open.push(s);
   }
   const rank = (s: ProjectSession) => (s.asking ? 0 : opts.working(s) ? 1 : 2);
   const byAttention = (a: ProjectSession, b: ProjectSession) => rank(a) - rank(b) || recency(b) - recency(a);
   const byRecency = (a: ProjectSession, b: ProjectSession) => recency(b) - recency(a);
   out.pinned.sort(byAttention);
-  out.open.sort(byAttention);
+  out.needs.sort(byRecency);
+  out.working.sort(byRecency);
+  out.open.sort(byRecency);
   out.snoozed.sort((a, b) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0));
   out.settled.sort(byRecency);
   return out;
+}
+
+/** Every row the inbox draws above its folds, in draw order, each with the place it sits in. */
+export function inboxPlaces(sections: InboxSections): Array<{ id: string; place: InboxPlace }> {
+  const out: Array<{ id: string; place: InboxPlace }> = [];
+  for (const place of ["pinned", "needs", "working", "open"] as const) for (const s of sections[place]) out.push({ id: s.id, place });
+  return out;
+}
+
+/**
+ * Where each row sits, as last drawn. Under a pointer or the keyboard a held row keeps the place it had, so a
+ * run that starts asking never carries the row being clicked into another section; new rows take their own.
+ */
+export function heldPlaces(previous: ReadonlyMap<string, InboxPlace>, next: readonly { id: string; place: InboxPlace }[], hold: boolean): Map<string, InboxPlace> {
+  const places = new Map<string, InboxPlace>();
+  for (const row of next) places.set(row.id, (hold ? previous.get(row.id) : undefined) ?? row.place);
+  return places;
 }
 
 /** The open rows under their projects, in the order each project's newest row has in the list. */

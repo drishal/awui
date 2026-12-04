@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { asHarnessId, type ProjectSession, type SessionsOverview } from "../../src/shared/protocol.js";
-import { browserSessions, inboxByProject, inboxSections, matchesBrowserFilters, stableOrder, type SessionBrowserFilters } from "../../src/web/unified-navigation.js";
+import { browserSessions, heldPlaces, inboxByProject, inboxPlaces, inboxSections, matchesBrowserFilters, stableOrder, type InboxSections, type SessionBrowserFilters } from "../../src/web/unified-navigation.js";
 
 const NOW = new Date("2026-12-02T12:00:00Z").getTime();
 const s = (id: string, harness = "pi", extra: Partial<ProjectSession> = {}): ProjectSession => ({ id: `${harness}:${id}`, harnessId: asHarnessId(harness), title: id, workspaceId: "w", updatedAt: new Date(NOW).toISOString(), ...extra });
 const overview = (...sessions: ProjectSession[]): SessionsOverview => ({ workspaces: [{ id: "w", path: "/w", name: "Webui" }], sessions, errors: [] });
+/** Every row the inbox draws above its folds, the way the sidebar reads them. */
+const drawn = (sections: InboxSections): ProjectSession[] => [...sections.pinned, ...sections.needs, ...sections.working, ...sections.open];
 
 describe("the unified inbox", () => {
   const working = (x: ProjectSession) => x.status === "running";
@@ -21,10 +23,12 @@ describe("the unified inbox", () => {
       ],
       { working, now: NOW },
     );
-    expect(sections.open.map((x) => x.title)).toEqual(["asks", "runs", "worked"]);
+    expect(sections.needs.map((x) => x.title)).toEqual(["asks"]);
+    expect(sections.working.map((x) => x.title)).toEqual(["runs"]);
+    expect(sections.open.map((x) => x.title)).toEqual(["worked"]);
     expect(sections.pinned.map((x) => x.title)).toEqual(["pin"]);
-    expect([...sections.open, ...sections.pinned, ...sections.settled, ...sections.snoozed].map((x) => x.title)).not.toContain("disk");
-    expect([...sections.open, ...sections.settled].map((x) => x.title)).not.toContain("gone");
+    expect(drawn(sections).map((x) => x.title)).not.toContain("disk");
+    expect([...drawn(sections), ...sections.settled].map((x) => x.title)).not.toContain("gone");
   });
 
   it("keeps the same id under two harnesses as two rows", () => {
@@ -45,7 +49,8 @@ describe("the unified inbox", () => {
     );
     expect(sections.settled.map((x) => x.title)).toEqual(["done", "older"]);
     expect(sections.snoozed.map((x) => x.title)).toEqual(["later"]);
-    expect(sections.open.map((x) => x.title)).toEqual(["woken", "rerun"]);
+    expect(sections.needs.map((x) => x.title)).toEqual(["woken"]);
+    expect(sections.working.map((x) => x.title)).toEqual(["rerun"]);
   });
 
   it("orders open rows by attention, then the newest activity, and groups them by project in that order", () => {
@@ -59,6 +64,32 @@ describe("the unified inbox", () => {
       ["w", ["c", "a"]],
     ]);
   });
+
+  it("draws what needs you, then what runs, above the rest, and places each row where it belongs", () => {
+    const sections = inboxSections(
+      [s("idle", "pi", { inbox: true, updatedAt: at(40) }), s("run", "pi", { status: "running", updatedAt: at(30) }), s("ask", "pi", { asking: true, updatedAt: at(20) }), s("pin", "pi", { pinned: true })],
+      { working, now: NOW },
+    );
+    expect(inboxPlaces(sections).map((p) => [p.id, p.place])).toEqual([
+      ["pi:pin", "pinned"],
+      ["pi:ask", "needs"],
+      ["pi:run", "working"],
+      ["pi:idle", "open"],
+    ]);
+  });
+
+it("holds a row in the section it was drawn in while the list is under a pointer", () => {
+  const before = inboxPlaces(inboxSections([s("run", "pi", { status: "running" }), s("idle", "pi", { inbox: true })], { working, now: NOW }));
+  // The run starts asking mid-click: its place is held, and a row that arrives meanwhile takes its own.
+  const after = inboxPlaces(inboxSections([s("run", "pi", { status: "running", asking: true }), s("idle", "pi", { inbox: true }), s("new", "pi", { inbox: true })], { working, now: NOW }));
+  expect([...heldPlaces(new Map(before.map((p) => [p.id, p.place])), after, true)]).toEqual([
+    ["pi:run", "working"],
+    ["pi:idle", "open"],
+    ["pi:new", "open"],
+  ]);
+  // Released, a row is where it now belongs.
+  expect(heldPlaces(new Map(before.map((p) => [p.id, p.place])), after, false).get("pi:run")).toBe("needs");
+});
 });
 
 it("stableOrder holds existing identity in place but appends genuine arrivals", () => {

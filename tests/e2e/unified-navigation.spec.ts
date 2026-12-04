@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 async function unified(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -92,6 +92,44 @@ test("a chat joins the inbox once a message is sent, and the inbox groups by pro
 
   await listOption(page, "Classic sidebar");
   await expect(page.getByRole("button", { name: /^Harness: / })).toBeVisible();
+});
+
+// A run that keeps going until it is stopped, so the Working section is read while it holds a row.
+let runningChat: string | null = null;
+test.afterEach(async ({ request }) => {
+  if (!runningChat) return;
+  await request.post(`/api/chats/${runningChat}/abort`);
+  runningChat = null;
+});
+
+test("an inbox row sits under what it needs, and goes back to the rest when that ends", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "halfdone a call for the sections");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  runningChat = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("chat"));
+  await unified(page);
+  const working = sidebar(page).getByTestId("inbox-working");
+  await expect(working.getByRole("button", { name: /^Working, \d+ session/ })).toBeVisible();
+  await expect(working.locator(".session-title", { hasText: "a call for the sections" })).toHaveCount(1);
+  // Stopped, the row is not working any more: it leaves the section rather than sitting under a heading that no
+  // longer holds it. (A row only moves while nothing in the sidebar holds it, so leave the pointer out of it.)
+  await page.getByRole("button", { name: "Stop the agent", exact: true }).click();
+  await expect(working.locator(".session-title", { hasText: "a call for the sections" })).toHaveCount(0);
+
+  // A question puts its own row under Needs you, above the rest, and its head folds the list away and back.
+  await newChat(page);
+  await send(page, "ask about the sections");
+  await expect(page.getByTestId("approval-card")).toBeVisible();
+  const needs = sidebar(page).getByTestId("inbox-needs");
+  const needsHead = needs.getByRole("button", { name: /^Needs you, \d+ session/ });
+  await expect(needs.locator(".session-title", { hasText: "ask about the sections" })).toHaveCount(1);
+  await needsHead.click();
+  await expect(needsHead).toHaveAttribute("aria-expanded", "false");
+  await expect(needs.locator(".session-title", { hasText: "ask about the sections" })).toBeHidden();
+  await needsHead.click();
+  await expect(needsHead).toHaveAttribute("aria-expanded", "true");
+  await expect(needs.locator(".session-title", { hasText: "ask about the sections" })).toBeVisible();
 });
 
 test("Search sessions opens Browse from the panel and the collapsed rail", async ({ page }) => {
