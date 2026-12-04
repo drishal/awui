@@ -1,12 +1,14 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AcpAgentConfig } from "../../src/server/config.js";
 import { AcpAdapter, liveAcpAdapterChildren } from "../../src/server/harness/acp.js";
 import { liveAcpChildren } from "../../src/server/harness/acp-client.js";
 import type { LiveChat } from "../../src/server/harness/types.js";
-import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
-
+import { commandsFound, commandIsFile } from "../../src/server/acp-command-detection.js";
+import { acpDetectSchema, type ServerSettings } from "../../src/shared/protocol.js";
+import { makeTestApp, PASS, signedIn, type TestApp, USER } from "../helpers/app.js";
 const script = path.join(import.meta.dirname, "..", "fixtures", "fake-acp.mjs");
 chmodSync(script, 0o755);
 
@@ -17,6 +19,9 @@ const chats: LiveChat[] = [];
 const agents: AcpAdapter[] = [];
 
 beforeEach(async () => {
+  // Another test's output cap may leave the shared fixture non-executable.
+  // Each test starts with the runnable ACP fixture its state-independent cases expect.
+  chmodSync(script, 0o755);
   t = await makeTestApp({ withSettings: true });
 });
 
@@ -59,6 +64,63 @@ describe("the ACP agents settings route", () => {
       warnings: [],
     });
     expect(liveAcpChildren()).toBe(0);
+  });
+
+  it("detects only executable files and PATH commands, without paths or a command's arguments", async () => {
+    const agent = await signedIn(t);
+    commandIsFile("/bin/sh"); // the fixture is executable for the route tests.
+    const missing = path.join(t.root, "not-an-agent");
+    const res = await agent.post("/api/settings/acp/detect").send({ commands: ["/bin/sh", missing] }).expect(200);
+
+    expect(res.body).toEqual({ found: { ["/bin/sh"]: true, [missing]: false } });
+    expect(res.text).toContain("/bin/sh"); // the browser sends the token; the server returns only its verdict.
+    expect(JSON.stringify(res.body)).not.toContain(import.meta.dirname);
+    const pathResult = await agent.post("/api/settings/acp/detect").send({ commands: [process.execPath] }).expect(200);
+    expect(pathResult.body).toEqual({ found: { [process.execPath]: true } });
+    const noArgs = await agent.post("/api/settings/acp/detect").send({ commands: ["node --version"] }).expect(400);
+    expect(noArgs.body.code).toBe("invalid_request");
+    const tooMany = await agent.post("/api/settings/acp/detect").send({ commands: Array.from({ length: 33 }, (_, i) => `unknown-${i}`) }).expect(400);
+    expect(tooMany.body.code).toBe("invalid_request");
+    expect((await agent.post("/api/settings/acp/detect").send({ commands: [] })).status).toBe(400);
+    expect((await agent.post("/api/settings/acp/detect").send({ commands: [""] })).status).toBe(400);
+    expect((await agent.post("/api/settings/acp/detect").send({ commands: ["nonexistent-acp-command"] })).body).toEqual({ found: { "nonexistent-acp-command": false } });
+  });
+
+  it("refuses a remote device's command detection and ACP saves, but permits ordinary settings", async () => {
+    await t.close();
+    const LAN = "192.168.1.50";
+    t = await makeTestApp({ withSettings: true, withPassword: true, lanHosts: [LAN] });
+    const local = await signedIn(t);
+    const configFile = path.join(t.root, "settings", "config.yml");
+    // A minimal valid settings file gives the read-back comparison a baseline.
+    mkdirSync(path.dirname(configFile), { recursive: true });
+    writeFileSync(configFile, "port: 4783\n");
+    const before = readFileSync(configFile, "utf8");
+    const host = `${LAN}:${t.port}`;
+    const cookie = String((await request(t.server).post("/api/login").set("Host", host).send({ username: USER, password: PASS })).headers["set-cookie"] as unknown as string[]).split(";")[0] as string;
+    const theirs = (await request(t.server).get("/api/settings").set("Host", host).set("Cookie", cookie).expect(200)).body as ServerSettings;
+    expect(theirs.launchEditable).toBe(false);
+    // The same process-localness class as a launch edit; loopback alone is not enough.
+    const remoteDetection = await request(t.server).post("/api/settings/acp/detect").set("Host", host).set("Cookie", cookie).send({ commands: [script] });
+    expect(remoteDetection.status).toBe(403);
+    expect(remoteDetection.body.code).toBe("local_only");
+    const remoteSave = await request(t.server).put("/api/settings").set("Host", host).set("Cookie", cookie).send({ acpAgents: [{ id: "custom", command: script }] });
+    expect(remoteSave.status).toBe(403);
+    expect(remoteSave.body.code).toBe("local_only");
+    expect(readFileSync(configFile, "utf8")).toBe(before);
+    const ordinarySave = await request(t.server).put("/api/settings").set("Host", host).set("Cookie", cookie).send({ herdr: false });
+    expect((await local.put("/api/settings").send({ acpAgents: [{ id: "custom", command: script }] })).status).toBe(200);
+    expect(readFileSync(configFile, "utf8")).toContain(script);
+  });
+
+  it("validates command detection tokens without starting a program", () => {
+    expect(acpDetectSchema.safeParse({ commands: ["gemini", "npx"] }).success).toBe(true);
+    expect(acpDetectSchema.safeParse({ commands: ["gemini --acp"] }).success).toBe(false);
+    expect(acpDetectSchema.safeParse({ commands: [] }).success).toBe(false);
+    expect(acpDetectSchema.safeParse({ commands: [""] }).success).toBe(false);
+    expect(acpDetectSchema.safeParse({ commands: Array.from({ length: 33 }, (_, i) => `unknown-${i}`) }).success).toBe(false);
+    expect(acpDetectSchema.safeParse({ commands: Array.from({ length: 32 }, (_, i) => `unknown-${i}`) }).success).toBe(true);
+    expect(commandsFound(["/app/does-not-exist/acp-agent"])).toEqual({ found: { "/app/does-not-exist/acp-agent": false } });
   });
 
   it("names an entry config.yml does not have", async () => {

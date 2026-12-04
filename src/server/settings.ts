@@ -339,7 +339,7 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   // A command, its arguments and its variables are a program this server runs as its own user, and an instance is one
   // more such program: only the machine itself may set them, never a device that signed in from elsewhere (app.ts
   // refuses it first; this holds for every caller).
-  if ((patch.harnessLaunch !== undefined || patch.harnessInstances !== undefined) && (!who.local || who.kind !== "loopback" || who.tailscaleUser)) {
+  if ((patch.harnessLaunch !== undefined || patch.harnessInstances !== undefined || patch.acpAgents !== undefined) && (!who.local || who.kind !== "loopback" || who.tailscaleUser)) {
     throw new ChatError(403, "local_only", "A harness's command, arguments, environment and instances can only be changed on the machine running the server");
   }
   const storedHarnesses: NonNullable<UserConfig["harnesses"]> = patch.harnessLaunch !== undefined || patch.harnessInstances !== undefined ? ((file ? parseConfig(readFile(file), file) : {}).harnesses ?? {}) : {};

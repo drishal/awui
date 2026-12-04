@@ -50,6 +50,7 @@ import {
   patchConfigSchema,
   renameSchema,
   acpTestSchema,
+  acpDetectSchema,
   inviteCreateSchema,
   invitePatchSchema,
   settingsPatchSchema,
@@ -183,6 +184,7 @@ import type { ThemeStore } from "./theme.js";
 import { normalizerSettings, readSettings, savedAcpAgent, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
 import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
+import { commandsFound } from "./acp-command-detection.js";
 import { readAwuiConfig, writeAwuiConfig } from "./awui-settings.js";
 import { breakdownRules, modelPrefsOf, readUserConfig, uiSettings } from "./user-config.js";
 import { agentProfiles, orchestrationModelPolicy } from "./config.js";
@@ -1477,7 +1479,7 @@ export async function createApp(deps: AppDeps) {
     const patch = body(settingsPatchSchema, req);
     // A harness's command, arguments and environment, and an instance, are a program this server runs: the machine itself
     // only (Tailscale Serve arrives over loopback but is another device). writeSettings refuses it again for any other caller.
-    if ((patch.harnessLaunch !== undefined || patch.harnessInstances !== undefined) && !onThisMachine(req, res)) {
+    if ((patch.harnessLaunch !== undefined || patch.harnessInstances !== undefined || patch.acpAgents !== undefined) && !onThisMachine(req, res)) {
       throw new ChatError(403, "local_only", "A harness's command, arguments, environment and instances can only be changed on the machine running the server");
     }
     const who = requester(req, res);
@@ -1516,6 +1518,15 @@ export async function createApp(deps: AppDeps) {
     const inventory = await gatherMcpInventory({ home: deps.home, stateDir: deps.stateDir ?? null, harnesses });
     res.json(mcpInventorySchema.parse(inventory));
   });
+  // The known-agent picker asks which static command names are executable. The
+  // same local-only control as adding one: a remote device could otherwise map
+  // programs on this machine. The response returns no path and starts nothing.
+  app.post("/api/settings/acp/detect", requireGrant("settings.manage"), (req, res) => {
+    if (!onThisMachine(req, res)) throw new ChatError(403, "local_only", "Detecting this machine's commands can only be done on the machine running the server");
+    const { commands } = body(acpDetectSchema, req);
+    res.json(commandsFound(commands, deps.home));
+  });
+
   // The Settings dialog's Test for a saved ACP agent: one `initialize` handshake, no
   // model call, no session. Its stored environment is used server-side only.
   app.post("/api/settings/acp/test", requireGrant("settings.manage"), async (req, res) => {

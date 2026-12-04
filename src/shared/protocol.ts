@@ -3084,6 +3084,11 @@ export const acpAgentPatchSchema = z
 /** The dialog's Test: one saved entry, by id (its stored environment included). */
 export const acpTestSchema = z.object({ id: z.string().trim().min(1).max(64) }).strict();
 
+
+/** Which executable commands the server's own PATH and explicit files hold; no paths in the verdict. */
+export const acpDetectSchema = z.object({ commands: z.array(z.string().min(1).max(4096).regex(/^(?:\/|\\|~|[a-zA-Z0-9])[a-zA-Z0-9_@%+=:,./~^\\-]*$/, "Enter one program name or path, without arguments")).max(32).nonempty() }).strict();
+export interface AcpDetectResponse { found: Record<string, boolean>; }
+
 /** A change from the Settings dialog; omitted fields stay as they are. `password: null` removes it. */
 export const settingsPatchSchema = z
   .object({
