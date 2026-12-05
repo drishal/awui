@@ -640,6 +640,17 @@ test.describe("shared look in config.yml", () => {
     await expect(picker).toBeVisible();
     await expect(picker.getByRole("button", { name: "Add Gemini CLI" })).toBeVisible();
     await expect(picker.getByRole("button", { name: "Custom command" })).toBeVisible();
+    // The picker fills its own dialog: the list spans the body, and each name stays on one line.
+    const pickerBody = await picker.locator(".dialog-body").boundingBox();
+    const pickerList = await picker.locator(".acp-picker").boundingBox();
+    expect(pickerBody && pickerList ? pickerList.width / pickerBody.width : 0).toBeGreaterThan(0.9);
+    const nameLines = await picker.locator(".acp-picker-name").first().evaluate((el) => {
+      const size = parseFloat(getComputedStyle(el).fontSize);
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().height / size;
+    });
+    expect(nameLines).toBeLessThanOrEqual(1.6);
     // A custom entry starts from the picker's Custom command row: the known presets are
     // its other choices, and the command line is one field under Advanced.
     await settings.getByRole("button", { name: "Custom command" }).click();

@@ -9,7 +9,7 @@
   width: min(1240px, calc(100vw - 64px));
 }
 
-.settings-dialog .dialog-body {
+.settings-dialog > .dialog-body {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
@@ -22,7 +22,7 @@
   mask-image: none;
 }
 
-.settings-dialog .sheet-grip {
+.settings-dialog > .dialog-body > .sheet-grip {
   grid-column: 1 / -1;
 }
 
@@ -629,51 +629,88 @@
 }
 
 /* The picker's rows: name, its blurb or install hint, and whether the command was found on this machine. */
+/* The picker's rows: name and status on a head row, its blurb or install hint under
+   them, and whether the command was found on this machine as a pill on the right. */
 .acp-picker {
   margin: 0;
   padding: 0;
   list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   max-height: min(60vh, 480px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 .acp-picker button {
   width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  text-align: left;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 10px;
-  align-items: baseline;
+  grid-template-areas: "name status" "hint hint";
+  column-gap: 10px;
+  row-gap: 2px;
+  align-items: center;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
 }
 .acp-picker button:hover:not(:disabled) {
   background: var(--hover);
 }
-
-.acp-picker-name {
-  font-size: 13px;
+.acp-picker button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-
-.acp-picker-hint {
+.acp-picker-name {
+  grid-area: name;
+  min-width: 0;
   overflow: hidden;
-  font-size: 11.5px;
-  color: var(--muted-text);
+  font-size: 13px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
+.acp-picker-hint {
+  grid-area: hint;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--muted-text);
+  white-space: normal;
+}
 .acp-picker-available,
 .acp-picker-missing {
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
+  grid-area: status;
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
   white-space: nowrap;
 }
-
+.acp-picker-available {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
 .acp-picker-missing {
   color: var(--muted-text);
+}
+/* "Custom command" closes the list and stays in view while the list scrolls. */
+.acp-picker-custom {
+  position: sticky;
+  bottom: 0;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+  background: var(--card);
 }
 .settings-add {
   align-self: flex-start;
@@ -1072,7 +1109,7 @@
   }
 
   /* One pane at a time: the rail is the list, and the section it opened is the detail. */
-  .settings-dialog .dialog-body {
+  .settings-dialog > .dialog-body {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
     min-height: 0;
