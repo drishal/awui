@@ -54,10 +54,16 @@ export function presetEnvRows(preset: AcpPreset): AcpEnvRow[] {
     : { name: entry.name, value: entry.value, label: entry.label, fixed: true });
 }
 
+/** The reviewed id when it is free and valid, else a unique slug of it: never the program's bare name. */
+function preferredId(preferred: string, name: string, taken: ReadonlySet<string>): string {
+  const free = ACP_AGENT_ID.test(preferred) && !(BUILT_IN_HARNESS_IDS as readonly string[]).includes(preferred) && !taken.has(preferred);
+  return free ? preferred : slugFor(preferred, name, taken);
+}
+
 export function draftFromPreset(preset: AcpPreset, taken: ReadonlySet<string>): AcpDraft {
   return {
     name: preset.name,
-    id: slugFor(preset.bin, preset.name, taken),
+    id: preferredId(preset.id, preset.name, taken),
     command: preset.bin,
     args: preset.args.join("\n"),
     env: presetEnvRows(preset),
@@ -71,9 +77,7 @@ export function draftFromRegistry(agent: AcpRegistryAgent, taken: ReadonlySet<st
   if (!launch) return null;
   return {
     name: agent.name,
-    // The registry's own id names the agent: every npx entry shares one command, so the
-    // command cannot be the id's source here.
-    id: slugFor(agent.id, agent.name, taken),
+    id: preferredId(agent.id, agent.name, taken),
     command: launch.command,
     args: launch.args.join("\n"),
     env: Object.entries(launch.env).map(([name, value]) => ({ name, value, fixed: true })),

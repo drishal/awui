@@ -503,9 +503,13 @@ export function SettingsDialog({
         setDraft(draftOf(s.values));
       })
       .catch((e: unknown) => setError(errorText(e)));
-    void api<AwuiSettingsResponse>("/api/awui/settings")
-      .then((c) => setAwui(draftAwui(c)))
-      .catch(() => setAwui(null)); // harness not registered: no section
+    // The Awui section exists only while that harness is registered, and its route answers 404
+    // otherwise: a page with the harness off must not ask. A browser build without it never has one.
+    if (harnesses.some((h) => h.id === "awui")) {
+      void api<AwuiSettingsResponse>("/api/awui/settings")
+        .then((c) => setAwui(draftAwui(c)))
+        .catch(() => setAwui(null));
+    }
   }, []);
 
   useEffect(() => {

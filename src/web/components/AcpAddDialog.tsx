@@ -54,6 +54,13 @@ function Mark({ icon, harness, name, large = false }: { icon?: string; harness?:
   return <span className={`acp-monogram${large ? " is-large" : ""}`} aria-hidden="true">{monogramOf(name)}</span>;
 }
 
+/** A preset's words with `spans` as inline code: the catalogue writes the commands a person runs that way. */
+function Words({ text }: { text: string }) {
+  const parts = text.split("`");
+  if (parts.length === 1) return <>{text}</>;
+  return <>{parts.map((part, index) => (index % 2 === 1 ? <code key={index}>{part}</code> : part))}</>;
+}
+
 export function AcpAddDialog({ existing, onAdd, onClose }: {
   /** The rows the form holds now: an entry they already have is "Added", and its id is taken. */
   existing: readonly AcpAgentRow[];
@@ -267,7 +274,7 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
       {step === 1 ? (
         <div className="acp-add-step">
           <p className="form-label acp-add-label">Featured</p>
-          <ul className="acp-tiles" aria-label="Featured agents">
+          <ul className={`acp-tiles${expanded ? "" : " is-closed"}`} aria-label="Featured agents">
             {gridPresets.map((item) => {
               const selected = selectedPreset?.id === item.id;
               const missing = presetMissing(item, found);
@@ -463,11 +470,11 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
                   <li key={`${entry.name}:${index}`} className="acp-env-row">
                     <div className="acp-env-fields">
                       <label className="visually-hidden" htmlFor={`${uid}-env-${index}-name`}>Environment variable {index + 1} name</label>
-                      <input id={`${uid}-env-${index}-name`} className="input acp-mono-field" placeholder="GEMINI_API_KEY" autoComplete="off" spellCheck={false} value={entry.name} onChange={(event) => changeEnv(index, { name: event.target.value })} />
+                      <input id={`${uid}-env-${index}-name`} className="input acp-mono-field acp-env-name" placeholder="GEMINI_API_KEY" autoComplete="off" spellCheck={false} value={entry.name} onChange={(event) => changeEnv(index, { name: event.target.value })} />
                       <label className="visually-hidden" htmlFor={`${uid}-env-${index}-value`}>Environment variable {index + 1} value</label>
                       <input
                         id={`${uid}-env-${index}-value`}
-                        className="input acp-mono-field"
+                        className="input acp-mono-field acp-env-value"
                         placeholder={entry.optional ? "Leave empty" : "Value"}
                         type={entry.fixed ? "text" : "password"}
                         autoComplete="off"
@@ -475,11 +482,9 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
                         value={entry.value}
                         onChange={(event) => changeEnv(index, { value: event.target.value })}
                       />
-                    </div>
-                    <div className="acp-env-foot">
-                      {entry.label ? <span className="form-desc">{entry.label}</span> : null}
                       <button type="button" className="ghost-icon acp-env-remove" aria-label={`Remove ${entry.name.trim() || `variable ${index + 1}`}`} onClick={() => removeEnv(index)}><IconX size={13} /></button>
                     </div>
+                    {entry.label ? <span className="form-desc acp-env-help">{entry.label}</span> : null}
                   </li>
                 ))}
               </ul>
@@ -487,10 +492,10 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
             <button type="button" className="btn btn-small acp-env-add" onClick={() => setDraft({ ...draft, env: [...draft.env, { name: "", value: "" }] })}>Add variable</button>
             <span className="form-desc">Values are write-only. A blank value keeps the saved secret.</span>
           </div>
-          {preset?.signIn ? <p className="acp-note"><span className="acp-note-label">Sign in</span> {preset.signIn}</p> : null}
+          {preset?.signIn ? <p className="acp-note"><span className="acp-note-label">Sign in</span> <Words text={preset.signIn} /></p> : null}
           {preset?.install ? (
             <p className="acp-note">
-              <span className="acp-note-label">Install</span> {preset.install}
+              <span className="acp-note-label">Install</span> <Words text={preset.install} />
               {preset.docs ? <> · <a href={preset.docs} target="_blank" rel="noreferrer">Docs</a></> : null}
             </p>
           ) : null}

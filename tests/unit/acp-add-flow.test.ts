@@ -52,8 +52,12 @@ describe("the add-an-ACP-agent flow", () => {
     ]);
   });
 
-  it("gives a preset a free id when its own is taken", () => {
+  it("names a preset after its reviewed id, not its program, and only slugs that id on a clash", () => {
+    // Antigravity's program is `agy`; the id a person knows the agent by is its preset id.
+    expect(draftFromPreset(preset("antigravity"), new Set()).id).toBe("antigravity");
+    expect(draftFromPreset(preset("claude-agent"), new Set()).id).toBe("claude-agent");
     expect(draftFromPreset(preset("gemini"), new Set(["gemini"])).id).toBe("gemini-2");
+    expect(draftFromPreset(preset("antigravity"), new Set(["antigravity"])).id).toBe("antigravity-2");
   });
 
   it("starts a registry entry's draft from its launch, and has none when the platform has no launch", () => {

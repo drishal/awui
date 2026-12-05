@@ -198,7 +198,7 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
                     <input className="input" id={`${id}-id-${i}`} aria-label="ACP agent id" placeholder="antigravity" value={row.id} disabled={!editable} onChange={(e) => change(i, { id: e.target.value })} />
                   </AcpField>
                   <div className="acp-field">
-                    <span className="acp-field-text"><label className="form-label" htmlFor={`${id}-icon-${i}`}>Icon</label><span className="form-desc">Optional. Cropped to a 64 × 64 PNG. Save the agent first.</span></span>
+                    <span className="acp-field-text"><label className="form-label" htmlFor={`${id}-icon-${i}`}>Icon</label><span className="form-desc">Optional. 64 × 64 PNG. Save the agent first.</span></span>
                     <span className="acp-field-control"><div className="acp-agent-mark" data-icon-state={uploadErrors[row.id] ? "error" : markSaved[row.id] ? "Saved." : ""}>
                       <HarnessMark harness={mark} size={32} />
                       <label className="btn btn-small" aria-disabled={!editable}>{hasMark ? "Change icon" : "Upload icon"}<input id={`${id}-icon-${i}`} type="file" aria-label={`Upload icon for ${row.name || row.id}`} accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" disabled={!editable || !saved.has(row.id.trim())} onChange={(e) => { const file = e.target.files?.[0] ?? null; e.target.value = ""; if (file) void changeMark(row, file); }} /></label>

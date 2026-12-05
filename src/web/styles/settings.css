@@ -530,9 +530,13 @@
   color: var(--harness, var(--muted-text));
 }
 
+/* A mask takes the mark's ink; the neutral ACP glyph paints itself, so its box stays clear. */
 .acp-agent-mark > .harness-mark {
   flex: none;
   display: block;
+}
+
+.acp-agent-mark > .harness-mark:not(.is-fallback) {
   background: var(--muted-text);
 }
 
@@ -644,7 +648,8 @@
 
 .acp-field {
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr);
+  /* Wide enough that a help line wraps to two lines, not three. */
+  grid-template-columns: 168px minmax(0, 1fr);
   gap: 2px 12px;
   align-items: start;
 }
