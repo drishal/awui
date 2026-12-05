@@ -74,6 +74,16 @@ test("pin a rendered page, version it, and open only that page as a guest", asyn
   const makeMain = page.getByRole("button", { name: "Make main" });
   if (await makeMain.isVisible()) await makeMain.click();
   await expect(page.locator('[data-pane="main"] .html-render-frame')).toBeVisible();
+  // The page's URL carries the channel token only the served document reads, and a
+  // height reported without it is ignored: the frame keeps the height it measured.
+  const frame = page.locator('[data-pane="main"] .html-render-frame');
+  await expect(frame).toHaveAttribute("src", /awui-channel=[0-9a-f]{32}/);
+  const box = page.locator('[data-pane="main"] .html-render');
+  const heightBefore = (await box.boundingBox())?.height;
+  const inner = await (await frame.elementHandle())?.contentFrame();
+  await inner?.evaluate(() => window.parent.postMessage({ method: "awui-html-render/height", height: 900 }, "*"));
+  await page.waitForTimeout(300);
+  expect((await box.boundingBox())?.height).toBe(heightBefore);
   expect(initialRenderId).toMatch(/^[0-9a-f]{32}$/);
   await page.getByRole("button", { name: "Pin page", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pin to Page Atlas" }).click();

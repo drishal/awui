@@ -4,7 +4,11 @@
 // it. Reopening the chat re-reads the stored reference and re-arms the frame.
 import { describe, expect, it, afterEach } from "vitest";
 import type { ChatSnapshot } from "../../src/shared/protocol.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { makeTestApp, openSse, signedIn, type TestApp } from "../helpers/app.js";
+import { readHtmlRender, saveHtmlRender } from "../../src/server/html-render.js";
 
 let t: TestApp | null = null;
 afterEach(async () => {
@@ -46,7 +50,30 @@ describe("agent HTML renders", () => {
     expect(served.headers["x-frame-options"]?.toUpperCase() ?? "SAMEORIGIN").not.toBe("DENY");
     expect(served.text).toContain("<h1>Fake report</h1>");
     expect(served.text).toContain("awui-html-render-theme");
+    // The served bytes read the channel token the frame's URL carries, so only
+    // the document awui stored can answer the parent.
+    expect(served.text).toContain('CHANNEL_KEY="awui-channel"');
     sse.close();
+  });
+
+  it("stores a page without the tags that would navigate its frame away", async () => {
+    // A `<meta http-equiv=refresh>` navigates the sandboxed frame with no script,
+    // so the stored bytes never carry one, nor a `<base>` that redirects its links.
+    const stateDir = mkdtempSync(path.join(tmpdir(), "awui-render-"));
+    try {
+      const saved = await saveHtmlRender(stateDir, {
+        html: '<!doctype html><html><head><base href="https://evil.test/"><meta http-equiv="refresh" content="0;url=https://evil.test/"></head><body><p>page</p></body></html>',
+        title: "Redirect",
+        height: 200,
+      });
+      expect(saved).not.toBeNull();
+      const stored = await readHtmlRender(stateDir, saved!.id);
+      expect(stored).toContain("<p>page</p>");
+      expect(stored).not.toContain("http-equiv");
+      expect(stored).not.toContain("<base");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 
   it("publishes a page whose reference arrives only on the device result's text", async () => {

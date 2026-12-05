@@ -2,15 +2,16 @@
 // `ask` tool) hands awui one semantic HTML `<form>`; the browser shows it in an
 // opaque-origin frame, which collects the controls' values exactly as an HTML
 // form submits them. The frame can reach neither the app's session nor its
-// storage; it only posts the submitted data (or a cancel) to its parent.
+// storage; it only posts the submitted data (or a cancel) to its parent, and each
+// message repeats the channel token its URL carried (frame-channel.ts), so a
+// document the frame navigated to cannot answer the request.
 //
-// The page's own script is the one the server injects with a per-response
-// nonce, so a `<script>` or inline handler inside the harness's form never runs.
 // This module is pure: the server builds the document, the web client reads the
 // messages, and tests exercise both without a browser.
+import { FRAME_CHANNEL_BOOTSTRAP } from "./frame-channel.js";
+import { stripFrameNavigationTags } from "./frame-html.js";
 import { HTML_RENDER_THEME_FRAGMENT, HTML_RENDER_THEME_MESSAGE } from "./html-render.js";
 import type { InteractionFormData, InteractionFormValue } from "./protocol.js";
-
 /** The frame's message when the person submits the form. */
 export const INTERACTION_FORM_SUBMIT = "awui-interaction-form/submit";
 /** The frame's message when the person dismisses it. */
@@ -103,7 +104,8 @@ var THEME=${JSON.stringify(HTML_RENDER_THEME_MESSAGE)};
 var SUBMIT=${JSON.stringify(INTERACTION_FORM_SUBMIT)};
 var CANCEL=${JSON.stringify(INTERACTION_FORM_CANCEL)};
 var HEIGHT=${JSON.stringify(INTERACTION_FORM_HEIGHT)};
-function post(message){try{parent.postMessage(message,"*");}catch(e){}}
+${FRAME_CHANNEL_BOOTSTRAP}
+function post(message){try{message.channel=CHANNEL;parent.postMessage(message,"*");}catch(e){}}
 function applyTheme(t){
   if(!t||typeof t!=="object"||!t.variables)return;
   var root=document.documentElement;
@@ -272,8 +274,9 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
  * The whole document served for one `form` request: the harness's `<form>` in
  * the body, then the frame's own script (the styles are in the head). `nonce`
  * is the response's one script/style permit; anything else in the harness's
- * HTML runs nothing.
+ * HTML runs nothing. Navigation tags are taken out first (frame-html.ts), so a
+ * form cannot refresh its frame onto another document.
  */
 export function interactionFormDocument(html: string, nonce: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style nonce="${nonce}">${FORM_CSS}</style></head><body>${html}<script nonce="${nonce}">${FORM_SCRIPT}</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style nonce="${nonce}">${FORM_CSS}</style></head><body>${stripFrameNavigationTags(html)}<script nonce="${nonce}">${FORM_SCRIPT}</script></body></html>`;
 }

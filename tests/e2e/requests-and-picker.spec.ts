@@ -65,6 +65,18 @@ test("a whole-form question is filled in its own sandboxed frame", async ({ page
   await expect(card).toContainText("Answer the form");
   const form = card.frameLocator("iframe");
   await expect(form.getByText(/Which models are safe to delete/)).toBeVisible();
+  // The frame's URL carries the token only the document the server served reads.
+  await expect(card.locator("iframe")).toHaveAttribute("src", /awui-channel=[0-9a-f]{32}/);
+  // A message sent from inside that document without the token, or with a made-up
+  // one, is ignored: a document the frame could navigate to would look like this.
+  const forgedSubmit = (channel?: string) => ({ method: "awui-interaction-form/submit", data: { notes: "forged" }, ...(channel ? { channel } : {}) });
+  for (const channel of [undefined, "b".repeat(32)]) {
+    await form.locator("body").evaluate((_body, message) => window.parent.postMessage(message, "*"), forgedSubmit(channel));
+  }
+  // Give the parent time to receive both before saying it ignored them.
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("approval-card")).toBeVisible();
+  await expect(page.getByTestId("approval-folded")).toHaveCount(0);
   await form.getByRole("textbox", { name: "Notes" }).fill("keep mirai");
   // The free-text Other row a group of two or more gets, appended to its array.
   await form.getByRole("textbox", { name: "Other answer for t1" }).fill("bonsai");

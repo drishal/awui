@@ -13,6 +13,8 @@ import {
   HTML_RENDER_MIN_HEIGHT,
   type HtmlRenderRef,
 } from "./protocol.js";
+import { FRAME_CHANNEL_BOOTSTRAP } from "./frame-channel.js";
+import { stripFrameNavigationTags } from "./frame-html.js";
 
 /** The postMessage method the page's bootstrap listens for: the host theme. */
 export const HTML_RENDER_THEME_MESSAGE = "awui-html-render/theme";
@@ -157,12 +159,14 @@ const BASE_CSS =
   "body{background:var(--bg);color:var(--text);font-family:var(--font-sans);margin:12px}" +
   "pre,code{font-family:var(--font-mono)}::-webkit-scrollbar{width:8px;height:8px}";
 
-// The bootstrap script: read the theme from the URL fragment before first
-// paint, then follow `theme` messages; report content height on resize; ask
-// the host to open links and forms in a new tab. It writes the theme into a
-// `<style id="awui-html-render-theme">` it owns, so a page's own styles win.
+// The bootstrap script: read the theme and the frame's channel token from the
+// URL fragment before first paint, then follow `theme` messages; report content
+// height on resize; ask the host to open links and forms in a new tab. It writes
+// the theme into a `<style id="awui-html-render-theme">` it owns, so a page's own
+// styles win, and every message it posts carries the token the host minted.
 const BOOTSTRAP_SCRIPT = `(function(){
 var STYLE_ID=${JSON.stringify("awui-html-render-theme")};
+${FRAME_CHANNEL_BOOTSTRAP}
 var THEME_MSG=${JSON.stringify(HTML_RENDER_THEME_MESSAGE)};
 var HEIGHT_MSG=${JSON.stringify(HTML_RENDER_HEIGHT_MESSAGE)};
 var LINK_MSG=${JSON.stringify(HTML_RENDER_LINK_MESSAGE)};
@@ -193,7 +197,7 @@ window.addEventListener("message",function(e){
   }
 });
 var pending={};
-function post(msg){try{parent.postMessage(msg,"*");}catch(e){}}
+function post(msg){try{msg.channel=CHANNEL;parent.postMessage(msg,"*");}catch(e){}}
 function reportHeight(){
   var h=Math.ceil(Math.max(
     document.body?document.body.scrollHeight:0,
@@ -219,15 +223,18 @@ document.addEventListener("click",function(e){
  * Inserts the theme bootstrap at the start of the document head. A page with
  * no `<head>` still gets it: the markup is prepended to the source. Inert
  * `<head>`s inside comments, strings, or attributes are ignored by scanning
- * only markup outside quotes and comments, so offsets still line up.
+ * only markup outside quotes and comments, so offsets still line up. Navigation
+ * tags are taken out first (frame-html.ts), so a page cannot refresh its frame
+ * onto another document.
  */
 export function injectHtmlRenderBootstrap(html: string): string {
+  const source = stripFrameNavigationTags(html);
   const snippet = `<script>${BOOTSTRAP_SCRIPT}</script>`;
-  const head = html.search(/<head(\s[^>]*)?>/i);
-  if (head === -1) return snippet + html;
-  const tagEnd = html.indexOf(">", head);
-  if (tagEnd === -1) return snippet + html;
-  return html.slice(0, tagEnd + 1) + snippet + html.slice(tagEnd + 1);
+  const head = source.search(/<head(\s[^>]*)?>/i);
+  if (head === -1) return snippet + source;
+  const tagEnd = source.indexOf(">", head);
+  if (tagEnd === -1) return snippet + source;
+  return source.slice(0, tagEnd + 1) + snippet + source.slice(tagEnd + 1);
 }
 
 // --- Wire readers (posted messages, validated) ---

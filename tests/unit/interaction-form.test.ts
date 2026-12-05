@@ -14,6 +14,7 @@ import {
   readInteractionFormHeight,
   readInteractionFormSubmit,
 } from "../../src/shared/interaction-form.js";
+import { FRAME_CHANNEL_FRAGMENT } from "../../src/shared/frame-channel.js";
 
 describe("interaction form document", () => {
   it("carries the harness's form and permits only its own nonce's script and style", () => {
@@ -26,6 +27,26 @@ describe("interaction form document", () => {
     expect(html.match(/<style nonce="abc123">/g)).toHaveLength(1);
     expect(html).not.toContain('<script nonce="abc123">alert(1)');
   });
+  it("carries the channel read, and puts its token on every message it posts", () => {
+    const html = interactionFormDocument('<form><input name="q"></form>', "abc123");
+    expect(html).toContain(`CHANNEL_KEY=${JSON.stringify(FRAME_CHANNEL_FRAGMENT)}`);
+    expect(html).toContain("location.hash");
+    // One post function, so submit, cancel and height all carry the token.
+    expect(html).toContain("message.channel=CHANNEL;parent.postMessage");
+  });
+
+  it("takes a meta refresh and a base out of the harness's own HTML", () => {
+    const html = interactionFormDocument(
+      '<base href="https://evil.test/"><meta http-equiv="refresh" content="0;url=https://evil.test/"><form><input name="q"></form>',
+      "abc123",
+    );
+    expect(html).not.toContain("http-equiv");
+    expect(html).not.toContain("<base");
+    expect(html).toContain('<form><input name="q"></form>');
+    // The document's own head keeps its charset and viewport.
+    expect(html).toContain('<meta charset="utf-8"><meta name="viewport"');
+  });
+
 
   it("keeps a frame's height between the card's bounds", () => {
     expect(clampInteractionFormHeight(20)).toBe(INTERACTION_FORM_MIN_HEIGHT);

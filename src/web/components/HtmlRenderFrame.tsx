@@ -9,6 +9,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HtmlRenderRef } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
+import { frameChannelMatches, frameChannelToken, withFrameChannel } from "../../shared/frame-channel.js";
 import { HTML_RENDER_COLUMN_WIDTH, htmlRenderFrameHeight, htmlRenderThemeFragment, readHtmlRenderContentHeight, type HtmlRenderTheme } from "../../shared/html-render.js";
 
 import { PageFrameMenu } from "./PageFrameMenu.js";
@@ -78,12 +79,13 @@ export function HtmlRenderDocument(props: { src: string; title: string; onWidth:
   const theme = useHtmlRenderTheme();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [loaded, setLoaded] = useState(false);
-
+  // The token only this frame's document is given (frame-channel.ts): a document
+  // that navigates the frame later has a new URL without it.
+  const [channel] = useState(frameChannelToken);
   const postTheme = () => {
     frameRef.current?.contentWindow?.postMessage({ method: "awui-html-render/theme", theme }, "*");
   };
   useEffect(postTheme, [theme]);
-
   // The frame's own width sets which measured height applies before the page reports.
   useLayoutEffect(() => {
     const frame = frameRef.current;
@@ -99,20 +101,24 @@ export function HtmlRenderDocument(props: { src: string; title: string; onWidth:
   const { onContentHeight } = props;
   useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== frameRef.current?.contentWindow) return;
+      // The frame this instance owns, its opaque origin, and the channel its
+      // document was given (frame-channel.ts); a navigated document has none.
+      if (event.source !== frameRef.current?.contentWindow || event.origin !== "null") return;
+      if (!frameChannelMatches(event.data, channel)) return;
       const reported = readHtmlRenderContentHeight(event.data);
       if (reported !== undefined) onContentHeight(reported);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [onContentHeight]);
+  }, [onContentHeight, channel]);
 
   // The page cannot open windows itself; it asks, and the client opens the
   // link only while this frame has focus and the reader has just used the app.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
-      if (!frame || event.source !== frame.contentWindow) return;
+      if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+      if (!frameChannelMatches(event.data, channel)) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || data.method !== "awui-html-render/open-link") return;
       if (typeof data.url !== "string" || !/^https?:\/\//i.test(data.url)) return;
@@ -121,13 +127,13 @@ export function HtmlRenderDocument(props: { src: string; title: string; onWidth:
       frame.contentWindow?.postMessage({ method: "awui-html-render/link-opened", id: data.id }, "*");
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [channel]);
+
 
   return (
     <iframe
       ref={frameRef}
-      src={props.src}
+      src={withFrameChannel(props.src, channel)}
       title={props.title}
       // Never allow-same-origin: the opaque origin keeps the page out of the app's session.
       sandbox="allow-scripts allow-forms"

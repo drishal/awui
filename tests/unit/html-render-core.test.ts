@@ -13,6 +13,7 @@ import {
   readHtmlRenderContentHeight,
   readHtmlRenderLinkRequest,
 } from "../../src/shared/html-render.js";
+import { FRAME_CHANNEL_FRAGMENT } from "../../src/shared/frame-channel.js";
 import { HTML_RENDER_MCP_TOOL, htmlRenderFromDetails } from "../../src/server/harness/render-token.js";
 
 const ref = (over: Partial<{ id: string; height: number; heights: Array<readonly [number, number]> }> = {}) => ({
@@ -38,6 +39,26 @@ describe("injectHtmlRenderBootstrap", () => {
   it("matches a head tag with attributes", () => {
     const out = injectHtmlRenderBootstrap('<html><head lang="en"><title>t</title>');
     expect(out).toContain('lang="en"><script>');
+  });
+
+  it("carries the channel read its host minted, on every message it posts", () => {
+    const out = injectHtmlRenderBootstrap("<p>x</p>");
+    expect(out).toContain(`CHANNEL_KEY=${JSON.stringify(FRAME_CHANNEL_FRAGMENT)}`);
+    expect(out).toContain("location.hash");
+    // One post function carries the token for both the height and link messages.
+    expect(out).toContain("msg.channel=CHANNEL;parent.postMessage");
+  });
+
+  it("takes a meta refresh and a base out of the page before it is stored", () => {
+    const out = injectHtmlRenderBootstrap(
+      '<!doctype html><html><head><base href="https://evil.test/"><meta http-equiv="refresh" content="0;url=https://evil.test/"><title>t</title></head><body><p>page</p></body></html>',
+    );
+    expect(out).not.toContain("http-equiv");
+    expect(out).not.toContain("<base");
+    expect(out).toContain("<title>t</title>");
+    expect(out).toContain("<p>page</p>");
+    // The strip happens before the inject, so the bootstrap still lands in the head.
+    expect(out.indexOf("<head>")).toBeLessThan(out.indexOf("CHANNEL_KEY"));
   });
 });
 
