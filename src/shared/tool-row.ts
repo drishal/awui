@@ -207,7 +207,7 @@ const CALL_KINDS = {
   other: { verb: "other", noun: "tool" },
 } as const;
 
-type CallKind = keyof typeof CALL_KINDS;
+export type CallKind = keyof typeof CALL_KINDS;
 
 /** Named calls shown in an aggregate title's list, before the rest becomes an ellipsis. */
 const NAMES_SHOWN = 4;
@@ -236,6 +236,19 @@ function scriptCallKind(call: ScriptCall): CallKind {
   }
 }
 
+/** Distinct inner-call families in first-seen order; empty when the script recorded no kept calls. */
+export function scriptCallKinds(item: ToolItem): CallKind[] {
+  const seen = new Set<CallKind>();
+  const out: CallKind[] = [];
+  for (const call of item.script?.calls ?? []) {
+    const kind = scriptCallKind(call);
+    if (seen.has(kind)) continue;
+    seen.add(kind);
+    out.push(kind);
+  }
+  return out;
+}
+
 /** An inner call as the item its own row is worded from (ScriptBody.tsx builds the same one). */
 function callItem(call: ScriptCall): ToolItem {
   return {
@@ -258,18 +271,20 @@ function callName(kind: CallKind, target: string): string {
   return name.length > COMMAND_CUT ? `${name.slice(0, COMMAND_CUT - 1)}…` : name;
 }
 
-/** The names a count is followed by: distinct, at most four, and cut once the line would run long. */
+/** The names a count is followed by: at most four, each with ` ×N` when it ran more than once, and cut once the line would run long. */
 function nameList(names: string[]): string {
-  const distinct = [...new Set(names.filter(Boolean))];
+  const counts = new Map<string, number>();
+  for (const name of names.filter(Boolean)) counts.set(name, (counts.get(name) ?? 0) + 1);
   const shown: string[] = [];
   let width = 0;
-  for (const name of distinct) {
-    const cost = name.length + (shown.length > 0 ? 2 : 0);
+  for (const [name, n] of counts) {
+    const label = n > 1 ? `${name} ×${n}` : name;
+    const cost = label.length + (shown.length > 0 ? 2 : 0);
     if (shown.length >= NAMES_SHOWN || (shown.length > 0 && width + cost > COMMAND_CUT)) break;
-    shown.push(name);
+    shown.push(label);
     width += cost;
   }
-  return `${shown.join(", ")}${shown.length < distinct.length ? ", …" : ""}`;
+  return `${shown.join(", ")}${shown.length < counts.size ? ", …" : ""}`;
 }
 
 /** The verb of a call's later segment in a mixed title: lowercase, and without the "Couldn't" the first one carries. */

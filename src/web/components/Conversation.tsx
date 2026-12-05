@@ -33,13 +33,13 @@ import {
 } from "../turns.js";
 import { Dot } from "./Dot.js";
 import { useLeave, useNow } from "../hooks.js";
-import { callDuration, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
+import { callDuration, isScriptCall, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
 import { testProgress } from "../../shared/output-facts.js";
 import { TestMeter } from "./TestMeter.js";
 import { JobCard } from "./JobCard.js";
 import { chatJobs } from "../jobs.js";
 import { phaseDelay, waitingOnYou, workingPhase } from "../working-phase.js";
-import { iconStack, monogram, rowMark, serverHue, toolKind, toolKinds, usedLabel, type ToolKindChip } from "../tool-kinds.js";
+import { iconStack, monogram, rowMark, scriptCallChips, serverHue, toolKind, toolKinds, usedLabel, type ToolKindChip } from "../tool-kinds.js";
 import { SecondOpinionCard } from "./SecondOpinionCard.js";
 import { Rolling } from "./Rolling.js";
 import { Arrivals, ArrivalsContext, useArrival } from "../arrivals.js";
@@ -238,6 +238,10 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   const time = callDuration(item, now) ?? null;
   const sentence = toolSentence(item, workspace);
   const kind = toolKind(item);
+  // A script row wears the inner calls' icons, not the braces; the process-card stack still treats the script as one script.
+  const scriptChips = isScriptCall(item) ? scriptCallChips(item) : [];
+  const leadKind = scriptChips.length >= 1 ? (scriptChips[0] as ToolKindChip) : kind;
+  const leadStack = scriptChips.length > 1 ? iconStack(scriptChips) : null;
   const arrival = useArrival(item.id);
   // Seen running: its status mark draws in when the spinner gives way.
   const [live] = useState(item.status === "running");
@@ -282,10 +286,17 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
             {lines ? (
               // The line skin: the icon alone, no chip around it, as the flat list drew it.
               <span className="tool-plain-lead" aria-hidden="true">
-                {running ? <Spinner size={13} /> : <ToolIcon {...rowMark(kind)} size={14} />}
+                {running ? <Spinner size={13} /> : <ToolIcon {...rowMark(leadKind)} size={14} />}
+              </span>
+            ) : leadStack ? (
+              <span className="kind-stack" data-testid="kind-stack" aria-hidden="true">
+                {leadStack.shown.map((chip) => (
+                  <KindChip key={chip.key} kind={chip} />
+                ))}
+                {leadStack.more > 0 ? <span className="kind-chip kind-more" title={`${leadStack.more} more kinds of tool`}>+{leadStack.more}</span> : null}
               </span>
             ) : (
-              <KindChip kind={kind} running={lines && running} />
+              <KindChip kind={leadKind} running={lines && running} />
             )}
             <span className="tool-sentence">
               <span className="tool-verb">{sentence.verb}</span>

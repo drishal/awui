@@ -4,7 +4,8 @@
 import { awuiOpenCodeFamily } from "../shared/awui-mcp.js";
 import type { ChatItem, ToolCategory, ToolKind } from "../shared/protocol.js";
 import { toolFacts } from "../shared/output-facts.js";
-import { isPlanCall, isScriptCall, orchestrationTool } from "../shared/tool-row.js";
+import { isPlanCall, isScriptCall, orchestrationTool, scriptCallKinds } from "../shared/tool-row.js";
+import type { CallKind } from "../shared/tool-row.js";
 
 /** A kind as the icon stack draws it: the category's glyph, a server's monogram, or the checklist. */
 export interface ToolKindChip {
@@ -56,6 +57,49 @@ export function toolKind(item: Extract<ChatItem, { kind: "tool" }>): ToolKindChi
  */
 export function rowMark(kind: ToolKindChip): { category: ToolCategory; test: boolean; plan: boolean; script: boolean } {
   return { category: kind.category, test: kind.test === true, plan: kind.plan === true, script: kind.script === true };
+}
+
+
+/** A script's inner call family as the category chip the row's lead draws. */
+function chipForCallKind(kind: CallKind): ToolKindChip {
+  switch (kind) {
+    case "read":
+      return { key: "read", category: "read" };
+    case "edit":
+      return { key: "edit", category: "edit" };
+    case "write":
+      return { key: "write", category: "write" };
+    case "command":
+      return { key: "command", category: "command" };
+    case "search":
+      return { key: "search", category: "search" };
+    case "fetch":
+    case "websearch":
+      return { key: "web", category: "web" };
+    case "agents":
+      return { key: "agent", category: "agent" };
+    default:
+      return { key: "other", category: "other" };
+  }
+}
+
+/** The distinct inner-call kinds a script made, as chips for the row's lead (not marked as script). */
+export function scriptCallChips(item: Extract<ChatItem, { kind: "tool" }>): ToolKindChip[] {
+  const seen = new Set<string>();
+  const out: ToolKindChip[] = [];
+  for (const kind of scriptCallKinds(item)) {
+    const chip = chipForCallKind(kind);
+    if (seen.has(chip.key)) continue;
+    seen.add(chip.key);
+    out.push(chip);
+  }
+  return out;
+}
+
+
+/** The one chip a script row's lead draws: the sole inner kind, or the first-seen when mixed. */
+export function scriptLeadChip(item: Extract<ChatItem, { kind: "tool" }>): ToolKindChip | undefined {
+  return scriptCallChips(item)[0];
 }
 
 /** The distinct kinds of tool the items called, in the order each was first used. */

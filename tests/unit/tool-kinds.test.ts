@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem, ToolCategory, ToolItem } from "../../src/shared/protocol.js";
 import { toolCategory, toolKindOf } from "../../src/server/harness/agent-events.js";
-import { iconStack, monogram, rowMark, serverHue, toolKind, toolKinds, usedLabel } from "../../src/web/tool-kinds.js";
+import { iconStack, monogram, rowMark, scriptCallChips, scriptLeadChip, serverHue, toolKind, toolKinds, usedLabel } from "../../src/web/tool-kinds.js";
 
 const tool = (name: string, category: ToolCategory): ChatItem => ({ kind: "tool", id: name, name, args: "{}", status: "done", output: "", truncated: false, category, summary: "", paths: [] });
 
@@ -83,6 +83,69 @@ describe("usedLabel", () => {
   it("is singular for one", () => {
     expect(usedLabel(1)).toBe("Used 1 tool");
     expect(usedLabel(6)).toBe("Used 6 tools");
+  });
+});
+
+
+describe("script row chips", () => {
+  const scriptItem = (calls: Array<{ id: string; name: string; args: string; status: "ok" | "error" | "running"; category: ToolCategory }>): ToolItem =>
+    ({
+      kind: "tool",
+      id: "s1",
+      name: "codemode",
+      args: "{}",
+      status: "done",
+      output: "",
+      truncated: false,
+      category: "other",
+      summary: "",
+      paths: [],
+      toolKind: "script",
+      script: { calls },
+    }) as ToolItem;
+  const call = (name: string, category: ToolCategory, args = "{}") => ({ id: name, name, args, status: "ok" as const, category });
+
+  it("gives no chips when the script recorded no inner calls", () => {
+    expect(scriptCallChips(scriptItem([]))).toEqual([]);
+    expect(scriptLeadChip(scriptItem([]))).toBeUndefined();
+  });
+
+  it("gives one chip for one inner kind", () => {
+    expect(scriptCallChips(scriptItem([call("bash", "command")]))).toEqual([{ key: "command", category: "command" }]);
+    expect(scriptLeadChip(scriptItem([call("bash", "command")]))).toEqual({ key: "command", category: "command" });
+  });
+
+  it("keeps distinct kinds in first-seen order", () => {
+    const kinds = scriptCallChips(scriptItem([
+      call("grep", "search"),
+      call("read", "read"),
+      call("bash", "command"),
+      call("grep2", "search"),
+    ]));
+    expect(kinds.map((k) => k.key)).toEqual(["search", "read", "command"]);
+    expect(scriptLeadChip(scriptItem([
+      call("grep", "search"),
+      call("read", "read"),
+      call("bash", "command"),
+      call("grep2", "search"),
+    ]))).toEqual({ key: "search", category: "search" });
+  });
+
+  it("stacks four kinds as three shown and one more", () => {
+    const kinds = scriptCallChips(scriptItem([
+      call("read", "read"),
+      call("edit", "edit"),
+      call("bash", "command"),
+      call("grep", "search"),
+    ]));
+    expect(iconStack(kinds)).toEqual({
+      shown: [
+        { key: "read", category: "read" },
+        { key: "edit", category: "edit" },
+        { key: "command", category: "command" },
+      ],
+      more: 1,
+    });
   });
 });
 

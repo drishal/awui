@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScriptCall, ToolCategory, ToolItem } from "../../src/shared/protocol.js";
-import { callDuration, callTime, echoesDiff, errorLine, orchestrationTool, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../src/shared/tool-row.js";
+import { callDuration, callTime, echoesDiff, errorLine, orchestrationTool, scriptCallKinds, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../src/shared/tool-row.js";
 
 const WS = "/home/me/proj";
 function tool(over: Partial<ToolItem> & Pick<ToolItem, "name" | "category">): ToolItem {
@@ -375,12 +375,28 @@ describe("a script and the calls it made from inside it", () => {
     expect(toolSentence(script([inner("1", "edit", { path: `${WS}/a.ts` }), inner("2", "edit", { path: `${WS}/b.ts` }), inner("3", "write", { path: `${WS}/c.ts` })]), WS).text).toBe("Edited 2 files, wrote 1 file");
   });
 
-  it("cuts a list that would run long, and says a repeated name once", () => {
+  it("cuts a list that would run long, and counts a repeated name", () => {
     const many = script(["grep a", "cat b", "ls c", "rg d", "wc e", "sed f"].map((command, i) => bash(String(i + 1), command)));
     expect(toolSentence(many, WS).text).toBe("Ran 6 commands: grep, cat, ls, rg, …");
     const long = script([bash("1", `${"x".repeat(40)} a`), bash("2", `${"y".repeat(40)} b`)]);
     expect(toolSentence(long, WS).text).toBe(`Ran 2 commands: ${"x".repeat(40)}, …`);
-    expect(toolSentence(script([bash("1", "grep a"), bash("2", "grep b")]), WS).text).toBe("Ran 2 commands: grep");
+    expect(toolSentence(script([bash("1", "grep a"), bash("2", "grep b")]), WS).text).toBe("Ran 2 commands: grep ×2");
+  });
+
+  it("shows repeat counts with × and keeps first-seen order", () => {
+    const five = script(["ls a", "ls b", "ls c", "ls d", "ls e"].map((command, i) => bash(String(i + 1), command)));
+    expect(toolSentence(five, WS).text).toBe("Ran 5 commands: ls ×5");
+    const mixed = script(["ls a", "ls b", "ls c", "uname -a"].map((command, i) => bash(String(i + 1), command)));
+    expect(toolSentence(mixed, WS).text).toBe("Ran 4 commands: ls ×3, uname");
+    expect(toolSentence(script([bash("1", "grep a"), bash("2", "grep b")]), WS).text).toBe("Ran 2 commands: grep ×2");
+    expect(toolSentence(script([bash("1", "grep a"), bash("2", "cat b")]), WS).text).toBe("Ran 2 commands: grep, cat");
+  });
+
+  it("lists distinct inner-call families in first-seen order", () => {
+    expect(scriptCallKinds(tool({ name: "codemode", category: "other", args: "{}", script: { calls: [] } }))).toEqual([]);
+    expect(scriptCallKinds(script([bash("1", "ls"), bash("2", "pwd")]))).toEqual(["command"]);
+    const mixed = script([grep("1", "x"), read("2", `${WS}/a.ts`), bash("3", "npm test"), grep("4", "y")]);
+    expect(scriptCallKinds(mixed)).toEqual(["search", "read", "command"]);
   });
 
   it("grows with the calls a running script has recorded", () => {

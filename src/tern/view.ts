@@ -9,7 +9,7 @@
 // the live phase's wording come in through ConversationCx, never read here.
 import { span, ui, html, type IconName, type Json, type Node, type PropsOf, type Span } from "@stencil-hq/tern";
 import { formatFullWhen, formatWhen } from "../web/turn-time.js";
-import { iconStack, toolKind, toolKinds, type ToolKindChip } from "../web/tool-kinds.js";
+import { iconStack, scriptLeadChip, toolKind, toolKinds, type ToolKindChip } from "../web/tool-kinds.js";
 import type { AssistantItem, ChatItem, HarnessStatus, JobBlock, JobTone, NoticeItem, RequestItem, SubagentRun, ToolItem, UserItem } from "../shared/protocol.js";
 import { buildTurns, countParts, formatDuration, latestThought, segmentStartsOpen, workAfterSegment, workSegments, type Turn, type WorkSegment } from "../web/turns.js";
 import { isBusy } from "../web/session-groups.js";
@@ -121,8 +121,9 @@ const TOOL_NAMES: Record<ToolItem["category"], string> = { read: "read", edit: "
 
 /** The name a call's row is drawn under (Tern picks its icon by it): a todo or plan call wears the checklist, as the web UI's row does. */
 function rowName(item: ToolItem): string {
-  if (toolKind(item).plan) return "todo";
-  return TOOL_NAMES[item.category] || item.name;
+  const chip = scriptLeadChip(item) ?? toolKind(item);
+  if (chip.plan) return "todo";
+  return TOOL_NAMES[chip.category] || item.name;
 }
 
 /** A kind's glyph in the fold head's icon stack, Tern's nearest to the web UI's (tool-kinds.ts). */

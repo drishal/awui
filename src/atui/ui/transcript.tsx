@@ -25,7 +25,7 @@ import { filetypeOf, markMatches, taskBoxes } from "../markdown.js";
 import { minimapCells, pinnedTurn, rowToScroll, turnTone, type TurnTone } from "../minimap.js";
 import { latestThoughtLine, neatRow, rowHead, sigmaFacts, thinkingMeta, workRuns, type NeatRow, type WorkRun } from "../neat.js";
 import { callDuration } from "../../shared/tool-row.js";
-import { toolKind, type ToolKindChip } from "../../web/tool-kinds.js";
+import { scriptLeadChip, toolKind, type ToolKindChip } from "../../web/tool-kinds.js";
 import { JobBlocks } from "./job.js";
 import { chatJobs, type ChatJob } from "../../web/jobs.js";
 import { formatWhen } from "../../web/turn-time.js";
@@ -620,7 +620,7 @@ function ToolRow(p: { item: ToolItem; workspace: string; column: number }) {
       </Show>
       <box flexDirection="column" onMouseDown={() => setOpen(!open())}>
         <text wrapMode="none" truncate>
-          <Bullet status={p.item.status} failedOutput={row().failed} category={p.item.category} chip={toolKind(p.item)} />
+          <Bullet status={p.item.status} failedOutput={row().failed} category={p.item.category} chip={scriptLeadChip(p.item) ?? toolKind(p.item)} />
           <span style={{ fg: t().text }}><b>{head().verb}</b></span>
           <Show when={!wraps()}>
             <Show when={head().detail}>
@@ -768,7 +768,7 @@ function TreeRow(p: { item: ToolItem; workspace: string; first: boolean; last: b
       <box flexDirection="row" onMouseDown={() => setOpen(!open())}>
         <text flexShrink={1} minWidth={0} wrapMode="none" truncate>
           <span style={{ fg: spineOf(t()) }}>{fork()}</span>
-          <Bullet status={p.item.status} failedOutput={row().failed} category={p.item.category} chip={toolKind(p.item)} />
+          <Bullet status={p.item.status} failedOutput={row().failed} category={p.item.category} chip={scriptLeadChip(p.item) ?? toolKind(p.item)} />
           <span style={{ fg: t().text }}><b>{head().verb}</b></span>
           <Show when={head().detail}>
             {(d) => (

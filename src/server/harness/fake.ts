@@ -987,6 +987,17 @@ class FakeLiveChat implements LiveChat {
         });
         return;
       }
+
+      if (/\bscript-stack\b/i.test(text)) await this.codemodeScript(signal, {
+        source: "const hit = await tools.grep({ pattern: \"ToolIcon\", path: \"src/web\" });\nconst file = await tools.read({ path: \"src/web/tool-kinds.ts\" });\nawait tools.edit({ path: \"src/web/tool-kinds.ts\", oldText: \"a\", newText: \"b\" });\nawait tools.bash({ command: \"npm run typecheck\" });\nreturn hit;",
+        inner: [
+          { name: "grep", args: { pattern: "ToolIcon", path: "src/web" }, status: "ok", durationMs: 34, text: "src/web/tool-kinds.ts:1" },
+          { name: "read", args: { path: "src/web/tool-kinds.ts" }, status: "ok", durationMs: 12, text: "export function toolKinds() {}" },
+          { name: "edit", args: { path: "src/web/tool-kinds.ts", oldText: "a", newText: "b" }, status: "ok", durationMs: 8, text: "ok" },
+          { name: "bash", args: { command: "npm run typecheck" }, status: "ok", durationMs: 4200, text: "ok" },
+        ],
+        output: "Script completed\nWall time 4.3 seconds\nOutput:\nok",
+      });
       if (/\bcodemode\b/i.test(text)) await this.codemode(signal);
       if (/\bslowthought\b/i.test(text)) {
         // A thought read out slowly, then a command: the row is open while it streams and folds once the call starts.
