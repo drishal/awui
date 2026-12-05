@@ -167,7 +167,7 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
           <div><button ref={pickerButton} type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => choose(true)}><IconPlus size={12} /> Add an ACP agent</button></div>
         </div>
       </div>
-      {picker ? <Dialog title="Add an ACP agent" onClose={() => setPicker(false)}><ul className="menu-list acp-picker" aria-label="Known ACP agents">
+      {picker ? <Dialog title="Add an ACP agent" onClose={() => setPicker(false)}><ul className="acp-picker" aria-label="Known ACP agents">
         {ACP_PRESETS.map((preset) => <li key={preset.id}><button type="button" onClick={() => pick(preset)} aria-label={`Add ${preset.name}`}><span className="acp-picker-name">{preset.name}</span><span className="acp-picker-hint">{hint(preset)}</span><span className={available(preset) ? "acp-picker-available" : "acp-picker-missing"}>{listState(preset)}</span></button></li>)}
         <li><button type="button" onClick={pickCustom} aria-label="Custom command"><span className="acp-picker-name">Custom command</span><span className="acp-picker-hint">Enter one program and its arguments</span></button></li>
       </ul></Dialog> : null}

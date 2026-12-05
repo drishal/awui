@@ -629,11 +629,28 @@
 }
 
 /* The picker's rows: name, its blurb or install hint, and whether the command was found on this machine. */
+.acp-picker {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(60vh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .acp-picker button {
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 10px;
   align-items: baseline;
+}
+.acp-picker button:hover:not(:disabled) {
+  background: var(--hover);
 }
 
 .acp-picker-name {

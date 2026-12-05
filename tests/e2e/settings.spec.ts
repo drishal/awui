@@ -635,6 +635,11 @@ test.describe("shared look in config.yml", () => {
     const settings = page.getByRole("dialog", { name: "Settings" });
     await openSection(settings, "ACP agents");
     await settings.getByRole("button", { name: "Add an ACP agent" }).click();
+    // The picker stays in the dialog's flow: its body and every preset row show inside the card.
+    const picker = page.getByRole("dialog", { name: "Add an ACP agent" });
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Add Gemini CLI" })).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Custom command" })).toBeVisible();
     // A custom entry starts from the picker's Custom command row: the known presets are
     // its other choices, and the command line is one field under Advanced.
     await settings.getByRole("button", { name: "Custom command" }).click();
