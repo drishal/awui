@@ -11,6 +11,7 @@ import { Server } from "../atui/client.js";
 import { createAtui, message } from "../atui/state.js";
 import { parseTernArgs, TERN_USAGE } from "./args.js";
 import { createTernApp, notify } from "./app.js";
+import { DEBUG_LOG_WARNING } from "./debug-log.js";
 
 /** Whether Solid runs reactively here: under its server build a memo never updates. */
 function reactive(): boolean {
@@ -50,6 +51,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     console.error(`awui tern: ${message(error)} (is the awui server running at ${parsed.url}?)`);
     process.exit(1);
   }
+
+  // The debug log records every key, which can include typed secrets: say so on stderr before Tern takes the screen.
+  if (process.env.AWUI_TERN_LOG) console.error(`awui tern: AWUI_TERN_LOG=${process.env.AWUI_TERN_LOG}: ${DEBUG_LOG_WARNING}`);
 
   const session = await connect({ app: "awui", version: parsed.version, features: ["edit", "undo", "send"] });
   if (!session) {

@@ -7,7 +7,7 @@
 // changed, under Tern's flow control. Keys come from the pty (Tern never
 // edits our text); clicks and native edits come as events to the handlers the
 // view attached. The keys are atui's: C-k commands, C-x then a letter.
-import { appendFileSync } from "node:fs";
+import { openDebugLog } from "./debug-log.js";
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { blobId, span, ui, html, type Key, type Node, type PropsOf, type Session, type Surface } from "@stencil-hq/tern";
 import { canCopy, cannotCopyReason, handoffBlocked, handoffSource, HANDOFF_LABELS, HANDOFF_SHORT_HINTS, HANDOFF_WRITTEN_CHOOSE, HANDOFF_WRITTEN_ROW, handoffWrittenRow, howFor, limitedHarnessNames, planWriter, writerHarnesses } from "../shared/handoff.js";
@@ -181,8 +181,8 @@ export function createTernApp(session: Session, app: Atui, opts: TernOptions) {
       setNotice({ n: ++noticeN, text, tone, ...(action ? { action } : {}) });
     };
 
-    // AWUI_TERN_LOG=<file> keeps every key and event the client reads, Tern's errors, and any view that failed, one JSON line each.
-    const log = process.env.AWUI_TERN_LOG ? (line: unknown) => appendFileSync(process.env.AWUI_TERN_LOG as string, `${JSON.stringify(line)}\n`) : null;
+    // AWUI_TERN_LOG=<file> keeps every key and event the client reads, Tern's errors, and any view that failed, one JSON line each. The file is created 0600 and can hold typed secrets (see debug-log.ts).
+    const log = openDebugLog(process.env.AWUI_TERN_LOG);
 
     // Timers' ages, kept per key (see ConversationCx.age); started over for each chat.
     const ages = new Map<string, number>();
