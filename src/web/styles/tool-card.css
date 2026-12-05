@@ -474,6 +474,13 @@
   color: var(--cat-plan);
 }
 
+/* A mixed script's lead reuses the process-card stack, whose chips are not
+   inside a tool row and stay on --cat-run. The row itself is still "other". */
+.tool-row .kind-stack .kind-chip {
+  color: var(--cat-run);
+}
+
+
 /* What a call only looked at (a read, a search, a fetch of a page) takes the quieter ink, and what changed or ran
    the project keeps the full one with its target — the file, the command — a step firmer: a run of eight calls was
    eight identical lines, so the eye had to read every one to find the work that touched the tree. */
@@ -714,7 +721,7 @@
    and the words take the space the stack had — over two lines when they need them, rather than cutting the count
    off at "Used 8 t…". */
 @media (max-width: 480px) {
-  .process-card .kind-stack {
+  .process-card .process-head .kind-stack {
     display: none;
   }
 
@@ -726,7 +733,7 @@
 
 /* Open, the rows below carry their own glyphs, so the header's stack only repeats the first of them. The
    card keeps it while closed, where it is the one hint of what the run did. */
-.process-card.is-open:not(.is-live) .kind-stack {
+.process-card.is-open:not(.is-live) .process-head .kind-stack {
   display: none;
 }
 

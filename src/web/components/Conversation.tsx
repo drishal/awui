@@ -273,7 +273,7 @@ const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; wor
   // The reason rides inside the row, where the label would otherwise hide it from a screen reader.
   const label = `${sentence.text}${factText ? `, ${factText}` : ""}${sentence.error ? `, ${sentence.error}` : ""}${time ? `, ${time}` : ""}, ${status}`;
   return (
-    <div className={`tool-row${arrival}${live ? " is-live" : ""}${failed ? " is-failed" : ""}${open ? " is-open" : ""}`} id={`tool-${item.id}`} data-tool-id={item.id} data-testid="tool-row" data-outcome={sentence.failed ? "fail" : undefined} data-category={item.category} data-tool={item.name} data-status={item.status}>
+    <div className={`tool-row${arrival}${live ? " is-live" : ""}${failed ? " is-failed" : ""}${open ? " is-open" : ""}`} id={`tool-${item.id}`} data-tool-id={item.id} data-testid="tool-row" data-outcome={sentence.failed ? "fail" : undefined} data-category={scriptChips.length === 1 ? leadKind.category : item.category} data-tool={item.name} data-status={item.status}>
       <div className="drow tool-line">
         <div className="tool-row-line">
           <button
