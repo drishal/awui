@@ -19,8 +19,8 @@ same app with no theme file and a light system appearance.
 
 | | |
 |---|---|
-| ![](start.png) **Start screen.** A folder chosen, the project's sessions beside it, three ways to begin, and the composer with the harness and the folder. | ![](turn.png) **A turn.** The prompt, the work it took folded open — the thought, the commands, and the answer with the two unit names side by side. |
-| ![](tools.png) **A turn's calls.** One row per call — a read, a search, an edit opened to its diff, the test run — each a single line until you open it. | ![](answer.png) **The end of a longer session.** The commits it pushed, the checks, and what is next, beside the todo list it kept, the project's git row, and the context ring. |
+| ![](start.png) **Start screen.** A folder chosen, the recent sessions of both projects beside it, three ways to begin, and the composer with the harness, the model and the folder. | ![](turn.png) **A turn.** The prompt, the work it took folded open — the thought, the commands, and the answer with the two unit names side by side. |
+| ![](tools.png) **A turn's calls.** One row per call — a read, a codemode script that says what it ran (with the icons of its calls), an edit opened to its diff, the test run — each a single line until you open it. | ![](answer.png) **The end of a longer session.** The commits it pushed, the checks, and what is next, beside the todo list it kept, the project's git row, and the context ring. |
 | ![](usage.png) **Usage.** Tokens, cache share, cost, the month's activity, and which harness, model, and chat spent them — read from the session files. | ![](palette.png) **The palette** (Ctrl/⌘-K): actions, settings, sessions, and rooms. |
 | ![](file.png) **The file viewer:** a project file, coloured, with *Mention file* into the composer. | ![](light.png) **The light palette.** The same chat, `prefers-color-scheme: light`, no theme file. |
 | ![](phone-chat.png) **A phone, at the end of the same chat:** the todo list, the git row, and the composer. | ![](phone-sessions.png) **A phone, the drawer:** both projects with their monograms and their sessions. |
