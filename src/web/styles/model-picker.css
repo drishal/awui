@@ -138,6 +138,27 @@
   font-weight: 600;
 }
 
+.model-list-action {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-list-action:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
 .model-list {
   flex: 1;
   min-height: 0;
@@ -554,6 +575,7 @@
     width: auto;
     max-height: 72dvh;
     border-radius: var(--r-xl);
+    background: var(--dock-face);
   }
 
   .model-option {

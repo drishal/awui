@@ -154,6 +154,80 @@ test.describe("shared look in config.yml", () => {
     expect(scale).toBe("1.22");
   });
 
+
+  test("delegation model lists use the model picker and save glob chips", async ({ page }) => {
+    test.setTimeout(45_000);
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    // A chat gives the page a real workspace, so Settings can load the fake catalog.
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const workspaceId = ((await (await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } })).json()) as { id: string }).id;
+    const chatId = (JSON.parse(await (await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } })).text()) as { chatId: string }).chatId;
+    await page.goto(`${base}/#chat=${chatId}`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Agents");
+
+    const allowed = settings.getByLabel("Allowed delegation models", { exact: true });
+    const denied = settings.getByLabel("Denied delegation models", { exact: true });
+    await expect(settings.getByText("All models allowed")).toBeVisible();
+    await expect(settings.locator('textarea[aria-label="Allowed delegation models"]')).toHaveCount(0);
+    await expect(settings.locator('textarea[aria-label="Denied delegation models"]')).toHaveCount(0);
+
+    // Add a model from the existing picker.
+    await allowed.getByRole("button", { name: "Add model to allowed delegation models" }).click();
+    const picker = page.getByRole("dialog", { name: "Choose a model" });
+    await expect(picker.getByRole("listbox", { name: "Models" })).toBeVisible();
+    await expect(picker.getByRole("option", { name: /GPT-5\.5 Mini/ })).toBeVisible();
+    await picker.getByRole("option", { name: /GPT-5\.5 Mini/ }).click();
+    await expect(allowed.getByText("fake/acme/gpt-5.5-mini", { exact: true })).toBeVisible();
+    await expect(settings.getByText("All models allowed")).toHaveCount(0);
+
+    // All models of the selected harness.
+    await allowed.getByRole("button", { name: "Add model to allowed delegation models" }).click();
+    const picker2 = page.getByRole("dialog", { name: "Choose a model" });
+    await picker2.getByRole("button", { name: "All models of Fake" }).click();
+    await expect(allowed.getByText("fake/**", { exact: true })).toBeVisible();
+
+    // Custom pattern, then one that matches nothing (kept, with a hint).
+    await allowed.getByLabel("Custom allowed delegation models pattern").fill("pi/local2/**");
+    await allowed.getByRole("button", { name: "Add allowed delegation models pattern" }).click();
+    await expect(allowed.getByText("pi/local2/**", { exact: true })).toBeVisible();
+    await allowed.getByLabel("Custom allowed delegation models pattern").fill("missing/model");
+    await allowed.getByLabel("Custom allowed delegation models pattern").press("Enter");
+    await expect(allowed.getByText("missing/model", { exact: true })).toBeVisible();
+    await expect(allowed.getByText(/No known model matches/)).toBeVisible();
+
+    // Remove a chip.
+    await allowed.getByRole("button", { name: "Remove fake/** from allowed delegation models" }).click();
+    await expect(allowed.getByText("fake/**", { exact: true })).toHaveCount(0);
+
+    // Denied list is independent.
+    await denied.getByLabel("Custom denied delegation models pattern").fill("claude/opus");
+    await denied.getByRole("button", { name: "Add denied delegation models pattern" }).click();
+    await expect(denied.getByText("claude/opus", { exact: true })).toBeVisible();
+    await expect(allowed.getByText("claude/opus", { exact: true })).toHaveCount(0);
+
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    const file = readFileSync(configFile, "utf8");
+    expect(file).toContain("allowedModels:");
+    expect(file).toContain("- fake/acme/gpt-5.5-mini");
+    expect(file).toContain("- pi/local2/**");
+    expect(file).toContain("- missing/model");
+    expect(file).not.toContain("- fake/**");
+    expect(file).toContain("deniedModels:");
+    expect(file).toContain("- claude/opus");
+
+    await settings.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const reopened = page.getByRole("dialog", { name: "Settings" });
+    await openSection(reopened, "Agents");
+    const allowedAgain = reopened.getByLabel("Allowed delegation models", { exact: true });
+    await expect(allowedAgain.getByText("fake/acme/gpt-5.5-mini", { exact: true })).toBeVisible();
+    await expect(allowedAgain.getByText("pi/local2/**", { exact: true })).toBeVisible();
+  });
   test("Save persists a changed row, confirms it, and the value is still there when Settings reopens", async ({ page }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/`);

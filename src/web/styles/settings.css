@@ -149,6 +149,9 @@
   scroll-padding-block-end: 44px;
 }
 
+.settings-pane:has(.model-pop) {
+  mask-image: none;
+}
 /* A section is a page of the room: its name as a heading and a line about it on the pane, then its fields in
    one card. Only the fields sit on a face: a step off the dialog's own (--surface-2), since on --surface a card
    was white-on-white in light (1.02:1), so light gets a real face and a real edge from the tokens instead of a
@@ -1361,4 +1364,77 @@
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Delegation model globs: removable chips plus the model picker and a custom pattern. */
+.delegation-models {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.delegation-model-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.delegation-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.delegation-model-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.delegation-model-chip-remove {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.delegation-model-empty {
+  margin: 0;
+}
+
+.delegation-model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.delegation-model-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.delegation-model-custom .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.delegation-model-note {
+  margin: 0;
+  font-size: 12px;
 }

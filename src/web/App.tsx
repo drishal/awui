@@ -2820,6 +2820,7 @@ export function App() {
           }}
           section={settingsSection}
           harnesses={boot.harnesses}
+          workspaceId={workspace?.id ?? overview.workspaces[0]?.id ?? null}
           onHarnessMark={(id, src) => setBoot((b) => (b ? { ...b, harnesses: b.harnesses.map((h) => (h.id === id ? { ...h, icon: src ?? undefined } : h)) } : b))}
           onHarnessesSaved={(harnesses) => {
             setBoot((b) => (b ? { ...b, harnesses } : b));

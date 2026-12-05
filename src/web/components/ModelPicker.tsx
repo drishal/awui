@@ -3,6 +3,7 @@
 // matching plus recents. Combobox + listbox semantics; on phones it opens as
 // a bottom sheet.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { ModelInfo } from "../../shared/protocol.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { IconCheck, IconChevronDown, IconEye, IconEyeOff, IconRefresh, IconSearch, IconX, Spinner } from "../icons.js";
@@ -57,11 +58,13 @@ export function ModelPicker({
   onRefresh,
   emptyLabel = "No model",
   triggerLabel,
+  triggerAriaLabel,
   header,
   levels,
   thinking,
   onThinking,
   dismiss,
+  listAction,
 }: {
   models: ModelInfo[];
   current: string | null;
@@ -76,8 +79,9 @@ export function ModelPicker({
   onRefresh: () => Promise<void>;
   /** The chip's words with nothing picked yet (the start screen: the harness's own default). */
   emptyLabel?: string;
-  /** Replaces the chip's words (Board's combined harness · model chip). */
   triggerLabel?: string;
+  /** Accessible name for the trigger when the visible label is not enough. */
+  triggerAriaLabel?: string;
   /** A row above the search (Board's harness chips): the caller switches catalogs from inside the picker. */
   header?: ReactNode;
   /** The thinking levels the harness exposes for the chosen model: a footer to pick one, never free text. */
@@ -86,6 +90,8 @@ export function ModelPicker({
   onThinking?: (level: string) => void;
   /** A count a screen bumps to close this menu from outside (the start screen's send dismisses its chips). */
   dismiss?: number;
+  /** An extra row above the list (e.g. "All models of this harness"). Selecting it closes the picker. */
+  listAction?: { label: string; onSelect: () => void };
 }) {
   const [open, setOpen] = useState(false);
   const dismissed = useRef(dismiss);
@@ -275,6 +281,9 @@ export function ModelPicker({
   };
 
   let index = -1;
+  // On a phone the sheet is portaled out of the pane/dialog so position:fixed is not trapped by Settings' transform/mask.
+  const viewportSheet = showPop && typeof window !== "undefined" && window.matchMedia("(max-width: 819px)").matches;
+  const sheetHost = viewportSheet ? (wrap.current?.closest("dialog") ?? document.body) : null;
   return (
     <div className="model-picker" ref={wrap}>
       <button
@@ -284,9 +293,9 @@ export function ModelPicker({
         style={harnessColor(harnessId)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={triggerLabel ? triggerLabel : `Model: ${label}`}
+        aria-label={triggerAriaLabel ?? (triggerLabel ? triggerLabel : `Model: ${label}`)}
         title={currentModel ? `${currentModel.name} · ${currentModel.providerName ?? currentModel.provider}` : label}
-        disabled={disabled || (models.length === 0 && header === undefined)}
+        disabled={disabled || (models.length === 0 && header === undefined && listAction === undefined)}
         data-testid="model-picker"
         onClick={() => (open && !leaving ? close() : openWith(""))}
         onKeyDown={(e) => {
@@ -299,16 +308,17 @@ export function ModelPicker({
         <span className="pill-label">{chipLabel}</span>
         <IconChevronDown size={12} />
       </button>
-      {showPop ? (
-        <>
-          <div className={`model-backdrop${leaving ? " is-leaving" : ""}`} aria-hidden="true" onClick={() => close(false)} />
-          <div
-            ref={pop}
-            className={`model-pop${place.below ? " is-below" : ""}${leaving ? " is-leaving" : ""}`}
-            role="dialog"
-            aria-label="Choose a model"
-            style={{ ["--pop-max-h" as string]: `${place.maxHeight}px` }}
-          >
+      {showPop ? (() => {
+        const body = (
+          <>
+            <div className={`model-backdrop${leaving ? " is-leaving" : ""}`} aria-hidden="true" onClick={() => close(false)} />
+            <div
+              ref={pop}
+              className={`model-pop${place.below ? " is-below" : ""}${leaving ? " is-leaving" : ""}`}
+              role="dialog"
+              aria-label="Choose a model"
+              style={{ ["--pop-max-h" as string]: `${place.maxHeight}px` }}
+            >
             {header}
             <div className="model-search">
               <IconSearch size={14} />
@@ -399,6 +409,18 @@ export function ModelPicker({
               <div className="model-current">
                 Current <strong>{currentModel.name}</strong>
               </div>
+            ) : null}
+            {listAction ? (
+              <button
+                type="button"
+                className="model-list-action"
+                onClick={() => {
+                  listAction.onSelect();
+                  close(false);
+                }}
+              >
+                {listAction.label}
+              </button>
             ) : null}
             <div className="model-list" id={listId} role="listbox" aria-label="Models">
               {comparing ? (
@@ -514,8 +536,10 @@ export function ModelPicker({
               </div>
             ) : null}
           </div>
-        </>
-      ) : null}
+          </>
+        );
+        return viewportSheet && sheetHost ? createPortal(body, sheetHost) : body;
+      })() : null}
     </div>
   );
 }
