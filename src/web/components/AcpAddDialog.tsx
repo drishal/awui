@@ -327,7 +327,7 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
                 const isSelected = row.agent !== undefined ? selectedAgent?.id === row.agent.id : selectedPreset?.id === row.preset?.id;
                 const added = existing.some((saved) => saved.id.trim() === (row.preset?.id ?? row.agent?.id ?? "") || rowHasLaunch(saved, row.command, row.args));
                 const launchable = row.agent === undefined || row.agent.launch !== undefined;
-                // A binary the person has not installed is theirs to install: its Add stays quiet.
+                // A binary the person has not installed says so beside its name; Add is one button on every row.
                 const installFirst = row.agent?.launch?.kind === "binary" && found[row.command] === false;
                 return (
                   <li key={row.key} className="acp-reg">
@@ -343,29 +343,27 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
                     >
                       <Mark icon={row.icon} harness={row.harness} name={row.name} />
                       <span className="acp-reg-text">
-                        <span className="acp-reg-name">{row.name}</span>
+                        <span className="acp-reg-title">
+                          <span className="acp-reg-name">{row.name}</span>
+                          {!added && installFirst ? <span className="acp-reg-tag">Install first</span> : null}
+                          {!added && !launchable ? <span className="acp-reg-tag">Unavailable</span> : null}
+                        </span>
                         <span className="acp-reg-desc">{row.description}</span>
                       </span>
                     </button>
-                    {row.homepage ? <a className="icon-btn acp-reg-link" href={row.homepage} target="_blank" rel="noreferrer" aria-label={`Open ${row.name} website`}><IconNewTab size={13} /></a> : null}
-                    {added
-                      ? <button type="button" className="btn btn-small" disabled>Added</button>
-                      : !launchable
-                        ? <span className="acp-reg-hint">Unavailable</span>
-                        : installFirst
-                          ? <span className="acp-reg-hint">Install first</span>
-                          : null}
-                    {added || !launchable ? null : (
+                    {row.homepage ? <a className="icon-btn acp-reg-link" href={row.homepage} target="_blank" rel="noreferrer" aria-label={`Open ${row.name} website`}><IconNewTab size={13} /></a> : <span className="acp-reg-link" aria-hidden="true" />}
+                    {added ? <button type="button" className="btn btn-small acp-reg-action" disabled>Added</button> : null}
+                    {added ? null : launchable ? (
                       <button
                         type="button"
-                        className={`btn btn-small${installFirst ? "" : " btn-primary"}`}
+                        className="btn btn-small acp-reg-action"
                         aria-label={`Add ${row.name}`}
                         onClick={() => {
                           if (row.preset) begin({ kind: "preset", preset: row.preset });
                           else if (row.agent) begin({ kind: "agent", agent: row.agent });
                         }}
                       >Add</button>
-                    )}
+                    ) : <span className="acp-reg-action" aria-hidden="true" />}
                   </li>
                 );
               })}
@@ -497,7 +495,7 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
           {preset?.signIn ? <p className="acp-note"><span className="acp-note-label">Sign in</span> <Words text={preset.signIn} /></p> : null}
           {preset?.install ? (
             <p className="acp-note">
-              <span className="acp-note-label">Install</span> <Words text={preset.install} />
+              <span className="acp-note-label">Setup</span> <Words text={preset.install} />
               {preset.docs ? <> · <a href={preset.docs} target="_blank" rel="noreferrer">Docs</a></> : null}
             </p>
           ) : null}
