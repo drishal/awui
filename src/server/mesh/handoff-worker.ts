@@ -10,14 +10,19 @@
 // against the inbound policy (task.run and fs.write for an inbound handoff,
 // fs.read for the way back), temp files live under this node's state dir with
 // 0600 modes, at most two uploads per node id run at once, and an upload that
-// never finishes is reaped after fifteen minutes. Every git call goes through
+// never finishes is reaped after fifteen minutes. A landed worktree is
+// recorded in handoff-prune.ts and swept by its rules (a peer holds at most
+// mesh.handoff.max_per_peer per repo, and a clean expired one is pruned on the
+// same minute timer as the upload reap). Every git call goes through
 // handoff.ts's meshGit: argv only, hooks pinned off, network protocols
 // refused, no prompts.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { decide, resolveInRoots, type PeerPolicy } from "./policy.js";
 import { meshGit, newHandoffId, sha256Bytes } from "./handoff.js";
+import { countHandoffWorktrees, HandoffRecords, handoffPruneDue, pruneHandoffs, type PruneResult } from "./handoff-prune.js";
 import { MeshErrorCode, MeshRpcError } from "./rpc.js";
+import { meshHandoffSettings, type MeshConfig } from "../user-config.js";
 
 /** One handoff's biggest bundle, both directions: the spec's 256 MiB. */
 export const HANDOFF_MAX_BUNDLE_BYTES = 256 * 1024 * 1024;
@@ -49,6 +54,16 @@ export interface HandoffWorkerOpts {
   reapMs?: number;
   /** Finding #7's test seam: how often the periodic sweep runs. */
   sweepMs?: number;
+  /**
+   * config.yml's mesh block as it stands now. Read fresh by the periodic sweep
+   * and by `handoff.begin`, so a `mesh.handoff` edit lands without a restart.
+   */
+  config?: () => MeshConfig | undefined;
+  /**
+   * Whether the mesh is on here. The periodic sweep follows it, because off is
+   * off for the whole node; `awui peer prune` and a start-up sweep still run.
+   */
+  enabled?: () => boolean;
   log?: (message: string) => void;
 }
 
@@ -110,11 +125,24 @@ export class HandoffWorker {
   private readonly dir: string;
   /** Finding #7: the periodic reap sweep, so an abandoned upload cannot hold its slot and disk until some later handoff happens to run. */
   private readonly sweep: NodeJS.Timeout;
+  /** What landed here, so a peer's finished worktrees can be pruned and capped (handoff-prune.ts). */
+  private readonly records: HandoffRecords;
+  /** When the handoff sweep last ran: `mesh.handoff.sweep_minutes` is counted from here. */
+  private lastPruneAt: number;
+  /** One sweep at a time: a begin's cap check and a due tick share it. */
+  private pruning: Promise<PruneResult> | null = null;
 
   constructor(private readonly opts: HandoffWorkerOpts) {
     this.now = opts.clock ?? (() => Date.now());
     this.dir = path.join(opts.stateDir, "mesh", "handoff");
-    this.sweep = setInterval(() => this.reap(), this.opts.sweepMs ?? HANDOFF_SWEEP_MS);
+    this.records = HandoffRecords(path.join(opts.stateDir, "mesh", "handoffs.json"), opts.log);
+    this.lastPruneAt = this.now();
+    // The one minute timer serves both sweeps: unfinished uploads are reaped,
+    // and the handoff prune runs when its own window is due.
+    this.sweep = setInterval(() => {
+      this.reap();
+      this.pruneIfDue();
+    }, this.opts.sweepMs ?? HANDOFF_SWEEP_MS);
     // Unref'd: the sweep is never the reason this process stays up, and an
     // ephemeral worker's store dies with its process either way.
     this.sweep.unref?.();
@@ -123,6 +151,50 @@ export class HandoffWorker {
   /** Stops the reap sweep (finding #7): what the daemon calls when the service's mesh stores are released. */
   dispose(): void {
     clearInterval(this.sweep);
+  }
+
+  /** config.yml's `mesh.handoff` with the defaults applied, read fresh. */
+  private get handoffSettings() {
+    return meshHandoffSettings(this.opts.config?.());
+  }
+
+  /**
+   * The handoff sweep, run by hand or on a start: what the daemon calls when it
+   * comes up and what `awui peer prune` runs. `repo` narrows it to the one repo
+   * a refused `handoff.begin` is about. One sweep runs at a time, so a tick and
+   * a begin's cap check never race each other's removals.
+   */
+  sweepNow(repo?: string): Promise<PruneResult> {
+    if (this.pruning !== null) return this.pruning;
+    const settings = this.handoffSettings;
+    this.lastPruneAt = this.now();
+    const run = pruneHandoffs({
+      records: this.records,
+      clock: this.now,
+      keepMs: settings.keepDays * 86_400_000,
+      ...(repo !== undefined ? { repo } : {}),
+      log: this.opts.log,
+    });
+    this.pruning = run.finally(() => {
+      this.pruning = null;
+    });
+    return this.pruning;
+  }
+
+  /**
+   * The periodic part: nothing when `mesh.handoff.sweep_minutes` is 0, and
+   * otherwise one sweep per window. Fire and forget — the timer must never
+   * throw, and a failed sweep is a log line.
+   */
+  private pruneIfDue(): void {
+    // Off is off: while the mesh is turned off nothing sweeps, and the trees
+    // stay exactly as the person left them.
+    if (this.opts.enabled !== undefined && !this.opts.enabled()) return;
+    const settings = this.handoffSettings;
+    if (!handoffPruneDue(this.lastPruneAt, this.now(), settings.sweepMinutes)) return;
+    void this.sweepNow().catch((error: unknown) => {
+      this.opts.log?.(`mesh handoff: the prune sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 
   private get maxBundleBytes(): number {
@@ -206,6 +278,23 @@ export class HandoffWorker {
     }
     if (!/^[0-9a-f]{64}$/.test(params.sha256)) throw invalidParams("sha256 must be 64 lowercase hex characters");
     const repo = await this.resolveRepo(policy, params.repoCwd);
+    // The per-peer cap counts landed worktrees, not uploads: a peer that keeps
+    // handing work here would otherwise fill the repo's .awui dir for good.
+    // At the cap, the sweep gets one chance to free an expired clean tree
+    // first; if it cannot, this handoff is refused with how to prune by hand.
+    const cap = this.handoffSettings.maxPerPeer;
+    let held = await countHandoffWorktrees(this.records, { peer: nodeId, repo });
+    if (held >= cap) {
+      await this.sweepNow(repo).catch((error: unknown) => {
+        this.opts.log?.(`mesh handoff: the cap sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      held = await countHandoffWorktrees(this.records, { peer: nodeId, repo });
+      if (held >= cap) {
+        throw denied(
+          `this peer already holds ${held} handoff worktree(s) in ${repo} and mesh.handoff.max_per_peer is ${cap}; run "awui peer prune" on this machine to remove the clean expired ones, or raise the cap`,
+        );
+      }
+    }
     const open = this.openUploads(nodeId);
     if (open >= (this.opts.maxUploadsPerNode ?? HANDOFF_UPLOADS_PER_NODE)) {
       throw limit(`this peer already holds ${open} open handoff upload(s) and the cap is ${this.opts.maxUploadsPerNode ?? HANDOFF_UPLOADS_PER_NODE}`);
@@ -302,6 +391,11 @@ export class HandoffWorker {
       // --detach on purpose: a handoff is a place to work, never a branch the
       // repo's own HEAD could end up on.
       await meshGit(["worktree", "add", worktree, ref, "--detach"], { cwd: upload.repo, timeoutMs: 120_000 });
+      // Bookkeeping for the sweep, never part of the handoff's success: a
+      // record that cannot be written is a log line, and the worktree stands.
+      await this.records.add({ id, peer: nodeId, repo: upload.repo, worktree, ref, createdAt: this.now() }).catch((error: unknown) => {
+        this.opts.log?.(`mesh handoff: could not record ${worktree} for pruning: ${error instanceof Error ? error.message : String(error)}`);
+      });
       this.uploads.delete(upload.id);
       await fs.rm(upload.file, { force: true }).catch(() => undefined);
       return { worktree };

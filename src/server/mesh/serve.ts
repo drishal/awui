@@ -76,6 +76,8 @@ const CEILING_MODES: Record<string, Record<Ceiling, string>> = {
 const MAX_OPEN_KEYS = 128;
 /** The spec's per-link write pace: at most 32 fs.write calls in any sliding minute. */
 const WRITES_PER_MINUTE = 32;
+/** A handoff is a whole bundle and worktree, so the per-link pace is tighter than a file write's (P3 §2). */
+const HANDOFF_BEGINS_PER_MINUTE = 10;
 const FORBIDDEN_MODES = ["bypassPermissions", "full-access"];
 
 /**
@@ -419,6 +421,23 @@ export function serve(io: { input: Readable; output: Writable }, deps: ServeDeps
     }
     writeTimes.push(now);
   };
+
+  /** The handoffs this link began, one sliding minute: a peer cannot fill a repo's .awui dir in a burst. */
+  const beginTimes: number[] = [];
+  /** Takes one of this link's 10-per-minute handoff slots, or throws limit; a begin the worker refuses still spends it. */
+  const takeHandoffSlot = (): void => {
+    const now = Date.now();
+    for (;;) {
+      const oldest = beginTimes[0];
+      if (oldest === undefined || now - oldest < 60_000) break;
+      beginTimes.shift();
+    }
+    if (beginTimes.length >= HANDOFF_BEGINS_PER_MINUTE) {
+      throw new MeshRpcError(MeshErrorCode.limit, `this link already began ${HANDOFF_BEGINS_PER_MINUTE} handoffs in the last minute`, { code: "limit" });
+    }
+    beginTimes.push(now);
+  };
+
   let peerName: string | null = null;
   let pendingRecorded = false;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1098,6 +1117,9 @@ export function serve(io: { input: Readable; output: Writable }, deps: ServeDeps
         if (handoffs === undefined) throw new MeshRpcError(MeshErrorCode.method_not_found, `no method "${method}" is served`, { code: "method_not_found" });
         await requireCap(policy, "task.run", method, { target: p.repoCwd });
         await requireCap(policy, "fs.write", method, { target: p.repoCwd });
+        // Paced per link like fs.write: a handoff costs a bundle and a worktree,
+        // and a burst would fill the repo's .awui dir before any sweep could run.
+        takeHandoffSlot();
         const begun = await handoffs.begin(policy, nodeIdOf(client.publicKey), p);
         note({ outcome: `${begun.uploadId}, ${p.size} bytes promised` });
         return begun;
@@ -1461,7 +1483,7 @@ export async function runServeStdio(args: string[], env: NodeJS.ProcessEnv): Pro
     saved: () => savedPeers.snapshot(),
     // Ephemeral workers serve handoffs too, but from their own state: this
     // process's uploads die with the link, exactly as its tasks do.
-    handoffs: new HandoffWorker({ stateDir: config.stateDir, home: config.home, log }),
+    handoffs: new HandoffWorker({ stateDir: config.stateDir, home: config.home, log, config: () => cached.mesh, enabled: () => cached.on }),
     ...(forced !== undefined ? { forced } : {}),
     terms: termTerms,
     log,

@@ -18,18 +18,19 @@ import { hostname, homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { encodeQr, qrToTerminal } from "../../shared/qr.js";
 import { ConfigError, loadConfig } from "../config.js";
-import { UserConfigError, configDir, configEnv, meshConfig, meshEnabled, readUserConfig, type MeshConfig } from "../user-config.js";
+import { UserConfigError, configDir, configEnv, meshConfig, meshEnabled, meshHandoffSettings, readUserConfig, type MeshConfig } from "../user-config.js";
 import { ATTACH_PREFIX, socketPath } from "./attach.js";
 import { AuditLog } from "./audit.js";
 import type { MeshApprovalDecision } from "./approvals.js";
 import { clientHandshake, SAS_CONTEXT } from "./handshake.js";
 import { exportFromPeer, fetchPeerWork, meshGit } from "./handoff.js";
+import { HandoffRecords, pruneHandoffs, type PruneResult } from "./handoff-prune.js";
 import { loadOrCreateIdentity, nodeIdOf, sasOf, type NodeIdentity } from "./identity.js";
 import { PeerManager } from "./manager.js";
 import { decodeInviteCode, inviteMac } from "./pairing.js";
 import { PeerPeersStore, mergePeers, type MeshPeerEntry } from "./peer-store.js";
 import { expandRoot, resolvePolicies } from "./policy.js";
-import { PinStore } from "./pins.js";
+import { PinStore, type PinSnapshot } from "./pins.js";
 import { connectTls } from "./tls.js";
 import { MeshErrorCode, MeshRpcError, RpcPeer } from "./rpc.js";
 import { runServeStdio } from "./serve.js";
@@ -55,6 +56,7 @@ Usage:
   awui peer list                            The configured peers and what is pinned about them
   awui peer test <name>                     Handshake and peer.info, without opening a task
   awui peer remove <name>                   Forget a peer: drop its outbound, inbound and pending pins
+  awui peer prune [--dry-run]               Prune finished handoff worktrees: clean, expired ones only
   awui peer log [--peer <name>] [--tail N]  The audit log of decisions this node made
   awui peer ls <name> <path>                A folder on a peer: names, types, sizes
   awui peer cat <name> <path>               A file on a peer, raw to stdout (at most 4 MiB)
@@ -138,15 +140,18 @@ interface Flags {
   pubkey: string | null;
   /** `bootstrap --run`: run the printed steps over ssh after asking. */
   run: boolean;
+  /** `prune --dry-run`: list what the sweep would remove and what it keeps, and change nothing. */
+  dryRun: boolean;
 }
 
-const emptyFlags = (): Flags => ({ yes: false, policy: null, peer: null, tail: null, name: null, ttl: null, forLink: false, addresses: [], root: null, repo: null, pubkey: null, run: false });
+const emptyFlags = (): Flags => ({ yes: false, policy: null, peer: null, tail: null, name: null, ttl: null, forLink: false, addresses: [], root: null, repo: null, pubkey: null, run: false, dryRun: false });
 
 /**
  * One command line, parsed strictly: its positional words and its flags, in any
  * order, with nothing else. The value-taking flags are named per command, and
- * so are the bare ones (`--yes`/`-y` everywhere; `--run` only for bootstrap) —
- * a flag a command does not take is a usage error, never an ignored word.
+ * so are the bare ones (`--yes`/`-y` everywhere; `--run` only for bootstrap,
+ * `--dry-run` only for prune) — a flag a command does not take is a usage
+ * error, never an ignored word.
  * Returns the error to print instead when the line is wrong — an unknown flag
  * is a usage error, never a best-effort read.
  */
@@ -157,6 +162,7 @@ function parseLine(args: string[], valueFlags: string[], bareFlags: string[] = [
     const arg = args[i] as string;
     if (bareFlags.includes(arg)) {
       if (arg === "--run") flags.run = true;
+      else if (arg === "--dry-run") flags.dryRun = true;
       else flags.yes = true;
       continue;
     }
@@ -273,6 +279,16 @@ export async function runPeerCli(args: string[], io: PeerCliIo): Promise<number>
       const read = settings(io.env);
       if ("error" in read) return fail(read.error, EXIT_CONFIG);
       return logCommand(io, read, parsed);
+    }
+    case "prune": {
+      // Local state only: like `remove`, it works with the mesh off, because
+      // what it cleans up is this node's own disk, not a link.
+      const parsed = parseLine(rest, [], ["--dry-run"]);
+      if ("error" in parsed) return failUsage(parsed.error);
+      if (parsed.words.length > 0) return failUsage(`unexpected word ${parsed.words[0]}`);
+      const read = settings(io.env);
+      if ("error" in read) return fail(read.error, EXIT_CONFIG);
+      return pruneCommand(io, read, parsed.flags.dryRun);
     }
     case "remove": {
       const parsed = parseLine(rest, []);
@@ -494,6 +510,61 @@ async function listCommand(io: PeerCliIo, read: Settings): Promise<number> {
   }
   if (snapshot.pending.length > 0) {
     io.out(`pending requests: ${snapshot.pending.map((p) => `${p.name} (accept with --policy <p>)`).join(", ")}`);
+  }
+  return EXIT_OK;
+}
+
+/**
+ * Pins whose peer name is neither in config.yml nor in peers.json, and older
+ * than the keep window. A pin is a trust record, so the sweep never deletes
+ * one: this listing names it and the command a person runs to drop it.
+ */
+function stalePins(snapshot: PinSnapshot, peers: MeshPeerEntry[], olderThanMs: number, now: number): string[] {
+  const known = new Set(peers.map((peer) => peer.name.toLowerCase()));
+  const names = new Set<string>();
+  for (const pin of [...snapshot.outbound, ...snapshot.inbound]) {
+    if (known.has(pin.name.toLowerCase())) continue;
+    if (now - pin.pinnedAt < olderThanMs) continue;
+    names.add(pin.name);
+  }
+  return [...names].sort();
+}
+
+/**
+ * `awui peer prune [--dry-run]`: the sweep over what finished handoffs left on
+ * this machine. A worktree older than `mesh.handoff.keep_days` goes with its
+ * ref only when its tree is clean and still at the handoff ref; everything
+ * else is kept and said why. Stale pins are listed, never removed.
+ */
+async function pruneCommand(io: PeerCliIo, read: Settings, dryRun: boolean): Promise<number> {
+  const settings = meshHandoffSettings(read.mesh);
+  const keepMs = settings.keepDays * 86_400_000;
+  const log = (message: string): void => io.err(`awui peer prune: ${message}`);
+  const records = HandoffRecords(path.join(read.stateDir, "mesh", "handoffs.json"), log);
+  let result: PruneResult;
+  try {
+    result = await pruneHandoffs({ records, keepMs, dryRun, log });
+  } catch (error) {
+    io.err(`awui peer prune: ${error instanceof Error ? error.message : String(error)}`);
+    return EXIT_FAILED;
+  }
+  for (const record of result.removed) io.out(`${dryRun ? "would remove" : "removed"} ${record.worktree}`);
+  for (const entry of result.kept) io.out(`kept ${entry.record.worktree} — ${entry.detail}`);
+  for (const record of result.forgotten) io.out(`${dryRun ? "would drop the record for" : "dropped the record for"} ${record.worktree} (already gone)`);
+  if (result.removed.length === 0 && result.kept.length === 0 && result.forgotten.length === 0) io.out("No handoff worktrees are recorded here.");
+  io.out(
+    dryRun
+      ? `dry run: ${result.removed.length} worktree(s) would be removed, ${result.kept.length} kept (keep_days ${settings.keepDays}).`
+      : `${result.removed.length} worktree(s) removed, ${result.kept.length} kept (keep_days ${settings.keepDays}).`,
+  );
+  try {
+    const snapshot = await PinStore(path.join(read.stateDir, "mesh", "pins.json")).snapshot();
+    for (const name of stalePins(snapshot, configuredPeers(read), keepMs, Date.now())) {
+      io.out(`stale pin "${name}": no configured peer by that name; remove it with \`awui peer remove ${name}\``);
+    }
+  } catch (error) {
+    // A broken pins file is reported, never reset and never a reason to skip the worktrees.
+    io.err(`awui peer prune: the pins file could not be read: ${error instanceof Error ? error.message : String(error)}`);
   }
   return EXIT_OK;
 }

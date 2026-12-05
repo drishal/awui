@@ -255,6 +255,21 @@ const meshSchema = z
     max_hops: z.literal(1).optional(),
     max_remote_tasks: z.number().int().min(1).max(64).optional(),
     chats: z.enum(["lead-only", "all"]).optional(),
+    /**
+     * The sweep that prunes finished handoff worktrees here (docs/mesh.md,
+     * "Pruning handoffs"): how many days keep one, how many an arriving peer may
+     * hold per repo, and how often the daemon sweeps. `keep_days: 0` prunes at
+     * the next sweep; `sweep_minutes: 0` turns the timer off (the start-of-run
+     * sweep and `awui peer prune` still run).
+     */
+    handoff: z
+      .object({
+        keep_days: z.number().min(0).max(3650).optional(),
+        max_per_peer: z.number().int().min(1).max(256).optional(),
+        sweep_minutes: z.number().int().min(0).max(1440).optional(),
+      })
+      .strict()
+      .optional(),
     // How long a daemon-mode task with no attached link stays once settled (hours).
     detached_ttl_hours: z.number().int().min(1).max(720).optional(),
     // The direct TLS listener (P2): off unless an address is named. "0.0.0.0"
@@ -719,6 +734,32 @@ export function meshConfig(c: UserConfig | undefined): MeshConfig | undefined {
  */
 export function meshDetachedTtlHours(c: UserConfig | undefined): number {
   return c?.mesh?.detached_ttl_hours ?? 24;
+}
+
+/** The handoff sweep's defaults, shared by the schema's comment, the worker, and the CLI. */
+export const MESH_HANDOFF_DEFAULTS = { keepDays: 7, maxPerPeer: 10, sweepMinutes: 60 } as const;
+
+/** config.yml's `mesh.handoff` with the defaults applied (the sweep reads it fresh on every tick). */
+export interface MeshHandoffSettings {
+  /** How many days a finished handoff worktree is kept before it may be pruned; 0 prunes at the next sweep. */
+  keepDays: number;
+  /** How many live handoff worktrees one peer may hold in one repo before `handoff.begin` is refused. */
+  maxPerPeer: number;
+  /** How often the daemon sweeps; 0 turns the periodic sweep off. */
+  sweepMinutes: number;
+}
+
+/**
+ * The handoff sweep's settings from a parsed mesh block. Pure, so the worker's
+ * sweep, its begin cap, and `awui peer prune` read one wording of the defaults.
+ */
+export function meshHandoffSettings(mesh: MeshConfig | undefined): MeshHandoffSettings {
+  const block = mesh?.handoff;
+  return {
+    keepDays: block?.keep_days ?? MESH_HANDOFF_DEFAULTS.keepDays,
+    maxPerPeer: block?.max_per_peer ?? MESH_HANDOFF_DEFAULTS.maxPerPeer,
+    sweepMinutes: block?.sweep_minutes ?? MESH_HANDOFF_DEFAULTS.sweepMinutes,
+  };
 }
 
 /**

@@ -81,14 +81,23 @@ interface ServiceStores {
 
 let serviceStores: ServiceStores | null = null;
 
-function acquireStores(deps: { stateDir: string; home: string }): ServiceStores {
+function acquireStores(deps: { stateDir: string; home: string; config: () => MeshConfig | undefined; enabled: () => boolean; log: (message: string) => void }): ServiceStores {
   if (serviceStores === null) {
+    const handoffs = new HandoffWorker({ stateDir: deps.stateDir, home: deps.home, config: deps.config, enabled: deps.enabled, log: deps.log });
     serviceStores = {
       approvals: new ApprovalQueue(),
       invites: new InviteStore(),
-      handoffs: new HandoffWorker({ stateDir: deps.stateDir, home: deps.home, log: () => undefined }),
+      handoffs,
       users: 0,
     };
+    // A start reconciles what earlier runs left behind: the periodic sweep is
+    // one window away, and a leftover is exactly what this is for (it keeps any
+    // tree that holds work). A mesh that is off here sweeps nothing at all.
+    if (deps.enabled()) {
+      void handoffs.sweepNow().catch((error: unknown) => {
+        deps.log(`the handoff sweep at startup failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
   }
   serviceStores.users++;
   currentApprovals = serviceStores.approvals;
@@ -129,7 +138,7 @@ export function startMeshAttach(deps: MeshAttachDeps): MeshAttachHandle {
   // The two P2 stores are the service's, not a link's: every attached link and
   // the owner-facing CLI/REST surfaces see the same pending cards and invites —
   // and so does the TLS listener, which shares the same pair.
-  const stores = acquireStores({ stateDir: deps.stateDir, home: deps.home });
+  const stores = acquireStores({ stateDir: deps.stateDir, home: deps.home, config: deps.config, enabled: deps.enabled, log });
   const approvals = stores.approvals;
   const invites = stores.invites;
   let identity: Promise<NodeIdentity> | null = null;
@@ -275,7 +284,7 @@ export function startMeshTls(deps: MeshTlsDeps): MeshAttachHandle {
   // The same pair of P2 stores the attach socket waits on: a card raised over
   // TLS is answered from the same CLI/REST surfaces, and one invite store
   // serves both, so a join over TLS and an invite minted from the CLI agree.
-  const stores = acquireStores({ stateDir: deps.stateDir, home: deps.home });
+  const stores = acquireStores({ stateDir: deps.stateDir, home: deps.home, config: deps.config, enabled: deps.enabled, log });
   let identity: Promise<NodeIdentity> | null = null;
   let listener: TlsListener | null = null;
   /** The certificate the running listener serves; a different one is a restart. */

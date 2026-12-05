@@ -233,6 +233,7 @@ awui peer list                         config.yml's and saved peers, with their 
 awui peer test <name>                  handshake + peer.info, without opening a task
 awui peer remove <name>                forget a peer: drop its pins and saved entry (config.yml stays yours)
 awui peer log [--peer <name>] [--tail N]   the audit log of decisions this node made
+awui peer prune [--dry-run]            prune finished handoff worktrees (clean, expired ones only)
 awui peer ls <name> <path>             a folder on a peer: names, types, sizes
 awui peer cat <name> <path>            a peer file's bytes, raw to stdout (at most 4 MiB)
 awui peer tasks <name>                 the peer's live tasks (its awui service runs them)
@@ -517,9 +518,10 @@ tree changes:
    `handoff.chunk` / `handoff.finish` — the worker checks size and sha256, runs
    `git bundle verify`, fetches into `refs/awui/handoff/<id>` of the repo at
    `peerRepo` (inside its policy's roots and a git repo), and adds a detached
-   worktree `<repo>/.awui/handoff-<id>`. Every git call is argv-only (no shell)
-   with hooks disabled (`core.hooksPath=/dev/null`), protocol writes refused,
-   and `GIT_CONFIG_NOSYSTEM=1`; incomplete uploads are reaped after 15
+   worktree `<repo>/.awui/handoff-<id>`, recorded for the sweep below. Every
+   git call is argv-only (no shell) with hooks disabled
+   (`core.hooksPath=/dev/null`), protocol writes refused, and
+   `GIT_CONFIG_NOSYSTEM=1`; incomplete uploads are reaped after 15
    minutes (on the worker's own periodic sweep, not only when a later handoff
    happens to run), and a peer runs at most 2 concurrent uploads.
 4. The leader opens a remote task in that worktree with a brief made of the
@@ -541,6 +543,50 @@ side.
 The way back is bounded like the way in: the leader refuses an export that
 claims more than the 256 MiB cap before reading a chunk, and stops the moment
 the delivered bytes pass it — the peer's claimed size is never trusted.
+
+
+### Pruning handoffs
+
+A worktree a handoff left behind is not deleted when the remote task ends: it is
+the place the work is, and only a sweep decides when it goes. Each landing is
+recorded in `mesh/handoffs.json` of the state folder (atomic, mode 0600), with
+the peer's node id, the repo, the worktree, and its ref.
+
+The sweep keeps a worktree unless all three hold:
+
+- it is older than `mesh.handoff.keep_days` (default 7; `0` prunes at the next
+  sweep);
+- `git status --porcelain` in it is empty — untracked files included, so a file
+  a peer started writing keeps the tree;
+- its HEAD is still the handoff ref's commit. A peer that committed past the ref
+  has work to bring back with `awui peer fetch`, so the tree stays.
+
+A kept tree is reported with the reason (young, uncommitted changes, commits
+past the ref, or a worktree git refused to remove), never deleted. A removal is
+`git worktree remove` without `--force`, then `git update-ref -d` on the
+handoff ref, then `git worktree prune` for that repo. A worktree someone deleted
+by hand is pruned idempotently: its ref and record go, and a second sweep finds
+nothing.
+
+At most `mesh.handoff.max_per_peer` (default 10) live handoff worktrees from one
+peer are kept per repo. `handoff.begin` at the cap first runs the sweep for that
+repo, and refuses with the count, the cap, and `awui peer prune` if the sweep
+cannot free one. A link may also begin at most 10 handoffs a minute.
+
+The daemon sweeps when the mesh stores come up, then every
+`mesh.handoff.sweep_minutes` (default 60; `0` turns the periodic sweep off and
+leaves the start-up sweep and `awui peer prune` alone). By hand:
+
+```
+awui peer prune --dry-run   # what would go and what is kept, with the reason
+awui peer prune             # remove the clean, expired ones
+```
+
+Both run with the mesh off, because what they clean up is this machine's own
+disk. `awui peer prune` also lists pins whose peer name is in neither
+`mesh.peers` nor `peers.json` and that are older than the keep window, as
+`stale pin "<name>", remove with awui peer remove <name>`. A pin is a trust
+record, so the sweep never deletes one.
 
 ### Limits that remain
 
