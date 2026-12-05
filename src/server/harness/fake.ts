@@ -963,6 +963,30 @@ class FakeLiveChat implements LiveChat {
         await this.think("`nixpkgs-master.url = ...` is a one-liner — my grep for `= {` missed it. So total = 26 + 1 = 27.\n\nLet me verify with a count.", signal);
         await this.call({ name: "bash", args: { command: "nix eval .#inputs --apply builtins.length" }, output: "27" }, signal);
       }
+      if (/\bscript-one\b/i.test(text)) await this.codemodeScript(signal, {
+        source: "const hit = await tools.bash({ command: \"grep -o 'Ran a script' src/shared/tool-row.ts\" });\nreturn hit;",
+        inner: [{ name: "bash", args: { command: "grep -o 'Ran a script' src/shared/tool-row.ts" }, status: "ok", durationMs: 38, text: "Ran a script" }],
+        output: "Script completed\nWall time 0.1 seconds\nOutput:\nRan a script",
+      });
+      if (/\bscript-cmds\b/i.test(text)) await this.codemodeScript(signal, {
+        source: "const cmds = [\n  \"grep -n scriptSummary src/shared/tool-row.ts\",\n  \"cat src/shared/tool-row.ts\",\n];\nfor (const c of cmds) await tools.bash({ command: c });",
+        inner: [
+          { name: "bash", args: { command: "grep -n scriptSummary src/shared/tool-row.ts" }, status: "ok", durationMs: 22, text: "99:export function scriptSummary" },
+          { name: "bash", args: { command: "cat src/shared/tool-row.ts" }, status: "ok", durationMs: 14, text: "// A tool call worded as a sentence" },
+        ],
+        output: "Script completed\nWall time 0.2 seconds\nOutput:\ndone",
+      });
+      if (/\bscript-run\b/i.test(text)) {
+        await this.codemodeScript(signal, {
+          source: "await tools.bash({ command: \"cat README.md\" });\nawait tools.bash({ command: \"grep -n TODO src\" });",
+          inner: [
+            { name: "bash", args: { command: "cat README.md" }, status: "ok", durationMs: 12, text: "# awui" },
+            { name: "bash", args: { command: "grep -n TODO src" }, status: "cancelled", durationMs: 800, text: "" },
+          ],
+          hang: true,
+        });
+        return;
+      }
       if (/\bcodemode\b/i.test(text)) await this.codemode(signal);
       if (/\bslowthought\b/i.test(text)) {
         // A thought read out slowly, then a command: the row is open while it streams and folds once the call starts.
@@ -1718,8 +1742,35 @@ class FakeLiveChat implements LiveChat {
    * second idea of it; the stored messages are what Pi writes, so a reload reads the same row.
    */
   private async codemode(signal: AbortSignal): Promise<void> {
+    await this.codemodeScript(signal, {
+      source: CODEMODE_SOURCE,
+      inner: [
+        { name: "grep", args: { pattern: "sortSessions", path: "src" }, status: "ok", durationMs: 41.7, text: "src/web/session-order.ts:12" },
+        { name: "read", args: { path: "src/web/session-order.ts" }, status: "ok", durationMs: 3.2, text: "export function sortSessions() {}" },
+        { name: "read", args: { path: "tests/unit/session-order.test.ts" }, status: "error", durationMs: 1.1, text: "ENOENT: no such file or directory, open 'tests/unit/session-order.test.ts'" },
+        { name: "bash", args: { command: "npx vitest run tests/unit/session-order.test.ts" }, status: "cancelled", durationMs: 1204, text: "" },
+      ],
+      output: 'Script completed\nWall time 1.3 seconds\nOutput:\n<console_output>\nmatches: 1\n</console_output>\n==> text 1/2 <==\n{"lines":1,"cases":0,"passed":false}\n==> text 2/2 <==\ndone',
+    });
+  }
+
+  /**
+   * One Pi codemode script, as Pi sends it. `codemode` uses this with the original fixture so a reload
+   * still reads the same row; `script-one`, `script-cmds`, and `script-run` use it for the folded-title
+   * gallery. `hang` leaves the script running (the last inner call stays open) and waits for abort.
+   */
+  private async codemodeScript(
+    signal: AbortSignal,
+    options: {
+      source: string;
+      inner: Array<{ name: string; args: Record<string, unknown>; status: string; durationMs: number; text: string }>;
+      output?: string;
+      hang?: boolean;
+    },
+  ): Promise<void> {
     const id = randomUUID();
-    const args = { code: CODEMODE_SOURCE };
+    const args = { code: options.source };
+    const inner = options.inner;
     const pi = (event: Record<string, unknown>) => {
       for (const normalized of normalizeAgentEvent(event, "agent_settled")) this.emit(normalized);
     };
@@ -1727,12 +1778,6 @@ class FakeLiveChat implements LiveChat {
     this.record({ role: "assistant", content: [{ type: "toolCall", id, name: "codemode", arguments: args }], stopReason: "toolUse" });
     this.emit({ type: "assistant_end", text: "", thinking: "" });
     pi({ type: "tool_execution_start", toolCallId: id, toolName: "codemode", args });
-    const inner = [
-      { name: "grep", args: { pattern: "sortSessions", path: "src" }, status: "ok", durationMs: 41.7, text: "src/web/session-order.ts:12" },
-      { name: "read", args: { path: "src/web/session-order.ts" }, status: "ok", durationMs: 3.2, text: "export function sortSessions() {}" },
-      { name: "read", args: { path: "tests/unit/session-order.test.ts" }, status: "error", durationMs: 1.1, text: "ENOENT: no such file or directory, open 'tests/unit/session-order.test.ts'" },
-      { name: "bash", args: { command: "npx vitest run tests/unit/session-order.test.ts" }, status: "cancelled", durationMs: 1204, text: "" },
-    ];
     const record = (upTo: number) =>
       inner.slice(0, upTo).map((c, i) => ({
         id: `${id}/${i + 1}`,
@@ -1747,11 +1792,15 @@ class FakeLiveChat implements LiveChat {
       pi({ type: "tool_execution_start", toolCallId: callId, toolName: c.name, args: c.args, parentToolCallId: id });
       pi({ type: "tool_execution_update", toolCallId: id, toolName: "codemode", partialResult: { content: [], details: { calls: record(i + 1) } } });
       await this.pause(signal, 3);
-      // The last call is still going when the script throws: it never ends on its own.
+      // The last call is still going when the script throws or when the row is left running: it never ends on its own.
       if (c.status === "cancelled") break;
       pi({ type: "tool_execution_end", toolCallId: callId, toolName: c.name, result: { content: [{ type: "text", text: c.text }] }, isError: c.status === "error", parentToolCallId: id });
     }
-    const output = 'Script completed\nWall time 1.3 seconds\nOutput:\n<console_output>\nmatches: 1\n</console_output>\n==> text 1/2 <==\n{"lines":1,"cases":0,"passed":false}\n==> text 2/2 <==\ndone';
+    if (options.hang) {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      return;
+    }
+    const output = options.output ?? "Script completed\nWall time 0.2 seconds\nOutput:\ndone";
     const calls = inner.map((c, i) => ({ id: `${id}/${i + 1}`, name: c.name, args: JSON.stringify(c.args).slice(0, 200), status: c.status, durationMs: c.durationMs, ...(c.status === "error" ? { error: c.text } : {}) }));
     const nestedCalls = { calls: inner.map((c, i) => ({ id: `${id}/${i + 1}`, name: c.name, status: c.status === "cancelled" ? "unfinished" : c.status, arguments: c.args, durationMs: Math.round(c.durationMs) })), complete: true };
     this.record({ role: "toolResult", toolCallId: id, toolName: "codemode", content: [{ type: "text", text: output }], details: { calls }, nestedCalls, isError: false });
