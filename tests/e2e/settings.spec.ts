@@ -643,6 +643,8 @@ test.describe("shared look in config.yml", () => {
     await expect(picker.getByRole("button", { name: "Enter manually" })).toBeVisible();
     // The featured tiles sit two to a row at a desktop width, and every name stays on one line.
     const tiles = picker.locator(".acp-tile");
+    // Measure after the dialog's entrance has settled: its scale-in moves every box.
+    await expect.poll(async () => { const a = await tiles.nth(0).boundingBox(); const b = await tiles.nth(1).boundingBox(); return a && b ? Math.abs(a.y - b.y) : 99; }).toBeLessThan(2);
     const firstTile = await tiles.nth(0).boundingBox();
     const secondTile = await tiles.nth(1).boundingBox();
     if (!firstTile || !secondTile) throw new Error("no featured tiles");
@@ -685,7 +687,7 @@ test.describe("shared look in config.yml", () => {
     // saved id without a restart, and the harness menu carries its mark.
     await agent.getByRole("button", { name: "Upload icon for custom" }).setInputFiles({ name: "custom.svg", mimeType: "image/svg+xml", buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#8090a0"/><path d="M30 40h60" stroke="white" stroke-width="10"/></svg>') });
     await expect(agent.locator(".acp-agent-mark")).toHaveAttribute("data-icon-state", "Saved.");
-    await expect(agent.locator(".harness-mark img")).toHaveAttribute("src", /\/api\/harness-marks\/custom\.png\?v=/);
+    await expect(agent.locator(".acp-record-head .harness-mark img")).toHaveAttribute("src", /\/api\/harness-marks\/custom\.png\?v=/);
     const icon = await page.request.get(`${base}/api/harness-marks/custom.png`);
     expect(icon.status()).toBe(200);
     expect(icon.headers()['content-type']).toContain('image/png');
@@ -701,7 +703,7 @@ test.describe("shared look in config.yml", () => {
     await expect(savedAgent).toBeVisible();
     await savedAgent.getByRole("button", { name: "Advanced" }).click();
     await savedAgent.getByRole("button", { name: "Remove icon for custom" }).click();
-    await expect(savedAgent.locator(".harness-mark.is-fallback")).toBeVisible();
+    await expect(savedAgent.locator(".acp-record-head .harness-mark.is-fallback")).toBeVisible();
     expect(readFileSync(configFile, "utf8")).toContain("id: custom");
   });
   test("?settings=<section> opens Settings on that section", async ({ page }) => {
