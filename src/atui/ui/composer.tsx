@@ -680,7 +680,7 @@ export function Composer(p: {
                   <span style={{ fg: tone() }}>{sparkText()}</span>
                 </Show>
                 <Show when={kept().has("win") && winText()}>
-                  <span style={{ fg: tone() }}>{winText()}</span>
+                  <span style={{ fg: tone() }}>{winText()}{percent() !== null ? " " : ""}</span>
                 </Show>
                 <Show when={percent() !== null}>
                   <span style={{ fg: tone() }}>{ctxText()}</span>
