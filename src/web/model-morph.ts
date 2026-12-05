@@ -47,9 +47,12 @@ function clipAbove(chip: HTMLElement, owner: HTMLElement | null): HTMLElement | 
 }
 
 /** How far a clipping pane fades its content out at the far edge, read from the pane's own token (styles/settings.css):
- *  the placement must end a menu above that fade, not inside it. Zero for a clip that does not fade. */
+ *  the placement must end a menu above that fade, not inside it. Zero for a clip that does not fade, and for a pane
+ *  whose mask an open menu turned off, since a fade that is not drawn takes no room. */
 function paneFade(clip: HTMLElement): number {
-  const fade = Number.parseFloat(getComputedStyle(clip).getPropertyValue("--pane-fade"));
+  const style = getComputedStyle(clip);
+  if (style.maskImage === "none") return 0;
+  const fade = Number.parseFloat(style.getPropertyValue("--pane-fade"));
   return Number.isFinite(fade) ? fade : 0;
 }
 
@@ -128,13 +131,30 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
           const floor = headerBottom + 8;
           // A scrolling pane fades its last rows, so the menu must end above that fade as well as the bar.
           const ceiling = (bounds?.bottom ?? body.bottom) - inset - (clip ? paneFade(clip) : 0);
-          const above = chipRect.top - height - 8;
-          const below = chipRect.bottom + 8;
-          face.style.maxHeight = `${Math.max(120, ceiling - floor)}px`;
-          const availableHeight = face.offsetHeight;
-          const top = above < floor && below + availableHeight <= ceiling ? below : Math.max(floor, above);
-          face.style.bottom = "auto";
-          face.style.top = `${Math.round(top - chipRect.top)}px`;
+          if (chip.closest(".settings-pane")) {
+            // Settings scrolls a section inside its own pane, and the Save bar sits right under it: the menu has to
+            // fit that visible box, never hang off the chip into the pane's overflow. The side of the chip with more
+            // room takes it, and a catalogue taller than that room scrolls its own list. Both edges hold, so a pane
+            // scrolled under an open menu cannot cut its last row, and the menu keeps a gutter off the pane's edge.
+            const head = Math.max(floor, (bounds?.top ?? floor) + 8);
+            const aboveRoom = chipRect.top - 8 - head;
+            const belowRoom = ceiling - chipRect.bottom - 8;
+            const room = Math.max(aboveRoom, belowRoom);
+            face.style.maxHeight = `${Math.max(120, Math.min(room, ceiling - head))}px`;
+            const fit = face.offsetHeight;
+            const wanted = aboveRoom >= belowRoom ? chipRect.top - 8 - fit : chipRect.bottom + 8;
+            const top = Math.min(Math.max(head, wanted), Math.max(head, ceiling - fit));
+            face.style.bottom = "auto";
+            face.style.top = `${Math.round(top - chipRect.top)}px`;
+          } else {
+            const above = chipRect.top - height - 8;
+            const below = chipRect.bottom + 8;
+            face.style.maxHeight = `${Math.max(120, ceiling - floor)}px`;
+            const availableHeight = face.offsetHeight;
+            const top = above < floor && below + availableHeight <= ceiling ? below : Math.max(floor, above);
+            face.style.bottom = "auto";
+            face.style.top = `${Math.round(top - chipRect.top)}px`;
+          }
         }
         return;
       }
@@ -155,6 +175,9 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       face.style.bottom = "auto";
       face.style.top = `${Math.round(top - origin.top)}px`;
     };
+    // A Settings section scrolls under an open menu, and that pane's visible box is the menu's only room: the fit is
+    // measured again on each scroll, so the pane's edge never cuts the last row.
+    const pane = chip.closest<HTMLElement>(".settings-pane");
     // Content arriving late can change a card-anchored panel's height and chosen side.
     const grow = new ResizeObserver(() => measure());
     const watch = () => {
@@ -162,11 +185,13 @@ export function usePopupMorph(trigger: RefObject<HTMLElement | null>, panel: Ref
       measure();
       grow.observe(face);
       window.addEventListener("resize", measure);
+      pane?.addEventListener("scroll", measure, { passive: true });
     };
     watch();
     const unwatch = () => {
       grow.disconnect();
       window.removeEventListener("resize", measure);
+      pane?.removeEventListener("scroll", measure);
     };
     if (motionOff() || typeof face.animate !== "function") {
       delete face.dataset.morph;

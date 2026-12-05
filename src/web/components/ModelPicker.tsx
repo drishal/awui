@@ -216,11 +216,17 @@ export function ModelPicker({
     // deliberately no room below the card, so the model opens upward beside its own chip.
     const useBelow = !composer && above < 280 && below > above;
     const room = useBelow ? below : above;
-    setPlace({ below: useBelow, maxHeight: Math.max(120, Math.min(520, room)) });
+    // Inside a dialog the measured placement (model-morph) owns the height: it knows the sheet's head and the pane a
+    // Settings section scrolls in, and it sets the panel's own max-height. A second guess here would only fight it,
+    // so the stylesheet's plain cap stays until that measurement lands.
+    const measured = trigger.current.closest(".dialog-body") !== null;
+    setPlace({ below: useBelow, maxHeight: measured ? 520 : Math.max(120, Math.min(520, room)) });
     const start = flat.findIndex((m) => m.key === current);
     // Typed ahead, the first match is the one Enter takes; opened plain, the current model is.
     setActive(start >= 0 && !query ? start : 0);
-    input.current?.focus();
+    // Focusing the search must not scroll the pane under the menu: a Settings section would jump to reveal a field
+    // the placement is about to move anyway.
+    input.current?.focus({ preventScroll: true });
     input.current?.setSelectionRange(query.length, query.length);
     // Runs only when the picker opens.
   }, [open]);

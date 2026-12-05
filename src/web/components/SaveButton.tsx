@@ -35,6 +35,8 @@ export function SaveButton({ face, disabled, form, onClick }: {
     <button
       type={form ? "submit" : "button"}
       className={`btn btn-small btn-primary save-btn${saved ? " is-saved" : failed ? " is-failed" : ""}`}
+      // Which face is showing, so a bar can tell what the button already says (settings.css).
+      data-face={face}
       form={form}
       disabled={disabled}
       // Held, not disabled: focus stays on the button for the retry, and a press is ignored below.

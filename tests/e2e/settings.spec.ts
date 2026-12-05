@@ -180,6 +180,16 @@ test.describe("shared look in config.yml", () => {
     const picker = page.getByRole("dialog", { name: "Choose a model" });
     await expect(picker.getByRole("listbox", { name: "Models" })).toBeVisible();
     await expect(picker.getByRole("option", { name: /GPT-5\.5 Mini/ })).toBeVisible();
+    // The catalogue fits the pane it opens in: the pane's edge above the Save bar never cuts a row.
+    const fitted = await page.evaluate(() => {
+      const pop = document.querySelector(".model-pop")?.getBoundingClientRect();
+      const pane = document.querySelector(".settings-pane")?.getBoundingClientRect();
+      const bar = document.querySelector(".settings-bar")?.getBoundingClientRect();
+      return pop && pane && bar ? { top: pop.top, bottom: pop.bottom, paneTop: pane.top, barTop: bar.top } : null;
+    });
+    expect(fitted).not.toBeNull();
+    expect(fitted!.top).toBeGreaterThanOrEqual(fitted!.paneTop);
+    expect(fitted!.bottom).toBeLessThanOrEqual(fitted!.barTop);
     await picker.getByRole("option", { name: /GPT-5\.5 Mini/ }).click();
     await expect(allowed.getByText("fake/acme/gpt-5.5-mini", { exact: true })).toBeVisible();
     await expect(settings.getByText("All models allowed")).toHaveCount(0);
@@ -816,6 +826,34 @@ test.describe("shared look in config.yml", () => {
     await expect(settings.getByRole("slider", { name: "Chat text size" })).toBeHidden();
     // The Save bar is under the list too, so a phone can always save.
     await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+  });
+
+  test("on a phone the footer keeps its four words on one line", async ({ page }) => {
+    const { base } = ctx as NonNullable<typeof ctx>;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/?settings=agents`);
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await expect(settings).toBeVisible();
+    // Something to save is the longest the bar says: the version, "Unsaved changes", Discard and Save.
+    await settings.getByRole("switch", { name: "Agents delegate to other agents" }).click();
+    await expect(settings.locator(".settings-foot-state")).toHaveText("Unsaved changes");
+    const footer = await settings.evaluate((el) => {
+      const row = el.querySelector(".settings-bar-row");
+      // A line count from the text's own boxes: a wrapped span is still one box, and `awui v{version}` is two
+      // text nodes on one line, so count the tops the range draws, not the rects.
+      const lines = (part: Element | null) => {
+        if (!part) return 0;
+        const range = document.createRange();
+        range.selectNodeContents(part);
+        return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+      };
+      return {
+        lines: [lines(el.querySelector(".settings-version")), lines(el.querySelector(".settings-foot-state"))],
+        overflow: row ? row.scrollWidth - row.clientWidth : 1,
+      };
+    });
+    expect(footer.lines).toEqual([1, 1]);
+    expect(footer.overflow).toBeLessThanOrEqual(0);
   });
 
   test("the rail takes the keyboard: Tab reaches it and the arrows move through it", async ({ page }) => {

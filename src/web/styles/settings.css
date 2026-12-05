@@ -239,6 +239,12 @@
   gap: 8px;
 }
 
+/* The bar's words are one line each: the version, the state and the button labels never break, and a narrow
+   sheet narrows its gaps instead (the phone rule below), never its labels. */
+.settings-bar-row > .btn {
+  flex: none;
+}
+
 .settings-form {
   display: flex;
   flex-direction: column;
@@ -400,8 +406,10 @@
 
 /* What the form's state says: quiet until there is something to save. */
 .settings-foot-state {
+  flex: none;
   font-size: 12.5px;
   color: var(--muted-text);
+  white-space: nowrap;
 }
 
 
@@ -1058,9 +1066,11 @@
 }
 
 .settings-version {
+  flex: none;
   margin-right: auto;
   font-size: 12px;
   color: var(--muted-text);
+  white-space: nowrap;
 }
 
 @media (max-width: 640px) {
@@ -1118,6 +1128,48 @@
   .settings-pane .form-row {
     min-height: 54px;
     padding: 10px 14px;
+  }
+
+  /* The footer is one line: the version, the form's state, Discard and Save. A phone's sheet leaves no room for
+     the desktop's gaps and edges, so those narrow while every label stays whole; the Save button takes the width
+     of the face it wears (the desktop bar holds all four, so nothing shifts as it saves), and while it already
+     says the state the live status only stays in the accessibility tree. What cannot fit still lines up: the row
+     wraps, never a word. */
+  .settings-bar {
+    padding: 10px 8px 14px;
+  }
+
+  .settings-bar-row {
+    /* Below about 385 px the four no longer fit even tightened; the row then breaks between whole items, and
+       everything past the version keeps to the right edge instead of starting a line under the version. */
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .save-btn {
+    position: relative;
+    overflow: hidden;
+    padding-inline: 8px;
+  }
+
+  .save-btn .save-face.is-off {
+    position: absolute;
+    visibility: hidden;
+  }
+
+  /* The same box as tokens.css's .visually-hidden, which a selector cannot borrow. */
+  .settings-bar-row:has(> .save-btn:not([data-face="idle"])) .settings-foot-state {
+    position: fixed;
+    inset: 0 auto auto 0;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .settings-dialog.is-detail .settings-rail {
