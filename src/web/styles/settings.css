@@ -628,7 +628,6 @@
   min-width: 0;
 }
 
-/* The picker's rows: name, its blurb or install hint, and whether the command was found on this machine. */
 /* The picker's rows: name and status on a head row, its blurb or install hint under
    them, and whether the command was found on this machine as a pill on the right. */
 .acp-picker {
@@ -691,6 +690,7 @@
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
+  border: 1px solid transparent;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
@@ -701,6 +701,7 @@
   color: var(--ok);
 }
 .acp-picker-missing {
+  border-color: var(--hairline-strong);
   color: var(--muted-text);
 }
 /* "Custom command" closes the list and stays in view while the list scrolls. */
@@ -711,6 +712,16 @@
   padding-top: 6px;
   border-top: 1px solid var(--hairline);
   background: var(--card);
+}
+.acp-picker-custom::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 10px;
+  background: linear-gradient(to top, var(--card), transparent);
+  pointer-events: none;
 }
 .settings-add {
   align-self: flex-start;
