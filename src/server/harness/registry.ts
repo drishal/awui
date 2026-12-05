@@ -1,10 +1,10 @@
 // Adding a harness = one adapter file + one entry in `factories`.
 import { asHarnessId, HARNESS_ACCENTS, type HarnessId, type HarnessStatus } from "../../shared/protocol.js";
 import path from "node:path";
-import type { HarnessPrefs, ServerConfig } from "../config.js";
+import type { AcpAgentConfig, HarnessPrefs, ServerConfig } from "../config.js";
 import { withHarnessEnv } from "../platform-win.js";
 import { INSTANCE_FOLDER_VARS, type HarnessInstance, type InstanceBase, type LaunchSetting } from "../user-config.js";
-import { AcpAdapter } from "./acp.js";
+import { AcpAdapter, liveAcpAdapterChildren } from "./acp.js";
 import { ClaudeAdapter } from "./claude.js";
 import { CodexAdapter } from "./codex.js";
 import { DshAdapter } from "./dsh.js";
@@ -53,6 +53,18 @@ function ompDirs(config: ServerConfig, launch: LaunchSetting | undefined): { age
 
 /** A harness built from the config and the launch it runs with (its own, or an instance's in its place). */
 type Factory = (config: ServerConfig, launch: LaunchSetting | undefined) => HarnessAdapter;
+/**
+ * Whether an adapter already runs this ACP entry: the id, command line, environment, and auth method
+ * a new child would start from. Nothing else moves a child, so nothing else counts as a change.
+ */
+function sameAcpAdapter(adapter: AcpAdapter, agent: AcpAgentConfig): boolean {
+  return adapter.id === agent.id
+    && adapter.displayName === agent.name
+    && adapter.cliCommand === agent.command
+    && JSON.stringify(adapter.childArgs) === JSON.stringify(agent.args)
+    && JSON.stringify(adapter.agentConfig.env) === JSON.stringify(agent.env)
+    && adapter.authMethod === agent.authMethod;
+}
 
 const factories: Record<string, Factory> = {
   pi: (_config, launch) => new PiAdapter(launchOf(launch)),
@@ -188,6 +200,50 @@ export class HarnessRegistry {
     return [...was].filter((id) => !this.off.has(id));
   }
 
+
+  /**
+   * Apply config.yml's changed ACP list, live, without disturbing a busy agent:
+   * an added entry registers under its id at once; a changed entry whose adapter
+   * has no live child (`liveAcpAdapterChildren` is 0) is replaced; a removed one
+   * is dropped when idle. An entry that is busy (a chat of its is open) keeps its
+   * old adapter and is returned as restart-pending, so the caller says so instead
+   * of shutting a running chat down merely to apply a save.
+   */
+  syncAcpAgents(options: Pick<ServerConfig, "home" | "stateDir">, agents: AcpAgentConfig[]): { applied: HarnessId[]; pending: HarnessId[] } {
+    const wanted = new Map(agents.map((agent) => [asHarnessId(agent.id), agent]));
+    const applied: HarnessId[] = [];
+    const pending: HarnessId[] = [];
+    // Removed and changed entries first: an old adapter outlives a chat of its
+    // only as this registry's reference, and a ChatManager-owned chat keeps its
+    // own, so dropping the registry entry never closes a live writer.
+    for (const [id, adapter] of [...this.adapters]) {
+      if (!(adapter instanceof AcpAdapter)) continue;
+      const next = wanted.get(id);
+      if (next && adapter.id === id && sameAcpAdapter(adapter, next)) continue;
+      if (liveAcpAdapterChildren(id) > 0) {
+        if (!next) pending.push(id);
+        else pending.push(id);
+        continue;
+      }
+      this.adapters.delete(id);
+      this.statuses.delete(id);
+      this.checkedAt.delete(id);
+      this.inflight.delete(id);
+      if (!next) applied.push(id);
+    }
+    for (const [id, agent] of wanted) {
+      const existing = this.adapters.get(id);
+      if (existing instanceof AcpAdapter && existing.id === id && sameAcpAdapter(existing, agent)) continue;
+      if (existing && liveAcpAdapterChildren(id) > 0) continue; // counted as pending above only when it differs; identical busy entries stay as they are
+      if (existing && !(existing instanceof AcpAdapter)) continue; // a built-in or instance id cannot be taken over by an ACP entry
+      this.adapters.set(id, new AcpAdapter(agent, { home: options.home, stateDir: options.stateDir }));
+      this.statuses.delete(id);
+      this.checkedAt.delete(id);
+      this.inflight.delete(id);
+      applied.push(id);
+    }
+    return { applied, pending };
+  }
   /** Whether the person turned this harness off in Settings. */
   isOff(id: string): boolean {
     return this.off.has(asHarnessId(id));

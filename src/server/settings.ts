@@ -233,6 +233,13 @@ export function savedAcpAgent(ctx: SettingsContext, id: string): AcpAgentConfig 
 }
 
 /** The agent list as config.yml states it now, for the running registry to apply after a save (no restart). */
+/** config.yml's ACP agents as they state it now, expanded, for the running registry to apply after a save (no restart). */
+export function savedAcpAgents(ctx: SettingsContext): AcpAgentConfig[] {
+  const file = fileOf(ctx);
+  return file ? acpAgents(parseConfig(readFile(file), file), ctx.home) : [];
+}
+
+/** The agent list as config.yml states it now, for the running registry to apply after a save (no restart). */
 export function savedHarnessPrefs(ctx: SettingsContext): HarnessPrefs {
   const file = fileOf(ctx);
   return harnessPrefs(file ? parseConfig(readFile(file), file) : undefined);

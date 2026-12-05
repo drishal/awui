@@ -215,4 +215,54 @@ describe("the ACP agents settings route", () => {
     expect(JSON.stringify(res.body)).not.toContain(path.join(t.root, "state.json"));
     expect(readFileSync(path.join(t.root, "settings", "config.yml"), "utf8")).toContain("FAKE_ACP_STATE");
   });
+
+  /**
+   * A save applies live when every changed entry is idle: a new id registers at once,
+   * a changed idle one is replaced, and a removed one is dropped. The entries' own
+   * saved list is what the registry syncs, read through the same route the dialog saves.
+   */
+  it("applies an idle ACP list change live: adds, replaces, and removes idle entries", async () => {
+    config(`harnesses:\n  acp:\n    - id: acp-old\n      name: Old\n      command: ${script}\n`);
+    const agent = await signedIn(t);
+    await agent.put("/api/settings").send({
+      acpAgents: [
+        { id: "acp-old", name: "Renamed", command: script },
+        { id: "acp-new", name: "New", command: script },
+      ],
+    }).expect(200);
+    expect(t.registry.get("acp-old")?.displayName).toBe("Renamed");
+    expect(t.registry.get("acp-new")?.displayName).toBe("New");
+    // A removed entry is gone from the registry at once (nothing was open on it).
+    await agent.put("/api/settings").send({ acpAgents: [{ id: "acp-new", name: "New", command: script }] }).expect(200);
+    expect(t.registry.get("acp-old")).toBeUndefined();
+    expect(t.registry.get("acp-new")).toBeDefined();
+    // The list the dialog reads back is the saved one.
+    const view = (await agent.get("/api/settings").expect(200)).body as ServerSettings;
+    expect(view.values.acpAgents.map((a) => a.id)).toEqual(["acp-new"]);
+  });
+
+  /**
+   * A busy entry (a chat of its is open) keeps its old adapter: the save stays
+   * restart-pending instead of shutting a live writer down to apply a command.
+   */
+  it("leaves a busy ACP entry's adapter alone and keeps its save restart-pending", async () => {
+    const state = path.join(t.root, "busy.json");
+    config(`harnesses:\n  acp:\n    - id: acp-busy\n      command: ${script}\n      env:\n        FAKE_ACP_STATE: ${state}\n`);
+    // Registered the way startup would have, then a chat of its opened: its child belongs to the entry's key.
+    const startup = new AcpAdapter({ id: "acp-busy", name: "acp-busy", command: script, args: [], env: { FAKE_ACP_STATE: state }, authMethod: null }, { home: t.root, stateDir: path.join(t.root, "state") });
+    t.registry.register(startup);
+    agents.push(startup);
+    const live = await startup.openChat({ cwd: t.project });
+    chats.push(live);
+    expect(liveAcpAdapterChildren("acp-busy")).toBe(1);
+    const before = t.registry.get("acp-busy");
+    const agent = await signedIn(t);
+    await agent.put("/api/settings").send({ acpAgents: [{ id: "acp-busy", name: "acp-busy", command: script, args: ["--changed"] }] }).expect(200);
+    // The old adapter is still the one registered: its command has not changed under it.
+    expect(t.registry.get("acp-busy")).toBe(before);
+    expect(liveAcpAdapterChildren("acp-busy")).toBe(1);
+    // And config.yml holds the change, so the dialog says a restart is pending.
+    const view = (await agent.get("/api/settings").expect(200)).body as ServerSettings;
+    expect(view.restartPending).toContain("acpAgents");
+  });
 });

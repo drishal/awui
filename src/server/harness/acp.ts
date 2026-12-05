@@ -806,9 +806,14 @@ export class AcpAdapter implements HarnessAdapter {
     this.cliCommand = agent.command;
   }
 
+  /** The entry this adapter runs, for a registry that checks whether a save would change its command. */
+  get agentConfig(): AcpAgentConfig {
+    return this.agent;
+  }
+
   get authMethod(): string | null {
     return this.agent.authMethod;
-  }
+}
 
   get childArgs(): string[] {
     return this.agent.args;

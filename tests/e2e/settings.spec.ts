@@ -635,37 +635,38 @@ test.describe("shared look in config.yml", () => {
     const settings = page.getByRole("dialog", { name: "Settings" });
     await openSection(settings, "ACP agents");
     await settings.getByRole("button", { name: "Add an ACP agent" }).click();
-    const agent = settings.locator(".acp-agent").last();
+    // A custom entry starts from the picker's Custom command row: the known presets are
+    // its other choices, and the command line is one field under Advanced.
+    await settings.getByRole("button", { name: "Custom command" }).click();
+    const agent = settings.locator(".acp-record").last();
+    await agent.getByRole("button", { name: "Advanced" }).click();
     await agent.getByLabel("ACP agent id").fill("custom");
-    await agent.getByLabel("ACP agent name").fill("My custom agent");
     await agent.getByLabel("ACP agent command").fill(`${process.execPath} ${process.cwd()}/tests/fixtures/fake-acp.mjs`);
     await settings.getByRole("button", { name: "Save", exact: true }).click();
     await expect(settings.locator(".settings-foot-state").filter({ hasText: /Saved/ })).toBeVisible();
-    await agent.getByRole("button", { name: "Upload icon for My custom agent" }).setInputFiles({ name: "custom.svg", mimeType: "image/svg+xml", buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#8090a0"/><path d="M30 40h60" stroke="white" stroke-width="10"/></svg>') });
+    // A save applies the list live when the entry is idle: the icon route accepts the
+    // saved id without a restart, and the harness menu carries its mark.
+    await agent.getByRole("button", { name: "Upload icon for custom" }).setInputFiles({ name: "custom.svg", mimeType: "image/svg+xml", buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#8090a0"/><path d="M30 40h60" stroke="white" stroke-width="10"/></svg>') });
     await expect(agent.locator(".acp-agent-mark")).toHaveAttribute("data-icon-state", "Saved.");
     await expect(agent.locator(".harness-mark img")).toHaveAttribute("src", /\/api\/harness-marks\/custom\.png\?v=/);
-    // An ACP entry joins the registry on startup, not on config Save. Restart this
-    // test's own server (same settings and state dir) to check the real menu, not an invented one.
-    const proc = ctx as NonNullable<typeof ctx>;
-    const exited = new Promise<void>((resolve) => proc.server.once('exit', () => resolve()));
-    proc.server.kill('SIGTERM');
-    await exited;
-    Object.assign(proc, await startServer(path.dirname(path.dirname(configFile)), true));
     const icon = await page.request.get(`${base}/api/harness-marks/custom.png`);
     expect(icon.status()).toBe(200);
     expect(icon.headers()['content-type']).toContain('image/png');
     await page.goto(`${base}/`);
     await page.locator(".harness-row").click();
-    await expect(page.getByRole("option", { name: "My custom agent" }).locator(".harness-mark img")).toBeVisible();
+    await expect(page.getByRole("option", { name: "custom" }).locator(".harness-mark img")).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await openSection(settings, "ACP agents");
-    const savedAgent = settings.locator(".acp-agent").filter({ has: page.locator('input[aria-label="ACP agent id"][value="custom"]') });
-    await savedAgent.getByRole("button", { name: "Remove", exact: true }).click();
-    await expect(agent.locator(".harness-mark.is-fallback")).toBeVisible();
+    const reopened = page.getByRole("dialog", { name: "Settings" });
+    await expect(reopened).toBeVisible();
+    await openSection(reopened, "ACP agents");
+    const savedAgent = reopened.locator(".acp-record").filter({ hasText: "custom" });
+    await expect(savedAgent).toBeVisible();
+    await savedAgent.getByRole("button", { name: "Advanced" }).click();
+    await savedAgent.getByRole("button", { name: "Remove icon for custom" }).click();
+    await expect(savedAgent.locator(".harness-mark.is-fallback")).toBeVisible();
     expect(readFileSync(configFile, "utf8")).toContain("id: custom");
   });
-
   test("?settings=<section> opens Settings on that section", async ({ page }) => {
     const { base } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/?settings=network`);

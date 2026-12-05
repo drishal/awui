@@ -181,7 +181,7 @@ import { searchProject } from "./project-search.js";
 import type { Security } from "./security.js";
 import { makeRequireGrant, InviteStore, invitesFileOf, isGrant, GRANTS, type Grant, type GrantsOf as GrantsOfFn } from "./grants.js";
 import type { ThemeStore } from "./theme.js";
-import { normalizerSettings, readSettings, savedAcpAgent, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
+import { normalizerSettings, readSettings, savedAcpAgent, savedAcpAgents, savedHarnessPrefs, writeSettings, type Requester, type SettingsContext } from "./settings.js";
 import { NormalizerService } from "./normalizer/service.js";
 import { AcpAdapter } from "./harness/acp.js";
 import { commandsFound } from "./acp-command-detection.js";
@@ -1489,6 +1489,12 @@ export async function createApp(deps: AppDeps) {
     if (patch.harnessOrder !== undefined || patch.harnessesOff !== undefined) {
       const back = registry.setPrefs(savedHarnessPrefs(ctx));
       await Promise.all(back.map((id) => registry.recheck(id, true)));
+    }
+    // A changed ACP list applies live when every changed entry is idle: an adapter
+    // with a live child keeps its old command and the save stays restart-pending.
+    if (patch.acpAgents !== undefined) {
+      const { applied } = registry.syncAcpAgents({ home: ctx.home, stateDir: deps.stateDir ?? ctx.home }, savedAcpAgents(ctx));
+      await Promise.all(applied.map((id) => registry.recheck(String(id), true)));
     }
     if (patch.harnessCheckMinutes !== undefined) registry.watch(savedHarnessPrefs(ctx).checkMinutes);
     res.json({ ...withDefaultOrder(saved), launchEditable: onThisMachine(req, res) });
