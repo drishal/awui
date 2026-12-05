@@ -89,9 +89,14 @@ stack's checklist; a markdown plan is a notice; `plan_removed` empties it),
 option names and ids.
 
 The Settings dialog's known-agent catalogue is a dated static list in
-`src/shared/acp-presets.ts`, not a live registry request. Its entries point to
-the official ACP or CLI documentation. Review the snapshot before adding or
-updating an entry, including its command and optional environment names.
+`src/shared/acp-presets.ts`. Its entries point to the official ACP or CLI
+documentation. Review the snapshot before adding or updating an entry,
+including its command and optional environment names. Beside it, the dialog's
+**Add an ACP agent** list may show the ACP Registry: `src/server/acp-registry.ts`
+keeps one copy in the state folder (24 h), normalises each entry into this
+server's platform's command, and proxies only the registry's own CDN icons
+through a sanitiser; when the CDN cannot be reached the static list above is
+the whole catalogue. `docs/configuration.md` states the route and its rules.
 
 `src/shared/acp-command.ts` supplies the custom-command form. It supports
 quote grouping and literal escapes, without shell expansion, pipelines or

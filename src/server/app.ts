@@ -161,6 +161,7 @@ import { storedImage, rememberImage } from "./image-store.js";
 import { isHtmlRenderId, readHtmlRender, saveHtmlRender } from "./html-render.js";
 import { interactionFormDocument } from "../shared/interaction-form.js";
 import { PinnedPages } from "./pinned-pages.js";
+import { AcpRegistry, registryIconHeaders } from "./acp-registry.js";
 import { HarnessMarkStore, markRevision, markUrl } from "./harness-marks.js";
 import { ACP_AGENT_ID } from "../shared/protocol.js";
 import type { Scheme } from "../shared/theme-scheme.js";
@@ -1404,6 +1405,9 @@ export async function createApp(deps: AppDeps) {
     security.guestBrowserKey(req, res.locals.authority as string) === null && (res.locals.local === true || security.hasSession(req, res.locals.authority as string));
 
   const harnessMarks = new HarnessMarkStore(deps.stateDir);
+  // The "Add an ACP agent" dialog's registry feed (acp-registry.ts). Its constructor only names a
+  // folder: the CDN is asked when the dialog opens, never at startup.
+  const acpRegistryFeed = new AcpRegistry(deps.stateDir ?? null);
   let statusAt = 0;
   /** Every harness's status in the person's order, a custom ACP agent's uploaded icon riding on its row (built-ins draw the web's own mark). */
   const harnessStatuses = () =>
@@ -1531,6 +1535,29 @@ export async function createApp(deps: AppDeps) {
     if (!onThisMachine(req, res)) throw new ChatError(403, "local_only", "Detecting this machine's commands can only be done on the machine running the server");
     const { commands } = body(acpDetectSchema, req);
     res.json(commandsFound(commands, deps.home));
+  });
+
+  // The Add dialog's registry: this server's own copy of the ACP Registry (acp-registry.ts), fetched
+  // on the first ask and then once a day, and never at startup. Local only, like the command detection
+  // beside it: a remote device would otherwise make this machine reach the CDN on its behalf. A failed
+  // fetch is not an error here — the stale copy, or an empty `offline` list, is the answer, and the
+  // dialog falls back to the static presets.
+  app.get("/api/settings/acp/registry", requireGrant("settings.manage"), async (req, res) => {
+    if (!onThisMachine(req, res)) throw new ChatError(403, "local_only", "The ACP registry can only be read on the machine running the server");
+    res.json(await acpRegistryFeed.list());
+  });
+
+  // A registry agent's icon, proxied from the registry's own CDN: the page's `img-src 'self' data:`
+  // cannot load the CDN directly, and this route is the only place an SVG from elsewhere is copied in.
+  // It serves bytes the sanitiser accepted (an `<svg` root, no script, no foreignObject, no event
+  // attribute, no external href) as an inert image: nosniff, a sandboxing CSP, and a one-day private
+  // cache. Anything else — a foreign id, another host, an unsafe file — is a 404.
+  app.get("/api/settings/acp/registry/icons/:id.svg", requireGrant("settings.manage"), async (req, res) => {
+    if (!onThisMachine(req, res)) throw new ChatError(403, "local_only", "ACP registry icons can only be read on the machine running the server");
+    const bytes = await acpRegistryFeed.icon(req.params.id);
+    if (!bytes) throw new ChatError(404, "no_registry_icon", "No icon is cached for that agent");
+    res.set(registryIconHeaders());
+    res.send(bytes);
   });
 
   // The Settings dialog's Test for a saved ACP agent: one `initialize` handshake,

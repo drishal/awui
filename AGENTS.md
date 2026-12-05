@@ -183,6 +183,9 @@ src/server/
   image-store.ts, notify.ts, limits.ts, accounts.ts, run-command.ts, state-file.ts   Side features (see their header comments).
   agent-status.ts             The status line an agent sets for its chat (the orchestration `set_status` tool): one
                               word plus one bounded sentence, per native session, drawn in the sidebar and header.
+  acp-registry.ts             The Add dialog's ACP Registry list: fetched only when asked (8 s, 1 MiB), one entry per
+                              agent for this platform, kept a day in the state folder, and its CDN icons proxied
+                              through a sanitiser (`/api/settings/acp/registry`, `…/icons/:id.svg`; this machine only).
   orchestration/decisions.ts  The decision gate behind a delegated worker's `request_decision` tool: a recorded
                               question and answer per task (caller-stable `decisionId`, a denial's corrective reason),
                               pending across a restart, never auto-answered; the parked call and the ledger are the

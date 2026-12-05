@@ -3095,6 +3095,47 @@ export const acpTestSchema = z.object({ id: z.string().trim().min(1).max(64) }).
 export const acpDetectSchema = z.object({ commands: z.array(z.string().min(1).max(4096).regex(/^(?:\/|\\|~|[a-zA-Z0-9])[a-zA-Z0-9_@%+=:,./~^\\-]*$/, "Enter one program name or path, without arguments")).max(32).nonempty() }).strict();
 export interface AcpDetectResponse { found: Record<string, boolean>; }
 
+/**
+ * The ACP registry's one agent as the dialog may use it (src/server/acp-registry.ts): the
+ * registry's own fields, cleaned and bounded, and the launch its entry makes on THIS server's
+ * platform. Nothing is downloaded or run here: a binary launch names a program the user must
+ * install first.
+ */
+export interface AcpRegistryAgent {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  /** The registry's licence string, when it gives one (SPDX-ish, not parsed). */
+  license?: string;
+  /** https only: the agent's website, else its repository. */
+  homepage?: string;
+  /** awui's own icon route (the registry's SVG proxied through it), only when the registry gives one. */
+  icon?: string;
+  /** How this server would start it; absent when the entry makes nothing for this platform/architecture. */
+  launch?: AcpRegistryLaunch;
+}
+
+/** The command a registry entry makes on this platform: npx, then uvx, then a binary basename. */
+export interface AcpRegistryLaunch {
+  kind: "npx" | "uvx" | "binary";
+  command: string;
+  args: string[];
+  /** The fixed, non-secret values the entry carries; a registry never supplies awui a credential. */
+  env: Record<string, string>;
+}
+
+/**
+ * `live`: fetched just now; `cache`: the server's own copy (fresh, or stale after a failed fetch);
+ * `offline`: nothing at all, so the dialog shows the static presets only.
+ */
+export interface AcpRegistryResponse {
+  source: "live" | "cache" | "offline";
+  /** When the list was fetched, ISO, so the dialog can say how old it is. */
+  fetchedAt?: string;
+  agents: AcpRegistryAgent[];
+}
+
 /** A change from the Settings dialog; omitted fields stay as they are. `password: null` removes it. */
 export const settingsPatchSchema = z
   .object({
