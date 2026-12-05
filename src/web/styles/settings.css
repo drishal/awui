@@ -684,6 +684,11 @@
   .acp-field-text {
     padding-top: 0;
   }
+
+  /* A narrow form gives the variable name as much room as its masked value. */
+  .acp-env-group .launch-env-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
 }
 
 .settings-add {
