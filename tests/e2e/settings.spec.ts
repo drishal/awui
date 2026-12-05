@@ -727,13 +727,23 @@ test.describe("shared look in config.yml", () => {
     await expect(picker.getByRole("button", { name: "Enter manually" })).toBeVisible();
     // The featured tiles sit two to a row at a desktop width, and every name stays on one line.
     const tiles = picker.locator(".acp-tile");
-    // Measure after the dialog's entrance has settled: its scale-in moves every box.
-    await expect.poll(async () => { const a = await tiles.nth(0).boundingBox(); const b = await tiles.nth(1).boundingBox(); return a && b ? Math.abs(a.y - b.y) : 99; }).toBeLessThan(2);
-    const firstTile = await tiles.nth(0).boundingBox();
-    const secondTile = await tiles.nth(1).boundingBox();
-    if (!firstTile || !secondTile) throw new Error("no featured tiles");
-    expect(Math.abs(firstTile.y - secondTile.y)).toBeLessThan(2);
-    expect(secondTile.x - firstTile.x).toBeGreaterThan(100);
+    // Measure after the dialog's entrance has settled: its rise moves every box. Detection
+    // then writes its result onto the tiles and the registry list below the grid fills in, so the
+    // dialog recenters while they are measured; a row is read only once two reads 200 ms apart agree.
+    const settledRow = async (): Promise<{ dy: number; gap: number } | null> => {
+      const read = async () => {
+        const a = await tiles.nth(0).boundingBox();
+        const b = await tiles.nth(1).boundingBox();
+        return a && b ? { a, b } : null;
+      };
+      const first = await read();
+      await page.waitForTimeout(200);
+      const second = await read();
+      if (!first || !second) return null;
+      const steady = Math.abs(first.a.y - second.a.y) < 0.5 && Math.abs(first.b.y - second.b.y) < 0.5;
+      return steady ? { dy: Math.abs(second.a.y - second.b.y), gap: second.b.x - second.a.x } : null;
+    };
+    await expect.poll(async () => { const row = await settledRow(); return row && row.gap > 100 ? row.dy : 99; }).toBeLessThan(2);
     const nameLines = await tiles.first().locator(".acp-tile-name").evaluate((el) => {
       const size = parseFloat(getComputedStyle(el).fontSize);
       const range = document.createRange();
