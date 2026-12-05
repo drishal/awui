@@ -525,8 +525,8 @@
 .acp-agent-mark {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 12px;
+  gap: 8px;
+  flex-wrap: wrap;
   color: var(--harness, var(--muted-text));
 }
 
@@ -619,13 +619,66 @@
 .acp-advanced {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
+  gap: 12px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
+  container-type: inline-size;
 }
 
-.acp-advanced > .input {
+/* One Advanced group: a small heading, then label/control rows on a two-column grid. */
+.acp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   min-width: 0;
+}
+
+.acp-group + .acp-group {
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+}
+
+.acp-group-title {
+  display: block;
+}
+
+.acp-field {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: start;
+}
+
+.acp-field-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 7px;
+}
+
+.acp-field-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.acp-env-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+@container (max-width: 520px) {
+  .acp-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .acp-field-text {
+    padding-top: 0;
+  }
 }
 
 /* The picker's rows: name and status on a head row, its blurb or install hint under
