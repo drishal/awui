@@ -449,6 +449,15 @@
   background: var(--text-2);
 }
 
+/* The mask paints the glyph: the source image (a black registry SVG, or a built-in's PNG) is not drawn,
+   the way the sidebar's rows and the harness chips hide theirs. An uploaded raster still shows. */
+.acp-tile-mark > .harness-mark:not(.is-custom) > img,
+.acp-reg-select > .harness-mark:not(.is-custom) > img,
+.acp-icon-preview > .harness-mark:not(.is-custom) > img {
+  display: block;
+  opacity: 0;
+}
+
 .acp-monogram {
   display: inline-flex;
   flex: none;

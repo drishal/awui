@@ -11,6 +11,7 @@ import {
   envTextOf,
   idProblem,
   monogramOf,
+  presetAdded,
   presetBuiltInMark,
   presetMissing,
   rowHasLaunch,
@@ -127,5 +128,13 @@ describe("the add-an-ACP-agent flow", () => {
     expect(rowHasLaunch(row, "amp-acp", [])).toBe(true);
     expect(rowHasLaunch(row, "amp-acp", ["--acp"])).toBe(false);
     expect(rowHasLaunch({ ...row, args: "--acp" }, "amp-acp", ["--acp"])).toBe(true);
+  });
+
+  it("says a preset is already in the list by its id, or by the same launch under another id", () => {
+    const row = (id: string, command: string, args: string) => ({ id, name: id, command, args, env: "", authMethod: "" });
+    expect(presetAdded(preset("antigravity"), [row("antigravity", "agy", "acp")])).toBe(true);
+    expect(presetAdded(preset("antigravity"), [row("antigravity-2", "agy", "acp")])).toBe(true);
+    expect(presetAdded(preset("antigravity"), [row("gemini", "gemini", "--acp")])).toBe(false);
+    expect(presetAdded(preset("gemini"), [])).toBe(false);
   });
 });

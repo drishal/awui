@@ -142,3 +142,8 @@ export function rowHasLaunch(row: AcpAgentRow, command: string, args: readonly s
   const rowArgs = row.args.trim() === "" ? [] : row.args.split("\n");
   return row.command.trim() === command && rowArgs.join("\n") === args.join("\n");
 }
+
+/** Whether the list already holds this preset: its id, or the same launch saved under another id. */
+export function presetAdded(preset: AcpPreset, existing: readonly AcpAgentRow[]): boolean {
+  return existing.some((row) => row.id.trim() === preset.id || rowHasLaunch(row, preset.bin, preset.args));
+}

@@ -19,6 +19,7 @@ import {
   envTextOf,
   idProblem,
   monogramOf,
+  presetAdded,
   presetBuiltInMark,
   presetMissing,
   rowHasLaunch,
@@ -277,14 +278,15 @@ export function AcpAddDialog({ existing, onAdd, onClose }: {
           <ul className={`acp-tiles${expanded ? "" : " is-closed"}`} aria-label="Featured agents">
             {gridPresets.map((item) => {
               const selected = selectedPreset?.id === item.id;
-              const missing = presetMissing(item, found);
+              const added = presetAdded(item, existing);
+              const missing = !added && presetMissing(item, found);
               return (
                 <li key={item.id}>
                   <button type="button" className={`acp-tile${selected ? " is-selected" : ""}`} aria-pressed={selected} onClick={() => setSelection({ kind: "preset", preset: item })}>
                     <span className="acp-tile-mark"><Mark icon={presetIcon(item)} harness={presetBuiltInMark(item)} name={item.name} /></span>
                     <span className="acp-tile-name">{item.name}</span>
                     <span className="acp-tile-state">
-                      {selected ? <IconCheck size={13} className="acp-tile-check" /> : missing ? "Not found" : null}
+                      {selected ? <IconCheck size={13} className="acp-tile-check" /> : added ? "Added" : missing ? "Not found" : null}
                     </span>
                   </button>
                 </li>
