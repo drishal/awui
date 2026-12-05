@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ToolItem } from "../../src/shared/protocol.js";
-import { callDuration, callTime, echoesDiff, errorLine, orchestrationTool, TOOK_AFTER_MS, toolSentence, toolWords } from "../../src/shared/tool-row.js";
+import type { ScriptCall, ToolCategory, ToolItem } from "../../src/shared/protocol.js";
+import { callDuration, callTime, echoesDiff, errorLine, orchestrationTool, scriptSummary, TOOK_AFTER_MS, toolSentence, toolWords } from "../../src/shared/tool-row.js";
 
 const WS = "/home/me/proj";
 function tool(over: Partial<ToolItem> & Pick<ToolItem, "name" | "category">): ToolItem {
@@ -319,5 +319,74 @@ describe("a call's time on its row", () => {
     expect(callDuration(running, 1_000 + TOOK_AFTER_MS - 1)).toBeUndefined();
     expect(callDuration(running, 1_000 + 4_000)).toBe("4s");
     expect(callDuration(running, 1_000 + 64_000)).toBe("1m 4s");
+  });
+});
+
+describe("a script and the calls it made from inside it", () => {
+  const inner = (id: string, category: ToolCategory, a: object, extra: Partial<ScriptCall> = {}): ScriptCall => ({ id, name: category === "command" ? "bash" : category, args: args(a), category, summary: "", paths: [], status: "done", ...extra });
+  const read = (id: string, path: string, extra: Partial<ScriptCall> = {}) => inner(id, "read", { path }, extra);
+  const bash = (id: string, command: string, extra: Partial<ScriptCall> = {}) => inner(id, "command", { command }, extra);
+  const grep = (id: string, pattern: string, extra: Partial<ScriptCall> = {}) => inner(id, "search", { pattern }, extra);
+  const script = (calls: ScriptCall[] | undefined, over: Partial<ToolItem> = {}): ToolItem => ({ ...tool({ name: "codemode", category: "other", toolKind: "script", args: "// Find the order\nconst a = await read()", ...over }), ...(calls ? { script: { calls } } : {}) });
+
+  it("falls back to what the script was for until it records a call", () => {
+    expect(toolSentence(script(undefined), WS).text).toBe("Ran a script: Find the order");
+    expect(toolSentence(script([]), WS).text).toBe("Ran a script: Find the order");
+    expect(scriptSummary(script([]), WS)).toBeUndefined();
+    // A dropped call has no name left to word, so it makes no title of its own; the badge still counts it.
+    expect(toolSentence({ ...script([]), script: { calls: [], dropped: 3 } }, WS)).toMatchObject({ text: "Ran a script: Find the order", facts: ["3 calls"] });
+  });
+
+  it("reads one call as that call's own row, in that call's tense", () => {
+    expect(toolSentence(script([read("1", `${WS}/src/app.ts`)]), WS)).toMatchObject({ verb: "Read", target: "src/app.ts", code: true, text: "Read src/app.ts", facts: ["1 call"] });
+    expect(toolSentence(script([read("1", `${WS}/src/app.ts`, { status: "running" })]), WS).text).toBe("Reading src/app.ts");
+    // A finished read on a script that still runs keeps its own past tense.
+    expect(toolSentence({ ...script([read("1", `${WS}/src/app.ts`)]), status: "running" }, WS).text).toBe("Read src/app.ts");
+    expect(toolSentence(script([grep("1", "listen", { status: "running" })]), WS).text).toBe("Searching for listen");
+  });
+
+  it("inherits none of the inner call's facts, failure, or error", () => {
+    const failed = read("1", `${WS}/src/app.ts`, { status: "error", error: "ENOENT: no such file" });
+    const sentence = toolSentence(script([failed]), WS);
+    expect(sentence).toMatchObject({ text: "Couldn't read src/app.ts", facts: ["1 call", "1 failed"] });
+    expect(sentence.failed).toBeUndefined();
+    expect(sentence.error).toBeUndefined();
+  });
+
+  it("counts calls of one kind and names them", () => {
+    const commands = script([bash("1", "grep -rn listen src"), bash("2", "cat README.md")]);
+    expect(toolSentence(commands, WS)).toMatchObject({ verb: "Ran", target: "2 commands", rest: ": grep, cat", code: false, text: "Ran 2 commands: grep, cat", facts: ["2 calls"] });
+    expect(scriptSummary(commands, WS)?.text).toBe("Ran 2 commands: grep, cat");
+    // Several calls of one kind follow the script's tense.
+    expect(toolSentence({ ...commands, status: "running" }, WS).text).toBe("Running 2 commands: grep, cat");
+    expect(toolSentence({ ...commands, status: "error" }, WS).text).toBe("Couldn't run 2 commands: grep, cat");
+    // A file is named by its basename, a search by its pattern, and each kind takes its own noun.
+    expect(toolSentence(script([read("1", `${WS}/src/app.ts`), read("2", `${WS}/src/shared/tool-row.ts`)]), WS).text).toBe("Read 2 files: app.ts, tool-row.ts");
+    expect(toolSentence(script([grep("1", "foo"), grep("2", "bar")]), WS).text).toBe("Searched for 2 patterns: foo, bar");
+  });
+
+  it("words mixed kinds as counts, in the order they first appeared", () => {
+    const mixed = script([grep("1", "sortSessions"), read("2", `${WS}/src/web/session-order.ts`), read("3", `${WS}/tests/unit/session-order.test.ts`), bash("4", "npx vitest run tests/unit/session-order.test.ts")]);
+    expect(toolSentence(mixed, WS)).toMatchObject({ verb: "Searched for 1 pattern, read 2 files, ran 1 command", target: "", code: false, facts: ["4 calls"] });
+    expect(toolSentence(mixed, WS).rest).toBeUndefined();
+    expect(toolSentence({ ...mixed, status: "running" }, WS).text).toBe("Searching for 1 pattern, reading 2 files, running 1 command");
+    expect(toolSentence({ ...mixed, status: "error" }, WS).text).toBe("Couldn't search for 1 pattern, read 2 files, run 1 command");
+    // Edit and write stay apart: their verbs differ.
+    expect(toolSentence(script([inner("1", "edit", { path: `${WS}/a.ts` }), inner("2", "edit", { path: `${WS}/b.ts` }), inner("3", "write", { path: `${WS}/c.ts` })]), WS).text).toBe("Edited 2 files, wrote 1 file");
+  });
+
+  it("cuts a list that would run long, and says a repeated name once", () => {
+    const many = script(["grep a", "cat b", "ls c", "rg d", "wc e", "sed f"].map((command, i) => bash(String(i + 1), command)));
+    expect(toolSentence(many, WS).text).toBe("Ran 6 commands: grep, cat, ls, rg, …");
+    const long = script([bash("1", `${"x".repeat(40)} a`), bash("2", `${"y".repeat(40)} b`)]);
+    expect(toolSentence(long, WS).text).toBe(`Ran 2 commands: ${"x".repeat(40)}, …`);
+    expect(toolSentence(script([bash("1", "grep a"), bash("2", "grep b")]), WS).text).toBe("Ran 2 commands: grep");
+  });
+
+  it("grows with the calls a running script has recorded", () => {
+    const item = { ...script([bash("1", "grep -rn listen src", { status: "running" })]), status: "running" as const };
+    expect(toolSentence(item, WS).text).toBe("Running grep -rn listen src");
+    const grown = { ...item, script: { calls: [...(item.script?.calls ?? []), bash("2", "cat README.md")] } };
+    expect(toolSentence(grown, WS)).toMatchObject({ text: "Running 2 commands: grep, cat", facts: ["2 calls"] });
   });
 });

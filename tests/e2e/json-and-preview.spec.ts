@@ -77,7 +77,7 @@ test("a codemode script reads as one row: its calls, its source, and what it log
   await expect(page.getByTestId("tool-row")).toHaveCount(1);
   const row = page.getByTestId("tool-row").last();
   await expect(row).toHaveAttribute("data-tool", "codemode");
-  await expect(row).toContainText("Ran a script: Find where the session list is sorted, then check its tests");
+  await expect(row).toContainText("Searched for 1 pattern, read 2 files, ran 1 command");
   await expect(row).toContainText("4 calls · 1 failed");
   // One inner call failing is the script's fact, not its outcome: the row's own mark is not a failure.
   await expect(row).not.toHaveClass(/is-failed/);

@@ -69,7 +69,7 @@ describe("a codemode script, live and reloaded", () => {
       expect(tool?.script?.calls.map((c) => [c.name, c.status])).toEqual([["grep", "done"], ["read", "done"], ["read", "error"], ["bash", "stopped"]]);
       expect(tool?.script?.calls[2]?.error).toContain("ENOENT");
       const sentence = toolSentence(tool as ToolItem, workspace.path);
-      expect(sentence.text).toContain("Ran a script: Find where the session list is sorted, then check its tests");
+      expect(sentence.text).toBe("Searched for 1 pattern, read 2 files, ran 1 command");
       expect(sentence.facts).toEqual(["4 calls", "1 failed"]);
       // An inner call's failure is a fact about the script, not the script's own outcome.
       expect(sentence.failed).toBeUndefined();

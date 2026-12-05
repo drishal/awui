@@ -6,7 +6,7 @@
 // Pure and shared (src/shared), so the web tool row, the terminal client's rows, and
 // the Tern client word a call the same way; each keeps its own layout around it.
 import { awuiOpenCodeTool } from "./awui-mcp.js";
-import type { ToolItem } from "./protocol.js";
+import type { ScriptCall, ToolItem } from "./protocol.js";
 import { toolArgs, toolFacts } from "./output-facts.js";
 import { relativePath } from "./relative-path.js";
 import { formatDuration, formatSpan } from "./time-words.js";
@@ -194,6 +194,131 @@ export function isScriptCall(item: ToolItem): boolean {
   return item.toolKind !== undefined ? item.toolKind === "script" : item.script !== undefined || item.name === "codemode";
 }
 
+/** An inner call's family: the verb its row is worded with, and the noun its count takes. */
+const CALL_KINDS = {
+  read: { verb: "read", noun: "file" },
+  edit: { verb: "edit", noun: "file" },
+  write: { verb: "write", noun: "file" },
+  command: { verb: "command", noun: "command" },
+  search: { verb: "search", noun: "pattern" },
+  fetch: { verb: "fetch", noun: "page" },
+  websearch: { verb: "websearch", noun: "query" },
+  agents: { verb: "agents", noun: "agent" },
+  other: { verb: "other", noun: "tool" },
+} as const;
+
+type CallKind = keyof typeof CALL_KINDS;
+
+/** Named calls shown in an aggregate title's list, before the rest becomes an ellipsis. */
+const NAMES_SHOWN = 4;
+
+/** An inner call's family, from the category the server stated: a page read is told from a web query by its args. */
+function scriptCallKind(call: ScriptCall): CallKind {
+  switch (call.category) {
+    case "read":
+      return "read";
+    case "edit":
+      return "edit";
+    case "write":
+      return "write";
+    case "command":
+      return "command";
+    case "search":
+      return "search";
+    case "web": {
+      const a = toolArgs(call.args);
+      return str(a.url) !== undefined || Array.isArray(a.urls) ? "fetch" : "websearch";
+    }
+    case "agent":
+      return "agents";
+    default:
+      return "other";
+  }
+}
+
+/** An inner call as the item its own row is worded from (ScriptBody.tsx builds the same one). */
+function callItem(call: ScriptCall): ToolItem {
+  return {
+    kind: "tool",
+    id: call.id,
+    name: call.name,
+    args: call.args,
+    status: call.status === "running" ? "running" : call.status === "error" ? "error" : "done",
+    output: call.error ?? "",
+    truncated: false,
+    category: call.category,
+    summary: call.summary,
+    paths: call.paths,
+  };
+}
+
+/** A call's short name for a list: a command's first word, a file's basename, else the target as it stands. */
+function callName(kind: CallKind, target: string): string {
+  const name = kind === "command" ? (target.split(/\s+/)[0] ?? target) : kind === "read" || kind === "edit" || kind === "write" ? (target.split("/").pop() ?? target) : target;
+  return name.length > COMMAND_CUT ? `${name.slice(0, COMMAND_CUT - 1)}…` : name;
+}
+
+/** The names a count is followed by: distinct, at most four, and cut once the line would run long. */
+function nameList(names: string[]): string {
+  const distinct = [...new Set(names.filter(Boolean))];
+  const shown: string[] = [];
+  let width = 0;
+  for (const name of distinct) {
+    const cost = name.length + (shown.length > 0 ? 2 : 0);
+    if (shown.length >= NAMES_SHOWN || (shown.length > 0 && width + cost > COMMAND_CUT)) break;
+    shown.push(name);
+    width += cost;
+  }
+  return `${shown.join(", ")}${shown.length < distinct.length ? ", …" : ""}`;
+}
+
+/** The verb of a call's later segment in a mixed title: lowercase, and without the "Couldn't" the first one carries. */
+function laterVerb(kind: CallKind, tense: Tense): string {
+  const verb = (VERBS[CALL_KINDS[kind].verb] as Record<Tense, string>)[tense];
+  const bare = tense === "error" ? verb.replace(/^Couldn't /, "") : verb;
+  return bare.charAt(0).toLowerCase() + bare.slice(1);
+}
+
+/**
+ * A script's title from the calls it made from inside it (Pi's codemode), so a folded row says what the script
+ * did rather than what it was written as: one call reads as that call's own row, several of one kind as a count
+ * and their names ("Ran 2 commands: grep, cat"), and mixed kinds as counts in the order they appeared
+ * ("Searched for 1 pattern, read 2 files, ran 1 command"). Undefined when it recorded no call, so the row falls
+ * back to what the script was for. A dropped call has no name left to word, so it is not counted here; the row's
+ * facts still count it.
+ */
+export function scriptSummary(item: ToolItem, workspace: string): ToolSentence | undefined {
+  const calls = item.script?.calls ?? [];
+  if (calls.length === 0) return undefined;
+  const facts = scriptFacts(item);
+  // An inner call's own tense, and none of its facts: how it went is the script's badge, not this row's.
+  const plain = (sentence: ToolSentence): ToolSentence => ({ verb: sentence.verb, target: sentence.target, ...(sentence.rest ? { rest: sentence.rest } : {}), code: sentence.code, facts, text: sentence.text });
+  if (calls.length === 1) return plain(sentenceOf(callItem(calls[0] as ScriptCall), workspace, false));
+  const groups = new Map<CallKind, ToolSentence[]>();
+  for (const call of calls) {
+    const kind = scriptCallKind(call);
+    const rows = groups.get(kind) ?? [];
+    rows.push(sentenceOf(callItem(call), workspace, false));
+    groups.set(kind, rows);
+  }
+  const tense = item.status;
+  if (groups.size === 1) {
+    const [kind, rows] = [...groups.entries()][0] as [CallKind, ToolSentence[]];
+    const verb = (VERBS[CALL_KINDS[kind].verb] as Record<Tense, string>)[tense];
+    const target = plural(rows.length, CALL_KINDS[kind].noun);
+    const named = nameList(rows.map((row) => callName(kind, row.target)));
+    const rest = named ? `: ${named}` : undefined;
+    return { verb, target, ...(rest ? { rest } : {}), code: false, facts, text: `${verb} ${target}${rest ?? ""}` };
+  }
+  // Mixed kinds: counts only, since no shared noun would name them all without a list that outgrows the row.
+  const segments = [...groups.entries()].map(([kind, rows], i) => {
+    const count = plural(rows.length, CALL_KINDS[kind].noun);
+    if (i === 0) return `${(VERBS[CALL_KINDS[kind].verb] as Record<Tense, string>)[tense]} ${count}`;
+    return `${laterVerb(kind, tense)} ${count}`;
+  });
+  return { verb: segments.join(", "), target: "", code: false, facts, text: segments.join(", ") };
+}
+
 /** "412 lines" for the output a read printed; "partial" when the harness cut it. */
 function readFacts(item: ToolItem): string[] {
   const n = lineCount(item.output);
@@ -238,6 +363,14 @@ function todoCount(args: Args): { done: number; total: number } | undefined {
  * (lines, results, +a −r) stand in, except on a failure, whose output is the error.
  */
 export function toolSentence(item: ToolItem, workspace: string): ToolSentence {
+  return sentenceOf(item, workspace);
+}
+
+/**
+ * A call as a sentence. `script` is false for a call a script made from inside itself: that record is worded by
+ * the row that holds it, and a script of scripts would otherwise recurse.
+ */
+function sentenceOf(item: ToolItem, workspace: string, script = true): ToolSentence {
   const parsed = toolFacts(item);
   const tense: Tense = item.status;
   const args = toolArgs(item.args);
@@ -270,12 +403,14 @@ export function toolSentence(item: ToolItem, workspace: string): ToolSentence {
   }
   if (item.htmlRender) return make("render", item.htmlRender.title, false, undefined, []);
 
-  // A script says what it is for and how many calls it made; its output is the script's own, not a tally to read.
-  if (isScriptCall(item)) {
+  // A script says which calls it made from inside it, or what it was for when it recorded none; its output is the
+  // script's own, not a tally to read.
+  if (script && isScriptCall(item)) {
+    const summary = scriptSummary(item, workspace);
     const purpose = scriptPurpose(scriptSource(item));
-    const sentence = purpose ? make("script_goal", purpose.text, purpose.code, undefined, []) : make("script", "", false, undefined, []);
-    const { failed: _tally, ...plain } = sentence;
-    return { ...plain, facts: scriptFacts(item) };
+    const sentence = summary ?? (purpose ? make("script_goal", purpose.text, purpose.code, undefined, []) : make("script", "", false, undefined, []));
+    const { failed: _tally, ...rest } = sentence;
+    return { ...rest, facts: scriptFacts(item) };
   }
 
   // A call about background jobs says which: the wait on them, the list looked at, the one stopped or started.

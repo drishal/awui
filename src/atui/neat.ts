@@ -18,7 +18,7 @@ import { clip } from "./format.js";
 import { spendLabel } from "./footer.js";
 import { relativePath, type Turn } from "../web/turns.js";
 import { todoEntries, type TodoEntry } from "../shared/todo-entries.js";
-import { isPlanCall, toolSentence, toolWords } from "../shared/tool-row.js";
+import { isPlanCall, isScriptCall, toolSentence, toolWords } from "../shared/tool-row.js";
 
 import { orchestrationCard } from "../shared/orchestration-card.js";
 export interface NeatRow {
@@ -123,6 +123,8 @@ export function neatRow(item: ToolItem, workspace: string): NeatRow {
     return row(subject, { ...(item.plan ? { plan: item.plan } : {}) });
   }
   if (kind === "job" || kind === "ask" || kind === "agent") return row(subject);
+  // A script (Pi's codemode) reads as the calls it made, worded by the shared sentence, not by its first line.
+  if (kind === "script" || (kind === undefined && isScriptCall(item))) return row(subject);
 
   switch (item.category) {
     case "read": {
@@ -168,14 +170,8 @@ export function neatRow(item: ToolItem, workspace: string): NeatRow {
         ...(more > 0 ? { more } : {}),
       });
     }
-    default: {
-      // A script that calls other tools: its first line of code, as a command's.
-      if (item.name === "codemode") {
-        const code = (str(a.code) ?? (item.args || item.summary)).split("\n").filter((l) => l.trim());
-        return row(code.length > 1 ? `${code[0]} …` : (code[0] ?? ""));
-      }
+    default:
       return row(item.summary || undefined);
-    }
   }
 }
 

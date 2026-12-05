@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AssistantItem, ToolItem } from "../../src/shared/protocol.js";
+import type { AssistantItem, ScriptCall, ToolItem } from "../../src/shared/protocol.js";
 import { harnessGlyph, humanise, latestThoughtLine, neatRow, rowHead, shortPath, sigmaFacts, splitComments, thinkingMeta, thoughtTitle, thoughtTokens, workRuns } from "../../src/atui/neat.js";
 
 const tool = (over: Partial<ToolItem>): ToolItem => ({
@@ -35,9 +35,20 @@ describe("atui rows, neat-render's way", () => {
     expect(humanise("lsp_diagnostics")).toBe("LSP diagnostics");
     expect(neatRow(tool({ name: "lsp_diagnostics", category: "other", summary: "src/a.ts" }), "/w")).toMatchObject({ label: "Used", detail: "src/a.ts" });
     expect(neatRow(tool({ name: "mcp__context7__resolve-library-id", category: "other", summary: "react" }), "/w")).toMatchObject({ label: "Asked", detail: "context7: resolve library id react" });
-    expect(neatRow(tool({ name: "codemode", category: "other", args: JSON.stringify({ code: "const a = await read()\nreturn a" }) }), "/w")).toMatchObject({ label: "Ran a script:", detail: "const a = await read() …" });
+    // A script with no call of its own falls back to its first line, without neat.ts adding its own " …".
+    expect(neatRow(tool({ name: "codemode", category: "other", args: JSON.stringify({ code: "const a = await read()\nreturn a" }) }), "/w")).toMatchObject({ label: "Ran a script:", detail: "const a = await read()" });
     // The server keeps a script's arguments as its source, not as JSON.
-    expect(neatRow(tool({ name: "codemode", category: "other", toolKind: "script", args: "const b = await grep()\nreturn b" }), "/w")).toMatchObject({ label: "Ran a script:", detail: "const b = await grep() …" });
+    expect(neatRow(tool({ name: "codemode", category: "other", toolKind: "script", args: "const b = await grep()\nreturn b" }), "/w")).toMatchObject({ label: "Ran a script:", detail: "const b = await grep()" });
+  });
+
+  it("words a script by the calls it made", () => {
+    const call = (id: string, name: string, category: ToolItem["category"], a: object): ScriptCall => ({ id, name, args: JSON.stringify(a), category, summary: "", paths: [], status: "done" });
+    const scripted = tool({ name: "codemode", category: "other", toolKind: "script", args: "", script: { calls: [call("1", "bash", "command", { command: "grep -rn listen src" }), call("2", "bash", "command", { command: "cat README.md" })] } });
+    expect(neatRow(scripted, "/w")).toMatchObject({ label: "Ran", glue: " ", detail: "2 commands: grep, cat", facts: ["2 calls"] });
+    // Mixed kinds carry the whole phrase in the label, since no target names them alone.
+    const mixed = { ...scripted, script: { calls: [...(scripted.script?.calls ?? []), call("3", "read", "read", { path: "/w/src/app.ts" })] } };
+    expect(neatRow(mixed, "/w")).toMatchObject({ label: "Ran 2 commands, read 1 file", facts: ["3 calls"] });
+    expect(neatRow(mixed, "/w").detail).toBeUndefined();
   });
 
   it("names an edit Edit and its path, says its scale, and previews its changed lines", () => {
