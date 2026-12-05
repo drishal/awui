@@ -573,8 +573,8 @@ the delivered bytes pass it — the peer's claimed size is never trusted.
 ### The NixOS module
 
 `contrib/nixos/awui.nix` is a system-level `services.awui` (enable, package,
-user, stateDir, port, host, readWritePaths, extraConfig) whose `mesh`
-submodule renders the mesh block into config.yml with `pkgs.formats.yaml` —
+user, stateDir, port, host, readWritePaths, environmentFiles, extraConfig) whose
+`mesh` submodule renders the mesh block into config.yml with `pkgs.formats.yaml` —
 `enable`, `name`, `listen` (host required, port default 4784) with an
 `openFirewall` that defaults to false, `policies`, and `peers`. The unit is
 hardened to what the mesh needs: `ProtectSystem=strict` with
@@ -583,7 +583,9 @@ roots are picked up automatically; workspace roots go in `readWritePaths`),
 `PrivateTmp`, `RestrictAddressFamilies AF_UNIX AF_INET AF_INET6`,
 `NoNewPrivileges`, and an `XDG_RUNTIME_DIR` (`/run/awui`, 0700) for the attach
 socket. Because config.yml is rendered, the Settings dialog cannot write it:
-user settings belong in `extraConfig` and a rebuild.
+user settings belong in `extraConfig` and a rebuild. A key does not: the rendered
+file is world-readable in the store, so it goes in `environmentFiles`, a runtime
+path systemd reads at start ([Install](install.md#secrets-on-nixos-and-home-manager)).
 
 ### home-manager
 
@@ -593,6 +595,8 @@ plus `extraConfig`; declaring either renders `~/.config/awui/config.yml` as a
 home-manager symlink, which the Settings dialog reads but never edits. Leave
 both empty to keep managing that file by hand. The NixOS firewall is NixOS's:
 the module's `openFirewall` warns under home-manager instead of pretending.
+`environmentFiles` is the same option as on NixOS, feeding the user unit's
+`Service.EnvironmentFile`; a key in `extraConfig` there is in the store too.
 
 ### bootstrap, for machines neither module manages
 

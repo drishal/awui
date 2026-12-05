@@ -4,6 +4,9 @@
 # density, sidebar_style, tool_style, status_place, font, autocollapse_sidebar, and herdr apply on the next page load, and orchestration
 # every couple of seconds. Environment
 # variables (PORT, HOST, AUTH_USERNAME, ...) win over this file.
+# The file can hold keys and a login, so keep it mode 0600 and never render it
+# from a Nix value: a rendered config.yml is world-readable in /nix/store. The
+# Nix modules take environment files instead (docs/install.md, "Secrets").
 
 # Port for the UI and API (1024-65535).
 port: 4783

@@ -179,3 +179,50 @@ git pull && npm ci && npm run build && systemctl --user restart awui   # update
 **Coming from agent-web-ui** (the old name): the state folder moves itself to `$XDG_STATE_HOME/awui` and the settings folder to `~/.config/awui/` on the first start, so the sign-in, devices, pins, checkpoints, config.yml, and theme.yml carry over. `npm run service -- install` replaces the old `agent-web-ui` unit it installed with `awui`. A home-manager setup renames `systemd.user.services.agent-web-ui` to `awui` itself (stop the old unit first, or both will want the port).
 
 `npm start` keeps working either way.
+
+## Secrets on NixOS and home-manager
+
+Neither Nix module takes a key as a Nix value. A rendered `config.yml` lands in
+`/nix/store`, where every local user can read it, so a key in `extraConfig` is
+published. Both modules instead take `environmentFiles`: paths that systemd
+reads into the unit's environment when it starts (`EnvironmentFile=`), one
+`KEY=VALUE` line each. The file is read where it lives, so name a runtime path —
+an agenix or sops-nix secret's `.path`, or a file you place yourself. A Nix path
+(`./secret.env`) would be copied into the store and is not a string, so the
+option refuses it, and a store path is refused by an assertion. The unit warns
+by name when `extraConfig` holds a key that looks like a credential (a name with
+`api_key`, `token`, `secret`, or `password`).
+
+```nix
+# agenix: one file of KEY=VALUE lines, decrypted at boot.
+age.secrets.awui-env = { file = ./secrets/awui-env.age; };   # root-owned by default
+services.awui.environmentFiles = [ config.age.secrets.awui-env.path ];
+
+# sops-nix: a template renders the same file from your sops secrets.
+sops.secrets.TYPESAFE_API_KEY = { };
+sops.secrets.CMD_API_KEY = { };
+sops.templates."awui.env" = {
+  content = ''
+    TYPESAFE_API_KEY=${config.sops.placeholder.TYPESAFE_API_KEY}
+    CMD_API_KEY=${config.sops.placeholder.CMD_API_KEY}
+  '';
+};
+services.awui.environmentFiles = [ config.sops.templates."awui.env".path ];
+```
+
+The NixOS unit reads the files as root before it drops privileges, so they may be
+root-only; the home-manager unit runs as you, so you must be able to read them.
+The variables awui itself reads are `TYPESAFE_API_KEY` and `CMD_API_KEY` (the
+optional tool-card normalizer's keys; each wins over `config.yml`), plus
+`AUTH_USERNAME` and `AUTH_PASSWORD` (the login for other devices, when
+`config.yml` holds none; the pair is required together).
+The normalizer's `cloudflare_api_token` (Workers AI) has no environment
+alternative: leave `extraConfig` empty and keep that one key in a hand-written
+`~/.config/awui/config.yml` (mode 0600) if you use that backend, or pick another
+normalizer backend.
+
+Under home-manager the option is the same one (`services.awui.environmentFiles`,
+the user unit's `Service.EnvironmentFile`). This module declares a systemd unit
+only: on darwin nothing starts awui, and launchd has no environment file, so run
+the server from a shell that exports the variables, or point a `launchd.user.agents`
+entry at a wrapper script that does.

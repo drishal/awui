@@ -7,13 +7,17 @@ with lib;
 # pkgs.formats.yaml, so the file awui reads stays declarative: a rebuild
 # changes policy and peers, and nothing on the running machine edits it (the
 # Settings dialog cannot save here — put user settings in extraConfig and
-# rebuild). Because the config is rendered, it carries no secrets.
+# rebuild). The rendered file is world-readable in the Nix store, so no secret
+# goes in it: environmentFiles names a runtime file the unit reads at start (an
+# agenix or sops-nix secret), and a key left in extraConfig is named in a
+# warning.
 #
 #   services.awui = {
 #     enable = true;
 #     # package = ...;              # a checkout built with `npm ci && npm run build`
 #     #                              # (bin/awui on its PATH output), or the compiled binary
 #     readWritePaths = [ "/srv/code" ];   # every folder agents work in
+#     # environmentFiles = [ config.age.secrets.awui-env.path ];  # keys, read at start
 #     mesh = {
 #       enable = true;
 #       listen = { host = "192.168.1.10"; };   # inbound direct-TLS links; omit for a leader-only node
@@ -136,6 +140,31 @@ let
   # Every folder the service may write: state, workspace roots, and the roots
   # the mesh policies name (absolute only; ~ makes no sense for a system user).
   policyRoots = flatten (mapAttrsToList (_: policy: policy.roots or [ ]) cfg.mesh.policies);
+
+  # A key name that looks like a credential, wherever it nests in extraConfig (attributes and lists).
+  # The rendered config.yml sits in the store, readable by every local user, so
+  # each such path is worth a warning instead of a silent leak.
+  secretWords = [ "api_key" "token" "secret" "password" ];
+  secretKeyPaths = attrs: prefix:
+    concatMap
+      (name:
+        let
+          value = attrs.${name};
+          path = if prefix == "" then name else "${prefix}.${name}";
+        in
+        optional (isString value && value != "" && any (word: hasInfix word (toLower name)) secretWords) path
+        ++ (
+          if isAttrs value then
+            secretKeyPaths value path
+          else if isList value then
+            concatLists (genList
+              (i: if isAttrs (elemAt value i) then secretKeyPaths (elemAt value i) "${path}[${toString i}]" else [ ])
+              (length value))
+          else
+            [ ]
+        ))
+      (attrNames attrs);
+  extraConfigSecrets = secretKeyPaths cfg.extraConfig "";
 in
 {
   options.services.awui = {
@@ -184,10 +213,32 @@ in
       example = [ "/srv/code" ];
     };
 
+    environmentFiles = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "/run/secrets/awui.env" ];
+      description = ''
+        Files systemd reads into the unit's environment when it starts
+        (`EnvironmentFile=`, one KEY=VALUE line each). The file is read where it
+        lives at that moment, so a secret stays out of /nix/store: name a runtime
+        path such as an agenix secret (`config.age.secrets.awui-env.path`), a
+        sops-nix one (`config.sops.secrets.awui-env.path`), or a sops template
+        (`config.sops.templates."awui.env".path`). A Nix path (`./secret.env`)
+        would be copied into the store and is not a string, so it is refused; a
+        file built by Nix is a store path and an assertion refuses it.
+        awui reads TYPESAFE_API_KEY and CMD_API_KEY (the tool-card normalizer's
+        keys, which win over config.yml) and AUTH_USERNAME with AUTH_PASSWORD (the
+        login for other devices) from these files. systemd reads them as root
+        before it drops privileges, so they may be root-only. config.yml carries
+        the other settings; a key in extraConfig lands in the world-readable
+        store instead.
+      '';
+    };
+
     extraConfig = mkOption {
       type = settingsFormat.type;
       default = { };
-      description = "config.yml keys merged over the ones above (recursively; extraConfig wins). The Settings dialog cannot write a rendered config, so user settings belong here.";
+      description = "config.yml keys merged over the ones above (recursively; extraConfig wins). The Settings dialog cannot write a rendered config, so user settings belong here. A key or token does not: it would be world-readable in /nix/store, so give it to environmentFiles instead.";
     };
 
     mesh = meshOpts;
@@ -204,7 +255,18 @@ in
           assertion = (cfg.mesh.listen.host != null) -> !(hasInfix "localhost" cfg.mesh.listen.host);
           message = "services.awui.mesh.listen.host binds the direct-TLS listener; a hostname that resolves to loopback would answer on the loopback interface only. Use the machine's LAN address (or 0.0.0.0, which the doctor warns about).";
         }
+        {
+          assertion = all (file: !(hasPrefix "/nix/store/" file)) cfg.environmentFiles;
+          message = "services.awui.environmentFiles names a path under /nix/store, where every local user can read it and Nix records it before the unit starts. Point it at a runtime path instead: an agenix or sops-nix secret's .path, or a file you place yourself.";
+        }
       ];
+
+      warnings = optional (extraConfigSecrets != [ ]) ''
+        services.awui.extraConfig sets ${concatStringsSep ", " extraConfigSecrets}: a name that looks like a credential,
+        and the config.yml it renders sits in /nix/store, where every local user can read it. Keep the "KEY=VALUE" line
+        in a file outside the store and name it here instead: environmentFiles = [ config.age.secrets.awui-env.path ]
+        (TYPESAFE_API_KEY and CMD_API_KEY for the tool-card normalizer, AUTH_USERNAME and AUTH_PASSWORD for the login).
+      '';
 
       users.groups = mkIf (cfg.group == "awui") { awui = { }; };
       users.users = mkIf (cfg.user == "awui") {
@@ -241,6 +303,9 @@ in
             "AWUI_STATE_DIR=${cfg.stateDir}"
             "XDG_RUNTIME_DIR=/run/awui"
           ];
+          # Keys the server reads from its environment come from a file read at
+          # start, so no secret is ever rendered into the store.
+          EnvironmentFile = cfg.environmentFiles;
           # The attach socket: /run/awui/awui-mesh.sock, 0600 in this 0700 directory.
           RuntimeDirectory = "awui";
           RuntimeDirectoryMode = "0700";
