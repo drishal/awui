@@ -713,6 +713,26 @@
   letter-spacing: var(--tracking-tight);
 }
 
+/* A dialog that says what it decides, in one line under its title: the close button lines up with
+   the title rather than the middle of both lines. */
+.dialog-head:has(.dialog-subtitle) {
+  align-items: flex-start;
+}
+
+.dialog-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dialog-subtitle {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
 .dialog-actions {
   display: flex;
   justify-content: flex-end;

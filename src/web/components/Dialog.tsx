@@ -17,8 +17,10 @@ function sheetLayout(): boolean {
  * On a phone it is a bottom sheet (styles/phones.css): a handle on top, and a drag
  * down on the handle or the title closes it.
  */
-export function Dialog({ title, onClose, children, className, closeLocked = false, ownerRef, returnFocus, morphFrom }: {
+export function Dialog({ title, subtitle, onClose, children, className, closeLocked = false, ownerRef, returnFocus, morphFrom }: {
   title: string;
+  /** One line under the title saying what the dialog decides; most dialogs need none. */
+  subtitle?: string;
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
@@ -122,7 +124,10 @@ export function Dialog({ title, onClose, children, className, closeLocked = fals
         <div ref={grip} className="sheet-grip">
           <div className="sheet-handle" aria-hidden="true" />
           <header className="dialog-head">
-            <h2>{title}</h2>
+            <div className="dialog-head-text">
+              <h2>{title}</h2>
+              {subtitle ? <p className="dialog-subtitle">{subtitle}</p> : null}
+            </div>
             <button type="button" className="icon-btn" aria-label="Close" title={closeLocked ? "Close when saving finishes" : "Close"} aria-disabled={closeLocked || undefined} disabled={closeLocked} onClick={finish}>
               ✕
             </button>

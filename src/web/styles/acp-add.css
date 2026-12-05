@@ -1,0 +1,645 @@
+/* The Add an ACP agent dialog (AcpAddDialog): a step track, the featured preset
+   tiles, the ACP registry's rows, and the three steps' fields. Everything here
+   reuses the settings and dialog pieces — the card, the buttons, the fields, the
+   section label — and adds only the parts this dialog is the first to need. */
+
+.acp-add-dialog {
+  width: min(720px, calc(100vw - 32px));
+}
+
+/* The footer rests on the dialog's bottom edge while a step scrolls, so the body's own
+   bottom padding goes: the footer carries that edge. */
+.acp-add-dialog .dialog-body {
+  padding-bottom: 0;
+}
+
+/* --- the step track: one segmented-looking strip, its current step raised --------- */
+
+.acp-steps {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 14px;
+  padding: 3px;
+  border-radius: var(--r-control);
+  background: var(--hover);
+  list-style: none;
+}
+
+.acp-steps > li {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.acp-step {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: calc(var(--r-control) - 2px);
+  background: none;
+  color: var(--muted-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  /* The raised face fades in on the step that receives it; a step's own face leaves with its element. */
+  transition:
+    background-color var(--dur-hover) ease-out,
+    color var(--dur-hover) ease-out;
+}
+
+/* A step behind the current one is a way back; the ones ahead are not clickable at all. */
+.acp-step.is-done {
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.acp-step.is-done:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.acp-step:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.acp-step[aria-current="step"] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow-soft);
+}
+
+.acp-step-num {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.acp-step[aria-current="step"] .acp-step-num {
+  border-color: transparent;
+  background: var(--text);
+  color: var(--bg);
+}
+
+/* A finished step's number gives way to its check: progress, in the one hue the app gives an outcome. */
+.acp-step.is-done .acp-step-num {
+  border-color: transparent;
+  color: var(--ok);
+}
+
+.acp-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- step 1: the featured grid, the divider, the toolbar and the registry -------- */
+
+.acp-add-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* The app's section label (a picker's heading), not a field label. */
+.acp-add-label {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+
+.acp-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.acp-tiles > li {
+  display: flex;
+  min-width: 0;
+}
+
+/* One featured agent: its mark, its name, and either the chosen check or the fact its
+   program is missing. */
+.acp-tile {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-hover) ease-out,
+    border-color var(--dur-hover) ease-out,
+    transform var(--dur-spring) var(--spring);
+}
+
+.acp-tile:hover {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.acp-tile:active {
+  transform: scale(var(--pill-press));
+}
+
+.acp-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The chosen tile wears the selected fill every list in the app uses, and its check is the accent's. */
+.acp-tile.is-selected {
+  background: var(--active);
+  border-color: var(--hairline-strong);
+}
+
+.acp-tile-mark {
+  display: inline-flex;
+  flex: none;
+}
+
+.acp-tile-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-tile-state {
+  flex: none;
+  color: var(--muted-text);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.acp-tile-check {
+  display: block;
+  color: var(--accent);
+}
+
+/* A text action, not a bar: the list grows under the grid. */
+.acp-more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.acp-more:hover {
+  text-decoration: underline;
+}
+
+.acp-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+.acp-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 0;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+.acp-divider::before,
+.acp-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--hairline);
+}
+
+.acp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.acp-search {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.acp-search-icon {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  color: var(--muted-text);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.acp-search-input {
+  padding-left: 31px;
+}
+
+.acp-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.acp-toolbar-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+/* --- the registry list: bounded, so the footer never leaves the screen ------------- */
+
+.acp-registry {
+  /* About five rows: the list scrolls under the toolbar instead of the whole step doing so. */
+  --acp-reg-row: 52px;
+
+  display: flex;
+  flex-direction: column;
+  max-height: calc(5 * var(--acp-reg-row));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  list-style: none;
+}
+
+.acp-registry-note {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+.acp-registry-empty {
+  margin: 0;
+  padding: 10px 2px;
+}
+
+.acp-reg {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--acp-reg-row);
+  padding: 0 8px 0 4px;
+}
+
+.acp-reg + .acp-reg {
+  border-top: 1px solid var(--hairline);
+}
+
+/* The row's own selection target: its mark, name and one-line description. The link and
+   Add sit beside it, because a button cannot hold another button. */
+.acp-reg-select {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) ease-out;
+}
+
+.acp-reg-select:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.acp-reg-select[aria-pressed="true"] {
+  background: var(--active);
+}
+
+.acp-reg-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.acp-reg-select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.acp-reg-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.acp-reg-name {
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-reg-desc {
+  overflow: hidden;
+  color: var(--muted-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-reg-link {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.acp-reg-hint {
+  flex: none;
+  color: var(--muted-text);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* Three rows of placeholders while the registry answers: the dialog never waits on it. */
+.acp-skel {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--acp-reg-row);
+  padding: 0 10px;
+}
+
+.acp-skel + .acp-skel {
+  border-top: 1px solid var(--hairline);
+}
+
+.acp-skel-mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+}
+
+.acp-skel-lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.acp-skel-bar {
+  width: 28%;
+  height: 8px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+}
+
+.acp-skel-bar.is-sub {
+  width: 62%;
+  height: 7px;
+}
+
+/* --- marks ------------------------------------------------------------------------ */
+
+/* A mark is one colour: the mask's own fill, or the monogram's square. */
+.acp-tile-mark > .harness-mark,
+.acp-reg-select > .harness-mark,
+.acp-icon-preview > .harness-mark {
+  background: var(--muted-text);
+}
+
+.acp-monogram {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+  color: var(--text-2);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.acp-monogram.is-large {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+}
+
+/* --- steps 2 and 3: the fields ---------------------------------------------------- */
+
+.acp-form {
+  gap: 12px;
+}
+
+.acp-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.acp-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.acp-icon-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.acp-mono-field {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+/* The command as awui will run it, on one quiet line under the field it is typed in. */
+.acp-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.acp-preview-label {
+  flex: none;
+  color: var(--muted-text);
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+
+.acp-preview code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.acp-env {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.acp-env-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+}
+
+.acp-env-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 6px;
+}
+
+.acp-env-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.acp-env-foot .form-desc {
+  flex: 1;
+  min-width: 0;
+}
+
+.acp-env-remove {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.acp-env-add {
+  align-self: flex-start;
+}
+
+.acp-note {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.acp-note-label {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.acp-note a {
+  color: var(--link);
+}
+
+/* --- the footer: one row, pinned to the dialog's bottom edge ----------------------- */
+
+.acp-add-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px -18px 0;
+  padding: 10px 18px 12px;
+  border-top: 1px solid var(--hairline);
+  background: var(--card);
+}
+
+.acp-add-spacer {
+  flex: 1;
+}
+
+/* A narrow dialog: one tile a row, the search on its own line, and the footer's three
+   actions still on one. */
+@media (max-width: 480px) {
+  .acp-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .acp-search {
+    flex-basis: 100%;
+  }
+
+  .acp-toolbar-actions {
+    flex: 1;
+  }
+
+  .acp-toolbar-actions .btn {
+    flex: 1;
+  }
+
+  .acp-env-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .acp-add-foot .btn {
+    padding: 0 10px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 420px) {
+  .acp-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

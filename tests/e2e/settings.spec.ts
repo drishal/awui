@@ -635,29 +635,50 @@ test.describe("shared look in config.yml", () => {
     const settings = page.getByRole("dialog", { name: "Settings" });
     await openSection(settings, "ACP agents");
     await settings.getByRole("button", { name: "Add an ACP agent" }).click();
-    // The picker stays in the dialog's flow: its body and every preset row show inside the card.
+    // The dialog stays inside the settings card: its steps lead from a tile to the row it adds.
     const picker = page.getByRole("dialog", { name: "Add an ACP agent" });
     await expect(picker).toBeVisible();
-    await expect(picker.getByRole("button", { name: "Add Gemini CLI" })).toBeVisible();
-    await expect(picker.getByRole("button", { name: "Custom command" })).toBeVisible();
-    // The picker fills its own dialog: the list spans the body, and each name stays on one line.
-    const pickerBody = await picker.locator(".dialog-body").boundingBox();
-    const pickerList = await picker.locator(".acp-picker").boundingBox();
-    expect(pickerBody && pickerList ? pickerList.width / pickerBody.width : 0).toBeGreaterThan(0.9);
-    const nameLines = await picker.locator(".acp-picker-name").first().evaluate((el) => {
+    await expect(picker.getByText("Pick an agent awui can start on this machine.")).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Gemini CLI" })).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Enter manually" })).toBeVisible();
+    // The featured tiles sit two to a row at a desktop width, and every name stays on one line.
+    const tiles = picker.locator(".acp-tile");
+    const firstTile = await tiles.nth(0).boundingBox();
+    const secondTile = await tiles.nth(1).boundingBox();
+    if (!firstTile || !secondTile) throw new Error("no featured tiles");
+    expect(Math.abs(firstTile.y - secondTile.y)).toBeLessThan(2);
+    expect(secondTile.x - firstTile.x).toBeGreaterThan(100);
+    const nameLines = await tiles.first().locator(".acp-tile-name").evaluate((el) => {
       const size = parseFloat(getComputedStyle(el).fontSize);
       const range = document.createRange();
       range.selectNodeContents(el);
       return range.getBoundingClientRect().height / size;
     });
     expect(nameLines).toBeLessThanOrEqual(1.6);
-    // A custom entry starts from the picker's Custom command row: the known presets are
-    // its other choices, and the command line is one field under Advanced.
-    await settings.getByRole("button", { name: "Custom command" }).click();
+    // A tile leads through Identity (its name and a free id) and the Config step to the row.
+    await picker.getByRole("button", { name: "Gemini CLI" }).click();
+    await picker.getByRole("button", { name: "Continue" }).click();
+    await expect(picker.getByLabel("Name")).toHaveValue("Gemini CLI");
+    await expect(picker.getByLabel("Id")).toHaveValue("gemini");
+    await picker.getByRole("button", { name: "Continue" }).click();
+    await expect(picker.getByLabel("Command line")).toHaveValue("gemini --acp");
+    await picker.getByRole("button", { name: "Add agent" }).click();
+    await expect(picker).not.toBeVisible();
+    // A hand-typed agent starts from Enter manually and keeps the command line it was given.
+    await settings.getByRole("button", { name: "Add an ACP agent" }).click();
+    await expect(picker).toBeVisible();
+    await picker.getByRole("button", { name: "Enter manually" }).click();
+    await picker.getByLabel("Name").fill("custom");
+    await expect(picker.getByLabel("Id")).toHaveValue("custom");
+    await picker.getByRole("button", { name: "Continue" }).click();
+    const command = `${process.execPath} ${process.cwd()}/tests/fixtures/fake-acp.mjs`;
+    await picker.getByLabel("Command line").fill(command);
+    await picker.getByRole("button", { name: "Add agent" }).click();
+    await expect(picker).not.toBeVisible();
     const agent = settings.locator(".acp-record").last();
     await agent.getByRole("button", { name: "Advanced" }).click();
-    await agent.getByLabel("ACP agent id").fill("custom");
-    await agent.getByLabel("ACP agent command").fill(`${process.execPath} ${process.cwd()}/tests/fixtures/fake-acp.mjs`);
+    await expect(agent.getByLabel("ACP agent id")).toHaveValue("custom");
+    await expect(agent.getByLabel("ACP agent command")).toHaveValue(command);
     await settings.getByRole("button", { name: "Save", exact: true }).click();
     await expect(settings.locator(".settings-foot-state").filter({ hasText: /Saved/ })).toBeVisible();
     // A save applies the list live when the entry is idle: the icon route accepts the

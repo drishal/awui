@@ -31,6 +31,9 @@
 @import "./styles/model-picker.css";
 @import "./styles/session-tabs.css";
 @import "./styles/settings.css";
+/* The Add an ACP agent dialog: its own step track, tile grid, registry rows and footer,
+   on the settings dialog's card. */
+@import "./styles/acp-add.css";
 @import "./styles/motion.css";
 @import "./styles/subagents.css";
 @import "./styles/tool-card.css";

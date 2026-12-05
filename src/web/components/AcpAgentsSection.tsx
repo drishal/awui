@@ -1,17 +1,17 @@
-// Settings → ACP agents: a picker for the reviewed static catalogue, then one
-// compact record per entry. Advanced holds the entry's identity, launch and
-// auth groups; environment values stay write-only, so a blank value keeps the
-// server's secret and the browser never sees a stored secret.
-import { useId, useRef, useState, type ReactNode } from "react";
+// Settings → ACP agents: the Add dialog over the reviewed catalogue and the ACP
+// registry, then one compact record per entry. Advanced holds the entry's identity,
+// launch and auth groups; environment values stay write-only, so a blank value keeps
+// the server's secret and the browser never sees a stored secret.
+import { useId, useState, type ReactNode } from "react";
 import type { AcpAgentPatch, AcpAgentProbe, HarnessStatus } from "../../shared/protocol.js";
-import { ACP_PRESETS, presetForCommand, type AcpPreset } from "../../shared/acp-presets.js";
-import { joinCommandLine, slugFor, splitCommandLine } from "../../shared/acp-command.js";
+import { presetForCommand } from "../../shared/acp-presets.js";
+import { joinCommandLine, splitCommandLine } from "../../shared/acp-command.js";
 import { asHarnessId } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { type AcpAgentRow } from "../acp-agent-rows.js";
 
 import { IconChevronDown, IconPlus, IconX } from "../icons.js";
-import { Dialog } from "./Dialog.js";
+import { AcpAddDialog } from "./AcpAddDialog.js";
 import { Collapse } from "./Collapse.js";
 import { HarnessMark } from "./HarnessMark.js";
 
@@ -62,7 +62,7 @@ function AcpField({ label, help, controlId, children }: { label: string; help: s
   );
 }
 export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons, lateRows, onMark, onChange }: Props) {
-  const [picker, setPicker] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
   const [loaded, setLoaded] = useState<AcpAgentRow[] | null>(null);
   const [advanced, setAdvanced] = useState<ReadonlySet<number>>(new Set());
@@ -72,10 +72,7 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
   const [attempt, setAttempt] = useState<Record<string, { busy: boolean; result?: AcpAgentProbe; error?: string }>>({});
   const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
   const [markSaved, setMarkSaved] = useState<Record<string, boolean>>({});
-  const [found, setFound] = useState<Record<string, boolean>>({});
-  const [asked, setAsked] = useState(false);
   const id = useId();
-  const pickerButton = useRef<HTMLButtonElement>(null);
   const chars = values.map((value) => value.id).join(":");
   const saved = new Set(savedIds);
   // A successful save changes the server's list. Only then adopt the draft as
@@ -97,9 +94,6 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
     onChange(next);
   };
 
-  const available = (preset: AcpPreset) => found[preset.bin] || (preset.npx !== undefined && found.npx);
-  const listState = (preset: AcpPreset) => available(preset) ? "Available" : "Not found";
-  const hint = (preset: AcpPreset) => available(preset) ? preset.blurb : `${preset.blurb} · ${preset.install}`;
   const hasCommand = (row: Row) => row.command.trim().length > 0;
   const change = (i: number, update: Partial<Row>) => emit(rows.map((row, j) => j === i ? { ...row, ...update } : row));
   const changeCommand = (i: number, text: string) => {
@@ -167,29 +161,10 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
     }
   };
 
-  // Open the picker only on demand; its detection query is one local, bounded
-  // request for the preset bins and the npx runner, not a registry fetch.
-  const choose = (open: boolean) => {
-    setPicker(open);
-    if (open && !asked) {
-      setAsked(true);
-      const commands = ["npx", ...ACP_PRESETS.map((preset) => preset.bin)];
-      void api<{ found: Record<string, boolean> }>("/api/settings/acp/detect", { method: "POST", body: { commands } })
-        .then((response) => setFound(response.found))
-        .catch(() => setFound({}));
-    }
-  };
-  const pick = (preset: AcpPreset) => {
-    const taken = new Set(rows.map((row) => row.id));
-    const id = slugFor(preset.bin, preset.name, taken);
-    const env = [...(preset.env ?? [])].filter((entry) => entry.value === undefined).map((entry) => `${entry.name}=`).join("\n");
-    emit([...rows, { id, name: preset.name, command: preset.bin, args: preset.args.join("\n"), env, authMethod: "" }]);
-    setPicker(false);
-  };
-  const pickCustom = () => {
-    setCommandError(null);
-    emit([...rows, { id: "", name: "", command: "", args: "", env: "", authMethod: "" }]);
-    setPicker(false);
+  /** The Add dialog hands back one finished row; the form keeps it unsaved until Settings saves. */
+  const addAgent = (row: Row) => {
+    emit([...rows, row]);
+    setAdding(false);
   };
 
   return (
@@ -281,13 +256,10 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
               </div></Collapse>
             </li>
           );})}</ul> : <p className="form-empty">No ACP agents yet.</p>}
-          <div><button ref={pickerButton} type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => choose(true)}><IconPlus size={12} /> Add an ACP agent</button></div>
+          <div><button type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => setAdding(true)}><IconPlus size={12} /> Add an ACP agent</button></div>
         </div>
       </div>
-      {picker ? <Dialog title="Add an ACP agent" className="acp-picker-dialog" onClose={() => setPicker(false)}><ul className="acp-picker" aria-label="Known ACP agents">
-        {ACP_PRESETS.map((preset) => <li key={preset.id}><button type="button" onClick={() => pick(preset)} aria-label={`Add ${preset.name}`}><span className="acp-picker-name">{preset.name}</span><span className="acp-picker-hint">{hint(preset)}</span><span className={available(preset) ? "acp-picker-available" : "acp-picker-missing"}>{listState(preset)}</span></button></li>)}
-        <li className="acp-picker-custom"><button type="button" onClick={pickCustom} aria-label="Custom command"><span className="acp-picker-name">Custom command</span><span className="acp-picker-hint">Enter one program and its arguments</span></button></li>
-      </ul></Dialog> : null}
+      {adding ? <AcpAddDialog existing={rows} onAdd={addAgent} onClose={() => setAdding(false)} /> : null}
     </>
   );
 }

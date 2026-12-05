@@ -25,10 +25,11 @@ const tint = (url: string): CSSProperties => ({
   mask: `url("${url}") center / contain no-repeat`,
 });
 
-export function HarnessMark({ harness, size = 16, className }: { harness: (Pick<HarnessStatus, "id"> & { icon?: string; baseId?: string }) | string | undefined; size?: number; className?: string }) {
+export function HarnessMark({ harness, size = 16, className, maskUrl }: { harness?: (Pick<HarnessStatus, "id"> & { icon?: string; baseId?: string }) | string; size?: number; className?: string; /** A monochrome mask from another trusted source (the ACP registry's icon): drawn in the mark's ink. */ maskUrl?: string }) {
   const known = typeof harness === "string" || harness === undefined ? undefined : harness;
-  const url = known ? harnessMarkUrl(known) : builtInHarnessMark(typeof harness === "string" ? harness : undefined);
-  const custom = known?.icon !== undefined && known.icon === url;
+  const url = maskUrl ?? (known ? harnessMarkUrl(known) : builtInHarnessMark(typeof harness === "string" ? harness : undefined));
+  // A registry icon is always a mask: only a custom uploaded raster is drawn in its own colours.
+  const custom = maskUrl === undefined && known?.icon !== undefined && known.icon === url;
 
   // A failed or missing custom image reveals the neutral ACP glyph, not a dead tile.
   // The controlled state, not useEffect, forgets one row's failure when it changes identity.
