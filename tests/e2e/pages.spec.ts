@@ -79,11 +79,26 @@ test("pin a rendered page, version it, and open only that page as a guest", asyn
   const frame = page.locator('[data-pane="main"] .html-render-frame');
   await expect(frame).toHaveAttribute("src", /awui-channel=[0-9a-f]{32}/);
   const box = page.locator('[data-pane="main"] .html-render');
-  const heightBefore = (await box.boundingBox())?.height;
+  // The served document's own height report can land just after the frame shows, so the
+  // height is read only once two reads 200 ms apart agree.
+  const settledHeight = async (): Promise<number | undefined> => {
+    let last = (await box.boundingBox())?.height;
+    for (let index = 0; index < 25; index++) {
+      await page.waitForTimeout(200);
+      const now = (await box.boundingBox())?.height;
+      if (now !== undefined && now === last) return now;
+      last = now;
+    }
+    return last;
+  };
+  const heightBefore = await settledHeight();
   const inner = await (await frame.elementHandle())?.contentFrame();
   await inner?.evaluate(() => window.parent.postMessage({ method: "awui-html-render/height", height: 900 }, "*"));
   await page.waitForTimeout(300);
-  expect((await box.boundingBox())?.height).toBe(heightBefore);
+  // The forged height is ignored: the frame keeps the height it settled at, never 900.
+  const heightAfter = (await box.boundingBox())?.height;
+  expect(heightAfter).toBe(heightBefore);
+  expect(heightAfter).not.toBe(900);
   expect(initialRenderId).toMatch(/^[0-9a-f]{32}$/);
   await page.getByRole("button", { name: "Pin page", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pin to Page Atlas" }).click();
