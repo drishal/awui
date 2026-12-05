@@ -335,7 +335,7 @@ describe("atui", () => {
     expect(done).not.toContain("hunter2");
   }, 30_000);
   it("keeps the footer to one line, carrying the chat's tokens beside its spend where there is room", async () => {
-    ui = await mount(path.join(server.root, "alpha"), { width: 140, height: 40 });
+    ui = await mount(path.join(server.root, "alpha"), { width: 141, height: 40 }); // The counted space before the ctx share takes one cell.
     await ui.type("showcase timing");
     ui.keys.pressEnter();
     await idle(ui);

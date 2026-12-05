@@ -386,7 +386,8 @@ export function Composer(p: {
   // The window's own size beside the share (Active work's "24k of 100k 24%"), at every context size and not only past heavy: one figure with the share, the same warn tone, yielding first when the two no longer fit.
   const winText = () => {
     const ctx = app.chat()?.context;
-    return ctx?.tokens != null && ctx.window ? `${tokens(ctx.tokens)}/${tokens(ctx.window)}` : "";
+    if (ctx?.tokens == null || !ctx.window) return "";
+    return `${tokens(ctx.tokens)}/${tokens(ctx.window)}${percent() !== null ? " " : ""}`;
   };
   // The harness chip keeps its mark and colour on a narrow pane and shortens its name to five characters from 76 columns down and gives it up below 54 (the model chip beside it names the same thing); the permission chip shortens to its first word below 72, so the level chip keeps its noun and the model's name stays whole.
   const harnessWord = () => (p.column >= 76 ? `${app.harness()?.displayName ?? "—"} ` : p.column >= 54 ? `${clip(app.harness()?.displayName ?? "—", 5)} ` : "");
@@ -680,7 +681,7 @@ export function Composer(p: {
                   <span style={{ fg: tone() }}>{sparkText()}</span>
                 </Show>
                 <Show when={kept().has("win") && winText()}>
-                  <span style={{ fg: tone() }}>{winText()}{percent() !== null ? " " : ""}</span>
+                  <span style={{ fg: tone() }}>{winText()}</span>
                 </Show>
                 <Show when={percent() !== null}>
                   <span style={{ fg: tone() }}>{ctxText()}</span>
