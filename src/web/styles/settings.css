@@ -568,6 +568,96 @@
 }
 
 /* "Add a …" under a list: a compact button at the start, not a bar across the card. */
+/* The ACP records: one compact card each, like the shared agent profiles — mark and name on a head row,
+   its command line in the row's mono style, Test/Remove on the actions row, and Advanced's fields under it. */
+.acp-record {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+}
+
+.acp-record-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.acp-record-head > .harness-mark {
+  flex: none;
+}
+
+.acp-record-name {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-record-command {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-record-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.acp-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.acp-advanced > .input {
+  min-width: 0;
+}
+
+/* The picker's rows: name, its blurb or install hint, and whether the command was found on this machine. */
+.acp-picker button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: baseline;
+}
+
+.acp-picker-name {
+  font-size: 13px;
+}
+
+.acp-picker-hint {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--muted-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-picker-available,
+.acp-picker-missing {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.acp-picker-missing {
+  color: var(--muted-text);
+}
 .settings-add {
   align-self: flex-start;
 }

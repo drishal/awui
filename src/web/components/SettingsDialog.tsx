@@ -40,7 +40,8 @@ import { fluidEffectsOn, setFluidEffects } from "../capillary.js";
 import { viewTransition } from "../morph.js";
 import { matchSettings, type SettingsSectionText } from "../settings-search.js";
 import { load as loadStored, save as saveStored } from "../storage.js";
-import { HarnessMark } from "./HarnessMark.js";
+import { AcpAgentsSection } from "./AcpAgentsSection.js";
+import { acpRowToPatch, settingsToAcpRow, patchToAcpRow, type AcpAgentRow } from "../acp-agent-rows.js";
 import { ThemeLibrary } from "./ThemeLibrary.js";
 import { schemeKey } from "../themes.js";
 import { removeHarnessIcon, uploadHarnessIcon } from "../harness-icon-upload.js";
@@ -149,32 +150,6 @@ function draftAwui(c: AwuiSettingsResponse): AwuiSettingsState {
 const SCALE_MIN = TEXT_SCALES[0]?.[1] ?? 0.85;
 const SCALE_MAX = TEXT_SCALES[TEXT_SCALES.length - 1]?.[1] ?? 1.35;
 
-/**
- * One ACP agent as the form holds it: `args` is one argument per line (an
- * argument may hold a space) and `env` is `NAME=value` lines. A value left blank
- * keeps the one the server already stored, which the browser is never shown.
- */
-interface AcpAgentRow {
-  id: string;
-  name: string;
-  command: string;
-  args: string;
-  env: string;
-  envNames: string[];
-  authMethod: string;
-}
-
-function acpRowsOf(agents: AcpAgentSettings[]): AcpAgentRow[] {
-  return agents.map((agent) => ({
-    id: agent.id,
-    name: agent.name === agent.id ? "" : agent.name,
-    command: agent.command,
-    args: agent.args.join("\n"),
-    env: agent.envNames.map((name) => `${name}=`).join("\n"),
-    envNames: agent.envNames,
-    authMethod: agent.authMethod ?? "",
-  }));
-}
 
 /**
  * One shared agent profile as the form holds it: a named seat (harness, model,
@@ -205,26 +180,6 @@ function agentProfilePatchOf(rows: AgentProfileRow[]): AgentProfilePatch[] {
   }));
 }
 
-/** The env lines as names and values; a value typed as "-" clears it, and a blank one keeps the stored value. */
-function acpPatchOf(rows: AcpAgentRow[]): AcpAgentPatch[] {
-  return rows.map((row) => {
-    const env: Record<string, string> = {};
-    for (const line of lines(row.env)) {
-      const at = line.indexOf("=");
-      const name = (at >= 0 ? line.slice(0, at) : line).trim();
-      const value = at >= 0 ? line.slice(at + 1).trim() : "";
-      if (name) env[name] = value;
-    }
-    return {
-      id: row.id.trim(),
-      ...(row.name.trim() ? { name: row.name.trim() } : {}),
-      command: row.command.trim(),
-      ...(lines(row.args).length > 0 ? { args: lines(row.args) } : {}),
-      ...(Object.keys(env).length > 0 ? { env } : {}),
-      authMethod: row.authMethod.trim() || null,
-    };
-  });
-}
 
 /** The form's working copy: lists as one entry per line, the password as a write-only field. */
 interface Draft {
@@ -314,7 +269,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     orchestrationAllowedModels: v.orchestrationAllowedModels.join("\n"),
     orchestrationDeniedModels: v.orchestrationDeniedModels.join("\n"),
     desktopBackground: v.desktopBackground,
-    acpAgents: acpRowsOf(v.acpAgents),
+    acpAgents: v.acpAgents.map(settingsToAcpRow),
     agentProfiles: agentProfileRowsOf(v.agentProfiles),
     harnessOrder: v.harnessOrder ?? [],
     harnessesOff: v.harnessesOff ?? [],
@@ -379,7 +334,7 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (!same(lines(d.orchestrationDeniedModels), v.orchestrationDeniedModels)) p.orchestrationDeniedModels = lines(d.orchestrationDeniedModels);
   if (d.desktopBackground !== v.desktopBackground) p.desktopBackground = d.desktopBackground;
   // ACP agents compare as the form holds them: the argument and env lines are its own spelling.
-  if (JSON.stringify(d.acpAgents) !== JSON.stringify(acpRowsOf(v.acpAgents))) p.acpAgents = acpPatchOf(d.acpAgents);
+  if (JSON.stringify(d.acpAgents) !== JSON.stringify(v.acpAgents.map(settingsToAcpRow))) p.acpAgents = d.acpAgents.map(acpRowToPatch);
   // Shared agent profiles compare the same way: the form's empty fields are its own spelling.
   if (JSON.stringify(d.agentProfiles) !== JSON.stringify(agentProfileRowsOf(v.agentProfiles))) p.agentProfiles = agentProfilePatchOf(d.agentProfiles);
   if (!same(d.harnessOrder, v.harnessOrder ?? [])) p.harnessOrder = d.harnessOrder;
@@ -1471,69 +1426,7 @@ export function SettingsDialog({
             </section>
 
             <section className="form-section" id="settings-panel-acp" role="tabpanel" aria-labelledby="settings-acp" hidden={current !== "acp"}>
-              <h3 id="settings-acp">ACP agents</h3>
-              <p className="form-note">Any app that speaks the Agent Client Protocol over stdio (Gemini CLI, Qwen Code, Goose, Cline, …), each a harness of its own with no code. The agent keeps its own login and session files; awui only starts it. A change to this list takes effect when the server restarts.</p>
-              <div className="form-card">
-                <div className="form-row is-stack" data-settings-row="acp-list" hidden={!shows("acp", "acp-list")}>
-                  <span className="form-row-text">
-                    <span className="form-label">Agents</span>
-                    <span className="form-desc">Arguments one per line (an argument may hold a space). Env lines are NAME=value: a value left blank keeps the stored one, and removing the line removes the variable. Test runs one handshake, no model call.</span>
-                  </span>
-                  {draft.acpAgents.length > 0 ? (
-                    <div className="acp-agents">
-                      {draft.acpAgents.map((row, i) => (
-                        <div className="acp-agent" key={i}>
-                          <div className="acp-agent-row">
-                            <input className="input" aria-label="ACP agent id" placeholder="gemini" value={row.id} disabled={!editable} onChange={(e) => setAcpRow(i, { id: e.target.value })} />
-                            <input className="input" aria-label="ACP agent name" placeholder="Gemini CLI" value={row.name} disabled={!editable} onChange={(e) => setAcpRow(i, { name: e.target.value })} />
-                            <input className="input" aria-label="ACP agent command" placeholder="gemini" value={row.command} disabled={!editable} onChange={(e) => setAcpRow(i, { command: e.target.value })} />
-                            <button type="button" className="ghost-icon" aria-label={`Remove ${row.name || row.id || "agent"}`} title="Remove agent" disabled={!editable} onClick={() => update({ acpAgents: draft.acpAgents.filter((_, j) => j !== i) })}>
-                              <IconX size={14} />
-                            </button>
-                          </div>
-                          <div className="acp-agent-row">
-                            <textarea className="input" aria-label="ACP agent arguments" placeholder="--acp" rows={2} value={row.args} disabled={!editable} onChange={(e) => setAcpRow(i, { args: e.target.value })} />
-                            <textarea className="input" aria-label="ACP agent environment" placeholder="GEMINI_API_KEY=" rows={2} value={row.env} disabled={!editable} onChange={(e) => setAcpRow(i, { env: e.target.value })} />
-                            <input className="input" aria-label="ACP agent auth method" placeholder="auth method (optional)" value={row.authMethod} disabled={!editable} onChange={(e) => setAcpRow(i, { authMethod: e.target.value })} />
-                          </div>
-                          <div className="acp-agent-mark" data-icon-state={iconStates[row.id.trim()]?.error ?? iconStates[row.id.trim()]?.notice ?? ""}>
-                            <HarnessMark harness={markFor(row)} size={22} />
-                            <div className="acp-agent-mark-copy">
-                              <span className="form-label">Agent icon</span>
-                              <span className="form-desc">Optional. Cropped to square (SVGs fitted), converted to a 64 × 64 PNG in your browser, and saved in awui's own state folder. Never fetched from an icon service.</span>
-                            </div>
-                            <label className={`btn btn-small${!editable || !savedAcpIds.includes(row.id.trim()) || iconStates[row.id.trim()]?.busy === true ? " is-disabled" : ""}`} aria-disabled={!editable || !savedAcpIds.includes(row.id.trim()) || iconStates[row.id.trim()]?.busy === true}>
-                              {iconOverrides[row.id.trim()] !== undefined || harnesses.find((h) => h.id === row.id.trim())?.icon ? "Change icon" : "Upload icon"}
-                              <input type="file" aria-label={`Upload icon for ${row.name || row.id.trim() || "agent"}`} accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" disabled={!editable || !savedAcpIds.includes(row.id.trim()) || iconStates[row.id.trim()]?.busy === true} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }} onChange={(e) => { const file = e.target.files?.[0] ?? null; e.target.value = ""; if (file) void changeHarnessMark(row, file); }} />
-                            </label>
-                            {iconOverrides[row.id.trim()] !== undefined || harnesses.find((h) => h.id === row.id.trim())?.icon ? <button type="button" className="btn btn-small btn-ghost" disabled={!editable || iconStates[row.id.trim()]?.busy === true} onClick={() => void changeHarnessMark(row, null)}>Remove</button> : null}
-                            {iconStates[row.id.trim()]?.busy ? <span className="form-desc">Preparing…</span> : null}
-                            {iconStates[row.id.trim()]?.notice ? <span className="form-desc">{iconStates[row.id.trim()]?.notice}</span> : null}
-                            {iconStates[row.id.trim()]?.error ? <span className="notice notice-error" role="alert">{iconStates[row.id.trim()]?.error}</span> : null}
-                          </div>
-                          <div className="acp-agent-test">
-                            <button type="button" className="btn btn-small" disabled={!editable || !savedAcpIds.includes(row.id.trim()) || acpTests[row.id]?.busy === true} onClick={() => void testAcp(row)}>
-                              Test
-                            </button>
-                            {(() => {
-                              const test = acpTests[row.id];
-                              if (!test) return null;
-                              if (test.busy) return <span className="form-desc">Testing…</span>;
-                              if (test.error) return <span className="notice notice-error" role="alert">{test.error}</span>;
-                              return <span className="form-desc">✓ {test.line}</span>;
-                            })()}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="form-empty">None yet.</p>
-                  )}
-                  <button type="button" className="btn btn-small settings-add" disabled={!editable} onClick={() => update({ acpAgents: [...draft.acpAgents, { id: "", name: "", command: "", args: "", env: "", envNames: [], authMethod: "" }] })}>
-                    Add an ACP agent
-                  </button>
-                </div>
-              </div>
+              <AcpAgentsSection values={draft.acpAgents} harnesses={harnesses} editable={editable} savedIds={savedAcpIds} icons={iconOverrides} lateRows={() => setLateRows((n) => n + 1)} onMark={changeHarnessMark} onChange={(patch) => update({ acpAgents: patch })} />
             </section>
 
             <section className="form-section" id="settings-panel-desktop" role="tabpanel" aria-labelledby="settings-desktop" hidden={current !== "desktop"}>
