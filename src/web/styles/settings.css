@@ -718,7 +718,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 100%;
+  bottom: calc(100% + 1px);
   height: 10px;
   background: linear-gradient(to top, var(--card), transparent);
   pointer-events: none;
