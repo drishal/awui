@@ -1,10 +1,18 @@
-# spike-rune — the Phase 0 demo screen on Rune
+# spike-rune — awui's own screen on Rune
 
-The same screen as `crates/spike-gpui`, so the owner can compare the two kits by hand on Hyprland.
-It is one Rune app: a 300-row inbox, a streaming Markdown chat with a glass composer, and a right
-column of motion demos. The motion values are awui's own (`src/web/styles/motion.css`,
-`fluid-progress.css`, `effort-spring.ts`, `backdrop-live.ts`), and the colours are its dark tokens.
-Pin: Rune `9e142df3d93a4c37df15a0b42393498d928f0f01` (`dev`); toolchain `stable` (devenv builds 1.99.1).
+The same demo as `crates/spike-gpui`, so the owner can compare the two kits by hand on Hyprland.
+This one is drawn as awui's real shell: the 292 px sidebar with its three folded session groups, the
+tab strip of open chats, the breadcrumb header, the centred chat column (960 px) and its glass
+composer. The demo-only controls (tool card, liquid bar, context ring, effort slider, approvals,
+shared-element morph) sit in a spike panel on the right behind `F9`, and the frame HUD stays in the
+top-right corner.
+
+Colours, radii, spacing and type sizes are awui's own (`src/web/styles/tokens.css`, `sidebar.css`,
+`session-tabs.css`, `header.css`, `conversation.css`, `composer.css`, `glass.css`), the motion values
+are its (`styles/motion.css`, `fluid-progress.css`, `effort-spring.ts`, `backdrop-live.ts`), and the
+icons are its 16 px stroke paths from `src/web/icons.tsx`, drawn with `Shape::stroke_svg` — no icon
+font, no glyph that may be missing. Pin: Rune `9e142df3d93a4c37df15a0b42393498d928f0f01` (`dev`);
+toolchain `stable` (devenv builds 1.99.1).
 
 ## Build and run
 
@@ -54,7 +62,8 @@ The toolchain file selects `stable`, so rustup does not fetch a second 1.99.1 wi
 
 | Key | Action |
 |---|---|
-| `F12` / `Ctrl+Shift+F` | Show or hide the frame overlay (FPS, p50/p95/max frame time, missed frames, refresh rate, scale, window size). |
+| `F9` | Show or hide the spike panel: the tool card, liquid bar, context ring, effort slider, approvals and the shared-element demo. Closed at launch (or open with `--spike-panel`). |
+| `F12` / `Ctrl+Shift+F` | Show or hide the frame overlay (FPS, p50/p95/max frame time, missed frames, refresh rate, scale, window size). It sits below the chat header, over the transcript's top-right corner, so the header's own toolbar stays reachable. |
 | `F11` | Toggle reduced motion (all Rune motion off; the overlay says which). The system setting is honoured too. |
 | `F10` | Pause or resume the synthetic stream. |
 | `Tab` / `Shift+Tab` | Move focus through every control; the focus ring is drawn on the focused element. |
@@ -69,19 +78,23 @@ The toolchain file selects `stable`, so rustup does not fetch a second 1.99.1 wi
 | `--bench <seconds>` | Run the stream and the loops headless on a fixed 60 Hz virtual clock, then print one JSON line: frame-time p50/p95/p99/max, frames over the 16.67 ms budget, average FPS. |
 | `--shot <file.png> [--shot-after <ms>]` | Render headless and save a PNG, then exit. `--shot-after` defaults to 800 ms. It is Rune's `--snap` + `--at` path (offscreen GPU render, read back to a PNG); `--scale 1` gives a 1280×800 still. |
 | `--reduced-motion` | Start with reduced motion on. |
+| `--spike-panel` | Start with the spike panel open. |
+| `--size <WxH>` | Rune's own window size; `1280x1100` shows a whole turn for review stills. |
 | `--no-stream` | No synthetic streaming or loops; the seeded transcript stays still (used for stills and idle measurement). |
 | `--native --snap <f> --at <s>` | Rune's own flags, passed through: render in a real window and snapshot it. Used here to prove a native Wayland window at scale 2. |
 | `--tree <f>`, `--script <f> [--frames N] [--out dir] [--strip f]` | Rune's headless element tree and scripted input, passed through unchanged (`scripts/*.json` here). |
 
 `--scene <name>` starts from a prepared state: `card` (tool card open), `menu` (model menu open),
-`reduced` (reduced motion, card open), `empty` (no approvals, the queued pill already flown).
+`reduced` (reduced motion, card open), `empty` (no approvals, the queued pill already flown),
+`spike` (spike panel open, card open) and `tool` (one short turn with the transcript's tool row
+open, for the spring disclosure).
 
 ## What is real, what is synthetic
 
 | Part | Real? |
 |---|---|
-| Inbox | Synthetic titles/subtitles, 300 rows, three working rows with the 2.6 s `LoopSpec::opacity` pulse. Scrolls as a virtual list. |
-| Transcript | Synthetic Markdown, appended at 40 tokens/s, one turn every 6 s, capped at 200 messages, `stick_bottom`. Rendered by `rune_kit::Markdown` (pulldown-cmark) with `rune-highlights` syntax colours; the diff block is hand-drawn rows, not the kit's `DiffView`. |
+| Sidebar | awui's layout with synthetic titles/subtitles: 300 sessions in three folded groups (Working / Done / Idle), three working rows with the 2.6 s `LoopSpec::opacity` pulse. One virtual list holds the group heads and the rows, so a fold keeps its head. |
+| Transcript | Synthetic Markdown, 40 chunks a second, capped at 200 messages, `stick_bottom`. A turn starts only after the previous answer settled plus a 2 s gap, so the two never overlap. Each answer is its own message and streams into itself: prose through `rune_kit::Markdown`, a fenced block as a hand-drawn panel with line numbers, a pipe table as a table with a label band, and the line still being typed as plain text under the last complete block. The diff block is hand-drawn rows, not the kit's `DiffView`. |
 | Composer | A real `rune::TextEdit` through `rune_kit::TextInput`, so typing, selection, clipboard, undo and IME all work. Enter sends; Shift+Enter adds a line. |
 | Backdrop blur | Real `El::backdrop_blur` (a GPU backdrop pass over the window's own content), 6 σ (= CSS `blur(12px)`), gated off while a run streams or a scroll settles for 600 ms, and a solid tier with a `no blur` tag while gated. |
 | Effort slider | The real port of `effort-spring.ts`: 1/120 s semi-implicit Euler for bead, droplet, wobble and wash; the neck path is the *same SVG path string* the browser builds, parsed by `rune::Path::from_svg`. |
@@ -94,19 +107,22 @@ Status: **done**, **partial** (with the reason), **missing** (with the reason).
 
 | Spec item | Status | Notes |
 |---|---|---|
-| 1280×800 window, resizable, title, dark awui theme | done | `AppSpec::new(…, (1280.0, 800.0), …)`, `Theme::dark()` from `src/web/styles/tokens.css`. |
+| 1280×800 window, resizable, title, dark awui theme | done | `AppSpec::new(…, (1280.0, 800.0), …)`, `Theme::dark()` from `src/web/styles/tokens.css`, drawn as the web UI's own shell (sidebar, tabs, header, chat column, composer). |
 | One UI font + one mono font, same files as the other spike | done | Inter + JetBrains Mono, SIL OFL 1.1, `assets/fonts/`, passed as `AppSpec::fonts` + `families`. |
-| Left column ~300 px, 300 rows, title/subtitle/time/status dot | done | 300 px, `virtual_rows(300, 54.0, …)`. |
+| Left column ~300 px with 300 rows | done | `--sidebar-w` 292 px, `virtual_rows(300 + 3 heads, 54.0, …)`; each row carries its title, time, harness, subject and status dot. |
 | 2.6 s working pulse on 3 rows | done | `LoopSpec::opacity(2.6, 0.0, 0.55, 1.0)` — the animation loops without re-running the view. |
 | Smooth scroll | done | Wheel, drag and keyboard paging; the list is virtualized (539 layout nodes with 300 rows). |
-| Streaming transcript, ~40 tokens/s, new message ~6 s, cap 200 | done | `feed::Stream` (40 tokens/s), `TURN_SECONDS = 6.0`, `MAX_MESSAGES = 200`. |
+| Streaming transcript, ~40 tokens/s, cap 200 | done | `feed::Player` and `feed::Stream` (40 chunks/s), `TURN_GAP_SECONDS = 2.0` after a settled answer, `MAX_MESSAGES = 200`. Unit tests: no duplication, the next turn waits for the answer, a later prompt cannot take a running answer's tokens, a pause never dumps the rest, mid-stream text splits at line boundaries. |
 | Markdown: headings, bold/italic, inline code, bullets | done | `rune_kit::Markdown`, plus GFM task-list checkboxes. |
+| Table with a header row in the stream | done | `feed::Block::Table` draws the label band, the 2 px rule and one row per record. |
+| Fenced code with line numbers in a rounded panel | done | `feed::Block::Code`: a `--code-bg` panel, the language and its line count in the header, a gutter number per line. |
+| Collapsed tool row that expands with the spring | done | "Worked for 2s · Used 9 tools" opens onto the tool kinds (grep / thought / edit) and the diff on `--spring`; `--scene tool` starts it open. |
 | Fenced Rust block with syntax colours | done | `rune-kit`'s built-in `rune-highlights` highlighter (34 languages for Rust, 80 total). |
 | Small diff block with +/− colours | done | Hand-drawn rows (add = `ok` tint, remove = `danger` tint). The kit's full `DiffView` exists and was not used: the spec asks for a small block, and `DiffView` needs a `DiffState` in the app. |
 | Auto-scroll at bottom | done | `ScrollSpec::stick_bottom()`, with a spacer as the last row so the dock never covers the tail. |
 | Glass composer dock, blur 12 px + saturate, over the moving transcript | partial | `backdrop_blur(6.0)` is the CSS 12 px blur (σ = radius/2). Saturation has no Rune equivalent on a backdrop pass: the tint stands in for it. Blur drops while streaming/scrolling, returns 600 ms after; the solid tier plus a `no blur` tag shows while gated. |
 | IME-capable input | partial | `rune_edit::TextEdit` in a `TextInput`, with Rune's own Wayland `zwp_text_input_v3` bridge behind it (see "IME" below). No seat and no fcitx5/ibus on this box, so a composition session could not be driven; the preedit/commit path is Rune's code, not this app's. |
-| Right column ~340 px | done | 340 px, one growth stack, scrollable. |
+| Right column (the spike panel) | done | 300 px behind `F9`, one growth stack, scrollable, awui's card face. |
 | Tool card: chevron, click/Space expand, spring unfurl, measured height, content fade | done | Column is a growth stack; the body is a row whose height glides on awui's `--spring` and is measured, and the chevron is a rotated vector path (never a scaled glyph). |
 | Liquid progress bar: `--filled` spring, surface wave/meniscus, ring swell, loop 0–100 | partial | The fill springs on awui's `--spring` and loops 0 ↔ 100 % every 2.4 s with a meniscus cap. The CSS `fluid-surface`/`ring-swell` keyframes are not ported 1:1: the meniscus is a static lighter cap, and the ring's swell is a plain arc. Reason: those are CSS keyframe effects on an `@property`; reproducing them needs one more custom-animation pass, which the spike did not need to judge the kit. |
 | Context bar/ring at ~61 % with the fluid effect | partial | Real arc geometry with the share in the middle; the fluid meniscus is the same simplified cap. |
@@ -180,24 +196,23 @@ trade was not measured here.
 
 ## Screenshots
 
-`/workspace/plans/rust-port/spikes/shots-rune/`:
+`/workspace/plans/rust-port/run/shots-fix2/` (the awui-look pass; the earlier set is in
+`/workspace/plans/rust-port/spikes/shots-rune/`):
 
 | File | What |
 |---|---|
-| `01-initial.png` | the first screen, streaming: inbox, transcript, right column, overlay |
-| `01b-initial-static.png` | the same screen with `--no-stream`: the whole seeded turn, Markdown + Rust fence + diff |
-| `02-card-open.png` | the tool card expanded: chevron rotated, measured body, diff and prose |
-| `03-card-mid.png` | 150 ms into the unfurl: the body measured and growing, the cards below moving |
-| `04-morph.png` | 180 ms into the queued pill's flight (matched geometry) |
-| `05-effort.png` | mid-drag: three stops wet, the bead between stops, the neck drawn behind it |
-| `06-reduced.png` | reduced motion on (the overlay says so) |
-| `07-focus.png` | three Tabs in: a visible focus ring on Deny |
-| `08-wayland-scale2.png` | a native Wayland window at scale 2, snapped from the real window (`--native --snap`), 2560×1600 |
-| `09-menu.png` | the model menu anchored above its button |
-| `10-approval-exit.png` | an approval leaving: it fades and collapses while the other two glide up |
+| `rune-01-initial.png` | the first screen at 1280×800 with `--no-stream`: the whole shell, the seeded turn's table, code panel and diff, the composer |
+| `rune-02-initial-top.png` | the same at 1280×1100, so the turn's own start is in view: the prompt bubble, the collapsed tool row, the heading |
+| `rune-03/04/05-midstream-a\|b\|c.png` | three frames one second apart while the second answer streams: each block only grows, the typed line rides under it as plain text, nothing duplicates or glues |
+| `rune-06-tool-expanded.png` | the transcript's tool row open (`--scene tool`): the three tool kinds and the diff under the spring disclosure |
+| `rune-07-spike-panel.png` | the spike panel open (`F9`/`--scene spike`): tool card, liquid bar and ring, effort slider, approvals, shared element |
+| `rune-08-reduced-motion.png` | `--reduced-motion`: the HUD says so, the loops settle at once |
+| `rune-09-composer-focus.png` | scripted Tabs: a visible focus ring on a composer pill |
+| `rune-10-scale2.png` | the same screen at `--scale 2`: 2560×1600, glyphs re-rasterised, the send arrow still crisp |
+| `ref-00-start.png`, `ref-01-chat.png`, `ref-02-tool-open.png` | the REAL web UI on this branch (temp state, fake harness), the reference the restyle was compared against |
 
-Every `--shot` still is 1280×800 (`--scale 1`). PNGs are quantized to 200 colours to stay under
-500 KB; the 08 still is 2560×1600 because it is the scale-2 proof.
+Every `--shot` still is 1280×800 at `--scale 1` unless its row says otherwise. Every PNG here is
+under 500 KB without quantising.
 
 ## The animation table (plan v2 §8), with the verdicts measured here
 

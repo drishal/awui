@@ -1,5 +1,10 @@
-//! The screen itself: the inbox, the streaming transcript, the glass composer, the right column
-//! of motion demos, and the frame overlay.
+//! The screen itself: awui's own shell, drawn the way the web UI on this branch draws it (the sidebar,
+//! the tab strip, the chat header, the centred transcript column and the glass composer), plus the
+//! spike panel on the right that holds every demo-only control (F9).
+//!
+//! The colours, radii, spacing and type sizes come from `src/web/styles/tokens.css` and the area
+//! stylesheets; `theme.rs` carries them as Rune values. The icons are awui's own 16px stroke paths
+//! (`src/web/icons.tsx`), drawn with `Shape::stroke_svg`, never a font glyph.
 //!
 //! Everything here reads [`State`] and returns elements. The only state mutations are queued
 //! handlers, so the view stays a plain function of the state, as Rune expects.
@@ -10,75 +15,285 @@ use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec,
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
 
 use crate::effort;
-use crate::feed::{self, DiffKind, DiffLine, Message, Part, RowState};
+use crate::feed::{self, Block, DiffKind, DiffLine, GROUPS, Message, Part, RowState, SidebarItem};
 use crate::theme::{self, Theme};
 use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, Ripple, SCROLL_AT_MS, State, millis_now, pulse};
+
+/// The sidebar's own width (`--sidebar-w`), the chat column's (`--chat-col`), the chat header's
+/// (`--header-h`) and the tab strip's (`--tab-h`).
+const SIDEBAR_W: f32 = 292.0;
+const CHAT_COL: f32 = 960.0;
+const HEADER_H: f32 = 44.0;
+const TAB_H: f32 = 36.0;
+/// The spike panel holds the cards from the demo spec; it is a scratch column, not an awui surface.
+const SPIKE_W: f32 = 300.0;
+
+/// awui's own 16px stroke icons, as path data (`src/web/icons.tsx`, MIT, same repository).
+mod icons {
+    pub const ARROW_UP: &str = "M8 13V3M3.75 7.25L8 3l4.25 4.25";
+    pub const CHEVRON_DOWN: &str = "M4 6l4 4 4-4";
+    pub const CHEVRON_RIGHT: &str = "M6 4l4 4-4 4";
+    pub const PLUS: &str = "M8 3v10M3 8h10";
+    pub const X: &str = "M4 4l8 8M12 4l-8 8";
+    pub const SEARCH: &str = "M2.75 7a4.25 4.25 0 1 0 8.5 0 4.25 4.25 0 1 0-8.5 0M10.25 10.25l3.5 3.5";
+    pub const TERMINAL: &str = "M3.75 2.75h8.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-8.5a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2M4.5 6.25l2 1.75-2 1.75M8 10.25h3.25";
+    pub const FILE: &str = "M4 1.75h5l3 3v9.5H4zM9 1.75v3h3M6 8h4M6 10.5h4";
+    pub const BRANCH: &str = "M3 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M10 5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5";
+    pub const SIDEBAR: &str = "M2.75 2.75h10.5a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1M6 2.75v10.5";
+    pub const IMAGE: &str = "M2 2.75h12v10.5H2zM5.75 6.25a1.1 1.1 0 1 0 0-.01M2.5 11.5l3.25-3 2.5 2.25 2-1.75 3.25 2.75";
+    pub const ROOMS: &str = "M2.5 3.5h11v9h-11zM5 6.5a1 1 0 1 0 0-.01M11 6.5a1 1 0 1 0 0-.01M3.5 10.5c.5-1.2 2.5-1.2 3 0M9.5 10.5c.5-1.2 2.5-1.2 3 0";
+    pub const CLOCK: &str = "M2.25 8a5.75 5.75 0 1 0 11.5 0 5.75 5.75 0 1 0-11.5 0M8 4.75V8l2.25 1.5";
+    pub const SETTINGS: &str = "M5.9 8a2.1 2.1 0 1 0 4.2 0 2.1 2.1 0 1 0-4.2 0M3.4 8a4.6 4.6 0 1 0 9.2 0 4.6 4.6 0 1 0-9.2 0M8 1.6v1.6M8 12.8v1.6M14.4 8h-1.6M3.2 8H1.6";
+    pub const MORE: &str = "M3.5 8h.01M8 8h.01M12.5 8h.01";
+    pub const EDIT: &str = "M10.5 2.5l3 3-7.75 7.75H2.75v-3zM9 4l3 3";
+    pub const TOOL: &str = "M9.75 2.25a3.25 3.25 0 00-3.4 4.4L2.25 10.75v3h3l4.1-4.1a3.25 3.25 0 004.4-3.4l-2 2-2-.5-.5-2z";
+    pub const GAUGE: &str = "M2.75 11.5a5.25 5.25 0 1 1 10.5 0M8 11.5l3-3.5";
+}
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let t = &s.theme;
     let mut layer = Vec::new();
-    let body = row()
+    let mut body = row()
         .key("body")
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(inbox(s))
-        .child(centre(s, &mut layer))
-        .child(right(s));
-    let mut frame = el().key("root").w_full().h_full().fill(t.bg).child(body);
+        .child(sidebar(s))
+        .child(centre(s, &mut layer));
+    if s.spike_open {
+        body = body.child(spike_panel(s));
+    }
+    let mut frame = col().key("root").w_full().h_full().fill(t.bg).child(body);
     if s.overlay {
         frame = frame.child(overlay(s, cx));
     }
     rune_kit::root(frame, layer)
 }
 
+/// A stroked vector icon in awui's 16px grid: the path is drawn, never a glyph that may be missing.
+fn icon(key: impl Into<String>, path: &str, size: f32, color: Color) -> El {
+    el()
+        .key(key)
+        .size(size, size)
+        .child(el().shape(Shape::new().stroke_svg(path, 1.5, LineCap::Round, color)))
+}
+
 fn hairline(t: &Theme) -> El {
     el().w_full().h(1.0).fill(t.hairline())
 }
 
-// ---------------------------------------------------------------- left column
+/// awui's 28px icon button: muted, an 8px radius, a hover wash, a 16px stroked mark centred in it.
+fn icon_button(key: impl Into<String>, path: &str, label: &str, color: Color, t: &Theme) -> El {
+    el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .radius(8.0)
+        .hover(t.hover())
+        .center()
+        .child(icon("glyph", path, 16.0, color))
+}
 
-fn inbox(s: &State) -> El {
-    let t = &s.theme;
-    let header = row()
-        .key("inbox-header")
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .justify_between()
+/// A composer pill (`--pill-h` 32, `--r-control`, `--hover` face, 13 at the medium weight).
+fn pill(key: impl Into<String>, label: &str, value: &str, chevron: bool, open: bool, t: &Theme) -> El {
+    let mut chip = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .expanded(open)
+        .h(32.0)
+        .px(8.0)
+        .gap(7.0)
+        .radius(8.0)
         .center_y()
-        .child(text("Inbox").font(theme::title()).color(t.text))
-        .child(text("300 sessions").font(theme::label()).color(t.muted));
-    let rows = col()
-        .key("inbox-rows")
+        .fill(if open { t.active() } else { t.hover() })
+        .hover(t.active())
+        .child(text(value).font(theme::small()).color(t.text));
+    if chevron {
+        chip = chip.child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    }
+    chip
+}
+
+// ------------------------------------------------------------------ left column
+
+fn sidebar(s: &State) -> El {
+    let t = &s.theme;
+    let head = row()
+        .key("sidebar-head")
         .w_full()
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            300,
-            54.0,
-            |_: &State, i| format!("row-{i}").into(),
-            |s: &State, i| inbox_row(s, i),
+        .h(30.0)
+        .px(6.0)
+        .gap(2.0)
+        .center_y()
+        .child(icon("awui-mark", icons::CHEVRON_DOWN, 12.0, t.muted))
+        .child(text("awui").font(theme::title()).color(t.text))
+        .child(el().grow(1.0))
+        .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.muted, t).on_press(|_: &mut State| {}))
+        .child(
+            icon_button("spike-toggle", icons::SIDEBAR, "Toggle the spike panel (F9)", if s.spike_open { t.accent } else { t.muted }, t)
+                .on_press(|s: &mut State| s.spike_open = !s.spike_open),
         );
+
+    let new_chat = row()
+        .key("new-chat")
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(9.0)
+        .radius(8.0)
+        .center_y()
+        .role("button")
+        .label("New chat")
+        .focusable(true)
+        .hover(t.hover())
+        .on_press(|s: &mut State| {
+            s.messages = feed::seed_transcript();
+            let (paused, no_stream) = (s.player.paused, s.player.no_stream);
+            s.player = feed::Player::new();
+            s.player.paused = paused;
+            s.player.no_stream = no_stream;
+            s.flown = false;
+        })
+        .child(icon("new-chat-glyph", icons::PLUS, 14.0, t.accent))
+        .child(text("New chat").font(theme::small()).color(t.text_2));
+
+    let search = row()
+        .key("search-sessions")
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .radius(8.0)
+        .center_y()
+        .role("button")
+        .label("Search sessions")
+        .focusable(true)
+        .fill(t.hover())
+        .hover(t.active())
+        .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
+        .child(text("Search sessions").font(theme::small()).color(t.muted))
+        .child(el().grow(1.0))
+        .child(text("Recent").font(theme::label()).color(t.muted))
+        .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+
+    let team = row()
+        .key("team")
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(9.0)
+        .radius(8.0)
+        .center_y()
+        .role("button")
+        .label("Team")
+        .focusable(true)
+        .hover(t.hover())
+        .child(icon("team-glyph", icons::ROOMS, 14.0, t.muted))
+        .child(text("Team").font(theme::small()).color(t.text_2));
+
+    let sessions_head = row()
+        .key("sessions-head")
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .center_y()
+        .child(text("SESSIONS").font(theme::label()).color(t.muted))
+        .child(el().grow(1.0))
+        .child(text(format!("{}", s.rows.len())).font(theme::label()).color(t.faint()));
+
+    // One virtual list holds the heads and the rows together, so a folded group keeps its head.
+    let count = s.items.len();
     let list = col()
-        .key("inbox-scroll")
+        .key("sessions-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(rows);
+        .child(
+            col().key("sessions-rows").w_full().growth(GrowthSpec::default()).virtual_rows(
+                count,
+                54.0,
+                |s: &State, i| match s.items.get(i) {
+                    Some(SidebarItem::GroupHead { group, .. }) => format!("head-{group}").into(),
+                    Some(SidebarItem::Session(row)) => format!("session-{row}").into(),
+                    None => format!("none-{i}").into(),
+                },
+                |s: &State, i| match s.items.get(i).copied() {
+                    Some(SidebarItem::GroupHead { group, count }) => group_head(s, i, group, count),
+                    Some(SidebarItem::Session(row)) => session_row(s, i, row),
+                    None => el(),
+                },
+            ),
+        );
+
+    let footer = row()
+        .key("sidebar-foot")
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(4.0)
+        .center_y()
+        .child(icon("usage-glyph", icons::CLOCK, 14.0, t.muted))
+        .child(text("Usage").font(theme::small()).color(t.muted))
+        .child(el().grow(1.0))
+        .child(icon_button("history", icons::GAUGE, "Usage report", t.muted, t))
+        .child(icon_button("settings", icons::SETTINGS, "Settings", t.muted, t));
+
     col()
-        .key("inbox")
-        .w(300.0)
+        .key("sidebar")
+        .w(SIDEBAR_W)
         .h_full()
         .fill(t.surface)
-        .child(header)
-        .child(hairline(t))
+        .padding(12.0)
+        .gap(6.0)
+        .child(head)
+        .child(new_chat)
+        .child(search)
+        .child(team)
+        .child(el().w_full().h(6.0))
+        .child(sessions_head)
         .child(list)
+        .child(hairline(t))
+        .child(footer)
 }
 
-fn inbox_row(s: &State, i: usize) -> El {
+/// A group's head: its chevron, its name and how many sessions it holds. Pressing it folds the group.
+fn group_head(s: &State, i: usize, group: usize, count: usize) -> El {
     let t = &s.theme;
-    let Some(r) = s.rows.get(i) else {
+    let name = GROUPS.get(group).copied().unwrap_or("Sessions");
+    let folded = s.folded.get(group).copied().unwrap_or(false);
+    row()
+        .key(format!("group-{i}"))
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .role("button")
+        .label(format!("{name} sessions, {count}"))
+        .expanded(!folded)
+        .focusable(true)
+        .child(
+            el()
+                .size(12.0, 12.0)
+                .rotate(if folded { 0.0 } else { 90f32.to_radians() })
+                .motion(theme::SPRING)
+                .child(icon("group-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())),
+        )
+        .child(text(name).font(theme::label()).color(t.muted))
+        .child(el().grow(1.0))
+        .child(text(format!("{count}")).font(theme::label()).color(t.faint()))
+        .on_press(move |s: &mut State| s.toggle_fold(group))
+}
+
+/// One session row: its title and time on the first line, its harness and subject on the second.
+fn session_row(s: &State, i: usize, index: usize) -> El {
+    let t = &s.theme;
+    let Some(r) = s.rows.get(index) else {
         return el();
     };
     let (dot, status) = match r.state {
@@ -87,18 +302,18 @@ fn inbox_row(s: &State, i: usize) -> El {
         RowState::Done => (t.ok, "done"),
         RowState::Idle => (t.muted.alpha(0.55), "idle"),
     };
-    let mut mark = el().size(8.0, 8.0).radius(4.0).fill(dot);
+    let mut mark = el().size(7.0, 7.0).radius(3.5).fill(dot);
     if r.state == RowState::Working {
         mark = mark.looping(pulse());
     }
     row()
-        .key(format!("row-{i}"))
+        .key(format!("session-{i}"))
         .w_full()
-        .px(12.0)
-        .py(7.0)
+        .h(54.0)
+        .px(10.0)
         .gap(9.0)
-        .center_y()
-        .hover(t.surface_2)
+        .radius(8.0)
+        .hover(t.hover())
         .role("button")
         .label(format!("{} — {}, {}", r.title, r.subtitle, status))
         .focusable(true)
@@ -109,7 +324,13 @@ fn inbox_row(s: &State, i: usize) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(r.title.as_str()).font(theme::body_medium()).color(t.text).truncate())
+                .child(
+                    row()
+                        .w_full()
+                        .child(text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate())
+                        .child(el().grow(1.0))
+                        .child(text(r.time.as_str()).font(theme::label()).color(t.muted)),
+                )
                 .child(
                     text(format!("{} · {}", r.harness, r.subtitle))
                         .font(theme::label())
@@ -117,90 +338,213 @@ fn inbox_row(s: &State, i: usize) -> El {
                         .truncate(),
                 ),
         )
-        .child(text(r.time.as_str()).font(theme::label()).color(t.faint()))
 }
 
 // ------------------------------------------------------------- centre column
 
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
-    let dock = composer(s, layer);
-    el()
+    col()
         .key("centre")
         .grow(1.0)
         .h_full()
         .min_w(0.0)
+        .child(tab_strip(s))
+        .child(chat_header(s))
         .child(transcript(s))
-        .child(dock)
+        .child(composer(s, layer))
+}
+
+/// The open chats as tabs: the shown one takes the page's colour and an accent underline.
+fn tab_strip(s: &State) -> El {
+    let t = &s.theme;
+    let mut strip = row().key("tab-list").h(TAB_H).fill(t.surface).child(tab(s, 0, "Rewrite the sidebar filters", true));
+    for (i, title) in [(1, "Gate the composer blur"), (2, "Session search")] {
+        strip = strip
+            .child(el().w(1.0).h(TAB_H).fill(t.hairline()))
+            .child(tab(s, i, title, false));
+    }
+    col()
+        .key("tab-strip-wrap")
+        .w_full()
+        .child(
+            row()
+                .key("tabs")
+                .h(TAB_H)
+                .child(strip)
+                .child(
+                    row()
+                        .key("tab-new")
+                        .h(TAB_H)
+                        .px(8.0)
+                        .center_y()
+                        .child(icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t)),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(t.hairline()))
+}
+
+fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
+    let t = &s.theme;
+    let active = s.active_tab == i;
+    let mut body = row()
+        .key(format!("tab-{i}"))
+        .w(220.0)
+        .h(TAB_H)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(7.0)
+        .center_y()
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .expanded(active)
+        .fill(if active { t.bg } else { Color::TRANSPARENT })
+        .hover(if active { t.bg } else { t.hover() })
+        .on_press(move |s: &mut State| s.active_tab = i)
+        .child(el().size(7.0, 7.0).radius(3.5).fill(if active { t.accent } else { t.muted.alpha(0.6) }))
+        .child(text(title).font(theme::small()).color(if active { t.text } else { t.muted }).truncate())
+        .child(el().grow(1.0));
+    if close {
+        body = body.child(icon("tab-close", icons::X, 12.0, if active { t.muted } else { t.faint() }));
+    }
+    if active {
+        // The shown tab's accent underline, two pixels along its own bottom edge.
+        body = body.child(el().absolute(0.0, TAB_H - 2.0).w_full().h(2.0).fill(t.accent));
+    }
+    body
+}
+
+/// The breadcrumb header: the project, the session's name, its state and the toolbar.
+fn chat_header(s: &State) -> El {
+    let t = &s.theme;
+    let crumb = row()
+        .key("breadcrumb")
+        .gap(7.0)
+        .center_y()
+        .min_w(0.0)
+        .child(text("awui").font(theme::small()).color(t.muted))
+        .child(text("/").font(theme::small()).color(t.faint()))
+        .child(text("Rewrite the sidebar filters").font(theme::row_title()).color(t.text).truncate())
+        .child(row().key("state").gap(5.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.ok)).child(text("Done").font(theme::label()).color(t.muted)))
+        .child(
+            row()
+                .key("harness-chip")
+                .h(20.0)
+                .px(7.0)
+                .radius(6.0)
+                .center_y()
+                .fill(t.accent.alpha(0.14))
+                .child(text("pi").font(theme::label()).color(t.accent)),
+        );
+
+    let review = row()
+        .key("review-chip")
+        .h(28.0)
+        .px(9.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .role("button")
+        .label("Review, 2 files")
+        .focusable(true)
+        .fill(t.accent.alpha(0.10))
+        .border(1.0, t.accent.alpha(0.45))
+        .hover(t.accent.alpha(0.18))
+        .child(icon("review-glyph", icons::EDIT, 13.0, t.accent))
+        .child(text("Review").font(theme::label()).color(t.accent))
+        .child(text("2").font(theme::label()).color(t.accent.alpha(0.8)));
+
+    row()
+        .key("chat-header")
+        .w_full()
+        .h(HEADER_H)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(crumb)
+        .child(el().grow(1.0))
+        .child(review)
+        .child(icon_button("files", icons::FILE, "Files", t.muted, t))
+        .child(icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t))
+        .child(icon_button("git", icons::BRANCH, "Git", t.muted, t))
+        .child(icon_button("find", icons::SEARCH, "Find in chat", t.muted, t))
+        .child(icon_button("more", icons::MORE, "More", t.muted, t))
+        .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }
 
 fn transcript(s: &State) -> El {
-    let mut rows = col().key("transcript-rows").w_full().gap(14.0).growth(GrowthSpec::default());
+    let mut turns = col().key("turns").w_full().max_w(CHAT_COL).gap(26.0).growth(GrowthSpec::default());
     for (i, m) in s.messages.iter().enumerate() {
         let streaming = s.player.target() == Some(m.id) && !m.user;
-        rows = rows.child(message(s, i, m, streaming));
+        turns = turns.child(message(s, i, m, streaming));
     }
     if s.flown {
-        rows = rows.child(queued_bubble(s));
+        turns = turns.child(queued_bubble(s));
     }
-    // A spacer, not viewport padding: `stick_bottom` lands the content's last child on the
-    // viewport's bottom edge, so the dock's height has to be part of the content.
-    rows = rows.child(el().key("transcript-tail").w_full().h(118.0));
+    // An empty tail row, so `stick_bottom` lands the last line clear of the composer's edge.
+    turns = turns.child(el().key("transcript-tail").w_full().h(8.0));
+
     let scroll = col()
         .key("transcript")
         .w_full()
-        .h_full()
+        .grow(1.0)
         .min_h(0.0)
-        .px(24.0)
-        .pt(16.0)
+        .px(20.0)
+        .pt(24.0)
+        .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(|_pos| {
             SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
         })
-        .child(rows);
-    el().w_full().h_full().min_h(0.0).child(scroll)
+        .child(turns);
+    el().w_full().grow(1.0).min_h(0.0).child(scroll)
 }
 
 fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
     let t = &s.theme;
-    let mut body = col().w_full().gap(10.0);
+    if m.user {
+        let text_src = user_text(m);
+        return row()
+            .key(format!("msg-{i}"))
+            .w_full()
+            .justify_end()
+            .child(
+                col()
+                    .max_w(640.0)
+                    .px(16.0)
+                    .py(10.0)
+                    .radius(14.0)
+                    .fill(t.bubble())
+                    .border(1.0, t.text.alpha(0.21))
+                    .child(text(text_src.as_str()).font(theme::body()).color(t.text).wrap())
+                    .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
+                    .transition_motion(theme::ENTER, theme::LEAVE),
+            )
+            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
+            .transition_motion(theme::ENTER, theme::LEAVE);
+    }
+
+    let mut body = col().key(format!("msg-{i}")).w_full().gap(12.0);
     for (j, part) in m.parts.iter().enumerate() {
         body = match part {
             Part::Markdown(src) => body.child(markdown_part(s, i, j, src, streaming && j + 1 == m.parts.len())),
             Part::Diff(lines) => body.child(diff_block(s, lines)),
         };
     }
-    if m.user {
-        row()
-            .key(format!("msg-{i}"))
-            .w_full()
-            .justify_end()
-            .child(
-                // A column, so the text is stretched to the bubble's width and wraps inside it.
-                col()
-                    .w(520.0)
-                    .px(13.0)
-                    .py(9.0)
-                    .radius(14.0)
-                    .fill(t.surface_2)
-                    .child(text(user_text(m).as_str()).font(theme::body()).color(t.text).wrap()),
-            )
-            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-            .transition_motion(theme::ENTER, theme::LEAVE)
-    } else {
-        col()
-            .key(format!("msg-{i}"))
-            .w_full()
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(text("awui").font(theme::label()).color(t.muted))
-                    .child(text("· pi · opus-4.6").font(theme::label()).color(t.faint())),
-            )
-            .child(body)
-            .streaming(streaming)
-            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-            .transition_motion(theme::ENTER, theme::LEAVE)
+    col()
+        .key(format!("turn-{i}"))
+        .w_full()
+        .gap(10.0)
+        .child(tool_row(s, i))
+        .child(body)
+        .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
+        .transition_motion(theme::ENTER, theme::LEAVE)
+}
+
+fn user_text(m: &Message) -> String {
+    match m.parts.first() {
+        Some(Part::Markdown(s)) => s.clone(),
+        _ => String::new(),
     }
 }
 
@@ -213,13 +557,13 @@ fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool) -> E
     let mut body = col().w_full().gap(10.0);
     for (k, block) in blocks.iter().enumerate() {
         body = body.child(match block {
-            feed::Block::Prose(source) => Markdown::new(source.as_str())
+            Block::Prose(source) => Markdown::new(source.as_str())
                 .selectable(true)
                 .reveal(if streaming { 0.18 } else { 0.0 })
                 .build(&s.kit)
                 .key(format!("md-{i}-{j}-{k}")),
-            feed::Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
-            feed::Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
+            Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
+            Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
         });
     }
     if !tail.is_empty() {
@@ -265,7 +609,13 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
                 .w_full()
                 .px(12.0)
                 .gap(12.0)
-                .child(el().w(18.0).child(text(format!("{}", n + 1)).font(theme::mono_small()).color(t.faint())))
+                .child(
+                    el().w(18.0).child(
+                        text(format!("{}", n + 1))
+                            .font(theme::mono_small())
+                            .color(t.faint()),
+                    ),
+                )
                 .child(text(line.as_str()).font(theme::mono()).color(t.text_2).truncate()),
         );
     }
@@ -296,7 +646,8 @@ fn table_block(s: &State, key: String, head: &[String], rows: &[Vec<String>]) ->
         .child(el().w_full().h(2.0).fill(t.hairline_strong()));
     for (n, cells) in rows.iter().enumerate() {
         let mut line = row().key(format!("table-row-{n}")).w_full().h(32.0);
-        for cell in cells {
+        for (c, cell) in cells.iter().enumerate() {
+            let _ = c;
             line = line.child(
                 row()
                     .grow(1.0)
@@ -313,17 +664,94 @@ fn table_block(s: &State, key: String, head: &[String], rows: &[Vec<String>]) ->
     table
 }
 
-fn user_text(m: &Message) -> String {
-    match m.parts.first() {
-        Some(Part::Markdown(s)) => s.clone(),
-        _ => String::new(),
+/// The transcript's tool row: one collapsed line per run ("Worked for 2s · Used 9 tools") whose
+/// body unfolds on awui's spring.
+fn tool_row(s: &State, i: usize) -> El {
+    let t = &s.theme;
+    let open = s.tool_open;
+    let head = row()
+        .w_full()
+        .h(40.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .role("button")
+        .label("Worked for 2s, used 9 tools")
+        .expanded(open)
+        .focusable(true)
+        .on_press(|s: &mut State| s.tool_open = !s.tool_open)
+        .child(
+            el()
+                .key("tool-chevron")
+                .size(12.0, 12.0)
+                .rotate(if open { 90f32.to_radians() } else { 0.0 })
+                .motion(theme::SPRING)
+                .child(icon("tool-chevron-glyph", icons::CHEVRON_RIGHT, 12.0, t.faint())),
+        )
+        .child(icon("tool-glyph", icons::TOOL, 13.0, t.muted))
+        .child(text("Worked for 2s").font(theme::small()).color(t.text_2))
+        .child(text("· Used 9 tools").font(theme::small()).color(t.muted))
+        .child(el().grow(1.0))
+        .child(icon("tool-more", icons::MORE, 13.0, t.faint()));
+
+    let mut card = col()
+        .key(format!("tool-row-{i}"))
+        .w_full()
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(t.card())
+        .border(1.0, t.hairline())
+        .child(head);
+    if open {
+        let body = col()
+            .key("tool-body")
+            .w_full()
+            .px(10.0)
+            .pb(10.0)
+            .gap(6.0)
+            .transition(Transition::opacity())
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            .child(tool_line(s, "grep", "styles/composer.css · 3 matches", "done"))
+            .child(tool_line(s, "thought", "the gate reads two booleans and a timer", "2.4 s"))
+            .child(tool_line(s, "edit", "styles/composer.css +7 −2", "done"))
+            .child(diff_block(s, &feed::demo_diff()));
+        card = card.child(body);
     }
+    card
+}
+
+/// One tool call inside the collapsed row: a small mono kind chip and what it did.
+fn tool_line(s: &State, kind: &'static str, what: &'static str, status: &'static str) -> El {
+    let t = &s.theme;
+    let tone = match kind {
+        "thought" => t.thinking,
+        "grep" => t.info,
+        _ => t.accent,
+    };
+    let status_color = if status == "done" { t.ok } else { t.muted };
+    row()
+        .w_full()
+        .h(26.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            row()
+                .h(18.0)
+                .px(6.0)
+                .radius(5.0)
+                .center_y()
+                .fill(tone.alpha(0.14))
+                .child(text(kind).font(theme::mono_small()).color(tone)),
+        )
+        .child(text(what).font(theme::small()).color(t.text_2).truncate())
+        .child(el().grow(1.0))
+        .child(text(status).font(theme::label()).color(status_color))
 }
 
 /// The transcript's small diff block: one mono line per row, tinted by kind.
 fn diff_block(s: &State, lines: &[DiffLine]) -> El {
     let t = &s.theme;
-    let mut block = col().key("diff").w_full().radius(10.0).clip_rounded(10.0).fill(t.surface).py(4.0);
+    let mut block = col().key("diff").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).py(4.0);
     for (i, line) in lines.iter().enumerate() {
         let (bg, fg) = match line.kind {
             DiffKind::Add => (t.ok.alpha(0.12), t.ok),
@@ -363,26 +791,30 @@ fn queued_bubble(s: &State) -> El {
                 .key("queue-bubble")
                 .matched("queue-pill")
                 .matched_motion(theme::SPRING_ANIM)
-                .px(13.0)
+                .px(14.0)
                 .py(9.0)
                 .radius(14.0)
-                .fill(t.accent.alpha(0.18))
+                .fill(t.accent.alpha(0.16))
+                .border(1.0, t.accent.alpha(0.4))
                 .child(text("queued: the blur keeps flickering").font(theme::body()).color(t.accent)),
         )
 }
 
-// ------------------------------------------------------------------ composer
+// ---------------------------------------------------------------- composer
 
+/// The composer: a glass card at the bottom of the chat column, awui's own height, pills and the one
+/// solid control on the row.
 fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     let sigma = s.blur_sigma();
     // The solid tier is opaque when there is no blur, so text never shows through it.
-    let glass = if sigma > 0.0 { t.surface.alpha(0.55) } else { t.surface };
+    let glass = if sigma > 0.0 { t.dock().alpha(0.92) } else { t.dock() };
+
     let field = TextInput::new(&s.draft)
         .label("Message")
         .plain()
         .width(None)
-        .placeholder("Message awui… (Enter sends, Shift+Enter adds a line)")
+        .placeholder("Message the agent…")
         .on_edit(|s: &mut State| &mut s.draft)
         .on_submit(|s: &mut State, tx: &mut rune::Tx| {
             send(s, tx);
@@ -395,8 +827,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .role("button")
         .label("Send")
         .focusable(true)
-        .size(30.0, 30.0)
-        .radius(15.0)
+        .size(40.0, 40.0)
+        .radius(20.0)
         .fill(t.accent)
         .motion(theme::PRESS)
         .press_scale(0.94)
@@ -407,18 +839,44 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         })
         .on_press_tx(|s: &mut State, tx: &mut rune::Tx| send(s, tx))
         .center()
-        .child(el().size(16.0, 16.0).child(el().shape(
-            Shape::new().stroke_svg("M8 13V3M3.75 7.25L8 3l4.25 4.25", 1.5, LineCap::Round, t.accent_fg),
-        )));
+        .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
 
-    let mut actions = row().gap(6.0).center_y().child(send_btn);
+    // The agent, model and effort pills, then the context figure and the send.
+    let bar = row()
+        .key("composer-bar")
+        .w_full()
+        .h(40.0)
+        .gap(6.0)
+        .center_y()
+        .child(icon_button("attach", icons::IMAGE, "Attach images", t.muted, t))
+        .child(
+            pill("agent-chip", "Agent for this chat", "awui", true, false, t).on_press(|_: &mut State| {}),
+        )
+        .child(
+            pill("model-chip", "Model", "deepseek-v4.1-flash", true, s.menu_open, t)
+                .on_press(|s: &mut State| s.menu_open = !s.menu_open),
+        )
+        .child(pill("effort-chip", "Effort", "Max", true, false, t).on_press(|_: &mut State| {}))
+        .child(pill("permission-chip", "Permission mode", "Ask first", true, false, t).on_press(|_: &mut State| {}))
+        .child(el().grow(1.0))
+        .child(
+            row()
+                .key("context-figure")
+                .gap(6.0)
+                .center_y()
+                .child(icon("context-glyph", icons::GAUGE, 13.0, t.muted))
+                .child(text("25%").font(theme::label()).color(t.muted)),
+        )
+        .child(send_btn);
+
+    let mut actions = row().key("composer-actions").gap(6.0).center_y();
     if s.ripple.is_some() {
         actions = actions.child(ripple_dot(s));
     }
+    layer.push(actions);
 
-    // Only one side of a matched pair is mounted: the pill in the dock before it flies, the
-    // bubble in the transcript after. Both carry the same matched id, so Rune morphs one into
-    // the other instead of crossfading.
+    // Only one side of a matched pair is mounted: the pill in the dock before it flies, the bubble in
+    // the transcript after, so Rune morphs one into the other instead of crossfading.
     let queued = if s.flown {
         row()
             .key("queue-ghost")
@@ -459,22 +917,31 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
                         .color(if sigma > 0.0 { t.muted } else { t.warn }),
                 ),
         )
-        .child(model_button(s, layer));
+        .child(model_menu(s, layer));
 
-    col()
-        .key("dock")
-        .pin(Some(16.0), None, Some(16.0), Some(14.0))
-        .gap(8.0)
-        .padding(10.0)
-        .radius(16.0)
+    let card = col()
+        .key("composer-card")
+        .w_full()
+        .max_w(CHAT_COL)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(24.0)
         .fill(glass)
         .backdrop_blur(sigma)
         .border(1.0, t.hairline())
         .motion(theme::SPRING)
         .child(queue)
-        // The field is a flex-grown wrapper: an input with `width: None` otherwise takes the
-        // whole row and pushes the send button past the dock's edge.
-        .child(row().w_full().gap(8.0).center_y().child(el().grow(1.0).min_w(0.0).child(field)).child(actions))
+        .child(field)
+        .child(bar);
+
+    col()
+        .key("dock")
+        .w_full()
+        .px(20.0)
+        .pb(14.0)
+        .pt(6.0)
+        .items_center()
+        .child(card)
 }
 
 fn ripple_dot(s: &State) -> El {
@@ -492,70 +959,60 @@ fn ripple_dot(s: &State) -> El {
         .fill(t.accent.alpha(0.28 * (1.0 - p)))
 }
 
-fn model_button(s: &State, layer: &mut Vec<El>) -> El {
+/// The model menu, anchored above its pill. Only the pill's own press opens it; Escape closes it.
+fn model_menu(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
-    let trigger = el()
-        .key("model-button")
-        .role("button")
-        .label("Choose model")
-        .focusable(true)
-        .expanded(s.menu_open)
-        .px(9.0)
-        .py(4.0)
-        .radius(9.0)
-        .fill(if s.menu_open { t.surface_2 } else { Color::TRANSPARENT })
-        .hover(t.surface_2)
-        .on_press(|s: &mut State| s.menu_open = !s.menu_open)
-        .child(text(format!("{} ▾", s.model)).font(theme::label()).color(t.text_2));
-    if s.menu_open {
-        let mut menu = col()
-            .key("model-menu")
-            .anchored("model-button", Side::Top, Align::End, 6.0)
-            .w(190.0)
-            .padding(6.0)
-            .gap(2.0)
-            .radius(12.0)
-            .fill(t.surface_2)
-            .border(1.0, t.hairline())
-            .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.menu_open = false)
-            .transition(Transition::scale(0.96).combined(Transition::opacity()))
-            .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
-        for (i, (id, note)) in [
-            ("opus-4.6", "deep reasoning"),
-            ("sonnet-4.6", "fast"),
-            ("gpt-5.6", "balanced"),
-            ("local-qwen", "on device"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let current = *id == s.model;
-            menu = menu.child(
-                row()
-                    .key(format!("model-{i}"))
-                    .w_full()
-                    .px(9.0)
-                    .py(6.0)
-                    .gap(8.0)
-                    .radius(8.0)
-                    .center_y()
-                    .justify_between()
-                    .fill(if current { t.accent.alpha(0.16) } else { Color::TRANSPARENT })
-                    .hover(t.surface)
-                    .role("menuitem")
-                    .label(*id)
-                    .focusable(true)
-                    .on_press(move |s: &mut State| {
-                        s.model = id;
-                        s.menu_open = false;
-                    })
-                    .child(text(*id).font(theme::body_medium()).color(if current { t.accent } else { t.text }))
-                    .child(text(*note).font(theme::label()).color(t.muted)),
-            );
-        }
-        layer.push(menu);
+    if !s.menu_open {
+        return el().key("model-anchor");
     }
-    trigger
+    let mut menu = col()
+        .key("model-menu")
+        .anchored("model-chip", Side::Top, Align::End, 6.0)
+        .w(220.0)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(12.0)
+        .fill(t.raised())
+        .border(1.0, t.hairline())
+        .shadow(16.0, 24.0, t.bg.alpha(0.5))
+        .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.menu_open = false)
+        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    for (i, (id, note)) in [
+        ("deepseek-v4.1-flash", "fast, cheap"),
+        ("opus-4.6", "deep reasoning"),
+        ("sonnet-4.6", "balanced"),
+        ("local-qwen", "on device"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let current = *id == s.model;
+        menu = menu.child(
+            row()
+                .key(format!("model-{i}"))
+                .w_full()
+                .px(9.0)
+                .py(6.0)
+                .gap(8.0)
+                .radius(8.0)
+                .center_y()
+                .justify_between()
+                .fill(if current { t.accent.alpha(0.16) } else { Color::TRANSPARENT })
+                .hover(t.hover())
+                .role("menuitem")
+                .label(*id)
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.model = id;
+                    s.menu_open = false;
+                })
+                .child(text(*id).font(theme::body_medium()).color(if current { t.accent } else { t.text }))
+                .child(text(*note).font(theme::label()).color(t.muted)),
+        );
+    }
+    layer.push(menu);
+    el().key("model-menu-anchor")
 }
 
 fn send(s: &mut State, tx: &mut rune::Tx) {
@@ -566,44 +1023,63 @@ fn send(s: &mut State, tx: &mut rune::Tx) {
     feed::push_capped(&mut s.messages, Message::prompt(&draft));
     s.draft = TextEdit::new("");
     s.draft.focused = true;
+    // The user's prompt interrupts the demo's answer where it stopped; the demo resumes after the
+    // gap, and its answer lands in its own message, never in this prompt.
     s.player.stream = None;
     s.player.next_turn_at = s.now + feed::TURN_GAP_SECONDS;
     tx.request_poll();
 }
 
-// --------------------------------------------------------------- right column
+// ------------------------------------------------------------- spike panel
 
-fn right(s: &State) -> El {
+/// The spike-only column: every demo-spec control that is not part of awui's own screen, tucked
+/// behind F9 and drawn with awui's cards.
+fn spike_panel(s: &State) -> El {
     let t = &s.theme;
-    // One growth stack holds the cards, as the scroll viewport's only child: a card that grows
-    // (a disclosure opening, an approval leaving) glides and carries the cards below it.
-    let cards = col()
-        .key("right-rows")
+    let head = row()
+        .key("spike-head")
         .w_full()
-        .gap(16.0)
+        .h(30.0)
+        .px(12.0)
+        .center_y()
+        .child(text("Spike").font(theme::heading()).color(t.text))
+        .child(el().grow(1.0))
+        .child(text("F9").font(theme::label()).color(t.muted));
+
+    let cards = col()
+        .key("spike-rows")
+        .w_full()
+        .gap(12.0)
         .growth(GrowthSpec::default())
         .child(tool_card(s))
         .child(liquid_card(s))
         .child(effort_card(s))
         .child(approvals_card(s))
         .child(morph_card(s));
-    col()
-        .key("right")
-        .w(340.0)
+
+    row()
+        .key("spike-panel")
+        .w(SPIKE_W)
         .h_full()
-        .fill(t.bg)
+        .fill(t.surface)
+        .child(el().w(1.0).h_full().fill(t.hairline()))
         .child(
             col()
-                .w_full()
                 .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .px(14.0)
-                // The frame HUD floats over this column's top-right corner when it is on, so
-                // the column keeps that strip clear instead of hiding the first card.
-                .pt(if s.overlay { 104.0 } else { 14.0 })
-                .pb(14.0)
-                .child(cards),
+                .min_w(0.0)
+                .h_full()
+                .child(head)
+                .child(hairline(t))
+                .child(
+                    col()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec { stick_bottom: false })
+                        .px(12.0)
+                        .py(12.0)
+                        .child(cards),
+                ),
         )
 }
 
@@ -618,16 +1094,12 @@ fn card_head(t: &Theme, title: &str, note: &str) -> El {
 
 fn tool_card(s: &State) -> El {
     let t = &s.theme;
-    // The chevron is a vector path, never a scaled glyph: a rotated shape stays sharp.
     let chevron = el()
         .key("card-chevron")
         .size(12.0, 12.0)
         .rotate(if s.card_open { 90f32.to_radians() } else { 0.0 })
         .motion(theme::SPRING)
-        .child(el().shape(
-            Shape::new()
-                .stroke_path(&Path::from_svg("M4 2 L9 6 L4 10"), 1.6, LineCap::Round, t.text_2),
-        ));
+        .child(icon("card-chevron-glyph", icons::CHEVRON_RIGHT, 12.0, t.text_2));
     let header = row()
         .key("card-header")
         .w_full()
@@ -646,7 +1118,7 @@ fn tool_card(s: &State) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text("Edit styles/composer.css").font(theme::body_medium()).color(t.text).truncate())
+                .child(text("Edit styles/composer.css").font(theme::row_title()).color(t.text).truncate())
                 .child(text("edit · 2 files · 0.8 s").font(theme::label()).color(t.muted)),
         )
         .child(text("done").font(theme::label()).color(t.ok));
@@ -654,9 +1126,9 @@ fn tool_card(s: &State) -> El {
     let mut card = col()
         .key("card")
         .w_full()
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(t.raised())
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(t.card())
         .border(1.0, t.hairline())
         .child(header);
     if s.card_open {
@@ -666,14 +1138,12 @@ fn tool_card(s: &State) -> El {
             .gap(10.0)
             .px(12.0)
             .pb(12.0)
-            // The disclosure's measured-height unfurl: the card's row grows on the column's
-            // growth spring, so a reversed click keeps its velocity mid-fold.
             .transition(Transition::opacity())
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
             .child(diff_block(s, &feed::demo_diff()))
             .child(
                 text("The gate reads two booleans and a 600 ms timer. Blur under a moving transcript is the costliest thing on the page.")
-                    .font(theme::body())
+                    .font(theme::small())
                     .color(t.text_2)
                     .wrap(),
             );
@@ -703,7 +1173,6 @@ fn liquid_card(s: &State) -> El {
                 .motion(theme::SPRING)
                 .width_leads()
                 .child(
-                    // The meniscus: a lighter cap on the wet edge, a little taller than the fill.
                     el()
                         .key("bar-meniscus")
                         .absolute(-0.0, -2.0)
@@ -717,17 +1186,22 @@ fn liquid_card(s: &State) -> El {
     row()
         .key("liquid-card")
         .w_full()
-        .radius(12.0)
+        .radius(10.0)
         .padding(12.0)
         .gap(14.0)
-        .fill(t.raised())
+        .fill(t.card())
         .border(1.0, t.hairline())
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(10.0)
-                .child(col().gap(4.0).child(text("Liquid progress").font(theme::heading()).color(t.text)).child(text(format!("{pct:.0}% · --filled spring, loop 2.4 s")).font(theme::label()).color(t.muted)))
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(text("Liquid progress").font(theme::heading()).color(t.text))
+                        .child(text(format!("{pct:.0}% · --filled spring, loop 2.4 s")).font(theme::label()).color(t.muted)),
+                )
                 .child(track)
                 .child(
                     row()
@@ -760,9 +1234,7 @@ fn ring_view(s: &State, size: f32, share: f32) -> El {
         .key("context-ring")
         .size(size, size)
         .child(el().shape(Shape::new().stroke_path(&track, 5.0, LineCap::Round, t.surface_2)))
-        .child(el().shape(
-            Shape::new().stroke_path(&arc, 5.0, LineCap::Round, t.info),
-        ))
+        .child(el().shape(Shape::new().stroke_path(&arc, 5.0, LineCap::Round, t.info)))
         .child(
             el()
                 .absolute(0.0, 0.0)
@@ -802,7 +1274,6 @@ fn effort_card(s: &State) -> El {
         .clip_rounded(15.0)
         .child(el().absolute(0.0, cy - 3.0).w(width).h(6.0).radius(3.0).fill(t.surface_2))
         .child(stops);
-    // The wash: the filled part up to the wet front, with its own meniscus.
     liquid = liquid.child(
         el()
             .key("effort-wash")
@@ -825,7 +1296,6 @@ fn effort_card(s: &State) -> El {
                 .shape(Shape::new().fill_path(&Path::from_svg(&g.neck), t.accent)),
         );
     }
-    // The bead: drawn last so it covers the neck's attachment.
     liquid = liquid.child(
         el()
             .key("effort-bead")
@@ -890,10 +1360,10 @@ fn effort_card(s: &State) -> El {
     col()
         .key("effort-card")
         .w_full()
-        .radius(12.0)
+        .radius(10.0)
         .padding(12.0)
         .gap(10.0)
-        .fill(t.raised())
+        .fill(t.card())
         .border(1.0, t.hairline())
         .child(card_head(t, "Effort", label))
         .child(el().w_full().h(34.0).child(hit))
@@ -927,15 +1397,15 @@ fn approvals_card(s: &State) -> El {
     let mut card = col()
         .key("approvals")
         .w_full()
-        .radius(12.0)
+        .radius(10.0)
         .padding(12.0)
         .gap(8.0)
-        .fill(t.raised())
+        .fill(t.card())
         .border(1.0, t.hairline())
         .child(card_head(t, "Needs you", &format!("{} left", s.approvals.len())));
     if s.approvals.is_empty() {
         card = card
-            .child(text("All clear.").font(theme::body()).color(t.text_2).wrap())
+            .child(text("All clear.").font(theme::small()).color(t.text_2).wrap())
             .child(
                 Button::new("Reset the stack")
                     .variant(ButtonVariant::Outline)
@@ -962,9 +1432,10 @@ fn approval_row(s: &State, a: &Approval) -> El {
         .gap(8.0)
         .px(10.0)
         .py(8.0)
-        .radius(9.0)
+        .radius(8.0)
         .center_y()
         .fill(t.surface)
+        .border(1.0, t.hairline())
         .items_start()
         .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
@@ -973,7 +1444,7 @@ fn approval_row(s: &State, a: &Approval) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(a.title.as_str()).font(theme::body_medium()).color(t.text).truncate())
+                .child(text(a.title.as_str()).font(theme::row_title()).color(t.text).truncate())
                 .child(text(a.detail.as_str()).font(theme::label()).color(t.muted).truncate()),
         )
         .child(
@@ -998,10 +1469,10 @@ fn morph_card(s: &State) -> El {
     col()
         .key("morph-card")
         .w_full()
-        .radius(12.0)
+        .radius(10.0)
         .padding(12.0)
         .gap(8.0)
-        .fill(t.raised())
+        .fill(t.card())
         .border(1.0, t.hairline())
         .child(card_head(t, "Shared element", if s.flown { "flew" } else { "in the composer" }))
         .child(
@@ -1010,7 +1481,7 @@ fn morph_card(s: &State) -> El {
             } else {
                 "Press the queued pill in the composer: it flies into the transcript and resizes."
             })
-            .font(theme::body())
+            .font(theme::small())
             .color(t.text_2)
             .wrap()
             .max_lines(4),
@@ -1047,18 +1518,20 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
     ];
     let mut panel = col()
         .key("overlay")
-        .absolute((w - 286.0).max(8.0), 10.0)
-        .w(278.0)
-        .padding(9.0)
+        // Below the tab strip and the chat header, over the transcript's top-right corner: the
+        // header's own toolbar stays reachable while the HUD is on.
+        .absolute((w - if s.spike_open { SPIKE_W } else { 0.0 } - 244.0).max(8.0), HEADER_H + TAB_H + 8.0)
+        .w(236.0)
+        .padding(8.0)
         .gap(2.0)
-        .radius(10.0)
-        .fill(t.surface.alpha(0.86))
+        .radius(8.0)
+        .fill(t.card().alpha(0.94))
         .border(1.0, t.hairline());
     for (i, line) in lines.iter().enumerate() {
         panel = panel.child(
             text(line.as_str())
                 .key(format!("overlay-line-{i}"))
-                .font(if i == 0 { theme::mono() } else { theme::mono_small() })
+                .font(theme::mono_small())
                 .color(if i == 0 { t.text } else { t.text_2 }),
         );
     }

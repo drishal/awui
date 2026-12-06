@@ -1,11 +1,18 @@
 # Phase 0 spikes: Rune vs GPUI + gpui-component
 
-Two standalone demo apps. Both show the same screen: inbox (300 rows), streaming
-markdown/code/diff chat, glass composer with IME input, awui tool card spring,
-liquid progress + context ring, effort slider, approval-stack exit, queue-pill
-FLIP morph + popup morph, backdrop blur (or a tagged solid fallback), ripple,
-and an FPS / frame-time overlay. The spec is in `run/demo-spec.md` of the
-rust-port plan, not in this repo.
+Two standalone demo apps. Both show the same demo: a 300-session list, a streaming
+markdown/code/diff chat, a glass composer with IME input, awui's tool card spring,
+liquid progress + context ring, effort slider, approval-stack exit, queue-pill FLIP
+morph + popup morph, backdrop blur (or a tagged solid fallback), ripple, and an
+FPS / frame-time overlay. The spec is in `run/demo-spec.md` of the rust-port plan,
+not in this repo.
+
+`spike-rune` draws the demo inside awui's own shell, taken from this repository's
+web UI: the 292 px sidebar with folded session groups, the tab strip, the breadcrumb
+header, the 960 px chat column and its composer glass. The demo-only controls live
+in a spike panel behind `F9`; the HUD stays top-right. Colours, radii, type sizes and
+the icons come from `src/web/styles/` and `src/web/icons.tsx`, so the still can be
+compared with the browser side by side. `spike-gpui` keeps its plain demo layout.
 
 These crates are NOT part of the root Cargo workspace (it excludes them). Each
 has its own `Cargo.lock`. They are throwaway. The owner picks the toolkit.
@@ -91,6 +98,7 @@ Each crate is its own workspace, so its binary is in
 
 | Key / flag | Action |
 |---|---|
+| F9 | Rune only: show or hide the spike panel (the tool card, liquid bar, ring, effort slider, approvals, shared element). Closed at launch; `--spike-panel` opens it |
 | F12 or Ctrl+Shift+F | toggle the FPS / frame-time overlay (starts visible) |
 | F11 | toggle reduced motion |
 | F10 | pause / resume the stream |

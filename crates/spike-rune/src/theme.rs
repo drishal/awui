@@ -122,33 +122,77 @@ impl Theme {
         self.text.alpha(0.13)
     }
 
-    /// The raised surface a card or a dock sits on.
+    /// A firmer edge: awui's `--hairline-strong` mixes `--text` at 21 %.
+    pub fn hairline_strong(&self) -> Color {
+        self.text.alpha(0.21)
+    }
+
+    /// A row's hover wash (`--hover`: `--text` at 6 % over what is under it).
+    pub fn hover(&self) -> Color {
+        self.text.alpha(0.06)
+    }
+
+    /// A pressed or chosen row (`--active`: `--text` at 10 %).
+    pub fn active(&self) -> Color {
+        self.text.alpha(0.10)
+    }
+
+    /// An in-page card: 62 % of the surface over the page (`--card`).
+    pub fn card(&self) -> Color {
+        self.surface.mix(self.bg, 0.38)
+    }
+
+    /// A code panel's fill (`--code-bg`: 45 % of `--surface-2` over the page).
+    pub fn code_bg(&self) -> Color {
+        self.surface_2.mix(self.bg, 0.55)
+    }
+
+    /// A user prompt's bubble (`--bubble`: the accent at 10 % over `--surface-2`).
+    pub fn bubble(&self) -> Color {
+        self.surface_2.mix(self.accent, 0.10)
+    }
+
+    /// The raised surface a card or a dock sits on (`--raised`: `--text` at 16 % over the surface).
     pub fn raised(&self) -> Color {
-        self.surface.mix(self.surface_2, 0.5)
+        self.surface.mix(self.text, 0.16)
+    }
+
+    /// The glass dock's face (`--dock-face`: 70 % of the raised surface over a card).
+    pub fn dock(&self) -> Color {
+        self.raised().mix(self.card(), 0.3)
     }
 }
 
 /// The type ramp: awui's `--font-sans` sizes (Inter) and its mono stack (JetBrains Mono).
+/// `--chat-font` is 14.5 on a 1.62 line, `--chat-small` 13, `--label-size` 11.5, `--chat-code` 12.5.
 pub fn body() -> TextStyle {
-    TextStyle::new(13.5, 400.0)
+    TextStyle::new(14.5, 400.0).lh(23.5)
 }
 pub fn body_medium() -> TextStyle {
-    TextStyle::new(13.5, 500.0)
+    TextStyle::new(14.5, 500.0).lh(23.5)
+}
+/// A row's title and a card's own line: 13 at the medium weight.
+pub fn row_title() -> TextStyle {
+    TextStyle::new(13.5, 500.0).lh(19.0)
+}
+pub fn small() -> TextStyle {
+    TextStyle::new(13.0, 400.0).lh(19.5)
 }
 pub fn label() -> TextStyle {
-    TextStyle::new(11.5, 500.0)
+    TextStyle::new(11.5, 500.0).lh(16.0)
 }
+/// The sidebar's own title and the chat header's session name.
 pub fn title() -> TextStyle {
-    TextStyle::new(19.0, 600.0)
+    TextStyle::new(14.0, 600.0).lh(20.0)
 }
 pub fn heading() -> TextStyle {
-    TextStyle::new(15.0, 600.0)
+    TextStyle::new(13.0, 600.0).lh(19.0)
 }
 pub fn mono() -> TextStyle {
-    TextStyle::new(12.0, 400.0).mono()
+    TextStyle::new(12.5, 400.0).lh(18.75).mono()
 }
 pub fn mono_small() -> TextStyle {
-    TextStyle::new(11.0, 400.0).mono()
+    TextStyle::new(11.0, 400.0).lh(16.5).mono()
 }
 
 #[cfg(test)]
