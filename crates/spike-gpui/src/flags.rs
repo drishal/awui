@@ -4,8 +4,11 @@ pub struct Flags {
     /// Run the stream + loops for N seconds, print frame JSON, exit.
     pub bench: Option<f64>,
     /// Save a screenshot to this path, then exit.
+    /// Save a screenshot to this path, then exit.
     pub shot: Option<String>,
-    /// Delay before --shot captures (ms).
+    /// Scripted interaction before --shot: "flight" starts the queue flight,
+    /// "drag" sends the effort thumb across the track.
+    pub script: Option<String>,
     pub shot_after_ms: u64,
     /// Start with all motion off.
     pub reduced_motion: bool,
@@ -19,6 +22,7 @@ impl Flags {
             bench: None,
             shot: None,
             shot_after_ms: 1500,
+            script: None,
             reduced_motion: false,
             no_stream: false,
         };
@@ -31,6 +35,13 @@ impl Flags {
                 }
                 "--shot" => {
                     f.shot = Some(args.next().ok_or("--shot needs a path")?);
+                }
+                "--script" => {
+                    let name = args.next().ok_or("--script needs flight|drag|collapse")?;
+                    if name != "flight" && name != "drag" && name != "collapse" {
+                        return Err("--script wants flight, drag or collapse".into());
+                    }
+                    f.script = Some(name);
                 }
                 "--shot-after" => {
                     let v = args.next().ok_or("--shot-after needs ms")?;

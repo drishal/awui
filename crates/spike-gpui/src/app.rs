@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Render, Stateful, Styled, WeakEntity, Window, div, hsla, px,
-    uniform_list,
 };
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -35,6 +34,7 @@ pub struct Demo {
     shot_done: bool,
     bench_done: bool,
     inbox: Rc<Vec<feed::InboxRow>>,
+    inbox_state: Entity<MessageScrollerState>,
     messages: Vec<ChatMsg>,
     script_ix: usize,
     feed_bytes: usize,
@@ -44,6 +44,7 @@ pub struct Demo {
     focus_side: FocusHandle,
     pub cards: Cards,
     pub fx: Fx,
+    script_fired: bool,
     last_tick: Instant,
 }
 
@@ -54,6 +55,7 @@ impl Demo {
         cx: &mut Context<Self>,
     ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
+        let inbox_state = cx.new(|cx| MessageScrollerState::new(300, cx));
         cx.set_reduce_motion(flags.reduced_motion);
         cx.spawn(async move |this, cx| {
             loop {
@@ -73,6 +75,7 @@ impl Demo {
             shot_done: false,
             bench_done: false,
             inbox: Rc::new(feed::inbox_rows()),
+            inbox_state,
             messages: vec![ChatMsg {
                 source: String::new(),
             }],
@@ -84,6 +87,7 @@ impl Demo {
             focus_side: cx.focus_handle(),
             cards: Cards::new(cx),
             fx: Fx::new(cx),
+            script_fired: false,
             last_tick: Instant::now(),
             flags,
         }
@@ -96,6 +100,24 @@ impl Demo {
         self.last_tick = now;
         self.cards.tick(dt, self.reduced_motion);
         self.fx.tick(dt, self.reduced_motion);
+        if !self.script_fired {
+            if let Some(script) = self.flags.script.clone() {
+                if now.duration_since(self.start).as_secs_f32() >= 1.0 {
+                    self.script_fired = true;
+                    match script.as_str() {
+                        "flight" => self.fx.start_flight(self.reduced_motion),
+                        "collapse" => self.cards.card_open = false,
+                        "drag" => {
+                            self.cards.effort_drag = true;
+                            let from = Some(self.cards.effort_level);
+                            self.cards
+                                .effort_target(4, from, self.reduced_motion);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         if self.fx.take_flight_done() {
             self.messages.push(ChatMsg {
                 source: "The **queued prompt** landed as a message.".to_string(),
@@ -246,61 +268,61 @@ impl Demo {
         // 2.6 s shared working clock, awui's --dur-pulse.
         let phase = now.duration_since(self.start).as_secs_f32() % 2.6 / 2.6;
         let pulse = 1.0 - 0.45 * (std::f32::consts::PI * phase).sin().powi(2);
-        let list = uniform_list("inbox", inbox.len(), move |range, _window, _cx| {
-            range
-                .map(|ix| {
-                    let row = &inbox[ix];
-                    let dot = if row.working {
-                        div()
-                            .w(px(8.))
-                            .h(px(8.))
-                            .rounded_full()
-                            .bg(theme::OK)
-                            .opacity(pulse)
-                    } else {
-                        div()
-                            .w(px(8.))
-                            .h(px(8.))
-                            .rounded_full()
-                            .bg(theme::BORDER)
-                    };
+        let list = MessageScroller::new(
+            "inbox-list",
+            self.inbox_state.clone(),
+            move |ix, _window, _cx| {
+                let row = &inbox[ix];
+                let dot = if row.working {
                     div()
-                        .h(px(56.))
-                        .w_full()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.))
-                        .child(div().mt(px(5.)).child(dot))
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .font_family("Inter")
-                                        .text_size(px(12.))
-                                        .text_color(theme::TEXT)
-                                        .child(row.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .font_family("Inter")
-                                        .text_size(px(11.))
-                                        .text_color(theme::MUTED)
-                                        .child(row.subtitle.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .font_family("JetBrains Mono")
-                                .text_size(px(11.))
-                                .text_color(theme::MUTED)
-                                .child(row.time.clone()),
-                        )
-                })
-                .collect::<Vec<_>>()
-        });
+                        .w(px(8.))
+                        .h(px(8.))
+                        .rounded_full()
+                        .bg(theme::OK)
+                        .opacity(pulse)
+                } else {
+                    div()
+                        .w(px(8.))
+                        .h(px(8.))
+                        .rounded_full()
+                        .bg(theme::BORDER)
+                };
+                div()
+                    .h(px(56.))
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .child(div().mt(px(5.)).child(dot))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .font_family("Inter")
+                                    .text_size(px(12.))
+                                    .text_color(theme::TEXT)
+                                    .child(row.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Inter")
+                                    .text_size(px(11.))
+                                    .text_color(theme::MUTED)
+                                    .child(row.subtitle.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(11.))
+                            .text_color(theme::MUTED)
+                            .child(row.time.clone()),
+                    )
+            },
+        );
         div()
             .id("inbox")
             .track_focus(&self.focus_inbox)
@@ -386,12 +408,18 @@ impl Demo {
     }
 
     fn side_panel(&self, weak: WeakEntity<Demo>) -> Stateful<gpui_kit::Div> {
-        div()
+        // The overlay floats over the right column; hold its strip clear
+        // while it is visible so the tool card header stays readable.
+        let mut panel = div()
             .id("side")
             .flex()
             .flex_col()
             .w(px(340.))
-            .h_full()
+            .h_full();
+        if self.overlay {
+            panel = panel.pt(px(112.));
+        }
+        panel
             .child(self.cards.render(weak.clone()))
             .child(self.fx.render_stack(weak.clone()))
             .child(
