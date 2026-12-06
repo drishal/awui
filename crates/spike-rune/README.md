@@ -75,7 +75,7 @@ linked at build time: `libxkbcommon` and `libwayland-client` are `dlopen`ed at r
 | Flag | What it does |
 |---|---|
 | `--bench <seconds>` | Run the stream and the loops headless on a fixed 60 Hz virtual clock, then print one JSON line: frame-time p50/p95/p99/max, frames over the 16.67 ms budget, average FPS. |
-| `--shot <file.png> [--shot-after <ms>]` | Render headless and save a PNG, then exit. `--shot-after` defaults to 800 ms. This is Rune's `--snap`/`--at` path (`include the GPU offscreen readback`). |
+| `--shot <file.png> [--shot-after <ms>]` | Render headless and save a PNG, then exit. `--shot-after` defaults to 800 ms. It is Rune's `--snap` + `--at` path (offscreen GPU render, read back to a PNG); `--scale 1` gives a 1280×800 still. |
 | `--reduced-motion` | Start with reduced motion on. |
 | `--no-stream` | No synthetic streaming or loops; the seeded transcript stays still (used for stills and idle measurement). |
 | `--native --snap <f> --at <s>` | Rune's own flags, passed through: render in a real window and snapshot it. Used here to prove a native Wayland window at scale 2. |
