@@ -9,6 +9,7 @@ use std::time::Duration;
 use awui_core::config::{
     BindHost, EXIT_CONFIG, Env, load_config, migrate_config_dir, migrate_state_dir,
 };
+use awui_core::saved_prompts::SavedPrompts;
 use awui_core::state::write_json;
 use awui_core::user_config::{UserConfigError, read_user_config};
 use awui_core::workspaces::Workspaces;
@@ -17,7 +18,9 @@ use awui_harness::fake::FakeAdapter;
 use awui_harness::types::{Capabilities, HarnessStatus};
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
+use awui_http::boards::Board;
 use awui_http::invites::{InviteStore, invites_file_of};
+use awui_http::terminal::Terminals;
 use awui_proto::desktop::{parse_endpoint, parse_health};
 
 /// The release version, baked from package.json at build time.
@@ -165,7 +168,10 @@ async fn run() -> u8 {
         .then(|| FakeAdapter::new(None, None));
     let harnesses = harness_rows(&config.harnesses, adapter.as_ref());
     let chats = Arc::new(Chats::new());
+    let terminals = Arc::new(Terminals::new());
     let invites = InviteStore::open(Some(invites_file_of(&config.state_dir)));
+    let boards = Board::open(Some(config.state_dir.join("boards.json")));
+    let prompts = SavedPrompts::open(Some(config.state_dir.join("saved-prompts.json")));
     let web = web_assets();
     let log: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(|message: &str| eprintln!("awui: {message}"));
@@ -176,13 +182,14 @@ async fn run() -> u8 {
         password,
         user_config: settings,
         version: VERSION.to_string(),
+        terminals,
         workspaces: Arc::new(workspaces),
         chats,
         harnesses,
         adapter,
         log,
     };
-    let (router, app_state) = build_app(options, invites);
+    let (router, app_state) = build_app(options, invites, boards, prompts);
 
     let address = (config.host.as_str(), config.port);
     let listener = match tokio::net::TcpListener::bind(address).await {
