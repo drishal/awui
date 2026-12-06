@@ -353,3 +353,50 @@ pub fn snap_rest(state: &mut LiquidState) {
     state.previous_x = state.thumb.x;
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_rests_at_target() {
+        let mut s = LiquidState::new(10.0, 5);
+        s.target = 90.0;
+        for _ in 0..600 {
+            simulate(&mut s, &[20.0, 40.0, 60.0, 80.0, 100.0], DT);
+        }
+        assert!(rested(&s));
+        assert!((s.thumb.x - 90.0).abs() < 0.5);
+        assert!((s.tail.x - 90.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn neck_is_empty_at_rest() {
+        // Zero gap draws no bridge; the bead covers the attachment.
+        let g = geometry_of(
+            &LiquidState::new(50.0, 5),
+            &[20.0, 40.0, 60.0, 80.0, 100.0],
+            300.0,
+            15.0,
+        );
+        assert!(g.neck.is_empty());
+        assert!(g.wet[0] && g.wet[1]);
+        assert!(!g.wet[4]);
+    }
+
+    #[test]
+    fn neck_path_is_closed_bridge_plus_drop() {
+        let segs = neck_path(100.0, 9.5, 130.0, 5.0, 5.0, 15.0);
+        assert!(matches!(segs[0], Seg::M(..)));
+        assert!(segs.iter().any(|s| matches!(s, Seg::Z)));
+        assert!(segs.iter().any(|s| matches!(s, Seg::A(..))));
+    }
+
+    #[test]
+    fn wash_stays_sane() {
+        let wash = SpringState { x: 60.0, v: 0.0 };
+        let (body, rim) = wash_paths(54.0, &wash, 300.0, 15.0);
+        assert_eq!(body.len(), 5);
+        assert_eq!(rim.len(), 2);
+    }
+}

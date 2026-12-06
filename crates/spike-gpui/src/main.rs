@@ -5,6 +5,7 @@ mod effort;
 mod feed;
 mod flags;
 mod md;
+mod fx;
 mod motion;
 mod shot;
 mod stats;
@@ -15,7 +16,7 @@ use gpui_kit::{
     component::ThemeMode, point, px, size,
 };
 
-use app::{Demo, ToggleOverlay, ToggleReducedMotion, ToggleStream, bind_keys};
+use app::{ClosePopup, Demo, ToggleOverlay, ToggleReducedMotion, ToggleStream, bind_keys};
 use flags::Flags;
 
 // Same files both spikes bundle (OFL: Inter by Rasmus Andersson,
@@ -90,6 +91,10 @@ fn main() {
         let stream = view.clone();
         cx.on_action(move |_: &ToggleStream, cx| {
             stream.update(cx, |v, cx| v.toggle_stream(cx));
+        });
+        let popup = view.clone();
+        cx.on_action(move |_: &ClosePopup, cx| {
+            popup.update(cx, |v, cx| v.close_popup(cx));
         });
     });
 }

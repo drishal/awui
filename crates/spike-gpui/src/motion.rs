@@ -78,3 +78,24 @@ pub fn awui_ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_starts_at_zero_and_settles_at_one() {
+        assert_eq!(awui_spring(0.0), 0.0);
+        assert_eq!(awui_spring(1.0), 1.0);
+        // Overshoot: past the mark near the middle, settled by the end.
+        let peak = SPRING_STOPS.iter().map(|(_, v)| *v).fold(0.0f32, f32::max);
+        assert!(peak > 1.04 && peak < 1.06);
+    }
+
+    #[test]
+    fn press_spring_overshoots_less() {
+        let peak = SPRING_PRESS_STOPS.iter().map(|(_, v)| *v).fold(0.0f32, f32::max);
+        assert!(peak > 1.02 && peak < 1.03);
+        assert_eq!(awui_spring_press(1.0), 1.0);
+    }
+}

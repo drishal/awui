@@ -13,12 +13,13 @@ use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerStat
 use crate::cards::Cards;
 use crate::feed::{self, CHARS_PER_TICK, MAX_MESSAGES, SCRIPT, TICK};
 use crate::flags::Flags;
+use crate::fx::Fx;
 use crate::md;
 use crate::shot;
 use crate::stats::{FrameStats, FrameSummary};
 use crate::theme;
 
-gpui_kit::actions!(spike, [ToggleOverlay, ToggleReducedMotion, ToggleStream]);
+gpui_kit::actions!(spike, [ToggleOverlay, ToggleReducedMotion, ToggleStream, ClosePopup]);
 
 pub struct ChatMsg {
     pub source: String,
@@ -42,6 +43,7 @@ pub struct Demo {
     focus_inbox: FocusHandle,
     focus_side: FocusHandle,
     pub cards: Cards,
+    pub fx: Fx,
     last_tick: Instant,
 }
 
@@ -81,6 +83,7 @@ impl Demo {
             focus_inbox: cx.focus_handle(),
             focus_side: cx.focus_handle(),
             cards: Cards::new(),
+            fx: Fx::new(),
             last_tick: Instant::now(),
             flags,
         }
@@ -92,6 +95,20 @@ impl Demo {
         let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.0, 0.1);
         self.last_tick = now;
         self.cards.tick(dt, self.reduced_motion);
+        self.fx.tick(dt, self.reduced_motion);
+        if self.fx.take_flight_done() {
+            self.messages.push(ChatMsg {
+                source: "The **queued prompt** landed as a message.".to_string(),
+            });
+            let overflow = self.messages.len().saturating_sub(MAX_MESSAGES);
+            if overflow > 0 {
+                self.messages.drain(..overflow);
+            }
+            let n = self.messages.len();
+            self.scroller.update(cx, |s, cx| {
+                s.reset(n, cx);
+            });
+        }
         if self.stream_paused {
             return;
         }
@@ -327,11 +344,12 @@ impl Demo {
         // Solid glass fallback: the kit has no backdrop blur (step 4 tags it).
         // Enter propagates out of the single-line input, so the dock handles
         // submit here, where a window is available to clear the field.
+        let submit_key = submit.clone();
         div()
             .id("composer")
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.key == "enter" {
-                    submit
+                    submit_key
                         .update(cx, |v, cx| v.send_composer(window, cx))
                         .ok();
                 }
@@ -351,6 +369,7 @@ impl Demo {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().child(Input::new(&self.input)))
+                    .child(self.fx.queue_pill(submit.clone()))
                     .child(
                         div()
                             .font_family("JetBrains Mono")
@@ -367,7 +386,19 @@ impl Demo {
     }
 
     fn side_panel(&self, weak: WeakEntity<Demo>) -> Stateful<gpui_kit::Div> {
-        self.cards.render(weak)
+        div()
+            .id("side")
+            .flex()
+            .flex_col()
+            .w(px(340.))
+            .h_full()
+            .child(self.cards.render(weak.clone()))
+            .child(self.fx.render_stack(weak.clone()))
+            .child(
+                div()
+                    .p(px(8.))
+                    .child(self.fx.popup_btn(weak)),
+            )
     }
 
     pub fn toggle_overlay(&mut self, cx: &mut Context<Self>) {
@@ -385,6 +416,13 @@ impl Demo {
         self.stream_paused = !self.stream_paused;
         cx.notify();
     }
+
+    pub fn close_popup(&mut self, cx: &mut Context<Self>) {
+        if self.fx.popup_open {
+            self.fx.close_popup();
+            cx.notify();
+        }
+    }
 }
 
 impl Render for Demo {
@@ -399,13 +437,21 @@ impl Render for Demo {
             .h_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().child(self.transcript(weak.clone())))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(Fx::anchor(self.fx.msg_bounds.clone()))
+                    .child(div().flex_1().child(self.transcript(weak.clone()))),
+            )
             .child(self.composer(weak.clone()));
         root = root.child(center);
-        root = root.child(self.side_panel(weak));
+        root = root.child(self.side_panel(weak.clone()));
         if self.overlay {
             root = root.child(self.overlay_box(window, cx));
         }
+        root = root.child(self.fx.render_overlays(weak));
         root
     }
 }
@@ -416,6 +462,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f", ToggleOverlay, None),
         KeyBinding::new("f11", ToggleReducedMotion, None),
         KeyBinding::new("f10", ToggleStream, None),
+        KeyBinding::new("escape", ClosePopup, None),
     ]);
 }
 

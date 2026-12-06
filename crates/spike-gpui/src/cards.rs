@@ -424,7 +424,6 @@ impl Cards {
             .flex_col()
             .gap(px(10.))
             .w(px(340.))
-            .h_full()
             .p(px(8.))
             .bg(theme::BG)
             .border_l_1()
