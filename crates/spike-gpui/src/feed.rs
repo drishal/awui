@@ -8,38 +8,83 @@ pub const TICK: Duration = Duration::from_millis(25);
 pub const CHARS_PER_TICK: usize = 4;
 pub const MAX_MESSAGES: usize = 200;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    Working,
+    Asking,
+    Done,
+    Idle,
+}
+
 pub struct InboxRow {
     pub title: String,
     pub subtitle: String,
     pub time: String,
-    pub working: bool,
+    pub state: RowState,
 }
 
-const TOPICS: &[(&str, &str)] = &[
-    ("Fix flaky e2e shard", "tests/e2e/app.spec.ts retries on CI"),
-    ("Polish composer pills", "status_place auto vs panel"),
-    ("Review model-morph", "popup must glide along its edge"),
-    ("Hermes gateway attach", "session-ticket handshake verdict"),
-    ("Cheap context rotation", "80% offer and the cold-resume hint"),
-    ("Worktree prune dry-run", "refuses a dirty tree, archives merged"),
-    ("Guest link expiry", "SHA-256 token, one browser bind"),
-    ("Blur direction", "blur-replace vs solid tier"),
-    ("Ripple parity", "pointer vs keyboard ink"),
-    ("Bench lavapipe numbers", "software rendering, not a GPU"),
+const HARNESSES: [&str; 5] = ["pi", "omp", "claude", "codex", "opencode"];
+const SUBJECTS: [&str; 12] = [
+    "sidebar filter",
+    "composer glass",
+    "effort slider",
+    "turn reducer",
+    "SSE replay",
+    "checkpoint undo",
+    "PR tour",
+    "terminal replay",
+    "guest links",
+    "routines timer",
+    "board rooms",
+    "theme library",
+];
+const VERBS: [&str; 8] = [
+    "Add", "Fix", "Split", "Tighten", "Measure", "Restyle", "Rethink", "Ship",
+];
+const NOUNS: [&str; 8] = [
+    "the header row",
+    "an empty state",
+    "the sticky prompt",
+    "a diff fold",
+    "the context ring",
+    "the review pane",
+    "a queued prompt",
+    "the approval card",
+];
+const AGE: [&str; 10] = [
+    "now", "2m", "9m", "24m", "1h", "3h", "yesterday", "2d", "5d", "1w",
 ];
 
+/// Cheap deterministic hash, same as the rune spike: row i reads the same
+/// on every launch and every machine, so both screens show the same content.
+fn mix(mut x: u32) -> u32 {
+    x = x.wrapping_mul(0x9E37_79B9);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 13;
+    x
+}
+
+/// The demo inbox: 300 rows, three of them working (2, 9, 21) and pulsing.
 pub fn inbox_rows() -> Vec<InboxRow> {
     (0..300)
         .map(|i| {
-            let (t, s) = TOPICS[i % TOPICS.len()];
-            let h = 9 + (i * 7 % 10);
-            let m = (i * 13) % 60;
+            let h = mix(i as u32 + 1);
+            let harness = HARNESSES[(h % 5) as usize];
+            let subject = SUBJECTS[((h >> 3) % 12) as usize];
+            let verb = VERBS[((h >> 7) % 8) as usize];
+            let noun = NOUNS[((h >> 11) % 8) as usize];
+            let state = match i {
+                2 | 9 | 21 => RowState::Working,
+                5 => RowState::Asking,
+                _ if (h >> 17) % 3 == 0 => RowState::Done,
+                _ => RowState::Idle,
+            };
             InboxRow {
-                title: format!("Session {} — {t}", 1000 + i),
-                subtitle: s.to_string(),
-                time: format!("{h:02}:{m:02}"),
-                // Three rows carry the 2.6 s working pulse.
-                working: i == 2 || i == 47 || i == 213,
+                title: format!("{verb} {noun}"),
+                subtitle: format!("{harness} · {subject}"),
+                time: AGE[((h >> 19) % 10) as usize].to_string(),
+                state,
             }
         })
         .collect()

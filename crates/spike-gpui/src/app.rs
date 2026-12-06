@@ -4,13 +4,14 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, Stateful, Styled, WeakEntity, Window, div, hsla, px,
+    KeyBinding, ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, WeakEntity,
+    Window, div, hsla, px, uniform_list,
 };
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
 use crate::cards::Cards;
-use crate::feed::{self, CHARS_PER_TICK, MAX_MESSAGES, SCRIPT, TICK};
+use crate::feed::{self, CHARS_PER_TICK, MAX_MESSAGES, RowState, SCRIPT, TICK};
 use crate::flags::Flags;
 use crate::fx::Fx;
 use crate::md;
@@ -56,6 +57,9 @@ impl Demo {
     ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
         let inbox_state = cx.new(|cx| MessageScrollerState::new(300, cx));
+        inbox_state.update(cx, |s, cx| {
+            s.scroll_to_item(0, cx);
+        });
         cx.set_reduce_motion(flags.reduced_motion);
         cx.spawn(async move |this, cx| {
             loop {
@@ -263,66 +267,17 @@ impl Demo {
             )))
     }
 
+
     fn inbox_panel(&self, now: Instant) -> Stateful<Div> {
         let inbox = self.inbox.clone();
         // 2.6 s shared working clock, awui's --dur-pulse.
         let phase = now.duration_since(self.start).as_secs_f32() % 2.6 / 2.6;
         let pulse = 1.0 - 0.45 * (std::f32::consts::PI * phase).sin().powi(2);
-        let list = MessageScroller::new(
-            "inbox-list",
-            self.inbox_state.clone(),
-            move |ix, _window, _cx| {
-                let row = &inbox[ix];
-                let dot = if row.working {
-                    div()
-                        .w(px(8.))
-                        .h(px(8.))
-                        .rounded_full()
-                        .bg(theme::OK)
-                        .opacity(pulse)
-                } else {
-                    div()
-                        .w(px(8.))
-                        .h(px(8.))
-                        .rounded_full()
-                        .bg(theme::BORDER)
-                };
-                div()
-                    .h(px(56.))
-                    .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.))
-                    .child(div().mt(px(5.)).child(dot))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .font_family("Inter")
-                                    .text_size(px(12.))
-                                    .text_color(theme::TEXT)
-                                    .child(row.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Inter")
-                                    .text_size(px(11.))
-                                    .text_color(theme::MUTED)
-                                    .child(row.subtitle.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_family("JetBrains Mono")
-                            .text_size(px(11.))
-                            .text_color(theme::MUTED)
-                            .child(row.time.clone()),
-                    )
-            },
-        );
+        let rows = inbox
+            .iter()
+            .map(|row| inbox_row(row, pulse))
+            .collect::<Vec<_>>();
+        let list = div().flex().flex_col().children(rows);
         div()
             .id("inbox")
             .track_focus(&self.focus_inbox)
@@ -344,7 +299,13 @@ impl Demo {
                     .text_color(theme::MUTED)
                     .child(format!("Sessions · {}", self.inbox.len())),
             )
-            .child(div().flex_1().child(list))
+            .child(
+                div()
+                    .id("inbox-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
     }
 
     fn transcript(&self, weak: WeakEntity<Demo>) -> MessageScroller {
@@ -415,7 +376,8 @@ impl Demo {
             .flex()
             .flex_col()
             .w(px(340.))
-            .h_full();
+            .h_full()
+            .overflow_y_scroll();
         if self.overlay {
             panel = panel.pt(px(112.));
         }
@@ -451,6 +413,71 @@ impl Demo {
             cx.notify();
         }
     }
+}
+
+fn inbox_row(row: &feed::InboxRow, pulse: f32) -> Div {
+    let dot = match row.state {
+        RowState::Working => div()
+            .w(px(8.))
+            .h(px(8.))
+            .rounded_full()
+            .bg(theme::ACCENT)
+            .opacity(pulse),
+        RowState::Asking => div()
+            .w(px(8.))
+            .h(px(8.))
+            .rounded_full()
+            .bg(theme::WARN),
+        RowState::Done => div()
+            .w(px(8.))
+            .h(px(8.))
+            .rounded_full()
+            .bg(theme::OK),
+        RowState::Idle => div()
+            .w(px(8.))
+            .h(px(8.))
+            .rounded_full()
+            .bg(theme::BORDER),
+    };
+    div()
+        .h(px(38.))
+        .w_full()
+        .px(px(8.))
+        .py(px(3.))
+        .flex()
+        .flex_row()
+        .gap(px(8.))
+        .child(div().mt(px(4.)).child(dot))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .font_family("Inter")
+                        .text_size(px(12.))
+                        .text_color(theme::TEXT)
+                        .child(row.title.clone()),
+                )
+                .child(
+                    div()
+                        .font_family("Inter")
+                        .text_size(px(10.))
+                        .text_color(theme::MUTED)
+                        .child(row.subtitle.clone()),
+                ),
+        )
+        .child(
+            div()
+                .w(px(64.))
+                .flex_shrink_0()
+                .font_family("JetBrains Mono")
+                .text_size(px(11.))
+                .text_color(theme::MUTED)
+                .text_right()
+                .child(row.time.clone()),
+        )
 }
 
 impl Render for Demo {

@@ -196,7 +196,7 @@ impl Fx {
             .child(
                 div()
                     .w_full()
-                    .h(px(102.))
+                    .h(px(96.))
                     .rounded(px(8.))
                     .bg(theme::SURFACE)
                     .border_1()
@@ -272,7 +272,7 @@ impl Fx {
                 ix,
                 &a.title.clone(),
                 &a.detail.clone(),
-                102.0,
+                96.0,
                 1.0,
                 None,
             ));
@@ -285,7 +285,7 @@ impl Fx {
                 usize::MAX,
                 &l.approval.title.clone(),
                 &l.approval.detail.clone(),
-                102.0 * (1.0 - e),
+                96.0 * (1.0 - e),
                 1.0 - l.t.clamp(0.0, 1.0),
                 Some(tag),
             ));
