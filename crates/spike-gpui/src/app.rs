@@ -10,6 +10,7 @@ use gpui_kit::{
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
+use crate::cards::Cards;
 use crate::feed::{self, CHARS_PER_TICK, MAX_MESSAGES, SCRIPT, TICK};
 use crate::flags::Flags;
 use crate::md;
@@ -26,7 +27,7 @@ pub struct ChatMsg {
 pub struct Demo {
     flags: Flags,
     overlay: bool,
-    reduced_motion: bool,
+    pub reduced_motion: bool,
     stream_paused: bool,
     stats: FrameStats,
     start: Instant,
@@ -40,6 +41,8 @@ pub struct Demo {
     input: Entity<InputState>,
     focus_inbox: FocusHandle,
     focus_side: FocusHandle,
+    pub cards: Cards,
+    last_tick: Instant,
 }
 
 impl Demo {
@@ -77,12 +80,18 @@ impl Demo {
             input,
             focus_inbox: cx.focus_handle(),
             focus_side: cx.focus_handle(),
+            cards: Cards::new(),
+            last_tick: Instant::now(),
             flags,
         }
     }
 
     /// One synthetic tick: append characters, roll messages, cap the list.
     fn tick(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.0, 0.1);
+        self.last_tick = now;
+        self.cards.tick(dt, self.reduced_motion);
         if self.stream_paused {
             return;
         }
@@ -357,22 +366,8 @@ impl Demo {
             )
     }
 
-    fn side_panel(&self) -> Stateful<Div> {
-        div()
-            .id("side")
-            .track_focus(&self.focus_side)
-            .tab_index(0)
-            .w(px(340.))
-            .h_full()
-            .p(px(8.))
-            .bg(theme::SURFACE)
-            .border_l_1()
-            .border_color(theme::BORDER)
-            .focus(|s| s.border_color(theme::ACCENT))
-            .font_family("Inter")
-            .text_size(px(12.))
-            .text_color(theme::TEXT_2)
-            .child("cards (step 4)".to_string())
+    fn side_panel(&self, weak: WeakEntity<Demo>) -> Stateful<gpui_kit::Div> {
+        self.cards.render(weak)
     }
 
     pub fn toggle_overlay(&mut self, cx: &mut Context<Self>) {
@@ -405,9 +400,9 @@ impl Render for Demo {
             .flex()
             .flex_col()
             .child(div().flex_1().child(self.transcript(weak.clone())))
-            .child(self.composer(weak));
+            .child(self.composer(weak.clone()));
         root = root.child(center);
-        root = root.child(self.side_panel());
+        root = root.child(self.side_panel(weak));
         if self.overlay {
             root = root.child(self.overlay_box(window, cx));
         }

@@ -1,8 +1,11 @@
 // spike-gpui: Phase 0 demo screen (GPUI + gpui-component via gpui-kit).
 mod app;
+mod cards;
+mod effort;
 mod feed;
 mod flags;
 mod md;
+mod motion;
 mod shot;
 mod stats;
 mod theme;
