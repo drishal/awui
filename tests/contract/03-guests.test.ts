@@ -139,14 +139,14 @@ describe("the guest's own three routes", () => {
     const view = (await client(target.baseUrl, guestA).get("/api/guest")).json<{ pending: Array<{ id: string; text: string }> }>();
     const message = view.pending.find((m) => m.text === "please do this");
     expect(message).toBeTruthy();
-    const sent = await owner().post(`/api/guests/${guestId}/messages/${message?.id}/send`);
+    const sent = await owner().post(`/api/guests/${guestId}/messages/${message?.id}/send`, {});
     expect(sent.status).toBe(200);
     cover("POST", "/api/guests/:id/messages/:messageId/send");
     await waitUntil(async () => {
       const history = (await client(target.baseUrl, guestA).get("/api/guest/history")).json<{ history: Array<{ text: string }> }>();
       return history.history.some((i) => i.text === "please do this");
     });
-    const dismissed = await owner().post(`/api/guests/${guestId}/messages/${view.pending.find((m) => m.text === "queued 1")?.id}/dismiss`);
+    const dismissed = await owner().post(`/api/guests/${guestId}/messages/${view.pending.find((m) => m.text === "queued 1")?.id}/dismiss`, {});
     expect(dismissed.status).toBe(200);
     cover("POST", "/api/guests/:id/messages/:messageId/dismiss");
   });
