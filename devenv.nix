@@ -40,6 +40,13 @@ in {
     pkgs.fontconfig
     pkgs.freetype
     pkgs.openssl
+    # Neither spike lockfile has a cmake, zstd-sys or alsa-sys user today; these are the rest of
+    # pi-gpui's Linux dependency list (its prebuilt build works on the owner's box), kept here so a
+    # crate that needs them does not fail on a missing tool. pkg-config's setup hook puts every
+    # package's dev output on PKG_CONFIG_PATH, so their .pc files resolve without a manual path.
+    pkgs.cmake
+    pkgs.zstd
+    pkgs.alsa-lib
   ] ++ runtimeLibs;
 
   # The browsers Playwright drives come from nixpkgs, never `npx playwright install`.
@@ -54,6 +61,9 @@ in {
     version = "1.99.1";
   };
 
+  # libxkbcommon (one derivation here) also carries xkbcommon-x11, and libx11 carries libX11-xcb
+  # (`x11-xcb.pc`): neither is a separate attribute at the pinned rev, so `runtimeLibs` covers them.
+  #
   # Every C compile in the two spikes (wayland-backend's log shim, fontconfig, freetype, xkbcommon)
   # must run through the cc-wrapper, which is what supplies the glibc headers. Pin it instead of
   # resolving `clang` from PATH, so no unwrapped compiler can win.
