@@ -646,8 +646,7 @@ fn table_block(s: &State, key: String, head: &[String], rows: &[Vec<String>]) ->
         .child(el().w_full().h(2.0).fill(t.hairline_strong()));
     for (n, cells) in rows.iter().enumerate() {
         let mut line = row().key(format!("table-row-{n}")).w_full().h(32.0);
-        for (c, cell) in cells.iter().enumerate() {
-            let _ = c;
+        for cell in cells {
             line = line.child(
                 row()
                     .grow(1.0)
