@@ -31,7 +31,7 @@ validation (the shared gate in `awui-http::app::unported_response`).
 | Saved prompts | `saved-prompts.ts` | `awui-core::saved_prompts` | `08-core-routes` | done |
 | Fake adapter | `harness/fake.ts` | `awui-harness::fake` | many | partial: echo, tool, big, silent, fail (no approvals, forms, subagents) |
 | Chat engine | `chats/chat.ts` | `awui-harness::chats` | `03-guests`, `06-idempotency`, `07-sse` | partial: items, event log, snapshot, status, fork, SSE; no rewind/compact/queue |
-| Chat, room, overview, terminal streams | `app.ts`, `overview-events.ts` | `awui-http::app`, `terminal` | `07-sse`, `09-audit`, `10-audit-limits` | chat done; overview carries live session rows; room stream is a snapshot + heartbeat |
+| Chat, room, overview, terminal streams | `app.ts`, `overview-events.ts` | `awui-http::app`, `terminal` | `07-sse`, `09-audit`, `10-audit-limits` | chat done, `?z=1` gzip included; overview carries live session rows; room stream is a snapshot + heartbeat |
 | Terminal PTY | `terminal.ts` | `awui-http::terminal` | `07-sse`, `10-audit-limits` | done (bytes + 1 MiB replay, 5 per workspace, 30/min; no 60 s afterglow sweep) |
 | Guests | `guests.ts` | `awui-http::guests` | `03-guests`, `09-audit`, `10-audit-limits` | done (chat links; release does not resume a closed session) |
 | Bots and rooms | `boards/` | `awui-http::boards` | `07-sse`, `08-core-routes` | partial: profiles, rooms, usage; no turn engine |
@@ -52,10 +52,10 @@ state and config folder, `WORKSPACE_ROOTS=/tmp`, one process, port 4820/4823.
 
 | Metric | Rust `awui-serve` (release) | `node dist/server/server/index.js` |
 |---|---|---|
-| Stripped release binary | 10.6 MiB (11 092 136 B) | n/a (the shipped TS is the 131 MiB Bun binary) |
-| Cold start to `/api/health` | 7 ms | 621 ms |
-| Idle PSS, 30 s window | 4.6 MB | 156 MB |
-| Idle RSS | 7.0 MB | 185 MB |
+| Stripped release binary | 10.59 MiB (11 102 128 B) | n/a (the shipped TS is the 131 MiB Bun binary) |
+| Cold start to `/api/health` | 9 ms | 613 ms |
+| Idle PSS, 30 s window | 4.6 MB (4 560 kB) | 156 MB (156 303 kB) |
+| Idle RSS | 6.8 MB | 180 MB |
 | Idle CPU, 30 s | 0 ticks | 1 tick |
 
 Targets (plan v2 §10.9): idle PSS ≤ 80 MB, binary ≤ 25 MB, cold start ≤ 200 ms.

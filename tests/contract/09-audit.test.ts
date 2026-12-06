@@ -2,9 +2,11 @@
 // malformed bodies, trust headers, compression, static validators, boot theme,
 // validation bounds, guest caps and terminal shape. Every case is written from
 // the TypeScript server's code and passes against it first.
+import http from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createGunzip } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchServer, type ContractTarget } from "../../scripts/contract/launch.mjs";
 import { client, send, stream } from "../../scripts/contract/http.mjs";
@@ -163,3 +165,44 @@ describe("guest limits", () => {
     expect(long.json<{ code: string }>().code).toBe("guest_expired");
   });
 });
+
+describe("compressed event stream", () => {
+  it("sends gzip frames when the client asks with ?z=1", async () => {
+    const text = await firstChatFrameOverGzip(target.baseUrl, `/api/chats/${chatId}/events?z=1`);
+    expect(text).toContain("retry: 2000");
+    expect(text).toContain('"type":"snapshot"');
+    cover("GET", "/api/chats/:id/events");
+  });
+});
+
+/** Read a chat stream's first frames through gzip, as a phone asks for them. */
+function firstChatFrameOverGzip(baseUrl: string, path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(path, baseUrl);
+    const request = http.request(
+      { hostname: url.hostname, port: Number(url.port) || 80, path: `${url.pathname}${url.search}`, headers: { Accept: "text/event-stream", "Accept-Encoding": "gzip" } },
+      (res) => {
+        expect(String(res.headers["content-encoding"] ?? "")).toBe("gzip");
+        expect((res.statusCode ?? 0)).toBe(200);
+        const gunzip = createGunzip();
+        let text = "";
+        res.pipe(gunzip);
+        const done = (why?: Error) => {
+          request.destroy();
+          if (why) reject(why);
+          else resolve(text);
+        };
+        gunzip.on("data", (chunk: Buffer) => {
+          text += chunk.toString("utf8");
+          // The opening frame is enough: the stream stays open until the client leaves.
+          if (text.includes('"type":"snapshot"')) done();
+        });
+        gunzip.on("error", (error) => done(error as Error));
+        res.on("error", (error) => done(error as Error));
+        setTimeout(() => done(), 6_000).unref?.();
+      },
+    );
+    request.on("error", reject);
+    request.end();
+  });
+}

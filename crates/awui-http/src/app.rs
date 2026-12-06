@@ -1722,27 +1722,53 @@ async fn chat_events(
     } else {
         None
     };
+    // A chat's first frame is its whole snapshot, the largest thing a phone loads:
+    // a client that asks for compression (`?z=1`) gets the frames as gzip, flushed
+    // after each one (compress.ts's gzipEventStream).
+    let wants_gzip = query_param(&req, "z").as_deref() == Some("1")
+        && req
+            .headers()
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|part| part.trim().split(';').next().unwrap_or("") == "gzip")
+            });
     let (replay, mut live) = chat.subscribe(last);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
-        if tx
-            .send(Ok(bytes::Bytes::from_static(b"retry: 2000\n\n")))
-            .await
-            .is_err()
-        {
+        // One gzip stream for the whole response: each frame is flushed as it is made.
+        let mut encoder = wants_gzip
+            .then(|| flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(4)));
+        let send = {
+            let tx = tx.clone();
+            move |encoder: &mut Option<flate2::write::GzEncoder<Vec<u8>>>, frame: bytes::Bytes| {
+                let tx = tx.clone();
+                match encoder {
+                    Some(encoder) => {
+                        use std::io::Write;
+                        if encoder.write_all(&frame).is_err() {
+                            return false;
+                        }
+                        let _ = encoder.flush();
+                        let out = std::mem::take(encoder.get_mut());
+                        tx.try_send(Ok(bytes::Bytes::from(out))).is_ok()
+                    }
+                    None => tx.try_send(Ok(frame)).is_ok(),
+                }
+            }
+        };
+        if !send(&mut encoder, bytes::Bytes::from_static(b"retry: 2000\n\n")) {
             return;
         }
         if let Some(opening) = opening
-            && tx.send(Ok(bytes::Bytes::from(opening))).await.is_err()
+            && !send(&mut encoder, bytes::Bytes::from(opening))
         {
             return;
         }
         for frame in replay {
-            if tx
-                .send(Ok(bytes::Bytes::from(frame_text(&frame))))
-                .await
-                .is_err()
-            {
+            if !send(&mut encoder, bytes::Bytes::from(frame_text(&frame))) {
                 return;
             }
         }
@@ -1752,7 +1778,7 @@ async fn chat_events(
             tokio::select! {
                 frame = live.recv() => match frame {
                     Ok(frame) => {
-                        if tx.send(Ok(bytes::Bytes::from(frame_text(&frame)))).await.is_err() {
+                        if !send(&mut encoder, bytes::Bytes::from(frame_text(&frame))) {
                             return;
                         }
                     }
@@ -1760,7 +1786,7 @@ async fn chat_events(
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
                 _ = heartbeat.tick() => {
-                    if tx.send(Ok(bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n"))).await.is_err() {
+                    if !send(&mut encoder, bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n")) {
                         return;
                     }
                 }
@@ -1783,6 +1809,10 @@ async fn chat_events(
         header::HeaderName::from_static("x-accel-buffering"),
         HeaderValue::from_static("no"),
     );
+    if wants_gzip {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
     response
 }
 
