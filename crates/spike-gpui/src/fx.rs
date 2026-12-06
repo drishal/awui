@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Bounds, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    Stateful, Styled, WeakEntity, Window, canvas, div, point, px,
+    App, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Role, Stateful, StatefulInteractiveElement, Styled, WeakEntity,
+    Window, canvas, div, point, px,
 };
 
 use crate::app::Demo;
@@ -49,10 +50,13 @@ pub struct Fx {
     pub msg_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub btn_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub overlay_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    focus_btns: Vec<FocusHandle>,
+    focus_queue: FocusHandle,
+    focus_model: FocusHandle,
 }
 
 impl Fx {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Demo>) -> Self {
         Fx {
             approvals: vec![
                 Approval {
@@ -78,6 +82,9 @@ impl Fx {
             msg_bounds: Rc::new(RefCell::new(None)),
             btn_bounds: Rc::new(RefCell::new(None)),
             overlay_bounds: Rc::new(RefCell::new(None)),
+            focus_btns: (0..6).map(|_| cx.focus_handle()).collect(),
+            focus_queue: cx.focus_handle(),
+            focus_model: cx.focus_handle(),
         }
     }
 
@@ -231,8 +238,22 @@ impl Fx {
                             .flex()
                             .flex_row()
                             .gap(px(8.))
-                            .child(ripple_btn("Approve", &w1, ix, true))
-                            .child(ripple_btn("Deny", &w2, ix, false)),
+                            .child(ripple_btn(
+                                "Approve",
+                                &w1,
+                                ix,
+                                true,
+                                ix.checked_mul(2)
+                                    .and_then(|i| self.focus_btns.get(i)),
+                            ))
+                            .child(ripple_btn(
+                                "Deny",
+                                &w2,
+                                ix,
+                                false,
+                                ix.checked_mul(2)
+                                    .and_then(|i| self.focus_btns.get(i + 1)),
+                            )),
                     ),
             )
     }
@@ -285,6 +306,11 @@ impl Fx {
             .child(
                 div()
                     .id("queue-pill")
+                    .track_focus(&self.focus_queue)
+                    .tab_index(0)
+                    .role(Role::Button)
+                    .aria_label("queued prompt. Activate to fly it into the transcript.")
+                    .focus(|s| s.border_color(theme::ACCENT))
                     .font_family("JetBrains Mono")
                     .text_size(px(10.))
                     .text_color(theme::ACCENT)
@@ -293,7 +319,19 @@ impl Fx {
                     .rounded(px(10.))
                     .px(px(8.))
                     .py(px(3.))
-                    .child("queued prompt".to_string()),
+                    .child("queued prompt".to_string())
+                    .on_key_down({
+                        let w = weak.clone();
+                        move |event, _, cx| {
+                            if event.keystroke.key == " " || event.keystroke.key == "enter" {
+                                w.update(cx, |d: &mut Demo, _| {
+                                    let reduced = d.reduced_motion;
+                                    d.fx.start_flight(reduced);
+                                })
+                                .ok();
+                            }
+                        }
+                    }),
             )
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 w.update(cx, |d: &mut Demo, _| {
@@ -316,6 +354,12 @@ impl Fx {
             .child(
                 div()
                     .id("model-btn")
+                    .track_focus(&self.focus_model)
+                    .tab_index(0)
+                    .role(Role::Button)
+                    .aria_label("model menu. Activate to open.")
+                    .aria_keyshortcuts("Enter")
+                    .focus(|s| s.border_color(theme::ACCENT))
                     .font_family("Inter")
                     .text_size(px(11.))
                     .text_color(theme::TEXT_2)
@@ -325,14 +369,22 @@ impl Fx {
                     .rounded(px(6.))
                     .px(px(10.))
                     .py(px(5.))
-                    .child("model ▾".to_string()),
+                    .child("model ▾".to_string())
+                    .on_key_down({
+                        let w = weak.clone();
+                        move |event, _, cx| {
+                            if event.keystroke.key == " " || event.keystroke.key == "enter" {
+                                w.update(cx, |d: &mut Demo, _| d.fx.toggle_popup())
+                                    .ok();
+                            }
+                        }
+                    }),
             )
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 w.update(cx, |d: &mut Demo, _| d.fx.toggle_popup())
                     .ok();
             })
     }
-
     /// Overlays: the queue flight, the popup morph, the ripple wash.
     /// Plain divs without handlers draw no hitboxes, so clicks pass through.
     pub fn render_overlays(&self, weak: WeakEntity<Demo>) -> gpui_kit::Div {
@@ -461,10 +513,12 @@ fn ripple_btn(
     weak: &WeakEntity<Demo>,
     ix: usize,
     approved: bool,
+    focus: Option<&FocusHandle>,
 ) -> Stateful<gpui_kit::Div> {
     let w = weak.clone();
-    div()
-        .id(label.to_string())
+    let w2 = weak.clone();
+    let mut btn: Stateful<gpui_kit::Div> = div()
+        .id(format!("btn-{ix}-{approved}"))
         .font_family("Inter")
         .text_size(px(11.))
         .text_color(if approved { theme::OK } else { theme::DANGER })
@@ -473,15 +527,34 @@ fn ripple_btn(
         .rounded(px(6.))
         .px(px(12.))
         .py(px(5.))
-        .child(label.to_string())
-        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-            let at = event.position;
-            w.update(cx, |d: &mut Demo, _| {
-                let reduced = d.reduced_motion;
-                d.fx.decide(ix, approved, at, reduced);
-            })
-            .ok();
+        .child(label.to_string());
+    btn = btn.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+        let at = event.position;
+        w.update(cx, |d: &mut Demo, _| {
+            let reduced = d.reduced_motion;
+            d.fx.decide(ix, approved, at, reduced);
         })
+        .ok();
+    });
+    if let Some(handle) = focus {
+        let verb = if approved { "approve" } else { "deny" };
+        btn = btn
+            .track_focus(handle)
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(format!("{verb} request"))
+            .focus(|s| s.border_color(theme::ACCENT))
+            .on_key_down(move |event, _, cx| {
+                if event.keystroke.key == " " || event.keystroke.key == "enter" {
+                    w2.update(cx, |d: &mut Demo, _| {
+                        let r = d.reduced_motion;
+                        d.fx.decide(ix, approved, point(px(0.), px(0.)), r);
+                    })
+                    .ok();
+                }
+            });
+    }
+    btn
 }
 
 fn popup_row(label: &str, weak: WeakEntity<Demo>, _ix: usize) -> gpui_kit::Div {

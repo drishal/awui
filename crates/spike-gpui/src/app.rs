@@ -82,8 +82,8 @@ impl Demo {
             input,
             focus_inbox: cx.focus_handle(),
             focus_side: cx.focus_handle(),
-            cards: Cards::new(),
-            fx: Fx::new(),
+            cards: Cards::new(cx),
+            fx: Fx::new(cx),
             last_tick: Instant::now(),
             flags,
         }

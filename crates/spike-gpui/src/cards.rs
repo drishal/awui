@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, Corners, Edges, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, PathBuilder, Pixels, Stateful, Styled, WeakEntity, Window,
-    canvas, div, point, px,
+    App, BorderStyle, Bounds, Context, Corners, Edges, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Role, Stateful,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, point, px,
 };
 use gpui_kit::component::collapsible::Collapsible;
 
@@ -27,10 +27,13 @@ pub struct Cards {
     pub effort_drag: bool,
     pub effort_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub bar_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    focus_card: FocusHandle,
+    focus_liquid: FocusHandle,
+    focus_effort: FocusHandle,
 }
 
 impl Cards {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Demo>) -> Self {
         let stops = stop_xs(300.0);
         Cards {
             card_open: true,
@@ -41,9 +44,11 @@ impl Cards {
             effort_drag: false,
             effort_bounds: Rc::new(RefCell::new(None)),
             bar_bounds: Rc::new(RefCell::new(None)),
+            focus_card: cx.focus_handle(),
+            focus_liquid: cx.focus_handle(),
+            focus_effort: cx.focus_handle(),
         }
     }
-
     fn stop_list(w: f32) -> Vec<f32> {
         stop_xs(w)
     }
@@ -164,6 +169,14 @@ impl Cards {
         let w2 = weak.clone();
         let header = div()
             .id("toolcard-header")
+            .track_focus(&self.focus_card)
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label("tool card read plus tests, expanded. Activate to collapse.")
+            .focus(|s| s.border_color(theme::ACCENT))
+            .border_1()
+            .border_color(theme::BG)
+            .rounded(px(6.))
             .flex()
             .flex_row()
             .items_center()
@@ -257,6 +270,14 @@ impl Cards {
         .h(px(18.));
         div()
             .id("liquid")
+            .track_focus(&self.focus_liquid)
+            .tab_index(0)
+            .role(Role::Slider)
+            .aria_label("test suite progress. Arrow keys adjust.")
+            .focus(|s| s.border_color(theme::ACCENT))
+            .border_1()
+            .border_color(theme::BG)
+            .rounded(px(6.))
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -264,6 +285,23 @@ impl Cards {
                 let frac = click_frac(&cell, event.position.x);
                 w1.update(cx, |d: &mut Demo, _| d.cards.step_progress(frac))
                     .ok();
+            })
+            .on_key_down({
+                let w = weak.clone();
+                move |event, _, cx| {
+                    let delta = match event.keystroke.key.as_str() {
+                        "left" => Some(-0.1),
+                        "right" => Some(0.1),
+                        _ => None,
+                    };
+                    if let Some(d) = delta {
+                        w.update(cx, |dd: &mut Demo, _| {
+                            let p = (dd.cards.progress + d).clamp(0.0, 1.0);
+                            dd.cards.step_progress(p);
+                        })
+                        .ok();
+                    }
+                }
             })
             .child(
                 div()
@@ -403,9 +441,37 @@ impl Cards {
             });
         div()
             .id("effort")
+            .track_focus(&self.focus_effort)
+            .tab_index(0)
+            .role(Role::Slider)
+            .aria_label("effort. Left and right arrows move one stop.")
+            .focus(|s| s.border_color(theme::ACCENT))
+            .border_1()
+            .border_color(theme::BG)
+            .rounded(px(6.))
             .flex()
             .flex_col()
             .gap(px(2.))
+            .on_key_down({
+                let w = weak.clone();
+                move |event, _, cx| {
+                    let step: Option<i32> = match event.keystroke.key.as_str() {
+                        "left" => Some(-1),
+                        "right" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(s) = step {
+                        w.update(cx, |dd: &mut Demo, _| {
+                            let cur = dd.cards.effort_level as i32;
+                            let next = (cur + s).clamp(0, 4) as usize;
+                            let from = Some(dd.cards.effort_level);
+                            let reduced = dd.reduced_motion;
+                            dd.cards.effort_target(next, from, reduced);
+                        })
+                        .ok();
+                    }
+                }
+            })
             .child(
                 div()
                     .font_family("Inter")
