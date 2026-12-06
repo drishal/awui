@@ -58,7 +58,7 @@ impl FrameStats {
 
     /// Record one drawn frame at `at` seconds on the frame clock.
     pub fn push(&mut self, at: f64, refresh_hz: Option<f64>) {
-        let start = *self.started.get_or_insert(at);
+        self.started.get_or_insert(at);
         let interval = match self.last_at {
             Some(prev) if at > prev => (at - prev) * 1000.0,
             _ => 0.0,

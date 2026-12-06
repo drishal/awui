@@ -4,8 +4,7 @@ The same screen as `crates/spike-gpui`, so the owner can compare the two kits by
 It is one Rune app: a 300-row inbox, a streaming Markdown chat with a glass composer, and a right
 column of motion demos. The motion values are awui's own (`src/web/styles/motion.css`,
 `fluid-progress.css`, `effort-spring.ts`, `backdrop-live.ts`), and the colours are its dark tokens.
-
-Pin: Rune `9e142df3d93a4c37df15a0b42393498d928f0f01` (`dev`), toolchain `1.99.1`.
+Pin: Rune `9e142df3d93a4c37df15a0b42393498d928f0f01` (`dev`); toolchain `stable` (devenv builds 1.99.1).
 
 ## Build and run
 
@@ -18,14 +17,14 @@ flock /tmp/awui-cargo.lock cargo build -j4                        # first build:
 cargo run -j4                                                     # the demo window
 ```
 
-`rust-toolchain.toml` pins `1.99.1`; rustup fetches it on the first build
-(`rustup toolchain install 1.99.1 --profile minimal` to do it up front).
+The toolchain file selects `stable`. rustup uses its current stable toolchain here,
+so it does not fetch a second 1.99.1 with a different glibc inside this directory.
 
 ### x86_64 Arch
 
 ```sh
 sudo pacman -S rustup base-devel libxkbcommon wayland mesa vulkan-icd-loader vulkan-swrast
-rustup toolchain install 1.99.1 --profile minimal
+rustup default stable
 # then the build above
 ```
 
@@ -34,19 +33,12 @@ the GPU adapter Rune picks, and falls back to the CPU painter for an opaque wind
 driver exists.
 
 ### NixOS
+Run `devenv shell` at the repo root. The root `devenv.nix` supplies Rust, pkg-config,
+clang/libclang, fontconfig, and the Wayland/X11/Vulkan libraries. Keep
+`hardware.graphics.enable = true` in the system config.
 
-```nix
-environment.systemPackages = with pkgs; [
-  rustup pkg-config
-  libxkbcommon wayland mesa vulkan-loader vulkan-tools
-  # software Vulkan for a headless box:
-  mesa.drivers           # or: pkgs.lavapipe  (older nixpkgs name)
-];
-hardware.graphics.enable = true;
-```
-
-Run `rustup default stable` first, or let `rust-toolchain.toml` select `1.99.1`. Nothing else is
-linked at build time: `libxkbcommon` and `libwayland-client` are `dlopen`ed at run time.
+The toolchain file selects `stable`, so rustup does not fetch a second 1.99.1 with a different glibc.
+`libwayland-client` and `libxkbcommon` are dlopened at run time; the shell sets `LD_LIBRARY_PATH`.
 
 ### Environment
 

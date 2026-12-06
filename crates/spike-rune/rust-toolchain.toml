@@ -1,2 +1,3 @@
 [toolchain]
-channel = "1.99.1"
+# devenv supplies Nix-built 1.99.1. An exact pin makes rustup fetch another toolchain here.
+channel = "stable"
