@@ -1,0 +1,2299 @@
+{
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "file": "src/server/app.ts",
+      "line": 4412,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/awui/settings",
+      "file": "src/server/app.ts",
+      "line": 1515,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/awui/settings",
+      "file": "src/server/app.ts",
+      "line": 1518,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/bootstrap",
+      "file": "src/server/app.ts",
+      "line": 1419,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/bot-memory/about",
+      "file": "src/server/app.ts",
+      "line": 3074,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/bot-memory/about",
+      "file": "src/server/app.ts",
+      "line": 3077,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/bots",
+      "file": "src/server/app.ts",
+      "line": 3028,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots",
+      "file": "src/server/app.ts",
+      "line": 3031,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/bots/:id",
+      "file": "src/server/app.ts",
+      "line": 3044,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/bots/:id",
+      "file": "src/server/app.ts",
+      "line": 3037,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/bots/:id/memory",
+      "file": "src/server/app.ts",
+      "line": 3056,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/bots/:id/memory",
+      "file": "src/server/app.ts",
+      "line": 3059,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/bots/:id/memory/changes",
+      "file": "src/server/app.ts",
+      "line": 3091,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots/:id/memory/changes/:changeId/undo",
+      "file": "src/server/app.ts",
+      "line": 3094,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots/:id/memory/import",
+      "file": "src/server/app.ts",
+      "line": 3066,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots/:id/memory/rows",
+      "file": "src/server/app.ts",
+      "line": 3085,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats",
+      "file": "src/server/app.ts",
+      "line": 3296,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id",
+      "file": "src/server/app.ts",
+      "line": 3472,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/abort",
+      "file": "src/server/app.ts",
+      "line": 3554,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/account",
+      "file": "src/server/app.ts",
+      "line": 3563,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/accounts",
+      "file": "src/server/app.ts",
+      "line": 3560,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/attribution",
+      "file": "src/server/app.ts",
+      "line": 3236,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/branch",
+      "file": "src/server/app.ts",
+      "line": 3838,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/branches",
+      "file": "src/server/app.ts",
+      "line": 3831,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/chats/:id/chain",
+      "file": "src/server/app.ts",
+      "line": 4355,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/checkpoints",
+      "file": "src/server/app.ts",
+      "line": 3787,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/checkpoints/:turn",
+      "file": "src/server/app.ts",
+      "line": 3797,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/checkpoints/:turn/restore",
+      "file": "src/server/app.ts",
+      "line": 3802,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/checkpoints/compare",
+      "file": "src/server/app.ts",
+      "line": 3792,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/checkpoints/put-back",
+      "file": "src/server/app.ts",
+      "line": 3807,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/commands",
+      "file": "src/server/app.ts",
+      "line": 3580,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/compact",
+      "file": "src/server/app.ts",
+      "line": 3692,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/chats/:id/config",
+      "file": "src/server/app.ts",
+      "line": 3569,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/continue-at",
+      "file": "src/server/app.ts",
+      "line": 3705,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/dispose",
+      "file": "src/server/app.ts",
+      "line": 4389,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/events",
+      "file": "src/server/app.ts",
+      "line": 3476,
+      "localOnly": false,
+      "guest": false,
+      "sse": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/fork",
+      "file": "src/server/app.ts",
+      "line": 3818,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/git",
+      "file": "src/server/app.ts",
+      "line": 3721,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/git/commit",
+      "file": "src/server/app.ts",
+      "line": 3758,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/git/diff",
+      "file": "src/server/app.ts",
+      "line": 3725,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/git/stage",
+      "file": "src/server/app.ts",
+      "line": 3750,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/git/unstage",
+      "file": "src/server/app.ts",
+      "line": 3754,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/handoff",
+      "file": "src/server/app.ts",
+      "line": 4055,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/handoff",
+      "file": "src/server/app.ts",
+      "line": 4062,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/html-render/:renderId",
+      "file": "src/server/app.ts",
+      "line": 3432,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/html-render/:renderId/preview",
+      "file": "src/server/app.ts",
+      "line": 2028,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/messages",
+      "file": "src/server/app.ts",
+      "line": 3524,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/models/refresh",
+      "file": "src/server/app.ts",
+      "line": 3673,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/pastes",
+      "file": "src/server/app.ts",
+      "line": 3513,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/pastes/:pasteId",
+      "file": "src/server/app.ts",
+      "line": 3518,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/plans",
+      "file": "src/server/app.ts",
+      "line": 3591,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/plans",
+      "file": "src/server/app.ts",
+      "line": 3595,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/plans/:action",
+      "file": "src/server/app.ts",
+      "line": 3600,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/pr-draft",
+      "file": "src/server/app.ts",
+      "line": 2147,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/pr-watch",
+      "file": "src/server/app.ts",
+      "line": 2168,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/pr-watch",
+      "file": "src/server/app.ts",
+      "line": 2137,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/pr-watches",
+      "file": "src/server/app.ts",
+      "line": 2132,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/chats/:id/queue",
+      "file": "src/server/app.ts",
+      "line": 3680,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/rename",
+      "file": "src/server/app.ts",
+      "line": 3686,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/requests/:requestId",
+      "file": "src/server/app.ts",
+      "line": 4382,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/requests/:requestId/form",
+      "file": "src/server/app.ts",
+      "line": 4375,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/restart",
+      "file": "src/server/app.ts",
+      "line": 3381,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/review-threads",
+      "file": "src/server/app.ts",
+      "line": 3240,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads",
+      "file": "src/server/app.ts",
+      "line": 3243,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/review-threads/:threadId",
+      "file": "src/server/app.ts",
+      "line": 3291,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/:threadId/notes",
+      "file": "src/server/app.ts",
+      "line": 3283,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/:threadId/status",
+      "file": "src/server/app.ts",
+      "line": 3287,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/reanchor",
+      "file": "src/server/app.ts",
+      "line": 3248,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/send",
+      "file": "src/server/app.ts",
+      "line": 3257,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/rewind",
+      "file": "src/server/app.ts",
+      "line": 3544,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/rotate",
+      "file": "src/server/app.ts",
+      "line": 4078,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/run",
+      "file": "src/server/app.ts",
+      "line": 3712,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/second-opinion",
+      "file": "src/server/app.ts",
+      "line": 4138,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/second-opinion",
+      "file": "src/server/app.ts",
+      "line": 4112,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/side",
+      "file": "src/server/app.ts",
+      "line": 4343,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/side",
+      "file": "src/server/app.ts",
+      "line": 4320,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/side",
+      "file": "src/server/app.ts",
+      "line": 4286,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/side/:sideId",
+      "file": "src/server/app.ts",
+      "line": 4330,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tasks",
+      "file": "src/server/app.ts",
+      "line": 3586,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/cancel",
+      "file": "src/server/app.ts",
+      "line": 3610,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tasks/:taskId/review",
+      "file": "src/server/app.ts",
+      "line": 3623,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/review",
+      "file": "src/server/app.ts",
+      "line": 3631,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/review/cleanup",
+      "file": "src/server/app.ts",
+      "line": 3666,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tasks/:taskId/review/diff",
+      "file": "src/server/app.ts",
+      "line": 3659,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/unreview",
+      "file": "src/server/app.ts",
+      "line": 3652,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tools/:toolId/agents/:runId",
+      "file": "src/server/app.ts",
+      "line": 3576,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/link/:key",
+      "file": "src/server/app.ts",
+      "line": 3457,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/resume",
+      "file": "src/server/app.ts",
+      "line": 3327,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/compare",
+      "file": "src/server/app.ts",
+      "line": 2230,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/devices",
+      "file": "src/server/app.ts",
+      "line": 3411,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/guest",
+      "file": "src/server/app.ts",
+      "line": 1308,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/guest/history",
+      "file": "src/server/app.ts",
+      "line": 1314,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/guest/messages",
+      "file": "src/server/app.ts",
+      "line": 1331,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/guests/:harnessId/:nativeId",
+      "file": "src/server/app.ts",
+      "line": 1283,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/:harnessId/:nativeId",
+      "file": "src/server/app.ts",
+      "line": 1286,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/guests/:id",
+      "file": "src/server/app.ts",
+      "line": 1362,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/:id/messages/:messageId/dismiss",
+      "file": "src/server/app.ts",
+      "line": 1357,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/:id/messages/:messageId/send",
+      "file": "src/server/app.ts",
+      "line": 1339,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/redeem",
+      "file": "src/server/app.ts",
+      "line": 1300,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/harness-marks/:id.png",
+      "file": "src/server/app.ts",
+      "line": 1654,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses",
+      "file": "src/server/app.ts",
+      "line": 1509,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/harnesses/:id/check",
+      "file": "src/server/app.ts",
+      "line": 2372,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses/:id/models",
+      "file": "src/server/app.ts",
+      "line": 2419,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses/:id/sessions",
+      "file": "src/server/app.ts",
+      "line": 2387,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses/:id/status",
+      "file": "src/server/app.ts",
+      "line": 2380,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "file": "src/server/app.ts",
+      "line": 978,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/heartbeats",
+      "file": "src/server/app.ts",
+      "line": 2963,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/heartbeats/:id",
+      "file": "src/server/app.ts",
+      "line": 2966,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/herdr/focus",
+      "file": "src/server/app.ts",
+      "line": 3395,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/hooks/:id",
+      "file": "src/server/app.ts",
+      "line": 1231,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/images/:id",
+      "file": "src/server/app.ts",
+      "line": 3418,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/invites",
+      "file": "src/server/app.ts",
+      "line": 1670,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/invites",
+      "file": "src/server/app.ts",
+      "line": 1673,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/invites/:id",
+      "file": "src/server/app.ts",
+      "line": 1684,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/invites/:id",
+      "file": "src/server/app.ts",
+      "line": 1678,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/limits",
+      "file": "src/server/app.ts",
+      "line": 2831,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/login",
+      "file": "src/server/app.ts",
+      "line": 990,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/logout",
+      "file": "src/server/app.ts",
+      "line": 1000,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/mcp/inventory",
+      "file": "src/server/app.ts",
+      "line": 1526,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/mesh/",
+      "file": "src/server/mesh/routes.ts",
+      "line": 144,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/approvals/:id",
+      "file": "src/server/mesh/routes.ts",
+      "line": 367,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/invites",
+      "file": "src/server/mesh/routes.ts",
+      "line": 284,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/join",
+      "file": "src/server/mesh/routes.ts",
+      "line": 311,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/peers",
+      "file": "src/server/mesh/routes.ts",
+      "line": 189,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/mesh/peers/:name",
+      "file": "src/server/mesh/routes.ts",
+      "line": 209,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/peers/:name/test",
+      "file": "src/server/mesh/routes.ts",
+      "line": 225,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/pending/:nodeId/accept",
+      "file": "src/server/mesh/routes.ts",
+      "line": 252,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/pending/:nodeId/reject",
+      "file": "src/server/mesh/routes.ts",
+      "line": 271,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/mesh/tasks",
+      "file": "src/server/mesh/routes.ts",
+      "line": 381,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/tasks/:remoteTaskId/abort",
+      "file": "src/server/mesh/routes.ts",
+      "line": 423,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/tasks/:remoteTaskId/answer",
+      "file": "src/server/mesh/routes.ts",
+      "line": 409,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/mesh/terms",
+      "file": "src/server/mesh/routes.ts",
+      "line": 441,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/terms/:id/close",
+      "file": "src/server/mesh/routes.ts",
+      "line": 459,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/notifications",
+      "file": "src/server/app.ts",
+      "line": 2818,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/orchestration/call",
+      "file": "src/server/app.ts",
+      "line": 1122,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/orchestration/mcp",
+      "file": "src/server/app.ts",
+      "line": 1221,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/orchestration/mcp",
+      "file": "src/server/app.ts",
+      "line": 1220,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/orchestration/mcp",
+      "file": "src/server/app.ts",
+      "line": 1180,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/orchestration/prompts",
+      "file": "src/server/app.ts",
+      "line": 1106,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/orchestration/tools",
+      "file": "src/server/app.ts",
+      "line": 1083,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/overview/events",
+      "file": "src/server/app.ts",
+      "line": 2716,
+      "localOnly": false,
+      "guest": false,
+      "sse": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/page-guest",
+      "file": "src/server/app.ts",
+      "line": 1268,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/page-guest/document/:renderId",
+      "file": "src/server/app.ts",
+      "line": 1274,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/page-guest/redeem",
+      "file": "src/server/app.ts",
+      "line": 969,
+      "localOnly": false,
+      "guest": true,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/pages",
+      "file": "src/server/app.ts",
+      "line": 2994,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/pages/:kind/:ownerId/:renderId",
+      "file": "src/server/app.ts",
+      "line": 3005,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/pages/:kind/:ownerId/:renderId/guests",
+      "file": "src/server/app.ts",
+      "line": 3016,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/pages/:kind/:ownerId/:renderId/guests/:guestId",
+      "file": "src/server/app.ts",
+      "line": 3022,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/pages/:kind/:ownerId/document/:renderId",
+      "file": "src/server/app.ts",
+      "line": 3011,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/presence",
+      "file": "src/server/app.ts",
+      "line": 2825,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/presets",
+      "file": "src/server/app.ts",
+      "line": 2313,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/presets",
+      "file": "src/server/app.ts",
+      "line": 2316,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/prompts",
+      "file": "src/server/app.ts",
+      "line": 2301,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/prompts",
+      "file": "src/server/app.ts",
+      "line": 2304,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/prompts/:id",
+      "file": "src/server/app.ts",
+      "line": 2307,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/push/key",
+      "file": "src/server/app.ts",
+      "line": 2799,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/push/subscribe",
+      "file": "src/server/app.ts",
+      "line": 2802,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/push/test",
+      "file": "src/server/app.ts",
+      "line": 2813,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/push/unsubscribe",
+      "file": "src/server/app.ts",
+      "line": 2809,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/races",
+      "file": "src/server/app.ts",
+      "line": 1996,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/races/:id",
+      "file": "src/server/app.ts",
+      "line": 2000,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/races/:id/cleanup",
+      "file": "src/server/app.ts",
+      "line": 2020,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/races/:id/members/:chatId/diff",
+      "file": "src/server/app.ts",
+      "line": 2006,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/races/:id/winner",
+      "file": "src/server/app.ts",
+      "line": 2012,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/render",
+      "file": "src/server/app.ts",
+      "line": 1007,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/render/action",
+      "file": "src/server/app.ts",
+      "line": 1029,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms",
+      "file": "src/server/app.ts",
+      "line": 3100,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms",
+      "file": "src/server/app.ts",
+      "line": 3103,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id",
+      "file": "src/server/app.ts",
+      "line": 3108,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/rooms/:id",
+      "file": "src/server/app.ts",
+      "line": 3111,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/events",
+      "file": "src/server/app.ts",
+      "line": 3166,
+      "localOnly": false,
+      "guest": false,
+      "sse": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/export",
+      "file": "src/server/app.ts",
+      "line": 3156,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/history",
+      "file": "src/server/app.ts",
+      "line": 3149,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/members",
+      "file": "src/server/app.ts",
+      "line": 3114,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/rooms/:id/members/:memberId",
+      "file": "src/server/app.ts",
+      "line": 3120,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/rooms/:id/members/:memberId",
+      "file": "src/server/app.ts",
+      "line": 3117,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/members/:memberId/reset",
+      "file": "src/server/app.ts",
+      "line": 3123,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/messages",
+      "file": "src/server/app.ts",
+      "line": 3128,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/rooms/:id/queue/:turnId",
+      "file": "src/server/app.ts",
+      "line": 3135,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/requests/:requestId/answer",
+      "file": "src/server/app.ts",
+      "line": 3144,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/requests/:requestId/form",
+      "file": "src/server/app.ts",
+      "line": 3138,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/stop",
+      "file": "src/server/app.ts",
+      "line": 3131,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/usage",
+      "file": "src/server/app.ts",
+      "line": 3153,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/routines",
+      "file": "src/server/app.ts",
+      "line": 2860,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/routines",
+      "file": "src/server/app.ts",
+      "line": 2936,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/routines/:id",
+      "file": "src/server/app.ts",
+      "line": 2957,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/routines/:id/run",
+      "file": "src/server/app.ts",
+      "line": 2944,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/routines/runs",
+      "file": "src/server/app.ts",
+      "line": 2865,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions",
+      "file": "src/server/app.ts",
+      "line": 2685,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/browse",
+      "file": "src/server/app.ts",
+      "line": 2772,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/handover",
+      "file": "src/server/app.ts",
+      "line": 2510,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/marks",
+      "file": "src/server/app.ts",
+      "line": 2844,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/marks/bulk",
+      "file": "src/server/app.ts",
+      "line": 2851,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/order",
+      "file": "src/server/app.ts",
+      "line": 2973,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/preview",
+      "file": "src/server/app.ts",
+      "line": 2444,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/reclaim",
+      "file": "src/server/app.ts",
+      "line": 2532,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/resume-command",
+      "file": "src/server/app.ts",
+      "line": 2489,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/search",
+      "file": "src/server/app.ts",
+      "line": 2749,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "file": "src/server/app.ts",
+      "line": 1478,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings",
+      "file": "src/server/app.ts",
+      "line": 1481,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/acp/detect",
+      "file": "src/server/app.ts",
+      "line": 1534,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings/acp/registry",
+      "file": "src/server/app.ts",
+      "line": 1545,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings/acp/registry/icons/:id.svg",
+      "file": "src/server/app.ts",
+      "line": 1555,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/acp/test",
+      "file": "src/server/app.ts",
+      "line": 1566,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/settings/harness-marks/:id",
+      "file": "src/server/app.ts",
+      "line": 1637,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings/harness-marks/:id",
+      "file": "src/server/app.ts",
+      "line": 1624,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/normalizer/test",
+      "file": "src/server/app.ts",
+      "line": 1598,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/restart",
+      "file": "src/server/app.ts",
+      "line": 1604,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/team-pages/:kind/:ownerId",
+      "file": "src/server/app.ts",
+      "line": 2988,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/theme",
+      "file": "src/server/app.ts",
+      "line": 1693,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/themes",
+      "file": "src/server/app.ts",
+      "line": 1725,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/themes",
+      "file": "src/server/app.ts",
+      "line": 1737,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/themes/:id",
+      "file": "src/server/app.ts",
+      "line": 1746,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/themes/:id",
+      "file": "src/server/app.ts",
+      "line": 1742,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/themes/:id/file",
+      "file": "src/server/app.ts",
+      "line": 1750,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/usage",
+      "file": "src/server/app.ts",
+      "line": 2282,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/direnv-allow",
+      "file": "src/server/app.ts",
+      "line": 1772,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/file",
+      "file": "src/server/app.ts",
+      "line": 2333,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/files",
+      "file": "src/server/app.ts",
+      "line": 1781,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/github",
+      "file": "src/server/app.ts",
+      "line": 2201,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/github/checks",
+      "file": "src/server/app.ts",
+      "line": 2226,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/github/pr",
+      "file": "src/server/app.ts",
+      "line": 2223,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/github/pr",
+      "file": "src/server/app.ts",
+      "line": 2209,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/github/push",
+      "file": "src/server/app.ts",
+      "line": 2205,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/icon",
+      "file": "src/server/app.ts",
+      "line": 1836,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/workspaces/:id/icon",
+      "file": "src/server/app.ts",
+      "line": 1831,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/logo",
+      "file": "src/server/app.ts",
+      "line": 1818,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/media",
+      "file": "src/server/app.ts",
+      "line": 2323,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/pr-repair",
+      "file": "src/server/app.ts",
+      "line": 2178,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/pr-stack",
+      "file": "src/server/app.ts",
+      "line": 1948,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/pr-stack",
+      "file": "src/server/app.ts",
+      "line": 1953,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/pr-stack/:stackId",
+      "file": "src/server/app.ts",
+      "line": 1977,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/pr-stack/:stackId/merge",
+      "file": "src/server/app.ts",
+      "line": 1964,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/pr-tour",
+      "file": "src/server/app.ts",
+      "line": 2218,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/project-config",
+      "file": "src/server/app.ts",
+      "line": 1845,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/project-config/trust",
+      "file": "src/server/app.ts",
+      "line": 1860,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/project-skills",
+      "file": "src/server/app.ts",
+      "line": 1851,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/search",
+      "file": "src/server/app.ts",
+      "line": 2341,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/terminal",
+      "file": "src/server/app.ts",
+      "line": 2048,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/terminal/:termId",
+      "file": "src/server/app.ts",
+      "line": 2123,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/terminal/:termId/${action}",
+      "file": "src/server/app.ts",
+      "line": 2059,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/terminal/:termId/events",
+      "file": "src/server/app.ts",
+      "line": 2072,
+      "localOnly": false,
+      "guest": false,
+      "sse": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/upload",
+      "file": "src/server/app.ts",
+      "line": 1788,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/worktrees",
+      "file": "src/server/app.ts",
+      "line": 1883,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees",
+      "file": "src/server/app.ts",
+      "line": 1886,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/worktrees/:treeId",
+      "file": "src/server/app.ts",
+      "line": 1907,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees/:treeId/archive",
+      "file": "src/server/app.ts",
+      "line": 1935,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees/:treeId/setup",
+      "file": "src/server/app.ts",
+      "line": 1904,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees/checkout-pr",
+      "file": "src/server/app.ts",
+      "line": 1917,
+      "localOnly": true,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/browse",
+      "file": "src/server/app.ts",
+      "line": 1758,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/open",
+      "file": "src/server/app.ts",
+      "line": 1763,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/index.html",
+      "file": "src/server/app.ts",
+      "line": 4412,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/page-guest/:token",
+      "file": "src/server/app.ts",
+      "line": 4412,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/terminal-shell.html",
+      "file": "src/server/app.ts",
+      "line": 1801,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    },
+    {
+      "method": "GET",
+      "path": "/theme.css",
+      "file": "src/server/app.ts",
+      "line": 1700,
+      "localOnly": false,
+      "guest": false,
+      "sse": false
+    }
+  ]
+}

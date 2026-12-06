@@ -25,6 +25,7 @@
     "dev": "node scripts/dev.mjs",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json && tsc -p tsconfig.atui.json",
     "test": "vitest run",
+    "test:contract": "vitest run --config vitest.contract.config.ts",
     "test:orchestration-evals": "vitest run --reporter=verbose tests/evals/orchestration-replay.test.ts",
     "test:normalizer-evals": "vitest run --reporter=verbose tests/evals/normalizer-replay.test.ts",
     "eval:normalizer": "node scripts/normalizer-eval.mjs",

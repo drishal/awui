@@ -1,0 +1,1259 @@
+{
+  "todo": [
+    {
+      "method": "GET",
+      "path": "/api/awui/settings",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/awui/settings",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/bootstrap",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/bot-memory/about",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/bot-memory/about",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/bots",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/bots/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/bots/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/bots/:id/memory",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/bots/:id/memory",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/bots/:id/memory/changes",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots/:id/memory/changes/:changeId/undo",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots/:id/memory/import",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/bots/:id/memory/rows",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/abort",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/account",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/accounts",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/attribution",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/branch",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/branches",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/chats/:id/chain",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/checkpoints",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/checkpoints/:turn",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/checkpoints/:turn/restore",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/checkpoints/compare",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/checkpoints/put-back",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/commands",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/compact",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/chats/:id/config",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/continue-at",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/dispose",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/events",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/fork",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/git",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/git/commit",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/git/diff",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/git/stage",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/git/unstage",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/handoff",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/handoff",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/html-render/:renderId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/html-render/:renderId/preview",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/messages",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/models/refresh",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/pastes",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/pastes/:pasteId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/plans",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/plans",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/plans/:action",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/pr-draft",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/pr-watch",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/pr-watch",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/pr-watches",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/chats/:id/queue",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/rename",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/requests/:requestId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/requests/:requestId/form",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/restart",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/review-threads",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/review-threads/:threadId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/:threadId/notes",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/:threadId/status",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/reanchor",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/review-threads/send",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/rewind",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/rotate",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/run",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/second-opinion",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/second-opinion",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/side",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/side",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/side",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/chats/:id/side/:sideId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tasks",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/cancel",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tasks/:taskId/review",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/review",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/review/cleanup",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tasks/:taskId/review/diff",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/:id/tasks/:taskId/unreview",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/:id/tools/:toolId/agents/:runId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chats/link/:key",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chats/resume",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/compare",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/devices",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/guest",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/guest/history",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/guest/messages",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/guests/:harnessId/:nativeId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/:harnessId/:nativeId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/guests/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/:id/messages/:messageId/dismiss",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/:id/messages/:messageId/send",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/guests/redeem",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/harness-marks/:id.png",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/harnesses/:id/check",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses/:id/models",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses/:id/sessions",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/harnesses/:id/status",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/heartbeats",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/heartbeats/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/herdr/focus",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/hooks/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/images/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/invites",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/invites",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/invites/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/invites/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/limits",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/logout",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/mcp/inventory",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/mesh/",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/approvals/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/invites",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/join",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/peers",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/mesh/peers/:name",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/peers/:name/test",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/pending/:nodeId/accept",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/pending/:nodeId/reject",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/mesh/tasks",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/tasks/:remoteTaskId/abort",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/tasks/:remoteTaskId/answer",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/mesh/terms",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/mesh/terms/:id/close",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/notifications",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/orchestration/call",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/orchestration/mcp",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/orchestration/mcp",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/orchestration/mcp",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/orchestration/prompts",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/orchestration/tools",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/overview/events",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/page-guest",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/page-guest/document/:renderId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/page-guest/redeem",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/pages",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/pages/:kind/:ownerId/:renderId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/pages/:kind/:ownerId/:renderId/guests",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/pages/:kind/:ownerId/:renderId/guests/:guestId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/pages/:kind/:ownerId/document/:renderId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/presence",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/presets",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/presets",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/prompts",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/prompts",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/prompts/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/push/key",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/push/subscribe",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/push/test",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/push/unsubscribe",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/races",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/races/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/races/:id/cleanup",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/races/:id/members/:chatId/diff",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/races/:id/winner",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/render",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/render/action",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/rooms/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/events",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/export",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/history",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/members",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/rooms/:id/members/:memberId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/rooms/:id/members/:memberId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/members/:memberId/reset",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/messages",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/rooms/:id/queue/:turnId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/requests/:requestId/answer",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/requests/:requestId/form",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/:id/stop",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/:id/usage",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/routines",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/routines",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/routines/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/routines/:id/run",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/routines/runs",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/browse",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/handover",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/marks",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/marks/bulk",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/order",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/preview",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/reclaim",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/resume-command",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/search",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/acp/detect",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings/acp/registry",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings/acp/registry/icons/:id.svg",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/acp/test",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/settings/harness-marks/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings/harness-marks/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/normalizer/test",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings/restart",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/team-pages/:kind/:ownerId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/theme",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/themes",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/themes",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/themes/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/themes/:id",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/themes/:id/file",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/usage",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/direnv-allow",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/file",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/files",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/github",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/github/checks",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/github/pr",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/github/pr",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/github/push",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/icon",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/workspaces/:id/icon",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/logo",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/media",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/pr-repair",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/pr-stack",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/pr-stack",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/pr-stack/:stackId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/pr-stack/:stackId/merge",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/pr-tour",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/project-config",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/project-config/trust",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/project-skills",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/search",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/terminal",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/terminal/:termId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/terminal/:termId/${action}",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/terminal/:termId/events",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/upload",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:id/worktrees",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workspaces/:id/worktrees/:treeId",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees/:treeId/archive",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees/:treeId/setup",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/:id/worktrees/checkout-pr",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/browse",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workspaces/open",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/page-guest/:token",
+      "reason": "not yet driven by a contract case"
+    },
+    {
+      "method": "GET",
+      "path": "/terminal-shell.html",
+      "reason": "not yet driven by a contract case"
+    }
+  ]
+}
