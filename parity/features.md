@@ -31,7 +31,7 @@ validation (the shared gate in `awui-http::app::unported_response`).
 | Saved prompts | `saved-prompts.ts` | `awui-core::saved_prompts` | `08-core-routes` | done |
 | Fake adapter | `harness/fake.ts` | `awui-harness::fake` | many | partial: echo, tool, big, silent, fail (no approvals, forms, subagents) |
 | Chat engine | `chats/chat.ts` | `awui-harness::chats` | `03-guests`, `06-idempotency`, `07-sse` | partial: items, event log, snapshot, status, fork, SSE; no rewind/compact/queue |
-| Chat, room, overview, terminal streams | `app.ts`, `overview-events.ts` | `awui-http::app`, `terminal` | `07-sse`, `09-audit`, `10-audit-limits` | chat done; overview carries live session rows; room stream is a snapshot + heartbeat |
+| Chat, room, overview, terminal streams | `app.ts`, `overview-events.ts` | `awui-http::app`, `terminal` | `07-sse`, `09-audit`, `10-audit-limits` | chat done, `?z=1` gzip included; overview carries live session rows; room stream is a snapshot + heartbeat |
 | Terminal PTY | `terminal.ts` | `awui-http::terminal` | `07-sse`, `10-audit-limits` | done (bytes + 1 MiB replay, 5 per workspace, 30/min; no 60 s afterglow sweep) |
 | Guests | `guests.ts` | `awui-http::guests` | `03-guests`, `09-audit`, `10-audit-limits` | done (chat links; release does not resume a closed session) |
 | Bots and rooms | `boards/` | `awui-http::boards` | `07-sse`, `08-core-routes` | partial: profiles, rooms, usage; no turn engine |
