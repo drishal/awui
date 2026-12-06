@@ -3,6 +3,20 @@
 One screen to compare against `spike-rune` on the owner's Hyprland box.
 Same content, sizes, timings and colours. Dark awui theme.
 
+## Which GPUI path, and why
+
+This crate stays on `gpui-kit` 0.12.0 (gpui-component on gpui-pre), not on the plain
+`gpui = "=0.2.2"` that `pi-gpui` pins. gpui-kit builds and runs here and on the owner's
+box once the devenv compiler is fixed (`devenv.nix` now puts only the wrapped clang on
+PATH); moving to 0.2.2 would drop gpui-component's widgets and every `Div` helper this
+crate uses, i.e. a rewrite of the whole spike, for no measured gain. The idle CPU the
+owner saw (~34 %) was ours, not the kit's: `frame_tick` asked for an animation frame
+unconditionally, so a still window repainted at the refresh rate. It now asks only while
+something animates (`cards.tick`/`fx.tick` report whether a frame would differ), and
+`--no-stream` also stops the periodic loops. Release build, Xvfb 1280x800, software X
+raster: idle 1.0 % of one core over 30 s with PSS 160 MB flat (was ~34 %); streaming
+41 % of one core, PSS 163 MB — the raster cost of 60 fps at 1280x800 without a GPU.
+
 ## Build
 
 Standalone Cargo workspace. Do not add to the root `Cargo.toml`.
@@ -128,8 +142,9 @@ Orca run on owner box. Release + measurements + shots: done, below.
 - Clean release build `-j4`: 239 s wall, peak ~3041 MiB summed RSS.
 - Stripped binary: 43,937,376 bytes (~44 MB).
 - Cold start to first painted frame: ~0.31 s (3 runs).
-- Idle PSS (`--no-stream`, 30 s): peak ~148 MB, CPU ~34%.
-- Streaming PSS (30 s): peak ~150 MB, CPU ~39%.
+- Idle PSS (`--no-stream`, 30 s): ~160 MB, CPU 1.0% of one core (was ~34% before frames
+  were requested only while something animates).
+- Streaming PSS (30 s): ~163 MB, CPU 41% of one core (software X raster).
 - `--bench 30`: 21 fps avg, p50 48.0 ms, p95 48.5, p99 53.9, max 121.8,
   missed 0, refresh 0 Hz (Xvfb reports no interval).
 - Shots (1280x800, <500 KB): shot-initial (collapsed), shot-card-expanded,

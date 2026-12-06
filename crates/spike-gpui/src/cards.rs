@@ -53,8 +53,11 @@ impl Cards {
         stop_xs(w)
     }
 
-    /// Advance loops and sims. Reduced motion freezes loops and snaps sims.
-    pub fn tick(&mut self, dt: f32, reduced: bool) {
+    /// Advance loops and sims. Reduced motion freezes loops and snaps sims; `idle` (`--no-stream`)
+    /// keeps the periodic loops still, so an idle measurement measures an idle screen. Returns true
+    /// when a frame would differ from the last one.
+    pub fn tick(&mut self, dt: f32, reduced: bool, idle: bool) -> bool {
+        let before = (self.open_anim, self.progress, self.effort.thumb.x, self.effort.thumb.v, self.effort.tail.x);
         let target = if self.card_open { 1.0 } else { 0.0 };
         if reduced {
             self.open_anim = target;
@@ -66,9 +69,11 @@ impl Cards {
         } else {
             self.open_anim += (target - self.open_anim).clamp(-dt / 0.38, dt / 0.38);
             self.open_anim = self.open_anim.clamp(0.0, 1.0);
-            self.progress += dt / 4.0;
-            if self.progress >= 1.0 {
-                self.progress -= 1.0;
+            if !idle {
+                self.progress += dt / 4.0;
+                if self.progress >= 1.0 {
+                    self.progress -= 1.0;
+                }
             }
             let w = self
                 .effort_bounds
@@ -78,13 +83,16 @@ impl Cards {
             let w = if w <= 0.0 { 300.0 } else { w };
             let stops = Self::stop_list(w);
             let steps = ((dt / effort::DT).round() as usize).clamp(1, 4);
-            for _ in 0..steps {
-                effort::simulate(&mut self.effort, &stops, effort::DT);
-            }
-            if effort::rested(&self.effort) {
-                effort::snap_rest(&mut self.effort);
+            if !idle {
+                for _ in 0..steps {
+                    effort::simulate(&mut self.effort, &stops, effort::DT);
+                }
+                if effort::rested(&self.effort) {
+                    effort::snap_rest(&mut self.effort);
+                }
             }
         }
+        before != (self.open_anim, self.progress, self.effort.thumb.x, self.effort.thumb.v, self.effort.tail.x)
     }
 
     pub fn open_eased(&self) -> f32 {

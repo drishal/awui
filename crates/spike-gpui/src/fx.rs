@@ -88,7 +88,10 @@ impl Fx {
         }
     }
 
-    pub fn tick(&mut self, dt: f32, reduced: bool) {
+    /// Advance the exits, the flight, the popup and the ripples. Returns true when a frame would
+    /// differ from the last one, which is what keeps the app from repainting an idle screen.
+    pub fn tick(&mut self, dt: f32, reduced: bool) -> bool {
+        let before = (self.leaving.len(), self.flight.is_some(), self.ripples.len(), self.popup_t, self.approvals.len());
         if reduced {
             self.leaving.clear();
             self.ripples.clear();
@@ -97,14 +100,13 @@ impl Fx {
                 self.flight_done = true;
             }
             self.popup_t = if self.popup_open { 1.0 } else { 0.0 };
-            return;
+            return before
+                != (self.leaving.len(), self.flight.is_some(), self.ripples.len(), self.popup_t, self.approvals.len());
         }
-        let prev = self.leaving.len();
         self.leaving.retain_mut(|l| {
             l.t += dt / 0.22;
             l.t < 1.0
         });
-        let _ = prev;
         if let Some(f) = &mut self.flight {
             f.t += dt / motion::DUR_SPRING_S;
             if f.t >= 1.0 {
@@ -119,6 +121,7 @@ impl Fx {
             r.t += dt / 0.5;
             r.t < 1.0
         });
+        before != (self.leaving.len(), self.flight.is_some(), self.ripples.len(), self.popup_t, self.approvals.len())
     }
 
     pub fn decide(&mut self, ix: usize, approved: bool, at: Point<Pixels>, reduced: bool) {

@@ -11,7 +11,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
 use crate::cards::Cards;
-use crate::feed::{self, CHARS_PER_TICK, MAX_MESSAGES, RowState, SCRIPT, TICK};
+use crate::feed::{self, MAX_MESSAGES, RowState, Step, TICK};
 use crate::flags::Flags;
 use crate::fx::Fx;
 use crate::md;
@@ -37,8 +37,12 @@ pub struct Demo {
     inbox: Rc<Vec<feed::InboxRow>>,
     inbox_state: Entity<MessageScrollerState>,
     messages: Vec<ChatMsg>,
-    script_ix: usize,
-    feed_bytes: usize,
+    /// The streaming clock: which script, and how far into it.
+    feed: feed::Feed,
+    /// True while a frame would differ from the last one; frames are only requested then.
+    animating: bool,
+    /// `--no-stream`: no synthetic stream and no periodic loops, so an idle measurement is idle.
+    idle: bool,
     scroller: Entity<MessageScrollerState>,
     input: Entity<InputState>,
     focus_inbox: FocusHandle,
@@ -83,8 +87,9 @@ impl Demo {
             messages: vec![ChatMsg {
                 source: String::new(),
             }],
-            script_ix: 0,
-            feed_bytes: 0,
+            feed: feed::Feed::new(),
+            animating: true,
+            idle: flags.no_stream,
             scroller,
             input,
             focus_inbox: cx.focus_handle(),
@@ -102,8 +107,8 @@ impl Demo {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.0, 0.1);
         self.last_tick = now;
-        self.cards.tick(dt, self.reduced_motion);
-        self.fx.tick(dt, self.reduced_motion);
+        let mut changed = self.cards.tick(dt, self.reduced_motion, self.idle);
+        changed |= self.fx.tick(dt, self.reduced_motion);
         if !self.script_fired {
             if let Some(script) = self.flags.script.clone() {
                 if now.duration_since(self.start).as_secs_f32() >= 1.0 {
@@ -123,6 +128,7 @@ impl Demo {
             }
         }
         if self.fx.take_flight_done() {
+            changed = true;
             self.messages.push(ChatMsg {
                 source: "The **queued prompt** landed as a message.".to_string(),
             });
@@ -135,32 +141,40 @@ impl Demo {
                 s.reset(n, cx);
             });
         }
-        if self.stream_paused {
-            return;
-        }
-        let script = SCRIPT[self.script_ix % SCRIPT.len()];
-        let rest = &script[self.feed_bytes.min(script.len())..];
-        let chunk: String = rest.chars().take(CHARS_PER_TICK).collect();
-        if let Some(last) = self.messages.last_mut() {
-            last.source.push_str(&chunk);
-        }
-        self.feed_bytes += chunk.len();
-        if self.feed_bytes >= script.len() {
-            self.script_ix += 1;
-            self.feed_bytes = 0;
-            self.messages.push(ChatMsg {
-                source: String::new(),
-            });
-            let overflow = self.messages.len().saturating_sub(MAX_MESSAGES);
-            if overflow > 0 {
-                self.messages.drain(..overflow);
+        if !self.stream_paused {
+            match self.feed.step() {
+                Step::Append(chunk) => {
+                    if let Some(last) = self.messages.last_mut() {
+                        last.source.push_str(&chunk);
+                    }
+                    changed = true;
+                }
+                // The script ended: its last characters land, then a NEW empty message is opened, so
+                // two turns can never be written into one message's text.
+                Step::Done(chunk) => {
+                    if let Some(last) = self.messages.last_mut() {
+                        last.source.push_str(&chunk);
+                    }
+                    self.messages.push(ChatMsg {
+                        source: String::new(),
+                    });
+                    let overflow = self.messages.len().saturating_sub(MAX_MESSAGES);
+                    if overflow > 0 {
+                        self.messages.drain(..overflow);
+                    }
+                    let n = self.messages.len();
+                    self.scroller.update(cx, |s, cx| {
+                        s.reset(n, cx);
+                    });
+                    changed = true;
+                }
             }
-            let n = self.messages.len();
-            self.scroller.update(cx, |s, cx| {
-                s.reset(n, cx);
-            });
         }
-        cx.notify();
+        // A frame is asked for only while this is true: an idle demo draws no frames at all.
+        self.animating = changed || !self.stream_paused || !self.idle;
+        if changed {
+            cx.notify();
+        }
     }
 
     fn send_composer(&mut self, window: &mut Window, cx: &mut App) {
@@ -191,6 +205,9 @@ impl Demo {
         let now = Instant::now();
         let refresh = window.refresh_interval(cx);
         self.stats.push(now, refresh);
+        // A still screen asks for no frame, so the app idles at 0 fps instead of repainting at the
+        // refresh rate. `--bench` and a pending `--shot` keep asking, since both measure frames.
+        let wants_frames = self.animating || self.flags.bench.is_some() || (self.flags.shot.is_some() && !self.shot_done);
         if let Some(bench_s) = self.flags.bench {
             window.request_animation_frame();
             if !self.bench_done && self.stats.elapsed_s() >= bench_s {
@@ -200,8 +217,10 @@ impl Demo {
             }
             return;
         }
-        // The stream, the pulse, and the overlay all need fresh frames.
-        window.request_animation_frame();
+        // The stream, the pulse, the cards and the overlay get fresh frames only while something moves.
+        if wants_frames {
+            window.request_animation_frame();
+        }
         if let Some(path) = self.flags.shot.clone() {
             let after = Duration::from_millis(self.flags.shot_after_ms);
             if !self.shot_done && now.duration_since(self.start) >= after {
