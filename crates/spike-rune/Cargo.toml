@@ -1,0 +1,39 @@
+[workspace]
+
+[package]
+name = "spike-rune"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Phase 0 demo screen on Rune: inbox, streaming chat, motion playground"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01", features = ["tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01", features = ["markdown"] }
+rune-motion = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+
+# Cargo does not inherit [patch.crates-io] from a git dependency, so the
+# patched winit/wgpu/parley/accesskit crates are pinned here at the same rev.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c37df15a0b42393498d928f0f01" }
+
+# Line tables keep backtraces useful without the 18-23 GB a full-debug Rune build took.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4

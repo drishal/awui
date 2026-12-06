@@ -1,0 +1,190 @@
+//! The awui dark theme as Rune values.
+//!
+//! The colours are awui's own dark tokens (`src/web/styles/tokens.css`), and the springs are its
+//! motion tokens (`src/web/styles/motion.css`): one damped oscillator, 0.38 s, damping 0.72, so
+//! `Spring::new(0.38, 0.28)` (Rune takes SwiftUI's `bounce`, where 1 - bounce is the damping
+//! fraction). `PRESS` is the harder-damped press spring (2.8 % overshoot, settles by 62 %), and
+//! `EASE_OUT` is awui's `cubic-bezier(0.16, 1, 0.3, 1)` for what streams in and never springs.
+
+use rune::color::hex;
+use rune::{Color, Curve, Easing, Spring, TextStyle};
+
+/// awui's `--spring` as the browser runs it: the sampled `linear()` stops of
+/// `styles/motion.css`, pasted verbatim into a 0.38 s tween. This is the exact curve, and like
+/// a CSS transition it restarts on a retarget rather than keeping velocity.
+pub static SPRING_STOPS: [[f32; 2]; 16] = [
+    [0.0, 0.0],
+    [0.052, 0.261],
+    [0.088, 0.424],
+    [0.122, 0.569],
+    [0.158, 0.693],
+    [0.192, 0.796],
+    [0.23, 0.882],
+    [0.268, 0.948],
+    [0.308, 0.996],
+    [0.34, 1.023],
+    [0.372, 1.041],
+    [0.41, 1.051],
+    [0.452, 1.055],
+    [0.517, 1.049],
+    [0.768, 1.008],
+    [1.0, 1.0],
+];
+
+/// The same curve the browser runs: `--spring` over `--dur-spring` (0.38 s).
+pub const SPRING_CURVE: Curve = Curve::tween(0.38, Easing::Piecewise(&SPRING_STOPS));
+
+/// The same oscillator as a physics spring, for layout edges that must retarget with velocity.
+///
+/// awui's token is damping 0.72 sampled with an initial-velocity kick, so a plain
+/// `Spring::new(0.38, 0.28)` would be 1.6x too slow: Rune's duration is the perceptual
+/// 2*pi/omega, not the CSS timeline length. Fitted to awui's own numbers (the mark at 31 % of
+/// 0.38 s, 5.5 % past it at 45 %), this reaches the mark at 0.118 s and peaks at 1.04.
+/// `omega` and `zeta` in one place so the fitted spring stays a `const`.
+pub const SPRING: Spring = Spring::new(core::f32::consts::TAU / 28.95, 0.28);
+/// `--spring-press`: damping 0.82, the mark at 32 % of 0.22 s, settling by 62 %.
+pub const PRESS: Spring = Spring::new(core::f32::consts::TAU / 62.9, 0.18);
+/// What streams in during a run stays eased out, never sprung.
+pub const EASE_OUT: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
+/// The quick exit (a panel leaving).
+pub const EXIT: Easing = Easing::cubic(0.4, 0.0, 1.0, 1.0);
+
+/// The working clock: one slow swell for everything that says "running" (`--dur-pulse`).
+pub const PULSE_SECONDS: f64 = 2.6;
+
+/// The 0.38 s spring as an animation handle (a transition's enter or exit).
+pub const SPRING_ANIM: Curve = SPRING_CURVE;
+
+/// What arrives while a run streams: 180 ms eased out (`--dur-enter`).
+pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
+/// Leaving is quick and never sprung.
+pub const LEAVE: Curve = Curve::tween(0.16, EXIT);
+
+macro_rules! tokens {
+    ($($name:ident: $hex:literal,)*) => {
+        /// awui's dark palette, decoded once at startup. It is the whole documented token
+        /// table; a screen uses a subset, so some fields are unread here.
+        #[derive(Clone, Copy, Debug)]
+        #[allow(dead_code)]
+        pub struct Theme {
+            $(pub $name: Color,)*
+        }
+
+        impl Theme {
+            /// awui's dark scheme (`:root[data-theme="dark"]`).
+            pub fn dark() -> Theme {
+                Theme { $($name: hex_or($hex),)* }
+            }
+        }
+    };
+}
+
+tokens! {
+    bg: "#0e1014",
+    surface: "#171a20",
+    surface_2: "#22262e",
+    border: "#313137",
+    control_border: "#67707a",
+    text: "#f5f6f7",
+    text_2: "#cfd3d6",
+    muted: "#979da6",
+    accent: "#7aaaff",
+    accent_fg: "#0f1115",
+    accent_hover: "#a3c4ff",
+    link: "#8ab6ff",
+    danger: "#f87171",
+    warn: "#f7ad31",
+    ok: "#4ed17e",
+    info: "#5ccfe6",
+    thinking: "#b69cff",
+    selection: "#34415b",
+    inverse_bg: "#f5f6f7",
+    inverse_fg: "#141416",
+}
+
+/// A token's sRGB hex, decoded. A malformed token is a programming error, so it panics loudly
+/// rather than painting black.
+fn hex_or(s: &str) -> Color {
+    match hex(s) {
+        Some(c) => c,
+        None => panic!("theme token {s:?} is not a hex colour"),
+    }
+}
+
+impl Theme {
+    /// Text that is dimmer than `muted`, for chrome that must not compete.
+    pub fn faint(&self) -> Color {
+        self.muted.alpha(0.72)
+    }
+
+    /// A hairline: awui mixes `--text` at 13 % (`--hairline-mix`).
+    pub fn hairline(&self) -> Color {
+        self.text.alpha(0.13)
+    }
+
+    /// The raised surface a card or a dock sits on.
+    pub fn raised(&self) -> Color {
+        self.surface.mix(self.surface_2, 0.5)
+    }
+}
+
+/// The type ramp: awui's `--font-sans` sizes (Inter) and its mono stack (JetBrains Mono).
+pub fn body() -> TextStyle {
+    TextStyle::new(13.5, 400.0)
+}
+pub fn body_medium() -> TextStyle {
+    TextStyle::new(13.5, 500.0)
+}
+pub fn label() -> TextStyle {
+    TextStyle::new(11.5, 500.0)
+}
+pub fn title() -> TextStyle {
+    TextStyle::new(19.0, 600.0)
+}
+pub fn heading() -> TextStyle {
+    TextStyle::new(15.0, 600.0)
+}
+pub fn mono() -> TextStyle {
+    TextStyle::new(12.0, 400.0).mono()
+}
+pub fn mono_small() -> TextStyle {
+    TextStyle::new(11.0, 400.0).mono()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every token decodes, and the page is the near-black awui paints.
+    #[test]
+    fn every_token_parses() {
+        let t = Theme::dark();
+        assert!(t.bg.luminance() < 0.01, "the page is near black");
+        assert!(t.text.luminance() > 0.9 * t.bg.luminance() + 0.8, "text is light");
+        assert_eq!(t.accent.a, 1.0);
+    }
+
+    /// The pasted curve is awui's: it reaches its mark at 30.8 % of 0.38 s, runs 5.5 % past it
+    /// at 45.2 %, and is back on it by 76.8 %.
+    #[test]
+    fn the_pasted_curve_is_awuis() {
+        let curve = Easing::Piecewise(&SPRING_STOPS);
+        let mark = curve.eval(0.308);
+        assert!((mark - 0.996).abs() < 0.003, "reaches its mark at 30.8 %: {mark}");
+        let overshoot = curve.eval(0.452);
+        assert!((overshoot - 1.055).abs() < 0.003, "+5.5 % at 45.2 %: {overshoot}");
+        assert!((curve.eval(1.0) - 1.0).abs() < 1e-5, "lands exactly");
+    }
+
+    /// The fitted physics spring keeps awui's shape within a few percent, so a retargeting
+    /// layout edge reads like the browser's curve.
+    #[test]
+    fn the_fitted_spring_reaches_the_mark_at_31_percent() {
+        let at = |t: f32| SPRING.sample(0.0, 0.0, 1.0, t).0;
+        let mark = at(0.38 * 0.31);
+        assert!((mark - 1.0).abs() < 0.06, "reaches its mark near 31 %: {mark}");
+        let peak = at(0.38 * 0.41);
+        assert!(peak > 1.02 && peak < 1.07, "overshoots a little: {peak}");
+        assert!((at(0.38 * 2.0) - 1.0).abs() < 0.01, "settles");
+    }
+}
