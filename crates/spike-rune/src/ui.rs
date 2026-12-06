@@ -182,13 +182,14 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
             .w_full()
             .justify_end()
             .child(
-                el()
-                    .max_w(560.0)
+                // A column, so the text is stretched to the bubble's width and wraps inside it.
+                col()
+                    .w(520.0)
                     .px(13.0)
                     .py(9.0)
                     .radius(14.0)
                     .fill(t.surface_2)
-                    .child(text(user_text(m).as_str()).font(theme::body()).color(t.text)),
+                    .child(text(user_text(m).as_str()).font(theme::body()).color(t.text).wrap()),
             )
             .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
             .transition_motion(theme::ENTER, theme::LEAVE)
@@ -310,6 +311,32 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         actions = actions.child(ripple_dot(s));
     }
 
+    // Only one side of a matched pair is mounted: the pill in the dock before it flies, the
+    // bubble in the transcript after. Both carry the same matched id, so Rune morphs one into
+    // the other instead of crossfading.
+    let queued = if s.flown {
+        row()
+            .key("queue-ghost")
+            .px(10.0)
+            .py(4.0)
+            .radius(9.0)
+            .child(text("queued · in the transcript").font(theme::label()).color(t.muted))
+    } else {
+        el()
+            .key("queue-pill")
+            .matched("queue-pill")
+            .matched_motion(theme::SPRING_ANIM)
+            .role("button")
+            .label("Queued prompt: the blur keeps flickering")
+            .focusable(true)
+            .px(10.0)
+            .py(4.0)
+            .radius(9.0)
+            .fill(t.accent.alpha(0.14))
+            .hover(t.accent.alpha(0.22))
+            .on_press(|s: &mut State| s.flown = true)
+            .child(text("queued · the blur keeps flickering").font(theme::label()).color(t.accent))
+    };
     let queue = row()
         .key("queue-row")
         .w_full()
@@ -320,22 +347,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(
-                    el()
-                        .key("queue-pill")
-                        .matched("queue-pill")
-                        .matched_motion(theme::SPRING_ANIM)
-                        .role("button")
-                        .label("Queued prompt: the blur keeps flickering")
-                        .focusable(true)
-                        .px(10.0)
-                        .py(4.0)
-                        .radius(9.0)
-                        .fill(t.accent.alpha(0.14))
-                        .hover(t.accent.alpha(0.22))
-                        .on_press(|s: &mut State| s.flown = true)
-                        .child(text("queued · the blur keeps flickering").font(theme::label()).color(t.accent)),
-                )
+                .child(queued)
                 .child(
                     text(if sigma > 0.0 { "blur 12px" } else { "no blur · streaming" })
                         .font(theme::label())
@@ -455,6 +467,18 @@ fn send(s: &mut State, tx: &mut rune::Tx) {
 
 fn right(s: &State) -> El {
     let t = &s.theme;
+    // One growth stack holds the cards, as the scroll viewport's only child: a card that grows
+    // (a disclosure opening, an approval leaving) glides and carries the cards below it.
+    let cards = col()
+        .key("right-rows")
+        .w_full()
+        .gap(16.0)
+        .growth(GrowthSpec::default())
+        .child(tool_card(s))
+        .child(liquid_card(s))
+        .child(effort_card(s))
+        .child(approvals_card(s))
+        .child(morph_card(s));
     col()
         .key("right")
         .w(340.0)
@@ -471,12 +495,7 @@ fn right(s: &State) -> El {
                 // the column keeps that strip clear instead of hiding the first card.
                 .pt(if s.overlay { 104.0 } else { 14.0 })
                 .pb(14.0)
-                .gap(16.0)
-                .child(tool_card(s))
-                .child(liquid_card(s))
-                .child(effort_card(s))
-                .child(approvals_card(s))
-                .child(morph_card(s)),
+                .child(cards),
         )
 }
 
@@ -527,7 +546,6 @@ fn tool_card(s: &State) -> El {
     let mut card = col()
         .key("card")
         .w_full()
-        .growth(GrowthSpec::default())
         .radius(12.0)
         .clip_rounded(12.0)
         .fill(t.raised())
@@ -540,16 +558,16 @@ fn tool_card(s: &State) -> El {
             .gap(10.0)
             .px(12.0)
             .pb(12.0)
-            // The disclosure's measured-height unfurl: the row's height glides on the spring
-            // and keeps its velocity when a click reverses it mid-fold.
-            .fold_glide(theme::SPRING)
+            // The disclosure's measured-height unfurl: the card's row grows on the column's
+            // growth spring, so a reversed click keeps its velocity mid-fold.
             .transition(Transition::opacity())
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
             .child(diff_block(s, &feed::demo_diff()))
             .child(
                 text("The gate reads two booleans and a 600 ms timer. Blur under a moving transcript is the costliest thing on the page.")
                     .font(theme::body())
-                    .color(t.text_2),
+                    .color(t.text_2)
+                    .wrap(),
             );
         card = card.child(body);
     }
@@ -673,6 +691,7 @@ fn effort_card(s: &State) -> El {
         .key("effort-liquid")
         .w(width)
         .h(30.0)
+        .clip_rounded(15.0)
         .child(el().absolute(0.0, cy - 3.0).w(width).h(6.0).radius(3.0).fill(t.surface_2))
         .child(stops);
     // The wash: the filled part up to the wet front, with its own meniscus.
@@ -705,7 +724,7 @@ fn effort_card(s: &State) -> El {
             .shadow(8.0, 16.0, t.bg.alpha(0.55)),
     );
 
-    el()
+    let hit = el()
         .key("effort-hit")
         .w(width)
         .h(30.0)
@@ -752,7 +771,9 @@ fn effort_card(s: &State) -> El {
                 s.effort.armed = true;
             }
             true
-        });
+        })
+        .child(liquid)
+        .child(opacity_label(t, label, width));
 
     col()
         .key("effort-card")
@@ -763,7 +784,7 @@ fn effort_card(s: &State) -> El {
         .fill(t.raised())
         .border(1.0, t.hairline())
         .child(card_head(t, "Effort", label))
-        .child(el().w_full().h(30.0).child(liquid).child(opacity_label(t, label, width)))
+        .child(el().w_full().h(34.0).child(hit))
 }
 
 fn opacity_label(t: &Theme, label: &str, width: f32) -> El {
@@ -794,7 +815,6 @@ fn approvals_card(s: &State) -> El {
     let mut card = col()
         .key("approvals")
         .w_full()
-        .growth(GrowthSpec::default())
         .radius(12.0)
         .padding(12.0)
         .gap(8.0)
@@ -803,7 +823,7 @@ fn approvals_card(s: &State) -> El {
         .child(card_head(t, "Needs you", &format!("{} left", s.approvals.len())));
     if s.approvals.is_empty() {
         card = card
-            .child(text("All clear.").font(theme::body()).color(t.text_2))
+            .child(text("All clear.").font(theme::body()).color(t.text_2).wrap())
             .child(
                 Button::new("Reset the stack")
                     .variant(ButtonVariant::Outline)
@@ -880,7 +900,8 @@ fn morph_card(s: &State) -> El {
             })
             .font(theme::body())
             .color(t.text_2)
-            .max_lines(3),
+            .wrap()
+            .max_lines(4),
         )
         .child(
             row().gap(8.0).child(

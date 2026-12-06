@@ -140,19 +140,25 @@ impl State {
     }
 
     fn streaming(&self) -> bool {
-        self.stream.is_some()
+        // A paused run draws nothing new, so it does not hold the blur off.
+        self.stream.is_some() && !self.paused
     }
 
-    /// Seconds since the transcript last moved (a token or a scroll).
-    fn since_motion(&self) -> f64 {
-        let scroll = SCROLL_AT_MS.load(Ordering::Relaxed) as f64 / 1000.0;
-        let last = scroll.max(self.stats_at.max(0.0));
-        (millis_now() as f64 / 1000.0) - last
+    /// Seconds since the transcript last scrolled (wall clock: the scroll handler has no state).
+    fn since_scroll(&self) -> f64 {
+        let at = SCROLL_AT_MS.load(Ordering::Relaxed);
+        if at == 0 {
+            return f64::INFINITY;
+        }
+        (millis_now() as f64 - at as f64) / 1000.0
     }
 
-    /// The glass gate: no blur while a run streams or a scroll is settling (600 ms).
+    /// The glass gate: no blur while a run streams or a scroll is settling (600 ms), as
+    /// `backdrop-live.ts` does.
     fn blur_sigma(&self) -> f32 {
-        if self.streaming() || self.since_motion() < 0.6 { 0.0 } else { 6.0 }
+        // A still page (`--no-stream`, or a paused run) never needs the gate: nothing moves.
+        let moving = self.streaming() || (!self.no_stream && !self.paused && self.since_scroll() < 0.6);
+        if moving { 0.0 } else { 6.0 }
     }
 
     fn next_turn(&mut self, t: f64) {
@@ -409,12 +415,12 @@ fn bench(secs: f64, reduced: bool) {
     let budget_ms = 1000.0 / 60.0;
     let mut times: Vec<f64> = Vec::with_capacity((secs * 60.0) as usize);
     let mut missed = 0u64;
-    let mut t = 0.0;
     let frames = (secs * 60.0).round() as usize;
     for _ in 0..frames {
-        t += dt;
+        // `Runtime::frame` takes the delta since the last frame; the runtime keeps the clock
+        // that `poll` receives.
         let start = std::time::Instant::now();
-        rt.frame(t);
+        rt.frame(dt);
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         if ms > budget_ms {
             missed += 1;

@@ -14,18 +14,9 @@ start=$(date +%s.%N)
 root=$!
 peak=0
 while kill -0 "$root" 2>/dev/null; do
-  map=""
-  for s in /proc/[0-9]*/status; do
-    pp=""; rs=0
-    while IFS= read -r line; do
-      case $line in
-        PPid:*) pp=${line#PPid:} ;;
-        VmRSS:*) rs=${line#VmRSS:} ;;
-      esac
-    done <"$s" 2>/dev/null
-    pid=${s#/proc/}; pid=${pid%/status}
-    [ -n "$pp" ] && map="$map$pid ${pp// /} ${rs// /}"$'\n'
-  done
+  # One awk pass over every status file: pid -> ppid, rss. `FNR==1` reads the pid from the
+  # path; mawk has no ENDFILE, so this is the one portable way to do it in a single process.
+  map=$(awk 'FNR==1 { n = split(FILENAME, a, "/"); pid = a[n-1] } /^PPid:/ { pp[pid] = $2 } /^VmRSS:/ { rs[pid] = $2 } END { for (p in pp) print p, pp[p], rs[p] }' /proc/[0-9]*/status 2>/dev/null)
   total=$(awk -v root="$root" '
     { ppid[$1] = $2; rss[$1] = $3 }
     END {
