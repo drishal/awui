@@ -116,6 +116,15 @@ async fn run() -> u8 {
         );
         return 1;
     }
+    // One process owns the state folder: an exclusive lock makes the check race-free,
+    // and a second starter answers "owner exists" instead of writing beside it.
+    let _owner_lock = match take_owner_lock(&config.state_dir).await {
+        Ok(lock) => lock,
+        Err(message) => {
+            eprintln!("awui: {message}");
+            return 1;
+        }
+    };
     if let Some(owner) = owner_exists(&config.state_dir, config.port).await {
         eprintln!(
             "awui: an awui server already owns this state folder: {owner}. Stop it, or use another --state-dir or AWUI_STATE_DIR; two servers must not write the same session files."
@@ -375,6 +384,33 @@ async fn owner_exists(state_dir: &Path, port: u16) -> Option<String> {
     } else {
         Some(format!("port {} (pid {pid})", endpoint.port))
     }
+}
+
+/// The state folder's owner lock (`owner.lock`, held for this process's life). A lock
+/// another process holds is the "owner exists" answer, with no race between check and
+/// write.
+async fn take_owner_lock(state_dir: &Path) -> Result<std::fs::File, String> {
+    let file = state_dir.join("owner.lock");
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&file)
+    };
+    let handle = open().map_err(|error| format!("cannot open {}: {error}", file.display()))?;
+    // SAFETY: flock on an open descriptor, with no memory touched.
+    let locked = unsafe {
+        libc::flock(
+            std::os::unix::io::AsRawFd::as_raw_fd(&handle),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
+    if locked != 0 {
+        return Err("an awui server already owns this state folder (another process holds its lock). Stop it, or use another --state-dir or AWUI_STATE_DIR".to_string());
+    }
+    Ok(handle)
 }
 
 /// One `/api/health` request on this machine, bounded so a stale record never delays startup.

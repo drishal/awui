@@ -1540,15 +1540,29 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let Some(harness_id) = body.get("harnessId").and_then(|v| v.as_str()).filter(|id| !id.is_empty()) else {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harnessId: must be a string", None);
+    let Some(harness_id) = body
+        .get("harnessId")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty())
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "harnessId: must be a string",
+            None,
+        );
     };
     let Some(workspace_id) = body
         .get("workspaceId")
         .and_then(|v| v.as_str())
         .filter(|id| !id.is_empty())
     else {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "workspaceId: must be a string", None);
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "workspaceId: must be a string",
+            None,
+        );
     };
     let Some(adapter) = state.adapter().filter(|adapter| adapter.id == harness_id) else {
         return error_response(
@@ -2673,18 +2687,41 @@ async fn create_terminal(
         None | Some(serde_json::Value::Null) => 80,
         Some(value) => match value.as_u64() {
             Some(cols) if (10..=400).contains(&cols) => cols as u16,
-            _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "cols: must be 10-400", None),
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "cols: must be 10-400",
+                    None,
+                );
+            }
         },
     };
     let rows = match body.get("rows") {
         None | Some(serde_json::Value::Null) => 24,
         Some(value) => match value.as_u64() {
             Some(rows) if (4..=120).contains(&rows) => rows as u16,
-            _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "rows: must be 4-120", None),
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "rows: must be 4-120",
+                    None,
+                );
+            }
         },
     };
-    if let Some(extra) = body.as_object().and_then(|object| object.keys().find(|key| !matches!(key.as_str(), "cols" | "rows"))) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", &format!("{extra}: is not a terminal setting"), None);
+    if let Some(extra) = body.as_object().and_then(|object| {
+        object
+            .keys()
+            .find(|key| !matches!(key.as_str(), "cols" | "rows"))
+    }) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            &format!("{extra}: is not a terminal setting"),
+            None,
+        );
     }
     match state
         .terminals()
@@ -2692,7 +2729,9 @@ async fn create_terminal(
     {
         Ok(terminal) => (
             StatusCode::CREATED,
-            Json(json!({ "id": terminal.id, "createdAt": now_millis(), "cols": cols, "rows": rows })),
+            Json(
+                json!({ "id": terminal.id, "createdAt": now_millis(), "cols": cols, "rows": rows }),
+            ),
         )
             .into_response(),
         Err(error) => error_response(
@@ -3286,38 +3325,59 @@ async fn room_events(
     sse_response(rx)
 }
 
-/// One chat-less stream: the overview's metadata events (a snapshot marker, heartbeats).
+/// The overview stream: a snapshot marker when a client has no place to resume,
+/// the entries it missed, then every chat's status row as it changes.
 async fn overview_events(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let chats: Vec<Value> = state
-        .chats()
-        .list()
-        .iter()
-        .map(|chat| json!({ "chatId": chat.chat_id, "harnessId": chat.harness_id, "title": chat.title(), "status": chat.snapshot()["status"] }))
-        .collect();
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(8);
+    let last = last_event_id(&req);
+    let (replay, mut live, marker) = state.chats().subscribe_overview(last);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
-        let first = format!(
-            "retry: 2000\n\nevent: chat\ndata: {}\n\n",
-            json!({ "type": "snapshot", "chats": chats })
-        );
-        if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() {
+        if tx
+            .send(Ok(bytes::Bytes::from_static(b"retry: 2000\n\n")))
+            .await
+            .is_err()
+        {
             return;
         }
-        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
-        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            heartbeat.tick().await;
+        if last.is_none() {
+            let first = format!(
+                "id: {marker}\nevent: chat\ndata: {}\n\n",
+                json!({ "type": "snapshot" })
+            );
+            if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() {
+                return;
+            }
+        }
+        for frame in replay {
             if tx
-                .send(Ok(bytes::Bytes::from_static(
-                    b"event: heartbeat\ndata: {}\n\n",
-                )))
+                .send(Ok(bytes::Bytes::from(frame_text(&frame))))
                 .await
                 .is_err()
             {
                 return;
+            }
+        }
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                frame = live.recv() => match frame {
+                    Ok(frame) => {
+                        if tx.send(Ok(bytes::Bytes::from(frame_text(&frame)))).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+                _ = heartbeat.tick() => {
+                    if tx.send(Ok(bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n"))).await.is_err() {
+                        return;
+                    }
+                }
             }
         }
     });
@@ -4285,7 +4345,10 @@ fn device_lockout(
         .and_then(|value| value.as_str())
         .map(str::to_string)
         .or(current_host);
-    if !host_from_env && trusted.trust.kind == HostKind::Lan && next_host.as_deref() != Some("0.0.0.0") {
+    if !host_from_env
+        && trusted.trust.kind == HostKind::Lan
+        && next_host.as_deref() != Some("0.0.0.0")
+    {
         return Some("the server would listen on its own machine only, and this device reaches it over the network; that would lock this device out".to_string());
     }
     if trusted.trust.kind == HostKind::Remote {

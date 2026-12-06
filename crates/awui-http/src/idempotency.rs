@@ -64,6 +64,8 @@ struct Entry {
     dropped: bool,
     /// False while the first request still runs: a repeat waits for it, then 409s.
     done: bool,
+    /// Insertion order, so the oldest leaves first even when clock readings tie.
+    seq: u64,
     wake: std::sync::Arc<Notify>,
 }
 
@@ -71,6 +73,7 @@ struct Entry {
 #[derive(Debug, Default)]
 pub struct Idempotency {
     entries: Mutex<HashMap<String, Entry>>,
+    next_seq: Mutex<u64>,
 }
 
 /// What a request with a key should do next.
@@ -104,6 +107,14 @@ impl Idempotency {
         let now = now_ms();
         entries.retain(|_, entry| now - entry.at <= TTL_MS);
         let id = format!("{who}\u{0}{key}");
+        let seq = self
+            .next_seq
+            .lock()
+            .map(|mut next| {
+                *next += 1;
+                *next
+            })
+            .unwrap_or(0);
         if let Some(seen) = entries.get(&id) {
             if seen.route != route || seen.hash != hash {
                 return Decision::Reused;
@@ -117,11 +128,12 @@ impl Idempotency {
             // A request still running: a repeat waits for it instead of running beside it.
             return Decision::InProgress;
         }
-        // Make room before the insert: the oldest answer leaves first.
+        // Make room before the insert: the oldest answer leaves first, by the order it
+        // was stored in (clock readings can tie).
         while entries.len() >= MAX_ENTRIES {
             let Some(oldest) = entries
                 .iter()
-                .min_by_key(|(_, entry)| entry.at)
+                .min_by_key(|(_, entry)| entry.seq)
                 .map(|(id, _)| id.clone())
             else {
                 break;
@@ -137,6 +149,7 @@ impl Idempotency {
                 answer: None,
                 dropped: false,
                 done: false,
+                seq,
                 wake: std::sync::Arc::new(Notify::new()),
             },
         );
