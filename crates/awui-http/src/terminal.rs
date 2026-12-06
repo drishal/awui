@@ -16,12 +16,21 @@ const MAX_REPLAY: usize = 1024 * 1024;
 pub const REPLAY_CHUNK: usize = 64 * 1024;
 /// A shell's output queue is bounded: a client that falls this far behind takes a replay.
 const BROADCAST_CAPACITY: usize = 1024;
+/// At most this many shells per workspace; and this many opens a minute.
+const MAX_PER_WORKSPACE: usize = 5;
+const MAX_CREATES_PER_MINUTE: usize = 30;
+/// One write carries at most this much (the schema's own bound).
+pub const WRITE_MAX: usize = 16_384;
 
 /// What a terminal's stream carries.
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
     Data(Vec<u8>),
     Exit(Option<i32>),
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// A refusal with the status and code its route sends.
@@ -139,6 +148,8 @@ impl Terminal {
 #[derive(Debug, Default)]
 pub struct Terminals {
     by_id: Mutex<HashMap<String, Arc<Terminal>>>,
+    /// When each workspace last opened a shell, for the per-minute cap.
+    openings: Mutex<HashMap<String, Vec<i64>>>,
 }
 
 impl Terminals {
@@ -154,6 +165,54 @@ impl Terminals {
         cols: u16,
         rows: u16,
     ) -> Result<Arc<Terminal>, TerminalError> {
+        // A workspace keeps a bounded number of shells, and opens a bounded number a
+        // minute: a stuck client cannot fill the machine.
+        let now = now_ms();
+        if let Ok(openings) = self.openings.lock() {
+            let recent: Vec<i64> = openings
+                .get(workspace_id)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|at| now - at < 60_000)
+                .collect();
+            if recent.len() >= MAX_CREATES_PER_MINUTE {
+                return Err(TerminalError {
+                    status: 429,
+                    code: "terminal_rate",
+                    message: "Too many terminals opened; wait a minute".to_string(),
+                });
+            }
+        }
+        let live = self
+            .by_id
+            .lock()
+            .map(|shells| {
+                shells
+                    .values()
+                    .filter(|shell| shell.workspace_id == workspace_id && !shell.has_exited())
+                    .count()
+            })
+            .unwrap_or(0);
+        // An exited shell still holds its replay for a minute; a new one may replace it.
+        if live >= MAX_PER_WORKSPACE {
+            return Err(TerminalError {
+                status: 409,
+                code: "terminal_limit",
+                message: format!("At most {MAX_PER_WORKSPACE} terminals per workspace"),
+            });
+        }
+        if let Ok(mut openings) = self.openings.lock() {
+            let mut window: Vec<i64> = openings
+                .get(workspace_id)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|at| now - at < 60_000)
+                .collect();
+            window.push(now);
+            openings.insert(workspace_id.to_string(), window);
+        }
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: rows.clamp(4, 120),

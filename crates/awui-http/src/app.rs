@@ -2529,30 +2529,9 @@ async fn idempotent_run(
             .unwrap_or_else(|| "remote".to_string())
     };
     let route = format!("{} {}", method, parts.uri.path());
-    // The digest is of the parsed body, so whitespace and key order do not matter.
-    let is_json = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-        .unwrap_or(false);
-    let hash = if is_json {
-        match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(value) => {
-                idempotency::digest(serde_json::to_string(&value).unwrap_or_default().as_bytes())
-            }
-            Err(_) => idempotency::digest(&bytes),
-        }
-    } else {
-        idempotency::digest(&bytes)
-    };
+    // The digest is of the body as it arrived: the TypeScript server hashes its parsed
+    // body, and JSON.stringify keeps each key's own order, so reordering is a new request.
+    let hash = idempotency::digest(&bytes);
     match state.idempotency().begin(&who, &key, &route, &hash) {
         idempotency::Decision::Reused => Err(error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -2711,7 +2690,11 @@ async fn create_terminal(
         .terminals()
         .create(&id, std::path::Path::new(&workspace.path), cols, rows)
     {
-        Ok(terminal) => Json(json!({ "id": terminal.id })).into_response(),
+        Ok(terminal) => (
+            StatusCode::CREATED,
+            Json(json!({ "id": terminal.id, "createdAt": now_millis(), "cols": cols, "rows": rows })),
+        )
+            .into_response(),
         Err(error) => error_response(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             error.code,
@@ -2768,6 +2751,14 @@ async fn terminal_write(
             None,
         );
     };
+    if data.chars().count() > crate::terminal::WRITE_MAX {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "data: is longer than one write",
+            None,
+        );
+    }
     match terminal.write(data.as_bytes()) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(error) => error_response(
@@ -4283,20 +4274,26 @@ fn device_lockout(
         return None;
     }
     let config = state.user_config();
+    // A variable the server started with beats config.yml, so changing that key cannot
+    // lock anything out; only a value that would really take effect is checked.
+    let host_from_env = std::env::var_os("HOST").is_some();
+    let hosts_from_env = std::env::var_os("ALLOWED_HOSTS").is_some();
+    let users_from_env = std::env::var_os("ALLOWED_TAILSCALE_USERS").is_some();
     let current_host = config.as_ref().and_then(|read| read.config.host.clone());
     let next_host = patch
         .get("host")
         .and_then(|value| value.as_str())
         .map(str::to_string)
         .or(current_host);
-    if trusted.trust.kind == HostKind::Lan && next_host.as_deref() != Some("0.0.0.0") {
+    if !host_from_env && trusted.trust.kind == HostKind::Lan && next_host.as_deref() != Some("0.0.0.0") {
         return Some("the server would listen on its own machine only, and this device reaches it over the network; that would lock this device out".to_string());
     }
     if trusted.trust.kind == HostKind::Remote {
         let authority = trusted.trust.authority.clone();
         let hostname = authority.split(':').next().unwrap_or("").to_string();
-        let allowed = patch
-            .get("allowedHosts")
+        let allowed = (!hosts_from_env)
+            .then(|| patch.get("allowedHosts"))
+            .flatten()
             .and_then(|value| value.as_array())
             .map(|list| {
                 list.iter()
@@ -4321,8 +4318,9 @@ fn device_lockout(
                 "{hostname} would no longer be an allowed host, and this device comes in through it; that would lock this device out"
             ));
         }
-        let users = patch
-            .get("allowedTailscaleUsers")
+        let users = (!users_from_env)
+            .then(|| patch.get("allowedTailscaleUsers"))
+            .flatten()
             .and_then(|value| value.as_array())
             .map(|list| {
                 list.iter()
