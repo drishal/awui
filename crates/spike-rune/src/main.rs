@@ -74,7 +74,6 @@ struct State {
     effort_last_stop: usize,
     /// Remaining approval cards, newest last.
     approvals: Vec<Approval>,
-    approvals_out: u32,
     /// The queued prompt has flown to the transcript.
     flown: bool,
     /// The model menu is open.
@@ -125,7 +124,6 @@ impl State {
             effort_dragging: false,
             effort_last_stop: 2,
             approvals: demo_approvals(),
-            approvals_out: 0,
             flown: false,
             menu_open: false,
             model: "opus-4.6",
@@ -458,7 +456,7 @@ fn bench_request(args: &[String]) -> Option<f64> {
 
 
 /// The approval stack's three cards, used at start and by the reset button.
-pub fn demo_approvals() -> Vec<Approval> {
+fn demo_approvals() -> Vec<Approval> {
     vec![
         Approval { id: 1, title: "Run the test suite".into(), detail: "npm test · 1 212 tests, 4 workers".into() },
         Approval { id: 2, title: "Write thread.ts".into(), detail: "outside the project root: /tmp/scratch".into() },
@@ -466,15 +464,6 @@ pub fn demo_approvals() -> Vec<Approval> {
     ]
 }
 
-/// The overlay's one-line state, and what F10/F11/F12 say they did.
-pub fn status_words(s: &State) -> String {
-    format!(
-        "{} · {} · {}",
-        if s.paused { "paused" } else { "streaming" },
-        if s.reduced { "reduced motion" } else { "motion on" },
-        EFFORT_LABELS[s.effort_last_stop.min(4)],
-    )
-}
 
 /// awui's working pulse on a status dot (`--dur-pulse` 2.6 s, opacity 1 -> 0.55 -> 1).
 fn pulse() -> LoopSpec {

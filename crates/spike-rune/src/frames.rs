@@ -13,6 +13,7 @@ pub const WINDOW: usize = 240;
 
 /// One drawn frame's report.
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct FrameSample {
     /// Seconds since the process started, from Rune's frame clock.
     pub at: f64,
@@ -43,7 +44,6 @@ pub struct FrameStats {
     missed: u64,
     last_at: Option<f64>,
     started: Option<f64>,
-    drawn: u64,
 }
 
 impl FrameStats {
@@ -54,13 +54,11 @@ impl FrameStats {
             missed: 0,
             last_at: None,
             started: None,
-            drawn: 0,
         }
     }
 
     /// Record one drawn frame at `at` seconds on the frame clock.
     pub fn push(&mut self, at: f64, refresh_hz: Option<f64>) {
-        self.drawn += 1;
         let start = *self.started.get_or_insert(at);
         let interval = match self.last_at {
             Some(prev) if at > prev => (at - prev) * 1000.0,
@@ -110,17 +108,12 @@ impl FrameStats {
         }
     }
 
-    pub fn drawn(&self) -> u64 {
-        self.drawn
-    }
-
     pub fn reset(&mut self) {
         self.samples.clear();
         self.intervals.clear();
         self.missed = 0;
         self.last_at = None;
         self.started = None;
-        self.drawn = 0;
     }
 }
 

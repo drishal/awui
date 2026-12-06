@@ -54,8 +54,7 @@ pub const PULSE_SECONDS: f64 = 2.6;
 
 /// The 0.38 s spring as an animation handle (a transition's enter or exit).
 pub const SPRING_ANIM: Curve = SPRING_CURVE;
-/// The press spring as an animation handle.
-pub const PRESS_ANIM: Curve = Curve::Spring(PRESS);
+
 /// What arrives while a run streams: 180 ms eased out (`--dur-enter`).
 pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
 /// Leaving is quick and never sprung.
@@ -63,8 +62,10 @@ pub const LEAVE: Curve = Curve::tween(0.16, EXIT);
 
 macro_rules! tokens {
     ($($name:ident: $hex:literal,)*) => {
-        /// awui's dark palette, decoded once at startup.
+        /// awui's dark palette, decoded once at startup. It is the whole documented token
+        /// table; a screen uses a subset, so some fields are unread here.
         #[derive(Clone, Copy, Debug)]
+        #[allow(dead_code)]
         pub struct Theme {
             $(pub $name: Color,)*
         }

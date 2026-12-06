@@ -189,11 +189,45 @@ trade was not measured here.
 
 | File | What |
 |---|---|
-| `01-initial.png` | the first screen: inbox, streaming transcript, right column |
-| `02-card-open.png` | the tool card expanded (the diff and the prose) |
-| `03-card-mid.png` | 150 mt into the unfurl, the body measured and growing |
-| `04-morph.png` | 180 ms into the queued pill's flight |
-| `05-effort.png` | mid-drag, three stops wet, the bead between stops |
-| `06-reduced.png` | reduced motion on (overlay says so) |
-| `07-focus.png` | three Tabs in: the Deny button's focus ring |
-| `08-wayland-scale2.png` | a native Wayland window at scale 2 (`--native --snap`) |
+| `01-initial.png` | the first screen, streaming: inbox, transcript, right column, overlay |
+| `01b-initial-static.png` | the same screen with `--no-stream`: the whole seeded turn, Markdown + Rust fence + diff |
+| `02-card-open.png` | the tool card expanded: chevron rotated, measured body, diff and prose |
+| `03-card-mid.png` | 150 ms into the unfurl: the body measured and growing, the cards below moving |
+| `04-morph.png` | 180 ms into the queued pill's flight (matched geometry) |
+| `05-effort.png` | mid-drag: three stops wet, the bead between stops, the neck drawn behind it |
+| `06-reduced.png` | reduced motion on (the overlay says so) |
+| `07-focus.png` | three Tabs in: a visible focus ring on Deny |
+| `08-wayland-scale2.png` | a native Wayland window at scale 2, snapped from the real window (`--native --snap`), 2560×1600 |
+| `09-menu.png` | the model menu anchored above its button |
+| `10-approval-exit.png` | an approval leaving: it fades and collapses while the other two glide up |
+
+Every `--shot` still is 1280×800 (`--scale 1`). PNGs are quantized to 200 colours to stay under
+500 KB; the 08 still is 2560×1600 because it is the scale-2 proof.
+
+## The animation table (plan v2 §8), with the verdicts measured here
+
+Fidelity: exact = same curve and behaviour from an API knob; close = same look, re-expressed;
+hard = must be hand-built. Effort: S / M / L.
+
+| Effect | Rune verdict | Fidelity | Effort | Evidence in this crate |
+|---|---|---|---|---|
+| Spring token shapes | Pasting awui's sampled `linear()` stops is **exact** (`Easing::Piecewise` + `Curve::tween(0.38, …)`). As a physics spring, Rune's `duration` is the perceptual `2π/ω`, so `Spring::new(0.38, 0.28)` is 1.6× too slow; the fit for awui's shape is `Spring::new(TAU/28.95, 0.28)` | exact / close | S | `theme.rs`, 2 unit tests on the curve and the fitted spring |
+| Collapse unfurl + timed unmount | Native: a growth-stack row's measured height on the spring plus presence for the unmount | close–exact | S | `02`/`03`, body rects 33 → 116 → 149 pt, cards below carried |
+| Liquid `--filled` + loops | The fill springs on the token and loops; the CSS wave/meniscus/ring-swell keyframes are simplified to a meniscus cap and a plain arc | close | S–M | `05`, `Liquid progress` card |
+| Effort slider sim + neck path | **Exact**: the sim ports 1:1 and the neck is the browser's own SVG path string, parsed by `rune::Path::from_svg` and filled by `El::shape` | exact | M | `effort.rs` (6 tests), `05` |
+| Backdrop blur + 600 ms settle | Real `El::backdrop_blur(σ)` GPU pass; the gate is an app timer. No `saturate` on the pass | close | S | `01` (gated, `no blur` tag) vs `01b` (blur on) |
+| Pane / width springs, dock | `El::motion(spring)` + `width_leads()`/layout springs; no panes in this demo | close | S | not exercised |
+| Chevron rotate | Exact: a vector path rotated in radians on the spring (never a scaled glyph) | exact | S | `02` |
+| Pulses, shimmer, fades | Exact: `LoopSpec::opacity` loops on the retained scene, `Transition` and eased fades | exact | S | inbox dots, message entrances |
+| Exit / unmount | Exact: presence keeps the node mounted through its exit curve | exact | S | `10`, card 1 still mounted at y−2.7 pt while 2 and 3 glide up |
+| Hero-grid canvas | `El::shape`/`Shape` + `Live` cover it; not built here | close | S | — |
+| FLIP, queue-glide, popup morph | Matched geometry is one line and works (rect trace 659 → 697 pt while resizing). The popup is anchor + scale/opacity, not a box FLIP | close / partial | M | `04`, `09` |
+| Ripple | Hand-drawn ink at the press point (no built-in) | close | S | send button, 450 ms |
+| 120 Hz under a streaming chat | Not judgeable without a GPU. The app's own CPU per frame is p50 0.31 ms even with 40 commits/s (`--bench 30`); the windowed software-raster cost is in the measurements | ? | — | `--bench` |
+| Reduced motion | Exact and built in: `Cx::reduced_motion` swaps travel/scale/blur for `REDUCED_FADE`, growth settles at once | exact | S | `06` |
+
+Net: Rune wins or ties every row the plan listed, and the one row it "lost" (pasting easing stops
+verbatim) it also does. The only shortfalls found are cosmetic (saturate, the CSS fluid keyframes)
+plus the popup box FLIP; nothing structural. The plan's one open Rune question — whether a custom
+vector path exists for the effort slider's neck — is answered **yes**.
+

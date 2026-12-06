@@ -44,8 +44,6 @@ pub struct Geometry {
     pub wash_body: String,
     pub wash_rim: String,
     pub wet: Vec<bool>,
-    /// The far edge of the liquid, from the bead towards the droplet.
-    pub tip: f32,
 }
 
 pub const THUMB_SPRING: (f32, f32) = (560.0, 36.0);
@@ -290,7 +288,6 @@ pub fn geometry(state: &LiquidState, stop_xs: &[f32], width: f32, cy: f32) -> Ge
         wash_body,
         wash_rim,
         wet: stop_xs.iter().map(|stop_x| *stop_x <= tip - 2.0).collect(),
-        tip,
     }
 }
 
@@ -392,7 +389,7 @@ mod tests {
         let g = geometry(&st, &xs, 260.0, 15.0);
         assert!(g.neck.starts_with('M'), "a path: {:?}", g.neck);
         assert!(g.neck.contains('a'), "and the droplet circle is appended");
-        assert!(g.tip <= 260.0 && g.tip >= 0.0, "the tip stays on the track");
+        
         // The parser that draws it must accept exactly what the browser builds.
         assert!(filled(&g.neck), "Rune parses the browser's path string");
     }

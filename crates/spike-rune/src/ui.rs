@@ -367,7 +367,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .border(1.0, t.hairline())
         .motion(theme::SPRING)
         .child(queue)
-        .child(row().w_full().gap(8.0).center_y().child(field).child(actions))
+        // The field is a flex-grown wrapper: an input with `width: None` otherwise takes the
+        // whole row and pushes the send button past the dock's edge.
+        .child(row().w_full().gap(8.0).center_y().child(el().grow(1.0).min_w(0.0).child(field)).child(actions))
 }
 
 fn ripple_dot(s: &State) -> El {
@@ -378,6 +380,7 @@ fn ripple_dot(s: &State) -> El {
     let p = (((s.now - r.at) / 0.45) as f32).clamp(0.0, 1.0);
     let d = 12.0 + 46.0 * p;
     el()
+        .key("ripple")
         .absolute(r.x - d / 2.0, r.y - d / 2.0)
         .size(d, d)
         .radius(d / 2.0)
@@ -701,7 +704,11 @@ fn effort_card(s: &State) -> El {
             .absolute(0.0, 0.0)
             .w(width)
             .h(30.0)
-            .shape(Shape::new().fill_path(&Path::from_svg(&g.wash_body), t.accent.alpha(0.22))),
+            .shape(
+                Shape::new()
+                    .fill_path(&Path::from_svg(&g.wash_body), t.accent.alpha(0.22))
+                    .stroke_path(&Path::from_svg(&g.wash_rim), 1.5, LineCap::Round, t.accent),
+            ),
     );
     if !g.neck.is_empty() {
         liquid = liquid.child(
