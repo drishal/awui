@@ -2,6 +2,7 @@
 // fetch refuses to send a custom Host header, and Host is what the server uses
 // to tell a LAN address from loopback. Every case drives a real socket.
 import http from "node:http";
+import { StringDecoder } from "node:string_decoder";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -100,16 +101,21 @@ export function stream(baseUrl, path, options = {}) {
         event = "";
         if (onEvent?.(item) === "stop" || events.length >= maxEvents) complete();
       };
+      const decoder = new StringDecoder("utf8");
+      let pending = "";
       res.on("data", (chunk) => {
         size += chunk.length;
         if (size > maxBytes) return complete(new Error(`SSE over ${maxBytes} bytes`));
-        for (const line of chunk.toString("utf8").split("\n")) {
-          if (line === "\r") continue;
-          if (line === "") { frame(); continue; }
-          if (line.startsWith(":")) continue;
-          const colon = line.indexOf(":");
-          const field = colon < 0 ? line : line.slice(0, colon);
-          const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+        pending += decoder.write(chunk);
+        const lines = pending.split("\n");
+        pending = lines.pop() ?? "";
+        for (const line of lines) {
+          const fieldLine = line.endsWith("\r") ? line.slice(0, -1) : line;
+          if (fieldLine === "") { frame(); continue; }
+          if (fieldLine.startsWith(":")) continue;
+          const colon = fieldLine.indexOf(":");
+          const field = colon < 0 ? fieldLine : fieldLine.slice(0, colon);
+          const value = colon < 0 ? "" : fieldLine.slice(colon + 1).replace(/^ /, "");
           if (field === "event") event = value;
           else if (field === "data") data += `${data ? "\n" : ""}${value}`;
           else if (field === "id") id = value;

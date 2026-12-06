@@ -92,11 +92,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/chats/:id/events",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/chats/:id/git",
       "reason": "not yet driven by a contract case"
     },
@@ -352,11 +347,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/overview/events",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/page-guest",
       "reason": "not yet driven by a contract case"
     },
@@ -423,11 +413,6 @@
     {
       "method": "GET",
       "path": "/api/rooms/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/rooms/:id/events",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -648,11 +633,6 @@
     {
       "method": "DELETE",
       "path": "/api/workspaces/:id/terminal/:termId",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/terminal/:termId/events",
       "reason": "not yet driven by a contract case"
     },
     {
