@@ -33,8 +33,10 @@ in {
   ] ++ lib.optionals pkgs.stdenv.isLinux [
     # pkg-config must see fontconfig.pc and the other native .pc files.
     pkgs.pkg-config
+    # Only the wrapped clang goes on PATH: `${pkgs.libclang}` is clang-unwrapped and ships a
+    # `bin/clang` that knows no glibc headers, so cc-rs picked it up by name and
+    # wayland-backend's C shim failed on `stdio.h`. `pkgs.clang` is the cc-wrapper.
     pkgs.clang
-    pkgs.libclang
     pkgs.fontconfig
     pkgs.freetype
     pkgs.openssl
@@ -52,7 +54,15 @@ in {
     version = "1.99.1";
   };
 
-  # bindgen needs libclang; winit dlopens these libraries at run time.
+  # Every C compile in the two spikes (wayland-backend's log shim, fontconfig, freetype, xkbcommon)
+  # must run through the cc-wrapper, which is what supplies the glibc headers. Pin it instead of
+  # resolving `clang` from PATH, so no unwrapped compiler can win.
+  env.CC = "${pkgs.clang}/bin/clang";
+  # bindgen reads libclang directly and never sees the wrapper's flags, so it gets the glibc
+  # headers and clang's own resource dir by hand. Neither spike lockfile has a bindgen user today;
+  # this is here so an added one does not fail the same way.
+  env.BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include -isystem ${pkgs.clang}/resource-root/include";
+  # libclang for a bindgen user; winit dlopens these libraries at run time.
   env.LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
   env.LD_LIBRARY_PATH = "${lib.makeLibraryPath runtimeLibs}:/run/opengl-driver/lib";
 
