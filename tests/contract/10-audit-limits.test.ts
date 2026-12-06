@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchServer, type ContractTarget } from "../../scripts/contract/launch.mjs";
-import { client, CookieJar, send } from "../../scripts/contract/http.mjs";
+import { client, CookieJar, send, stream } from "../../scripts/contract/http.mjs";
 import { cover } from "./support.js";
 
 const project = mkdtempSync(path.join(tmpdir(), "awui-contract-project-"));
@@ -152,5 +152,30 @@ describe("a remote device and the settings", () => {
     expect(bad.status).toBe(400);
     expect(bad.json<{ code: string }>().code).toBe("invalid_request");
     cover("PUT", "/api/settings");
+  });
+});
+
+describe("the overview stream", () => {
+  it("carries a chat's row when it is created while a tab is subscribed", async () => {
+    const local = await launchServer({ env: { WORKSPACE_ROOTS: project }, heartbeatMs: 150 });
+    extra.push(local);
+    const api = client(local.baseUrl);
+    const workspaceId = (await api.post("/api/workspaces/open", { path: project })).json<{ id: string }>().id;
+    const timer = setTimeout(() => void api.post("/api/chats", { harnessId: "fake", workspaceId }).catch(() => undefined), 150);
+    const res = await stream(local.baseUrl, "/api/overview/events", {
+      headers: { Accept: "text/event-stream" },
+      timeout: 4_000,
+      maxEvents: 20,
+      onEvent: (e) => {
+        if (e.event !== "chat") return undefined;
+        const type = (JSON.parse(e.data) as { type: string }).type;
+        return type === "session" ? "stop" : undefined;
+      },
+    });
+    clearTimeout(timer);
+    expect(res.status).toBe(200);
+    const rows = res.events.filter((e) => e.event === "chat").map((e) => JSON.parse(e.data) as { type: string; liveChatId?: string });
+    expect(rows.some((row) => row.type === "session" && typeof row.liveChatId === "string")).toBe(true);
+    cover("GET", "/api/overview/events");
   });
 });
