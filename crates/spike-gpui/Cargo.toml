@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "spike-gpui"
+version = "0.1.0"
+edition = "2021"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4
+
+[dependencies]
+# Single application dependency per gpui-kit docs. Default features:
+# gpui-pre backend (native Wayland + X11), styled components, assets.
+gpui-kit = "=0.12.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
