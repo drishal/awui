@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/awui-proto", "crates/awui-core", "crates/awui-http", "crates/awui-serve"]
+members = ["crates/awui-proto", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-serve"]
 exclude = ["crates/spike-rune", "crates/spike-gpui"]
 
 [workspace.package]
@@ -12,9 +12,11 @@ publish = false
 [workspace.dependencies]
 awui-proto = { path = "crates/awui-proto" }
 awui-core = { path = "crates/awui-core" }
+awui-harness = { path = "crates/awui-harness" }
 awui-http = { path = "crates/awui-http" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path", "original-uri", "macros"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "time", "sync", "io-util", "process"] }
+tokio-stream = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 brotli = "8"
@@ -32,6 +34,12 @@ libc = "0.2"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The password hash is one scrypt run per sign-in and one per startup under
+# AUTH_PASSWORD; unoptimized it takes seconds, which stalls startup and the
+# contract suite. Everything else stays a fast debug build.
+[profile.dev.package.scrypt]
+opt-level = 3
 
 [profile.release]
 strip = true

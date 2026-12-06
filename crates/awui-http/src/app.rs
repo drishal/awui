@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,12 +16,22 @@ use serde_json::json;
 
 use awui_core::config::ServerConfig;
 use awui_core::pressure::SharedPressure;
-use awui_core::theme::{boot_theme_of, BootTheme, Polarity, ThemeInfo, ThemeStore};
-use awui_core::user_config::{read_user_config, theme_choice, ReadUserConfig};
+use awui_core::theme::{BootTheme, Polarity, ThemeInfo, ThemeStore, boot_theme_of};
+use awui_core::user_config::{ReadUserConfig, UserConfig, read_user_config, theme_choice};
+use awui_core::workspaces::{WorkspaceInfo, Workspaces};
 
-use crate::assets::{build_id_of, WebAssets};
-use crate::compress::{compressible, negotiate, CompressionCache};
-use crate::security::{fail_delay, now_millis, load_credentials, CredentialError, HostKind, PasswordAuth, Security, SecurityOptions, Trust};
+use awui_harness::chats::{Chat, Chats};
+use awui_harness::fake::FakeAdapter;
+use awui_harness::types::HarnessStatus;
+
+use crate::assets::{WebAssets, build_id_of};
+use crate::compress::{CompressionCache, compressible, negotiate};
+use crate::guests::{GuestError, GuestStore, guest_history, guests_file_of};
+use crate::invites::{GRANTS, InviteStore, is_grant};
+use crate::security::{
+    CredentialError, HostKind, PasswordAuth, Security, SecurityOptions, Trust, fail_delay,
+    load_credentials, now_millis,
+};
 use crate::static_web::static_response;
 
 /// What the server was built with.
@@ -34,11 +44,23 @@ pub struct AppOptions {
     pub password: Option<Arc<PasswordAuth>>,
     /// config.yml as read at startup; every page reload reads it again.
     pub user_config: Option<ReadUserConfig>,
+    /// The release version the binary reports.
+    pub version: String,
+    /// The folders a chat may work in.
+    pub workspaces: Arc<Workspaces>,
+    /// The live chats this process keeps.
+    pub chats: Arc<Chats>,
+    /// The harness rows the sidebar and Settings draw, in the person's order.
+    pub harnesses: Vec<HarnessStatus>,
+    /// The deterministic adapter tests drive; None when it was not selected.
+    pub adapter: Option<FakeAdapter>,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 struct Inner {
     options: AppOptions,
+    invites: InviteStore,
+    guests: GuestStore,
     security: Arc<Security>,
     compression: CompressionCache,
     build: String,
@@ -59,7 +81,7 @@ pub struct Trusted {
 }
 
 impl AppState {
-    pub fn new(options: AppOptions) -> Self {
+    pub fn new(options: AppOptions, invites: InviteStore) -> Self {
         let security = Arc::new(Security::new(SecurityOptions {
             port: options.config.port,
             allowed_hosts: options.config.allowed_hosts.clone(),
@@ -77,7 +99,18 @@ impl AppState {
             .and_then(|dir| std::fs::read_to_string(dir.join("index.html")).ok())
             .or_else(|| options.web.embedded_shell_text());
         let build = build_id_of(shell.as_deref());
-        Self { inner: Arc::new(Inner { options, security, compression: CompressionCache::new(), build, pressure: SharedPressure::new() }) }
+        let guests = GuestStore::open(Some(guests_file_of(&options.config.state_dir)));
+        Self {
+            inner: Arc::new(Inner {
+                options,
+                invites,
+                guests,
+                security,
+                compression: CompressionCache::new(),
+                build,
+                pressure: SharedPressure::new(),
+            }),
+        }
     }
 
     /// The build id: a short hash of the served index.html. "dev" when nothing is built.
@@ -141,35 +174,148 @@ impl AppState {
 
     fn theme_store(&self, selected: Option<String>) -> ThemeStore {
         let config = self.config();
-        let library = config.config_dir.as_ref().map(|dir| dir.join(awui_core::user_config::THEMES_DIR));
-        ThemeStore::new(config.theme_file.clone(), config.theme_file_explicit, library, selected)
+        let library = config
+            .config_dir
+            .as_ref()
+            .map(|dir| dir.join(awui_core::user_config::THEMES_DIR));
+        ThemeStore::new(
+            config.theme_file.clone(),
+            config.theme_file_explicit,
+            library,
+            selected,
+        )
+    }
+
+    /// The request's grants: None for full access (this machine, or a password session
+    /// with no invitation), else the invitation's allow list (empty once revoked).
+    pub fn grants(&self, trusted: &Trusted) -> Option<Vec<String>> {
+        if trusted.trust.local {
+            return None;
+        }
+        let session =
+            self.security()
+                .session(&trusted.headers, &trusted.trust.authority, now_millis())?;
+        session.invite.map(|id| self.inner.invites.grants_of(&id))
+    }
+
+    pub fn invites(&self) -> &InviteStore {
+        &self.inner.invites
+    }
+
+    pub fn guests(&self) -> &GuestStore {
+        &self.inner.guests
+    }
+
+    pub fn workspaces(&self) -> &Arc<Workspaces> {
+        &self.inner.options.workspaces
+    }
+
+    pub fn chats(&self) -> &Arc<Chats> {
+        &self.inner.options.chats
+    }
+
+    pub fn harnesses(&self) -> &[HarnessStatus] {
+        &self.inner.options.harnesses
+    }
+
+    pub fn adapter(&self) -> Option<&FakeAdapter> {
+        self.inner.options.adapter.as_ref()
+    }
+
+    pub fn version(&self) -> &str {
+        &self.inner.options.version
     }
 
     /// Whether this request would pass the gate: not a guest link, and local or signed in.
     pub fn signed_in(&self, trust: &Trust, headers: &HeaderMap) -> bool {
-        if self.security().guest_browser_key(headers, &trust.authority).is_some() {
+        if self
+            .security()
+            .guest_browser_key(headers, &trust.authority)
+            .is_some()
+        {
             return false;
         }
-        trust.local || self.security().has_session(headers, &trust.authority, now_millis())
+        trust.local
+            || self
+                .security()
+                .has_session(headers, &trust.authority, now_millis())
     }
 }
 
 impl WebAssets {
     /// The shell the binary carries, for the build id when nothing is built on disk.
     fn embedded_shell_text(&self) -> Option<String> {
-        self.embedded_file("/index.html").and_then(|f| String::from_utf8(f.bytes.to_vec()).ok())
+        self.embedded_file("/index.html")
+            .and_then(|f| String::from_utf8(f.bytes.to_vec()).ok())
     }
 }
 
 /// The whole server: the router and the state behind it (the binary samples the
 /// machine's pressure through that state). An empty embedded list means the folder
 /// on disk is the only copy of the web app.
-pub fn build_app(options: AppOptions) -> (Router, AppState) {
-    let state = AppState::new(options);
+pub fn build_app(options: AppOptions, invites: InviteStore) -> (Router, AppState) {
+    let state = AppState::new(options, invites);
     let api = Router::new()
         .route("/api/health", get(health))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
+        .route("/api/bootstrap", get(bootstrap))
+        .route("/api/invites", get(list_invites).post(create_invite))
+        .route(
+            "/api/invites/{id}",
+            axum::routing::patch(update_invite).delete(remove_invite),
+        )
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/settings/acp/detect", post(acp_detect))
+        .route("/api/settings/acp/registry", get(acp_registry))
+        .route(
+            "/api/settings/acp/registry/icons/{file}",
+            get(acp_registry_icon),
+        )
+        .route("/api/herdr/focus", post(herdr_focus))
+        .route("/api/chats/{id}/git/stage", post(git_stage))
+        .route("/api/chats/{id}/git/unstage", post(git_unstage))
+        .route("/api/chats/{id}/git/commit", post(git_commit))
+        .route("/api/chats/{id}/tasks/{taskId}/review", post(task_review))
+        .route("/api/races/{id}/winner", post(race_winner))
+        .route("/api/workspaces/{id}/github/push", post(github_push))
+        .route("/api/workspaces/{id}/github/pr", post(github_pr))
+        .route("/api/workspaces/{id}/pr-stack", post(pr_stack_create))
+        .route(
+            "/api/workspaces/{id}/pr-stack/{stackId}/merge",
+            post(pr_stack_merge),
+        )
+        .route(
+            "/api/workspaces/{id}/worktrees/checkout-pr",
+            post(worktree_checkout_pr),
+        )
+        .route("/api/harnesses", get(list_harnesses))
+        .route("/api/sessions", get(list_sessions))
+        .route("/api/workspaces/browse", get(browse_workspaces))
+        .route("/api/workspaces/open", post(open_workspace))
+        .route("/api/chats", post(create_chat))
+        .route("/api/chats/{id}", get(get_chat))
+        .route("/api/chats/{id}/events", get(chat_events))
+        .route("/api/chats/{id}/messages", post(send_message))
+        .route("/api/chats/{id}/abort", post(abort_chat))
+        .route("/api/chats/{id}/dispose", post(dispose_chat))
+        .route("/api/guests/redeem", post(redeem_guest))
+        .route(
+            "/api/guests/{harnessId}/{nativeId}",
+            get(list_guests).post(create_guest),
+        )
+        .route(
+            "/api/guests/{id}/messages/{messageId}/send",
+            post(send_guest_message),
+        )
+        .route(
+            "/api/guests/{id}/messages/{messageId}/dismiss",
+            post(dismiss_guest_message),
+        )
+        .route("/api/guests/{id}", axum::routing::delete(revoke_guest))
+        .route("/api/guest", get(guest_view))
+        .route("/api/guest/history", get(guest_history_route))
+        .route("/api/guest/messages", post(offer_guest_message))
         .route("/api/theme", get(api_theme))
         .route("/theme.css", get(theme_css));
     let router = Router::new()
@@ -185,13 +331,28 @@ pub fn build_app(options: AppOptions) -> (Router, AppState) {
 /// `/api` paths that answer without a session: the health probe, sign-in and
 /// sign-out, and the tool callbacks a harness child makes with its own token.
 pub fn public_api_path(path: &str) -> bool {
-    matches!(path, "/api/health" | "/api/login" | "/api/logout" | "/api/render" | "/api/render/action" | "/api/orchestration/call" | "/api/page-guest/redeem" | "/api/guests/redeem" | "/api/guest/messages")
-        || path.starts_with("/api/hooks/")
+    matches!(
+        path,
+        "/api/health"
+            | "/api/login"
+            | "/api/logout"
+            | "/api/render"
+            | "/api/render/action"
+            | "/api/orchestration/call"
+            | "/api/page-guest/redeem"
+            | "/api/guests/redeem"
+            | "/api/guest"
+            | "/api/guest/history"
+            | "/api/guest/messages"
+    ) || path.starts_with("/api/hooks/")
 }
 
 /// Host trust, then the sign-in gate, then a no-store cache rule on `/api` answers.
 async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
-    let peer: Option<SocketAddr> = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let peer: Option<SocketAddr> = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
     let trust = match state.security().trust(req.headers(), peer) {
         Ok(trust) => trust,
         Err(refusal) => return error_response(refusal.status, refusal.code, refusal.message, None),
@@ -199,10 +360,23 @@ async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Re
     let path = req.uri().path().to_string();
     let needs_auth = path == "/theme.css" || (path.starts_with("/api") && !public_api_path(&path));
     if needs_auth {
-        if state.security().guest_browser_key(req.headers(), &trust.authority).is_some() {
-            return error_response(StatusCode::UNAUTHORIZED, "guest_required", "This is a guest link, not a sign-in; it opens only its own chat", None);
+        if state
+            .security()
+            .guest_browser_key(req.headers(), &trust.authority)
+            .is_some()
+        {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "guest_required",
+                "This is a guest link, not a sign-in; it opens only its own chat",
+                None,
+            );
         }
-        if !trust.local && !state.security().has_session(req.headers(), &trust.authority, now_millis()) {
+        if !trust.local
+            && !state
+                .security()
+                .has_session(req.headers(), &trust.authority, now_millis())
+        {
             return error_response(
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
@@ -215,8 +389,13 @@ async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Re
     req.extensions_mut().insert(Trusted { trust, headers });
     let mut response = next.run(req).await;
     // Session-bearing JSON must never be cached by a browser or proxy.
-    if path.starts_with("/api") && needs_auth && !response.headers().contains_key(header::CACHE_CONTROL) {
-        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if path.starts_with("/api")
+        && needs_auth
+        && !response.headers().contains_key(header::CACHE_CONTROL)
+    {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
 }
@@ -242,12 +421,26 @@ async fn helmet(req: Request, next: Next) -> Response {
         ("x-xss-protection", "0"),
     ];
     for (name, value) in FIXED {
-        headers.insert(header::HeaderName::from_static(name), HeaderValue::from_static(value));
+        headers.insert(
+            header::HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
     }
-    headers.insert(header::DATE, HeaderValue::from_str(&crate::static_web::http_date(std::time::SystemTime::now())).unwrap_or(HeaderValue::from_static("")));
+    headers.insert(
+        header::DATE,
+        HeaderValue::from_str(&crate::static_web::http_date(std::time::SystemTime::now()))
+            .unwrap_or(HeaderValue::from_static("")),
+    );
     // Express's res.json() names the charset; axum's Json leaves it out.
-    if headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) == Some("application/json") {
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        == Some("application/json")
+    {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
     }
     response
 }
@@ -257,14 +450,27 @@ async fn compress_api(State(state): State<AppState>, req: Request, next: Next) -
     if !req.uri().path().starts_with("/api") {
         return next.run(req).await;
     }
-    let accept = req.headers().get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
-    let Some(encoding) = negotiate(accept) else { return next.run(req).await };
+    let accept = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
+    let Some(encoding) = negotiate(accept) else {
+        return next.run(req).await;
+    };
     let response = next.run(req).await;
     let (mut parts, body) = response.into_parts();
-    if parts.status == StatusCode::NO_CONTENT || parts.status == StatusCode::NOT_MODIFIED || parts.headers.contains_key(header::CONTENT_ENCODING) {
+    if parts.status == StatusCode::NO_CONTENT
+        || parts.status == StatusCode::NOT_MODIFIED
+        || parts.headers.contains_key(header::CONTENT_ENCODING)
+    {
         return Response::from_parts(parts, body);
     }
-    let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     if !content_type.to_ascii_lowercase().contains("json") {
         return Response::from_parts(parts, body);
     }
@@ -279,13 +485,32 @@ async fn compress_api(State(state): State<AppState>, req: Request, next: Next) -
     let key = {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(&collected);
-        format!("api:{}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+        format!(
+            "api:{}",
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
     };
-    match state.compression().get(&key, encoding, Arc::new(collected.to_vec()), false).await {
+    match state
+        .compression()
+        .get(&key, encoding, Arc::new(collected.to_vec()), false)
+        .await
+    {
         Some(compressed) => {
-            parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding.as_str()));
-            parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&compressed.len().to_string()).unwrap_or(HeaderValue::from_static("0")));
-            parts.headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            parts.headers.insert(
+                header::CONTENT_ENCODING,
+                HeaderValue::from_static(encoding.as_str()),
+            );
+            parts.headers.insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&compressed.len().to_string())
+                    .unwrap_or(HeaderValue::from_static("0")),
+            );
+            parts
+                .headers
+                .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
             let body = Body::from(Bytes::from(compressed.as_ref().to_vec()));
             Response::from_parts(parts, body)
         }
@@ -296,35 +521,95 @@ async fn compress_api(State(state): State<AppState>, req: Request, next: Next) -
 async fn health(State(state): State<AppState>) -> Response {
     // The pressure state rides here (no auth needed, nothing secret): `awui doctor`
     // reads it while probing the port, as the machine's own view of the running server.
-    Json(json!({ "ok": true, "build": state.build(), "pressure": state.pressure().status() })).into_response()
+    Json(json!({ "ok": true, "build": state.build(), "pressure": state.pressure().status() }))
+        .into_response()
 }
 
 /// `POST /api/login { username, password }` (and, later, an invitation's own secret).
 async fn login(State(state): State<AppState>, req: Request) -> Response {
-    let peer: Option<SocketAddr> = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let peer: Option<SocketAddr> = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
     let trusted = req.extensions().get::<Trusted>().cloned();
-    let Some(trusted) = trusted else { return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error", None) };
+    let Some(trusted) = trusted else {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Internal error",
+            None,
+        );
+    };
     let body = match read_json_body(req, 8 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
     let mut response = login_inner(&state, &trusted, peer, &body).await;
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
-async fn login_inner(state: &AppState, trusted: &Trusted, peer: Option<SocketAddr>, body: &serde_json::Value) -> Response {
-    let invite = body.get("invite").and_then(|v| v.as_str()).unwrap_or("").chars().take(64).collect::<String>();
-    let secret = body.get("inviteSecret").and_then(|v| v.as_str()).unwrap_or("").chars().take(128).collect::<String>();
+async fn login_inner(
+    state: &AppState,
+    trusted: &Trusted,
+    peer: Option<SocketAddr>,
+    body: &serde_json::Value,
+) -> Response {
+    let invite = body
+        .get("invite")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect::<String>();
+    let secret = body
+        .get("inviteSecret")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(128)
+        .collect::<String>();
     if !secret.is_empty() {
-        // A limited session signs in with one invitation's own secret (grants.ts): not ported yet.
+        // A limited session signs in with one invitation's own secret; its cookie then
+        // carries only that id, so an edit or a revocation applies on the next request.
         if invite.is_empty() {
-            return error_response(StatusCode::BAD_REQUEST, "invite_incomplete", "An invitation sign-in names the invitation and its secret", None);
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invite_incomplete",
+                "An invitation sign-in names the invitation and its secret",
+                None,
+            );
         }
-        return error_response(StatusCode::UNAUTHORIZED, "bad_invite", "That invitation's secret is wrong, or the invitation has been revoked", None);
+        if !state.invites().verify_secret(&invite, &secret) {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "bad_invite",
+                "That invitation's secret is wrong, or the invitation has been revoked",
+                None,
+            );
+        }
+        let cookie = state.security().issue_cookie(
+            &trusted.trust.authority,
+            trusted.trust.kind == HostKind::Remote,
+            Some(&invite),
+            now_millis(),
+        );
+        let mut response = Json(json!({ "ok": true, "limited": true })).into_response();
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie).unwrap_or(HeaderValue::from_static("")),
+        );
+        return response;
     }
     let Some(password) = state.security().password().cloned() else {
-        return error_response(StatusCode::NOT_FOUND, "not_found", "Password sign-in is not configured", None);
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Password sign-in is not configured",
+            None,
+        );
     };
     let who = Security::login_who(&trusted.headers, peer, trusted.trust.kind);
     let wait = state.security().retry_after(&who);
@@ -332,54 +617,102 @@ async fn login_inner(state: &AppState, trusted: &Trusted, peer: Option<SocketAdd
         let mut response = error_response(
             StatusCode::TOO_MANY_REQUESTS,
             "locked",
-            &format!("Too many failed sign-ins. Try again in {} min.", (wait as f64 / 60.0).ceil() as i64),
+            &format!(
+                "Too many failed sign-ins. Try again in {} min.",
+                (wait as f64 / 60.0).ceil() as i64
+            ),
             Some(("retryAfter", json!(wait))),
         );
-        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_str(&wait.to_string()).unwrap_or(HeaderValue::from_static("0")));
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from_str(&wait.to_string()).unwrap_or(HeaderValue::from_static("0")),
+        );
         return response;
     }
-    let username = body.get("username").and_then(|v| v.as_str()).unwrap_or("").chars().take(128).collect::<String>();
-    let given = body.get("password").and_then(|v| v.as_str()).unwrap_or("").chars().take(1024).collect::<String>();
+    let username = body
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(128)
+        .collect::<String>();
+    let given = body
+        .get("password")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(1024)
+        .collect::<String>();
     let ok = password.verify(&username, &given).await;
     if !ok {
         state.security().record_failure(&who);
         state.log(&format!("sign-in failed from {who}"));
         fail_delay().await;
-        return error_response(StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong username or password", None);
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "bad_credentials",
+            "Wrong username or password",
+            None,
+        );
     }
     state.security().record_success(&who);
     // The owner's password always mints a full session; a limited session signs in with its invitation.
-    let cookie = state.security().issue_cookie(&trusted.trust.authority, trusted.trust.kind == HostKind::Remote, None, now_millis());
+    let cookie = state.security().issue_cookie(
+        &trusted.trust.authority,
+        trusted.trust.kind == HostKind::Remote,
+        None,
+        now_millis(),
+    );
     let mut response = Json(json!({ "ok": true, "username": password.username() })).into_response();
-    response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap_or(HeaderValue::from_static("")));
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie).unwrap_or(HeaderValue::from_static("")),
+    );
     response
 }
 
 /// `POST /api/logout`: the session is void from here on, even for a copy of the cookie.
 async fn logout(State(state): State<AppState>, req: Request) -> Response {
     let trusted = req.extensions().get::<Trusted>().cloned();
-    if let Some(trusted) = &trusted {
-        if let Some(session) = state.security().session(&trusted.headers, &trusted.trust.authority, now_millis()) {
-            if let Some(id) = session.id {
-                state.security().revoke(&id, session.exp);
-            }
-        }
+    if let Some(trusted) = &trusted
+        && let Some(session) =
+            state
+                .security()
+                .session(&trusted.headers, &trusted.trust.authority, now_millis())
+        && let Some(id) = session.id
+    {
+        state.security().revoke(&id, session.exp);
     }
-    let clear = format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", state.security().cookie_name());
+    let clear = format!(
+        "{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+        state.security().cookie_name()
+    );
     let mut response = Json(json!({ "ok": true })).into_response();
-    response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&clear).unwrap_or(HeaderValue::from_static("")));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&clear).unwrap_or(HeaderValue::from_static("")),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
 /// `GET /api/theme`: the active scheme every client draws.
 async fn api_theme(State(state): State<AppState>) -> Response {
     let info = state.theme_info();
-    let vars = info.vars.iter().map(|(name, value)| (name.clone(), json!(value))).collect::<serde_json::Map<String, serde_json::Value>>();
+    let vars = info
+        .vars
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect::<serde_json::Map<String, serde_json::Value>>();
     let mut body = serde_json::Map::new();
     body.insert("source".to_string(), json!(info.source));
     body.insert("name".to_string(), json!(info.name));
-    body.insert("polarity".to_string(), json!(info.polarity.map(Polarity::as_str)));
+    body.insert(
+        "polarity".to_string(),
+        json!(info.polarity.map(Polarity::as_str)),
+    );
     body.insert("vars".to_string(), serde_json::Value::Object(vars));
     body.insert("themeColor".to_string(), json!(info.theme_color));
     let mut fonts = serde_json::Map::new();
@@ -402,12 +735,21 @@ async fn theme_css(State(state): State<AppState>) -> Response {
     // system paints with the page's own colours, so there is no stylesheet to send.
     let Some(css) = state.boot_theme().css else {
         let mut response = StatusCode::NOT_FOUND.into_response();
-        response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
         return response;
     };
     let mut response = css.into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable"));
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/css; charset=utf-8"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/css; charset=utf-8"),
+    );
     response
 }
 
@@ -423,8 +765,1440 @@ async fn fallback(State(state): State<AppState>, req: Request) -> Response {
     }
 }
 
+/// The per-route grant gate (`makeRequireGrant`): full sessions pass, a limited one
+/// needs the grant, and a refusal names it.
+fn require_grant(
+    state: &AppState,
+    trusted: Option<&Trusted>,
+    grant: &'static str,
+) -> Option<Response> {
+    let trusted = trusted?;
+    match state.grants(trusted) {
+        None => None,
+        Some(grants) if grants.iter().any(|g| g == grant) => None,
+        Some(_) => Some(error_response(
+            StatusCode::FORBIDDEN,
+            "missing_grant",
+            &format!("This session's invitation does not include \"{grant}\""),
+            Some(("grant", json!(grant))),
+        )),
+    }
+}
+
+fn trusted_of(req: &Request) -> Option<Trusted> {
+    req.extensions().get::<Trusted>().cloned()
+}
+
+/// `GET /api/bootstrap`: everything a page needs before its first paint.
+async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
+    let Some(trusted) = trusted_of(&req) else {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Internal error",
+            None,
+        );
+    };
+    let config = state.user_config();
+    let ui = ui_json(config.as_ref().map(|c| &c.config));
+    let theme = state.theme_info();
+    let mut theme_json = serde_json::Map::new();
+    theme_json.insert(
+        "active".to_string(),
+        json!(theme.name.clone().unwrap_or_else(|| "built-in".to_string())),
+    );
+    if let Some(problem) = &theme.problem {
+        theme_json.insert("problem".to_string(), json!(problem));
+    }
+    let mut pairing = Vec::new();
+    if state.config().host.is_lan() {
+        for ip in crate::network::sample_lan_hosts().1 {
+            pairing.push(format!("http://{ip}:{}/", state.config().port));
+        }
+    }
+    for host in &state.config().allowed_hosts {
+        pairing.push(format!("https://{host}/"));
+    }
+    let body = json!({
+        "version": state.version(),
+        "build": state.build(),
+        "auth": {
+            "mode": if trusted.trust.local { "local" } else { "password" },
+            "username": state.security().username(),
+            "remoteEnabled": state.security().username().is_some(),
+        },
+        "grants": state.grants(&trusted),
+        "harnesses": state.harnesses(),
+        "roots": state.config().workspace_roots.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "home": state.config().home.to_string_lossy(),
+        "theme": serde_json::Value::Object(theme_json),
+        "ui": ui,
+        "breakdown": { "tests": DEFAULT_TESTS, "generated": DEFAULT_GENERATED },
+        "agentProfiles": [],
+        "startHarness": null,
+        "pairing": { "urls": pairing },
+        "limits": { "maxMessageChars": MAX_MESSAGE_CHARS },
+        "features": { "sideChats": true },
+    });
+    Json(body).into_response()
+}
+
+/// What config.yml says about the shared look (`uiSettings`), re-read on every page load.
+fn ui_json(config: Option<&UserConfig>) -> serde_json::Value {
+    let c = config.cloned().unwrap_or_default();
+    json!({
+        "theme": theme_choice(config),
+        "themeScheme": c.theme_scheme,
+        "textScale": c.text_scale,
+        "chatWidth": c.chat_width,
+        "density": c.density,
+        "sidebarStyle": c.sidebar_style,
+        "toolStyle": c.tool_style,
+        "statusPlace": c.status_place,
+        "font": c.font,
+        "autocollapseSidebar": c.autocollapse_sidebar.unwrap_or(true),
+        "showStatusBar": c.show_status_bar.unwrap_or(false),
+        "herdr": herdr_enabled(&c),
+    })
+}
+
+fn herdr_enabled(config: &UserConfig) -> bool {
+    if let Some(value) = std::env::var("AWUI_HERDR")
+        .ok()
+        .filter(|v| v == "0" || v == "1")
+    {
+        return value == "1";
+    }
+    config.herdr.unwrap_or(true)
+}
+
+/// `GET /api/invites`: the panel's list and the vocabulary it may grant.
+async fn list_invites(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    Json(json!({ "invites": state.invites().list(), "all": GRANTS })).into_response()
+}
+
+/// `POST /api/invites { name, grants }`: a new invitation and its one-time secret.
+async fn create_invite(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    let body = match read_json_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if name.is_empty() || name.chars().count() > 80 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "name: must be 1-80 characters",
+            None,
+        );
+    }
+    let Some(grants) = grant_list(&body) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "grants: must be a list of known grants",
+            None,
+        );
+    };
+    let (invite, secret) = state.invites().create(&name, &grants);
+    let url = format!(
+        "/login?invite={}&key={}",
+        percent_encode(&invite.id),
+        percent_encode(&secret)
+    );
+    (
+        StatusCode::CREATED,
+        Json(json!({ "invite": invite, "secret": secret, "url": url })),
+    )
+        .into_response()
+}
+
+/// `PATCH /api/invites/{id}`: change a name or the grants in place.
+async fn update_invite(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    let body = match read_json_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let grants = match body.get("grants") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(_) => match grant_list(&body) {
+            Some(grants) => Some(grants),
+            None => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "grants: must be a list of known grants",
+                    None,
+                );
+            }
+        },
+    };
+    match state.invites().update(&id, name.as_deref(), grants) {
+        Some(invite) => Json(json!({ "invite": invite })).into_response(),
+        None => error_response(
+            StatusCode::NOT_FOUND,
+            "no_invite",
+            "No such invitation",
+            None,
+        ),
+    }
+}
+
+/// `DELETE /api/invites/{id}`: revocation is immediate on the next request.
+async fn remove_invite(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    if state.invites().remove(&id) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "no_invite",
+            "No such invitation",
+            None,
+        )
+    }
+}
+
+/// The `grants` array of an invite request, refusing an unknown grant or too many.
+fn grant_list(body: &serde_json::Value) -> Option<Vec<String>> {
+    let items = body.get("grants")?.as_array()?;
+    if items.len() > GRANTS.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let grant = item.as_str()?;
+        if !is_grant(grant) {
+            return None;
+        }
+        if !out.iter().any(|g| g == grant) {
+            out.push(grant.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// `GET /api/settings`: config.yml as the dialog shows it. A saved value the running
+/// server does not use yet is named in `restartPending`.
+async fn get_settings(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    let trusted = trusted_of(&req);
+    let launch_editable = trusted.as_ref().is_some_and(|t| {
+        t.trust.local
+            && t.trust.kind != HostKind::Remote
+            && !t.headers.contains_key("tailscale-user-login")
+    });
+    let values = settings_values(&state);
+    Json(json!({
+        "editable": trusted.as_ref().is_some_and(|t| t.trust.local),
+        "writable": state.config().config_dir.is_some(),
+        "values": values,
+        "restartPending": [],
+        "envOverrides": [],
+        "canRestart": std::env::var_os("INVOCATION_ID").is_some(),
+        "launchEditable": launch_editable,
+    }))
+    .into_response()
+}
+
+/// config.yml's saved values, with the defaults the dialog shows for an unset key.
+fn settings_values(state: &AppState) -> serde_json::Value {
+    let config = state.user_config();
+    let c = config
+        .as_ref()
+        .map(|r| r.config.clone())
+        .unwrap_or_default();
+    let stored_user = stored_credentials_user(&state.config().credentials_file);
+    let theme = theme_choice(Some(&c));
+    let ports = c.port.unwrap_or(awui_core::config::DEFAULT_PORT as i64);
+    let host = if c.host.as_deref() == Some("0.0.0.0") {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+    let username = c
+        .auth
+        .as_ref()
+        .and_then(|a| a.username.clone())
+        .or(stored_user.clone())
+        .unwrap_or_default();
+    let has_password = c
+        .auth
+        .as_ref()
+        .and_then(|a| a.password.as_ref())
+        .is_some_and(|p| !p.is_empty())
+        || stored_user.is_some();
+    let roots = c.workspace_roots.clone().unwrap_or_default();
+    let hosts = c.allowed_hosts.clone().unwrap_or_default();
+    let users = c.allowed_tailscale_users.clone().unwrap_or_default();
+    json!({
+        "port": ports,
+        "host": host,
+        "username": username,
+        "hasPassword": has_password,
+        "workspaceRoots": roots,
+        "allowedHosts": hosts,
+        "allowedTailscaleUsers": users,
+        "theme": theme,
+        "themeScheme": c.theme_scheme,
+        "textScale": c.text_scale,
+        "chatWidth": c.chat_width,
+        "density": c.density,
+        "sidebarStyle": c.sidebar_style,
+        "toolStyle": c.tool_style,
+        "statusPlace": c.status_place,
+        "font": c.font,
+        "autocollapseSidebar": c.autocollapse_sidebar.unwrap_or(true),
+        "showStatusBar": c.show_status_bar.unwrap_or(false),
+        "herdr": herdr_enabled(&c),
+        "desktopBackground": c.desktop_background.unwrap_or(true),
+        "orchestrationEnabled": true,
+        "orchestrationAllowedModels": [],
+        "orchestrationDeniedModels": [],
+        "acpAgents": [],
+        "harnessLaunch": [],
+        "harnessInstances": [],
+        "modelPrefs": {},
+        "agentProfiles": [],
+        "harnessOrder": [],
+        "harnessesOff": [],
+        "harnessCheckMinutes": 0,
+        "normalizerEnabled": false,
+        "normalizerBackend": "local-clef-flash",
+        "normalizerEndpoint": "",
+        "normalizerJevBaseUrl": "",
+        "normalizerJevModel": "",
+        "normalizerCloudflareAccountId": "",
+        "normalizerMinChoiceProbability": 0,
+        "normalizerMinNoul": 0,
+        "normalizerCache": true,
+        "normalizerTimeoutMs": 0,
+        "normalizerAllowFreeText": false,
+        "hasJevKey": false,
+        "hasCommandCodeKey": false,
+        "hasCloudflareToken": false,
+    })
+}
+
+fn stored_credentials_user(file: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("username")
+        .and_then(|u| u.as_str())
+        .map(str::to_string)
+}
+
+/// `encodeURIComponent` for the id and secret a sign-in link carries.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+const MAX_MESSAGE_CHARS: usize = 100_000;
+const DEFAULT_TESTS: [&str; 8] = [
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/*_test.*",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/spec/**",
+    "**/*.snap",
+];
+const DEFAULT_GENERATED: [&str; 15] = [
+    "**/*.min.*",
+    "**/*.gen.*",
+    "**/*.generated.*",
+    "**/dist/**",
+    "**/build/**",
+    "**/out/**",
+    "**/vendor/**",
+    "**/node_modules/**",
+    "**/*-lock.json",
+    "**/*.lock",
+    "**/package-lock.json",
+    "**/pnpm-lock.yaml",
+    "**/yarn.lock",
+    "**/Cargo.lock",
+    "**/go.sum",
+];
+
+fn workspace_refusal(error: awui_core::workspaces::WorkspaceError) -> Response {
+    error_response(
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
+        error.code,
+        &error.message,
+        None,
+    )
+}
+
+fn guest_refusal(error: GuestError) -> Response {
+    error_response(
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
+        error.code,
+        &error.message,
+        None,
+    )
+}
+
+/// `GET /api/harnesses`: every harness's row, in the person's order.
+async fn list_harnesses(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    Json(state.harnesses()).into_response()
+}
+
+/// `GET /api/sessions`: every live chat as a sidebar row, by project.
+async fn list_sessions(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let mut projects: Vec<WorkspaceInfo> = Vec::new();
+    let mut sessions: Vec<serde_json::Value> = Vec::new();
+    for chat in state.chats().list() {
+        let snapshot = chat.snapshot();
+        if snapshot["status"] == "disposed" {
+            continue;
+        }
+        let workspace = chat.workspace.clone();
+        if !projects.iter().any(|project| project.id == workspace.id) {
+            projects.push(workspace.clone());
+        }
+        let session_id = chat
+            .session_id()
+            .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
+        sessions.push(json!({
+            "id": session_id,
+            "harnessId": chat.harness_id,
+            "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
+            "updatedAt": chrono_now_iso(),
+            "liveChatId": chat.chat_id,
+            "status": snapshot["status"],
+            "workspaceId": workspace.id,
+        }));
+    }
+    sessions.sort_by(|a, b| {
+        b["updatedAt"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(a["updatedAt"].as_str().unwrap_or(""))
+    });
+    Json(json!({
+        "workspaces": projects,
+        "sessions": sessions,
+        "errors": [],
+        "checkouts": {},
+        "orders": {},
+        "icons": {},
+    }))
+    .into_response()
+}
+
+fn chrono_now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let days = secs.div_euclid(86_400);
+    let time = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        time / 3600,
+        (time % 3600) / 60,
+        time % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// `GET /api/workspaces/browse`: the configured roots, or one folder's entries.
+async fn browse_workspaces(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    let path = query_param(&req, "path");
+    match state.workspaces().browse(path.as_deref()).await {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => workspace_refusal(error),
+    }
+}
+
+/// `POST /api/workspaces/open { path }`: a project the client may then work in.
+async fn open_workspace(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    let body = match read_json_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(path) = body.get("path").and_then(|v| v.as_str()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "path: must be a string",
+            None,
+        );
+    };
+    if path.is_empty() || path.chars().count() > 4096 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "path: must be 1-4096 characters",
+            None,
+        );
+    }
+    match state.workspaces().open(path).await {
+        Ok(info) => Json(info).into_response(),
+        Err(error) => workspace_refusal(error),
+    }
+}
+
+/// One query parameter as text.
+fn query_param(req: &Request, name: &str) -> Option<String> {
+    let query = req.uri().query()?;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=')?;
+        if key == name {
+            return Some(percent_decode_text(value));
+        }
+    }
+    None
+}
+
+fn percent_decode_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&value[i + 1..i + 3], 16) {
+                Ok(byte) => {
+                    out.push(byte as char);
+                    i += 3;
+                }
+                Err(_) => {
+                    out.push('%');
+                    i += 1;
+                }
+            },
+            b'+' => {
+                out.push(' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte as char);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// `POST /api/chats { harnessId, workspaceId }`: a new chat, or a refusal in words.
+async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match read_json_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let harness_id = body.get("harnessId").and_then(|v| v.as_str()).unwrap_or("");
+    let workspace_id = body
+        .get("workspaceId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let Some(adapter) = state.adapter().filter(|adapter| adapter.id == harness_id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "unknown_harness",
+            "The selected harness is not available",
+            None,
+        );
+    };
+    let workspace = match state.workspaces().get(workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return workspace_refusal(error),
+    };
+    let chat = state.chats().create(adapter, workspace);
+    (StatusCode::CREATED, Json(chat.snapshot())).into_response()
+}
+
+/// The chat a route names, or the 404 its client draws.
+fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
+    state.chats().get(id).ok_or_else(|| {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "chat_not_found",
+            "No such chat",
+            None,
+        )
+    })
+}
+
+/// `GET /api/chats/{id}`: the whole chat as the page draws it.
+async fn get_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    match chat_or_404(&state, &id) {
+        Ok(chat) => Json(chat.snapshot()).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// `POST /api/chats/{id}/messages { text }`: accepted, then streamed.
+async fn send_message(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(req, MAX_MESSAGE_CHARS * 4 + 4096).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    if text.trim().is_empty() || text.chars().count() > MAX_MESSAGE_CHARS {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "text: must be 1-100000 characters",
+            None,
+        );
+    }
+    let mode = body
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("normal")
+        .to_string();
+    chat.send(text);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "accepted": true, "mode": mode })),
+    )
+        .into_response()
+}
+
+/// `POST /api/chats/{id}/abort`: stop the run.
+async fn abort_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    chat.abort();
+    (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response()
+}
+
+/// `POST /api/chats/{id}/dispose`: close the chat; its session file stays.
+async fn dispose_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    chat.dispose("Closed by user");
+    state.chats().remove(&id);
+    Json(json!({ "disposed": true })).into_response()
+}
+
+/// The last event a client saw, from `Last-Event-ID` or `?lastEventId=`.
+fn last_event_id(req: &Request) -> Option<u64> {
+    let header = req
+        .headers()
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok());
+    let raw = header
+        .map(str::to_string)
+        .or_else(|| query_param(req, "lastEventId"));
+    let raw = raw?;
+    if raw.is_empty() || raw.len() > 15 || !raw.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+/// One chat's stream: a `retry`, the replay, then live frames and heartbeats.
+async fn chat_events(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let last = last_event_id(&req);
+    let (replay, mut live) = chat.subscribe(last);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
+    tokio::spawn(async move {
+        if tx
+            .send(Ok(bytes::Bytes::from_static(b"retry: 2000\n\n")))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        for frame in replay {
+            if tx
+                .send(Ok(bytes::Bytes::from(frame_text(&frame))))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(20_000));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                frame = live.recv() => match frame {
+                    Ok(frame) => {
+                        if tx.send(Ok(bytes::Bytes::from(frame_text(&frame)))).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+                _ = heartbeat.tick() => {
+                    if tx.send(Ok(bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n"))).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    let body = axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+    let mut response = Response::new(body);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store, no-transform"),
+    );
+    headers.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+    headers.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    response
+}
+
+fn frame_text(frame: &awui_harness::chats::Frame) -> String {
+    format!("id: {}\nevent: chat\ndata: {}\n\n", frame.id, frame.data())
+}
+
+/// `GET /api/guests/:harnessId/:nativeId`: the live links of one session.
+async fn list_guests(
+    State(state): State<AppState>,
+    axum::extract::Path((harness_id, native_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    Json(json!({ "guests": state.guests().list(Some(&harness_id), Some(&native_id)) }))
+        .into_response()
+}
+
+/// `POST /api/guests/:harnessId/:nativeId { workspaceId }`: one expiring link.
+async fn create_guest(
+    State(state): State<AppState>,
+    axum::extract::Path((harness_id, native_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match read_json_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(workspace_id) = body.get("workspaceId").and_then(|v| v.as_str()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "The selected chat's project is required",
+            None,
+        );
+    };
+    if native_id.is_empty() || native_id.len() > 512 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "This is not a signed-in native session",
+            None,
+        );
+    }
+    let Some(adapter) = state.adapter().filter(|adapter| adapter.id == harness_id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "unknown_harness",
+            "The selected harness is not available",
+            None,
+        );
+    };
+    let _ = adapter;
+    let workspace = match state.workspaces().get(workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return workspace_refusal(error),
+    };
+    let Some(chat) = state.chats().live_for(&harness_id, &native_id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "unknown_session",
+            "No open chat holds that session",
+            None,
+        );
+    };
+    match state
+        .guests()
+        .create(&harness_id, &native_id, workspace, &chat.title())
+    {
+        Ok((guest, token)) => {
+            Json(json!({ "guest": guest, "url": format!("/guest/{token}") })).into_response()
+        }
+        Err(error) => guest_refusal(error),
+    }
+}
+
+/// `POST /api/guests/redeem { token }`: one browser claims the link.
+async fn redeem_guest(State(state): State<AppState>, req: Request) -> Response {
+    let trusted = trusted_of(&req);
+    let Some(trusted) = trusted else {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Internal error",
+            None,
+        );
+    };
+    let old_key = state
+        .security()
+        .guest_browser_key(&trusted.headers, &trusted.trust.authority);
+    let body = match read_json_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    match state.guests().redeem(token, old_key.as_deref()) {
+        Ok((view, browser_key)) => {
+            let cookie = state.security().issue_guest_cookie(
+                &trusted.trust.authority,
+                trusted.trust.kind == HostKind::Remote,
+                &browser_key,
+                now_millis(),
+            );
+            let mut response = Json(json!({ "guest": view })).into_response();
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                HeaderValue::from_str(&cookie).unwrap_or(HeaderValue::from_static("")),
+            );
+            response
+        }
+        Err(error) => guest_refusal(error),
+    }
+}
+
+/// The guest cookie's browser key, or the 401 a stranger gets.
+fn guest_key(state: &AppState, req: &Request) -> Result<String, Response> {
+    let trusted = trusted_of(req).ok_or_else(|| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Internal error",
+            None,
+        )
+    })?;
+    state
+        .security()
+        .guest_browser_key(&trusted.headers, &trusted.trust.authority)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::UNAUTHORIZED,
+                "guest_required",
+                "No active guest session admitted",
+                None,
+            )
+        })
+}
+
+/// `GET /api/guest`: the guest's own link as it reads it.
+async fn guest_view(State(state): State<AppState>, req: Request) -> Response {
+    let key = match guest_key(&state, &req) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    match state.guests().session(&key) {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => guest_refusal(error),
+    }
+}
+
+/// `GET /api/guest/history`: only the chat's own words, bounded.
+async fn guest_history_route(State(state): State<AppState>, req: Request) -> Response {
+    let key = match guest_key(&state, &req) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    let view = match state.guests().session(&key) {
+        Ok(view) => view,
+        Err(error) => return guest_refusal(error),
+    };
+    let items = state
+        .chats()
+        .live_for(
+            &view.harness_id,
+            state
+                .guests()
+                .target(&view.id)
+                .map(|(_, native)| native)
+                .unwrap_or_default()
+                .as_str(),
+        )
+        .map(|chat| {
+            chat.snapshot()["items"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    Json(json!({
+        "title": view.title,
+        "harnessId": view.harness_id,
+        "workspaceName": view.workspace_name,
+        "history": guest_history(&items),
+        "expiresAt": view.expires_at,
+    }))
+    .into_response()
+}
+
+/// `POST /api/guest/messages { text, requestId }`: queued for the owner's review.
+async fn offer_guest_message(State(state): State<AppState>, req: Request) -> Response {
+    let key = match guest_key(&state, &req) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(text) = body.get("text").and_then(|v| v.as_str()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Guest needs bounded text and a retry id",
+            None,
+        );
+    };
+    let Some(request_id) = body.get("requestId").and_then(|v| v.as_str()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Guest needs bounded text and a retry id",
+            None,
+        );
+    };
+    match state.guests().offer(&key, request_id, text) {
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(json!({ "accepted": "owner_review" })),
+        )
+            .into_response(),
+        Err(error) => guest_refusal(error),
+    }
+}
+
+/// `POST /api/guests/:id/messages/:messageId/send`: the owner releases one message.
+async fn send_guest_message(
+    State(state): State<AppState>,
+    axum::extract::Path((id, message_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let Some(text) = state.guests().claim(&id, &message_id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "guest_message_missing",
+            "No queued guest message to release",
+            None,
+        );
+    };
+    let Ok((harness_id, native_id)) = state.guests().target(&id) else {
+        return error_response(
+            StatusCode::GONE,
+            "guest_expired",
+            "This invitation has expired",
+            None,
+        );
+    };
+    let Some(chat) = state.chats().live_for(&harness_id, &native_id) else {
+        state.guests().requeue(&id, &message_id);
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "unknown_session",
+            "No open chat holds that session",
+            None,
+        );
+    };
+    chat.send_as(&text, Some("guest"));
+    state.guests().mark_sent(&id, &message_id);
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// `POST /api/guests/:id/messages/:messageId/dismiss`: drop it unanswered.
+async fn dismiss_guest_message(
+    State(state): State<AppState>,
+    axum::extract::Path((id, message_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if state.guests().dismiss(&id, &message_id) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "guest_message_missing",
+            "No queued guest message to dismiss",
+            None,
+        )
+    }
+}
+
+/// `DELETE /api/guests/{id}`: revoke the link now.
+async fn revoke_guest(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if state.guests().revoke(&id) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "guest_not_found",
+            "No active guest invitation is available to revoke",
+            None,
+        )
+    }
+}
+
+/// Whether this request is the machine itself, and not a device that merely arrives
+/// over loopback (Tailscale Serve): the check every machine-only route makes first.
+fn on_this_machine(trusted: Option<&Trusted>) -> bool {
+    trusted.is_some_and(|trusted| {
+        trusted.trust.local
+            && trusted.trust.kind != HostKind::Remote
+            && !trusted.headers.contains_key("tailscale-user-login")
+    })
+}
+
+fn require_this_machine(trusted: Option<&Trusted>, message: &str) -> Option<Response> {
+    if on_this_machine(trusted) {
+        return None;
+    }
+    Some(error_response(
+        StatusCode::FORBIDDEN,
+        "local_only",
+        message,
+        None,
+    ))
+}
+
+const MACHINE_CHECKOUT: &str =
+    "Changing this machine's git checkout or pull requests needs the machine itself";
+
+/// A feature whose machine-only gate is ported but whose work is not: the local
+/// client is told so plainly instead of seeing a route that does not exist.
+fn not_ported(what: &str) -> Response {
+    error_response(
+        StatusCode::NOT_IMPLEMENTED,
+        "not_implemented",
+        &format!("{what} is not ported to the Rust server yet"),
+        None,
+    )
+}
+
+fn chat_of(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
+    chat_or_404(state, id)
+}
+
+/// `PUT /api/settings`: a save waits on the settings writer (not ported yet); the
+/// harness launch fields are machine-only and refused first, as the TypeScript server does.
+async fn put_settings(State(_state): State<AppState>, req: Request) -> Response {
+    let trusted = trusted_of(&req);
+    let body = match read_json_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let touches_launch = ["harnessLaunch", "harnessInstances", "acpAgents"]
+        .iter()
+        .any(|key| body.get(*key).is_some());
+    if touches_launch
+        && let Some(refusal) = require_this_machine(
+            trusted.as_ref(),
+            "A harness's command, arguments, environment and instances can only be changed on the machine running the server",
+        )
+    {
+        return refusal;
+    }
+    not_ported("Saving settings")
+}
+
+/// `POST /api/settings/acp/detect { commands }`: which of these names this machine can run.
+async fn acp_detect(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(
+        trusted_of(&req).as_ref(),
+        "Detecting this machine's commands can only be done on the machine running the server",
+    ) {
+        return refusal;
+    }
+    let body = match read_json_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(commands) = body.get("commands").and_then(|v| v.as_array()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "commands: must be a list of names",
+            None,
+        );
+    };
+    if commands.len() > 64 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "commands: at most 64 names",
+            None,
+        );
+    }
+    let mut found = serde_json::Map::new();
+    for command in commands {
+        let Some(name) = command.as_str() else {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "commands: must be a list of names",
+                None,
+            );
+        };
+        found.insert(name.to_string(), json!(command_on_path(name)));
+    }
+    Json(json!({ "found": found })).into_response()
+}
+
+/// Whether a command is an executable file this machine can run (a path is checked
+/// as it is; a bare name is looked up on PATH).
+fn command_on_path(command: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    };
+    if command.is_empty() || command.len() > 4096 {
+        return false;
+    }
+    if command.contains('/') {
+        let path = awui_core::platform::expand_home(command, &awui_core::platform::home_dir());
+        return executable(&path);
+    }
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            let candidate = dir.join(command);
+            executable(&candidate)
+        })
+    })
+}
+
+/// `GET /api/settings/acp/registry`: the Add dialog's feed (not ported yet).
+async fn acp_registry(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(
+        trusted_of(&req).as_ref(),
+        "The ACP registry can only be read on the machine running the server",
+    ) {
+        return refusal;
+    }
+    not_ported("The ACP registry")
+}
+
+/// `GET /api/settings/acp/registry/icons/{id}.svg`: a proxied icon (not ported yet).
+async fn acp_registry_icon(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(
+        trusted_of(&req).as_ref(),
+        "ACP registry icons can only be read on the machine running the server",
+    ) {
+        return refusal;
+    }
+    not_ported("ACP registry icons")
+}
+
+/// `POST /api/herdr/focus`: switch herdr's pane, on the machine looking at it.
+async fn herdr_focus(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let Some(trusted) = trusted_of(&req) else {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Internal error",
+            None,
+        );
+    };
+    if !trusted.trust.local {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "local_only",
+            "Only this machine can switch herdr's panes",
+            None,
+        );
+    }
+    // The integration has no stand-in in this server yet: it is off, exactly as with AWUI_HERDR=0.
+    error_response(
+        StatusCode::NOT_FOUND,
+        "herdr_off",
+        "The herdr integration is turned off",
+        None,
+    )
+}
+
+async fn git_stage(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    git_machine_route(&state, &id, trusted_of(&req), "Staging files")
+}
+
+async fn git_unstage(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    git_machine_route(&state, &id, trusted_of(&req), "Unstaging files")
+}
+
+async fn git_commit(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    git_machine_route(&state, &id, trusted_of(&req), "Committing")
+}
+
+/// Every git write: a chat's own project, this machine only, then the work itself.
+fn git_machine_route(
+    state: &AppState,
+    chat_id: &str,
+    trusted: Option<Trusted>,
+    what: &str,
+) -> Response {
+    if let Some(refusal) = require_grant(state, trusted.as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    if let Err(response) = chat_of(state, chat_id) {
+        return response;
+    }
+    not_ported(what)
+}
+
+async fn task_review(
+    State(state): State<AppState>,
+    axum::extract::Path((id, _task)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    if let Err(response) = chat_of(&state, &id) {
+        return response;
+    }
+    not_ported("Reviewing a delegated task")
+}
+
+async fn race_winner(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    not_ported("Picking a race's winner")
+}
+
+async fn github_push(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    not_ported("Pushing a branch")
+}
+
+async fn github_pr(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    not_ported("Opening a pull request")
+}
+
+async fn pr_stack_create(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    not_ported("Stacking pull requests")
+}
+
+async fn pr_stack_merge(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    not_ported("Merging a pull-request stack")
+}
+
+async fn worktree_checkout_pr(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    not_ported("Checking out a pull request")
+}
+
 /// The JSON error body every failed route sends.
-pub fn error_response(status: StatusCode, code: &'static str, message: &str, extra: Option<(&str, serde_json::Value)>) -> Response {
+pub fn error_response(
+    status: StatusCode,
+    code: &'static str,
+    message: &str,
+    extra: Option<(&str, serde_json::Value)>,
+) -> Response {
     let mut body = serde_json::Map::new();
     body.insert("error".to_string(), json!(message));
     body.insert("code".to_string(), json!(code));
@@ -441,19 +2215,39 @@ async fn read_json_body(req: Request, limit: usize) -> Result<serde_json::Value,
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+        .map(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
         .unwrap_or(false);
     if !is_json {
         return Ok(serde_json::Value::Null);
     }
     let bytes = match axum::body::to_bytes(req.into_body(), limit).await {
         Ok(bytes) => bytes,
-        Err(_) => return Err(error_response(StatusCode::PAYLOAD_TOO_LARGE, "bad_request", "Request too large", None)),
+        Err(_) => {
+            return Err(error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "bad_request",
+                "Request too large",
+                None,
+            ));
+        }
     };
     if bytes.is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    serde_json::from_slice(&bytes).map_err(|_| error_response(StatusCode::BAD_REQUEST, "bad_request", "Malformed request", None))
+    serde_json::from_slice(&bytes).map_err(|_| {
+        error_response(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "Malformed request",
+            None,
+        )
+    })
 }
 
 /// The cookie-signing secret, created once with mode 0600 and reused (`loadOrCreateSecret`).
@@ -486,7 +2280,10 @@ fn decode_hex(text: &str) -> std::io::Result<Vec<u8>> {
 /// The sign-in hash for `AUTH_USERNAME`/`AUTH_PASSWORD`, or the stored credentials file.
 pub fn login_password(config: &ServerConfig) -> Result<Option<Arc<PasswordAuth>>, CredentialError> {
     match &config.login {
-        Some(login) => Ok(Some(Arc::new(PasswordAuth::from_password(&login.username, &login.password)))),
+        Some(login) => Ok(Some(Arc::new(PasswordAuth::from_password(
+            &login.username,
+            &login.password,
+        )))),
         None => match load_credentials(&config.credentials_file) {
             Ok(creds) => Ok(Some(Arc::new(PasswordAuth::new(creds)?))),
             Err(error) => {

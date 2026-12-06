@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 awui-proto = { workspace = true }
 awui-core = { workspace = true }
+awui-harness = { workspace = true }
 awui-http = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }

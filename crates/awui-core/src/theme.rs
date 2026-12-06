@@ -60,7 +60,11 @@ impl std::error::Error for ThemeError {}
 
 fn to_rgb(hex: &str) -> [f64; 3] {
     let n = i64::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
-    [((n >> 16) & 255) as f64, ((n >> 8) & 255) as f64, (n & 255) as f64]
+    [
+        ((n >> 16) & 255) as f64,
+        ((n >> 8) & 255) as f64,
+        (n & 255) as f64,
+    ]
 }
 
 fn to_hex(rgb: [f64; 3]) -> String {
@@ -74,7 +78,11 @@ fn to_hex(rgb: [f64; 3]) -> String {
 pub fn luminance(hex: &str) -> f64 {
     let [r, g, b] = to_rgb(hex).map(|c| {
         let s = c / 255.0;
-        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
     });
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
@@ -111,7 +119,11 @@ fn ensure(fg: &str, backgrounds: &[&str], min: f64, toward_light: bool) -> (Stri
 
 /// The scheme's polarity when the file does not say: dark when its background is.
 pub fn polarity_of(base00: &str) -> Polarity {
-    if luminance(base00) < 0.5 { Polarity::Dark } else { Polarity::Light }
+    if luminance(base00) < 0.5 {
+        Polarity::Dark
+    } else {
+        Polarity::Light
+    }
 }
 
 /// The scheme as the web UI's custom properties, every text and control role
@@ -136,37 +148,91 @@ pub fn build_theme_vars(scheme: &Scheme) -> (Vec<(String, String)>, Vec<String>)
     // The foreground that reads best on the accent: the page, base07, black, or white.
     let accent_fg = [bg, get("base07"), "#000000", "#ffffff"]
         .into_iter()
-        .reduce(|best, c| if contrast(c, &accent) > contrast(best, &accent) { c } else { best })
+        .reduce(|best, c| {
+            if contrast(c, &accent) > contrast(best, &accent) {
+                c
+            } else {
+                best
+            }
+        })
         .unwrap_or(bg);
-    let bright = |key: &str, fallback: &str| p.get(key).cloned().unwrap_or_else(|| mix(fallback, get("base05"), 0.18));
+    let bright = |key: &str, fallback: &str| {
+        p.get(key)
+            .cloned()
+            .unwrap_or_else(|| mix(fallback, get("base05"), 0.18))
+    };
     let text2 = role("text-2", get("base04"), 5.0, &[bg, surface, surface2]);
-    let muted_text = role("muted-text", &mix(&text2, bg, 0.18), 4.5, &[bg, surface, surface2]);
+    let muted_text = role(
+        "muted-text",
+        &mix(&text2, bg, 0.18),
+        4.5,
+        &[bg, surface, surface2],
+    );
     let vars = vec![
         ("--bg".to_string(), bg.to_string()),
         ("--surface".to_string(), surface.to_string()),
         ("--surface-2".to_string(), get("base02").to_string()),
         ("--selection".to_string(), get("base02").to_string()),
         ("--border".to_string(), get("base02").to_string()),
-        ("--control-border".to_string(), role("control-border", get("base03"), 3.0, &[bg])),
-        ("--text".to_string(), role("text", get("base05"), 4.5, &[bg, surface, surface2])),
+        (
+            "--control-border".to_string(),
+            role("control-border", get("base03"), 3.0, &[bg]),
+        ),
+        (
+            "--text".to_string(),
+            role("text", get("base05"), 4.5, &[bg, surface, surface2]),
+        ),
         ("--text-2".to_string(), text2),
         ("--muted-text".to_string(), muted_text),
-        ("--muted".to_string(), role("muted", get("base03"), 3.0, &[bg, surface])),
+        (
+            "--muted".to_string(),
+            role("muted", get("base03"), 3.0, &[bg, surface]),
+        ),
         ("--inverse-bg".to_string(), get("base07").to_string()),
         ("--inverse-fg".to_string(), bg.to_string()),
-        ("--danger".to_string(), role("danger", get("base08"), 4.5, &[bg, surface])),
-        ("--orange".to_string(), role("orange", get("base09"), 4.5, &[bg, surface])),
-        ("--warn".to_string(), role("warn", get("base0A"), 4.5, &[bg, surface])),
-        ("--ok".to_string(), role("ok", get("base0B"), 4.5, &[bg, surface])),
-        ("--info".to_string(), role("info", get("base0C"), 4.5, &[bg, surface])),
+        (
+            "--danger".to_string(),
+            role("danger", get("base08"), 4.5, &[bg, surface]),
+        ),
+        (
+            "--orange".to_string(),
+            role("orange", get("base09"), 4.5, &[bg, surface]),
+        ),
+        (
+            "--warn".to_string(),
+            role("warn", get("base0A"), 4.5, &[bg, surface]),
+        ),
+        (
+            "--ok".to_string(),
+            role("ok", get("base0B"), 4.5, &[bg, surface]),
+        ),
+        (
+            "--info".to_string(),
+            role("info", get("base0C"), 4.5, &[bg, surface]),
+        ),
         ("--accent".to_string(), accent.clone()),
         ("--accent-fg".to_string(), accent_fg.to_string()),
         ("--accent-hover".to_string(), bright("base16", &accent)),
-        ("--link".to_string(), role("link", get("base0D"), 4.5, &[bg, surface])),
-        ("--thinking".to_string(), role("thinking", get("base0E"), 3.0, &[bg, surface])),
-        ("--rare".to_string(), role("rare", get("base0A"), 4.5, &[bg, surface])),
-        ("--brown".to_string(), role("brown", get("base0F"), 4.5, &[bg, surface])),
-        ("--danger-hover".to_string(), bright("base12", get("base08"))),
+        (
+            "--link".to_string(),
+            role("link", get("base0D"), 4.5, &[bg, surface]),
+        ),
+        (
+            "--thinking".to_string(),
+            role("thinking", get("base0E"), 3.0, &[bg, surface]),
+        ),
+        (
+            "--rare".to_string(),
+            role("rare", get("base0A"), 4.5, &[bg, surface]),
+        ),
+        (
+            "--brown".to_string(),
+            role("brown", get("base0F"), 4.5, &[bg, surface]),
+        ),
+        (
+            "--danger-hover".to_string(),
+            bright("base12", get("base08")),
+        ),
         ("--ok-hover".to_string(), bright("base14", get("base0B"))),
     ];
     (vars, adjusted)
@@ -195,7 +261,11 @@ fn is_hex_color(value: &str) -> Option<String> {
 }
 
 fn font_name_ok(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 64 && value.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
 }
 
 /// Quote a bare six-digit hex scalar, so YAML reads it as text: `base00: 001122`
@@ -223,7 +293,9 @@ fn preserve_hex_scalars(text: &str) -> String {
             None => (trimmed, ""),
         };
         let value = value.trim_end();
-        let quoted = value.len() == 6 && value.chars().all(|c| c.is_ascii_hexdigit()) && is_hex_color(value).is_some();
+        let quoted = value.len() == 6
+            && value.chars().all(|c| c.is_ascii_hexdigit())
+            && is_hex_color(value).is_some();
         if quoted {
             out.push_str(&format!("{key}:{leading}\"{value}\"{comment}{newline}"));
         } else {
@@ -244,8 +316,13 @@ fn scalar_text(value: &serde_norway::Value) -> Option<String> {
 
 /// A scheme from a parsed YAML document, with the TypeScript server's rejections.
 pub fn scheme_from_doc(doc: &serde_norway::Value) -> Result<Scheme, ThemeError> {
-    let map = doc.as_mapping().ok_or_else(|| ThemeError("expected a YAML mapping".to_string()))?;
-    let source = map.get("palette").and_then(|p| p.as_mapping()).unwrap_or(map);
+    let map = doc
+        .as_mapping()
+        .ok_or_else(|| ThemeError("expected a YAML mapping".to_string()))?;
+    let source = map
+        .get("palette")
+        .and_then(|p| p.as_mapping())
+        .unwrap_or(map);
     let mut palette = BTreeMap::new();
     for key in base16_keys().into_iter().chain(base24_keys()) {
         match source.get(serde_norway::Value::String(key.clone())) {
@@ -255,8 +332,10 @@ pub fn scheme_from_doc(doc: &serde_norway::Value) -> Result<Scheme, ThemeError> 
                 }
             }
             Some(value) => {
-                let text = scalar_text(value).ok_or_else(|| ThemeError(format!("{key} is not a 6-digit hex color")))?;
-                let color = is_hex_color(text.trim()).ok_or_else(|| ThemeError(format!("{key} is not a 6-digit hex color")))?;
+                let text = scalar_text(value)
+                    .ok_or_else(|| ThemeError(format!("{key} is not a 6-digit hex color")))?;
+                let color = is_hex_color(text.trim())
+                    .ok_or_else(|| ThemeError(format!("{key} is not a 6-digit hex color")))?;
                 palette.insert(key, color);
             }
         }
@@ -267,24 +346,51 @@ pub fn scheme_from_doc(doc: &serde_norway::Value) -> Result<Scheme, ThemeError> 
         .or_else(|| map.get("scheme").and_then(scalar_text))
         .unwrap_or_else(|| "Custom".to_string());
     let cleaned = clean_scheme_name(&raw_name);
-    let name = if cleaned.is_empty() { "Custom".to_string() } else { cleaned };
-    let variant = map.get("variant").and_then(scalar_text).unwrap_or_default().to_lowercase();
+    let name = if cleaned.is_empty() {
+        "Custom".to_string()
+    } else {
+        cleaned
+    };
+    let variant = map
+        .get("variant")
+        .and_then(scalar_text)
+        .unwrap_or_default()
+        .to_lowercase();
     let polarity = match variant.as_str() {
         "dark" => Polarity::Dark,
         "light" => Polarity::Light,
-        _ => polarity_of(palette.get("base00").map(String::as_str).unwrap_or("#000000")),
+        _ => polarity_of(
+            palette
+                .get("base00")
+                .map(String::as_str)
+                .unwrap_or("#000000"),
+        ),
     };
     let mut fonts_sans = None;
     let mut fonts_mono = None;
     if let Some(fonts) = map.get("fonts").and_then(|f| f.as_mapping()) {
-        if let Some(value) = fonts.get("sans").and_then(scalar_text).filter(|v| font_name_ok(v)) {
+        if let Some(value) = fonts
+            .get("sans")
+            .and_then(scalar_text)
+            .filter(|v| font_name_ok(v))
+        {
             fonts_sans = Some(value);
         }
-        if let Some(value) = fonts.get("mono").and_then(scalar_text).filter(|v| font_name_ok(v)) {
+        if let Some(value) = fonts
+            .get("mono")
+            .and_then(scalar_text)
+            .filter(|v| font_name_ok(v))
+        {
             fonts_mono = Some(value);
         }
     }
-    Ok(Scheme { name, polarity, palette, fonts_sans, fonts_mono })
+    Ok(Scheme {
+        name,
+        polarity,
+        palette,
+        fonts_sans,
+        fonts_mono,
+    })
 }
 
 /// theme.yml, theme-library files, and the theme editor's JSON all read as a scheme.
@@ -336,7 +442,11 @@ impl ThemeInfo {
 pub fn scheme_info(scheme: &Scheme, log: &dyn Fn(&str)) -> ThemeInfo {
     let (vars, adjusted) = build_theme_vars(scheme);
     if !adjusted.is_empty() {
-        log(&format!("theme: raised contrast for {} in \"{}\"", adjusted.join(", "), scheme.name));
+        log(&format!(
+            "theme: raised contrast for {} in \"{}\"",
+            adjusted.join(", "),
+            scheme.name
+        ));
     }
     ThemeInfo {
         source: "file".to_string(),
@@ -353,12 +463,20 @@ pub fn scheme_info(scheme: &Scheme, log: &dyn Fn(&str)) -> ThemeInfo {
 /// A scheme's custom properties as a stylesheet body, the fonts too, so the first
 /// frame sets the same type.
 pub fn css_of(info: &ThemeInfo) -> String {
-    let mut lines: Vec<String> = info.vars.iter().map(|(name, value)| format!("  {name}: {value};")).collect();
+    let mut lines: Vec<String> = info
+        .vars
+        .iter()
+        .map(|(name, value)| format!("  {name}: {value};"))
+        .collect();
     if let Some(sans) = &info.fonts_sans {
-        lines.push(format!("  --font-sans: \"{sans}\", system-ui, -apple-system, \"Segoe UI\", sans-serif;"));
+        lines.push(format!(
+            "  --font-sans: \"{sans}\", system-ui, -apple-system, \"Segoe UI\", sans-serif;"
+        ));
     }
     if let Some(mono) = &info.fonts_mono {
-        lines.push(format!("  --font-mono: \"{mono}\", ui-monospace, \"SFMono-Regular\", Menlo, monospace;"));
+        lines.push(format!(
+            "  --font-mono: \"{mono}\", ui-monospace, \"SFMono-Regular\", Menlo, monospace;"
+        ));
     }
     format!(":root {{\n{}\n}}\n", lines.join("\n"))
 }
@@ -376,7 +494,11 @@ pub fn boot_theme_of(choice: Option<&str>, info: Option<&ThemeInfo>) -> BootThem
     let stored = info.filter(|i| i.source == "file" && i.problem.is_none());
     let mode = match choice {
         Some("base16") | None => {
-            if stored.is_some() { "scheme" } else { "system" }
+            if stored.is_some() {
+                "scheme"
+            } else {
+                "system"
+            }
         }
         Some(other) => other,
     };
@@ -385,8 +507,14 @@ pub fn boot_theme_of(choice: Option<&str>, info: Option<&ThemeInfo>) -> BootThem
             polarity: info.polarity.or(Some(Polarity::Dark)),
             css: Some(css_of(info)),
         },
-        ("dark", _) => BootTheme { polarity: Some(Polarity::Dark), css: None },
-        ("light", _) => BootTheme { polarity: Some(Polarity::Light), css: None },
+        ("dark", _) => BootTheme {
+            polarity: Some(Polarity::Dark),
+            css: None,
+        },
+        ("light", _) => BootTheme {
+            polarity: Some(Polarity::Light),
+            css: None,
+        },
         _ => BootTheme::default(),
     }
 }
@@ -400,10 +528,23 @@ pub fn theme_css_hash(css: &str) -> String {
 /// The shell with its theme written in: the attributes are markup and the scheme is a
 /// stylesheet, never an inline style (the CSP refuses inline style and script).
 pub fn boot_html(html: &str, theme: &BootTheme) -> String {
-    let Some(polarity) = theme.polarity else { return html.to_string() };
-    let attrs = format!(" data-theme=\"{}\"{}", polarity.as_str(), if theme.css.is_some() { " data-scheme=\"1\"" } else { "" });
+    let Some(polarity) = theme.polarity else {
+        return html.to_string();
+    };
+    let attrs = format!(
+        " data-theme=\"{}\"{}",
+        polarity.as_str(),
+        if theme.css.is_some() {
+            " data-scheme=\"1\""
+        } else {
+            ""
+        }
+    );
     let link = match &theme.css {
-        Some(css) => format!("    <link rel=\"stylesheet\" id=\"theme-boot\" href=\"/theme.css?h={}\" />\n", theme_css_hash(css)),
+        Some(css) => format!(
+            "    <link rel=\"stylesheet\" id=\"theme-boot\" href=\"/theme.css?h={}\" />\n",
+            theme_css_hash(css)
+        ),
         None => String::new(),
     };
     // The <html> tag may carry attributes already; insert ours before its `>`.
@@ -450,19 +591,36 @@ fn theme_id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 63
         && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 impl ThemeStore {
     /// `selected` is config.yml's `theme_scheme`; the library is `themes/` beside
     /// config.yml, when there is a settings folder.
-    pub fn new(file: PathBuf, explicit: bool, library_dir: Option<PathBuf>, selected: Option<String>) -> Self {
-        Self { file: Some(file), explicit, library_dir, selected }
+    pub fn new(
+        file: PathBuf,
+        explicit: bool,
+        library_dir: Option<PathBuf>,
+        selected: Option<String>,
+    ) -> Self {
+        Self {
+            file: Some(file),
+            explicit,
+            library_dir,
+            selected,
+        }
     }
 
     /// theme.yml alone, when no settings folder is known.
     pub fn file_only(file: PathBuf) -> Self {
-        Self { file: Some(file), explicit: false, library_dir: None, selected: None }
+        Self {
+            file: Some(file),
+            explicit: false,
+            library_dir: None,
+            selected: None,
+        }
     }
 
     fn log_none(log: &dyn Fn(&str), problem: Option<String>) -> ThemeInfo {
@@ -474,7 +632,9 @@ impl ThemeStore {
 
     /// theme.yml, re-resolved each call so a home-manager switch is picked up.
     pub fn file_theme(&self, log: &dyn Fn(&str)) -> ThemeInfo {
-        let Some(file) = &self.file else { return Self::log_none(log, None) };
+        let Some(file) = &self.file else {
+            return Self::log_none(log, None);
+        };
         let read = std::fs::symlink_metadata(file).and_then(|_| {
             let real = std::fs::canonicalize(file)?;
             let meta = std::fs::metadata(&real)?;
@@ -483,7 +643,11 @@ impl ThemeStore {
         let (real, meta) = match read {
             Ok(pair) => pair,
             Err(_) => {
-                let problem = if self.explicit { Some("THEME_FILE does not exist".to_string()) } else { None };
+                let problem = if self.explicit {
+                    Some("THEME_FILE does not exist".to_string())
+                } else {
+                    None
+                };
                 return Self::log_none(log, problem);
             }
         };
@@ -508,19 +672,28 @@ impl ThemeStore {
             return None;
         }
         let dir = self.library_dir.as_ref()?;
-        let file = ["yml", "yaml"].iter().map(|ext| dir.join(format!("{id}.{ext}"))).find(|path| path.is_file())?;
+        let file = ["yml", "yaml"]
+            .iter()
+            .map(|ext| dir.join(format!("{id}.{ext}")))
+            .find(|path| path.is_file())?;
         let real = std::fs::canonicalize(&file).ok()?;
         let meta = std::fs::metadata(&real).ok()?;
         if !meta.is_file() {
             return None;
         }
         if meta.len() > MAX_THEME_BYTES {
-            return Some(ThemeInfo { problem: Some("the file is larger than 64 KB".to_string()), ..ThemeInfo::none(None) });
+            return Some(ThemeInfo {
+                problem: Some("the file is larger than 64 KB".to_string()),
+                ..ThemeInfo::none(None)
+            });
         }
         let text = std::fs::read_to_string(&real).ok()?;
         match parse_scheme(&text) {
             Ok(scheme) => Some(scheme_info(&scheme, log)),
-            Err(error) => Some(ThemeInfo { problem: Some(error.0), ..ThemeInfo::none(None) }),
+            Err(error) => Some(ThemeInfo {
+                problem: Some(error.0),
+                ..ThemeInfo::none(None)
+            }),
         }
     }
 
@@ -532,18 +705,31 @@ impl ThemeStore {
                     return entry;
                 }
                 let fallback = self.file_theme(log);
-                let why = format!("theme \"{id}\" is unusable ({})", entry.problem.unwrap_or_default());
+                let why = format!(
+                    "theme \"{id}\" is unusable ({})",
+                    entry.problem.unwrap_or_default()
+                );
                 let problem = match fallback.problem {
                     Some(more) => Some(format!("{why}; {more}")),
                     None => Some(format!("{why}; using theme.yml")),
                 };
-                return ThemeInfo { problem, ..fallback };
+                return ThemeInfo {
+                    problem,
+                    ..fallback
+                };
             }
             if self.library_dir.is_some() {
                 let fallback = self.file_theme(log);
-                let used = if fallback.source == "file" { "theme.yml" } else { "the built-in themes" };
+                let used = if fallback.source == "file" {
+                    "theme.yml"
+                } else {
+                    "the built-in themes"
+                };
                 let problem = format!("theme \"{id}\" is not in the theme library; using {used}");
-                return ThemeInfo { problem: Some(problem), ..fallback };
+                return ThemeInfo {
+                    problem: Some(problem),
+                    ..fallback
+                };
             }
         }
         self.file_theme(log)

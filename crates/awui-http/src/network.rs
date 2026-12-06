@@ -11,7 +11,9 @@ const TTL: Duration = Duration::from_secs(30);
 pub fn is_loopback_address(address: Option<&std::net::SocketAddr>) -> bool {
     match address.map(|a| a.ip()) {
         Some(IpAddr::V4(v4)) => v4.is_loopback(),
-        Some(IpAddr::V6(v6)) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+        Some(IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
         None => false,
     }
 }
@@ -50,7 +52,11 @@ fn hostname() -> Option<String> {
         if rc != 0 {
             return None;
         }
-        let bytes: Vec<u8> = buf.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+        let bytes: Vec<u8> = buf
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8)
+            .collect();
         String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
     }
     #[cfg(not(unix))]
@@ -84,14 +90,19 @@ mod unix {
             if family != libc::AF_INET && family != libc::AF_INET6 {
                 continue;
             }
-            if node.ifa_flags & libc::IFF_UP as u32 == 0 || node.ifa_flags & libc::IFF_LOOPBACK as u32 != 0 {
+            if node.ifa_flags & libc::IFF_UP as u32 == 0
+                || node.ifa_flags & libc::IFF_LOOPBACK as u32 != 0
+            {
                 continue;
             }
             if family == libc::AF_INET {
                 // SAFETY: the family said AF_INET, so the cast to sockaddr_in is the layout getifaddrs wrote.
                 let addr = unsafe { &*(node.ifa_addr as *const libc::sockaddr_in) };
                 let octets = addr.sin_addr.s_addr.to_ne_bytes();
-                out.push((format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]), true));
+                out.push((
+                    format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]),
+                    true,
+                ));
             } else {
                 // SAFETY: the family said AF_INET6, so the cast to sockaddr_in6 is right.
                 let addr = unsafe { &*(node.ifa_addr as *const libc::sockaddr_in6) };
@@ -100,7 +111,10 @@ mod unix {
                 if name.to_bytes() == b"lo" {
                     continue;
                 }
-                out.push((std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr).to_string(), false));
+                out.push((
+                    std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr).to_string(),
+                    false,
+                ));
             }
         }
         // SAFETY: list came from getifaddrs and is not used after this call.
@@ -131,10 +145,18 @@ mod tests {
 
     #[test]
     fn only_loopback_peers_are_local() {
-        assert!(is_loopback_address(Some(&"127.0.0.1:5".parse::<SocketAddr>().unwrap())));
-        assert!(is_loopback_address(Some(&"[::1]:5".parse::<SocketAddr>().unwrap())));
-        assert!(is_loopback_address(Some(&"[::ffff:127.0.0.1]:5".parse::<SocketAddr>().unwrap())));
-        assert!(!is_loopback_address(Some(&"192.168.1.9:5".parse::<SocketAddr>().unwrap())));
+        assert!(is_loopback_address(Some(
+            &"127.0.0.1:5".parse::<SocketAddr>().unwrap()
+        )));
+        assert!(is_loopback_address(Some(
+            &"[::1]:5".parse::<SocketAddr>().unwrap()
+        )));
+        assert!(is_loopback_address(Some(
+            &"[::ffff:127.0.0.1]:5".parse::<SocketAddr>().unwrap()
+        )));
+        assert!(!is_loopback_address(Some(
+            &"192.168.1.9:5".parse::<SocketAddr>().unwrap()
+        )));
         assert!(!is_loopback_address(None));
     }
 }

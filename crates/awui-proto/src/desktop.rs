@@ -35,7 +35,11 @@ pub fn parse_endpoint(body: &str) -> Option<Endpoint> {
     }
     Some(Endpoint {
         port: port as u16,
-        host: value.get("host").and_then(|h| h.as_str()).unwrap_or("127.0.0.1").to_string(),
+        host: value
+            .get("host")
+            .and_then(|h| h.as_str())
+            .unwrap_or("127.0.0.1")
+            .to_string(),
         pid: value.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32,
     })
 }
@@ -51,8 +55,11 @@ pub struct Health {
 /// never attaches to a stranger that happens to answer 200.
 pub fn parse_health(body: &str) -> Option<Health> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    if value.get("ok")?.as_bool()? != true {
+    if !value.get("ok")?.as_bool()? {
         return None;
     }
-    Some(Health { ok: true, build: value.get("build")?.as_str()?.to_string() })
+    Some(Health {
+        ok: true,
+        build: value.get("build")?.as_str()?.to_string(),
+    })
 }

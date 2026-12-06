@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { defineConfig } from "vitest/config";
 import ContractSequencer from "./scripts/contract/sequencer.mjs";
 
-const coverage = process.env.AWUI_CONTRACT_COVERAGE ?? path.join(tmpdir(), `awui-contract-coverage-${process.pid}.jsonl`);
+// One stable path for the main process, the worker and the coverage check.
+const coverage = process.env.AWUI_CONTRACT_COVERAGE ?? path.join(tmpdir(), "awui-contract-coverage.jsonl");
 process.env.AWUI_CONTRACT_COVERAGE = coverage;
 
 export default defineConfig({

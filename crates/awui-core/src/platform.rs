@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 /// This account's home folder, when the platform names one.
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn config_base(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
@@ -12,7 +14,10 @@ fn config_base(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
         return PathBuf::from(xdg);
     }
     if cfg!(windows) {
-        return env("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        return env("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"));
     }
     home.join(".config")
 }
@@ -22,7 +27,10 @@ fn state_base(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
         return PathBuf::from(xdg);
     }
     if cfg!(windows) {
-        return env("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Local"));
+        return env("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
     }
     home.join(".local").join("state")
 }

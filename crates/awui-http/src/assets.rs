@@ -25,11 +25,17 @@ pub struct WebAssets {
 
 impl WebAssets {
     pub fn disk(dir: PathBuf) -> Self {
-        Self { disk_dir: Some(dir), embedded: Vec::new() }
+        Self {
+            disk_dir: Some(dir),
+            embedded: Vec::new(),
+        }
     }
 
     pub fn embedded_only(files: Vec<EmbeddedFile>) -> Self {
-        Self { disk_dir: None, embedded: files }
+        Self {
+            disk_dir: None,
+            embedded: files,
+        }
     }
 
     /// The file the binary carries at a served path.
@@ -39,10 +45,10 @@ impl WebAssets {
 
     /// The shell's HTML (the built index, else the embedded one).
     pub async fn shell_html(&self) -> Option<String> {
-        if let Some(dir) = &self.disk_dir {
-            if let Ok(text) = tokio::fs::read_to_string(dir.join("index.html")).await {
-                return Some(text);
-            }
+        if let Some(dir) = &self.disk_dir
+            && let Ok(text) = tokio::fs::read_to_string(dir.join("index.html")).await
+        {
+            return Some(text);
         }
         let file = self.embedded_file("/index.html")?;
         String::from_utf8(file.bytes.to_vec()).ok()
@@ -54,7 +60,11 @@ impl WebAssets {
         let relative = safe_relative(url_path)?;
         let file = dir.join(relative);
         let meta = tokio::fs::metadata(&file).await.ok()?;
-        if meta.is_file() { Some((file, meta)) } else { None }
+        if meta.is_file() {
+            Some((file, meta))
+        } else {
+            None
+        }
     }
 }
 
@@ -65,7 +75,10 @@ pub fn safe_relative(url_path: &str) -> Option<PathBuf> {
         return None;
     }
     let path = Path::new(relative);
-    if path.components().any(|c| !matches!(c, Component::Normal(_))) {
+    if path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
         return None;
     }
     Some(path.to_path_buf())
@@ -86,7 +99,10 @@ pub fn cache_control_for(url_path: &str) -> &'static str {
 /// The content type express's `res.type(ext)` gives a built file. The embedded map
 /// keeps its own types (scripts/build-binary.ts's table), which differ for JSON.
 pub fn content_type_for_path(path: &str) -> &'static str {
-    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
     match ext.to_ascii_lowercase().as_str() {
         "html" => "text/html; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
@@ -117,7 +133,11 @@ pub fn content_type_for_path(path: &str) -> &'static str {
 pub fn build_id_of(html: Option<&str>) -> String {
     use sha2::{Digest, Sha256};
     match html {
-        Some(html) => Sha256::digest(html.as_bytes()).iter().take(5).map(|b| format!("{b:02x}")).collect(),
+        Some(html) => Sha256::digest(html.as_bytes())
+            .iter()
+            .take(5)
+            .map(|b| format!("{b:02x}"))
+            .collect(),
         None => "dev".to_string(),
     }
 }
@@ -143,13 +163,22 @@ mod tests {
         assert_eq!(cache_control_for("/index.html"), "no-store");
         assert_eq!(cache_control_for("/foo.html"), "no-store");
         assert_eq!(cache_control_for("/sw.js"), "no-store");
-        assert_eq!(cache_control_for("/assets/x.js"), "public, max-age=31536000, immutable");
-        assert_eq!(cache_control_for("/manifest.webmanifest"), "public, max-age=3600");
+        assert_eq!(
+            cache_control_for("/assets/x.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for("/manifest.webmanifest"),
+            "public, max-age=3600"
+        );
     }
 
     #[test]
     fn a_path_cannot_leave_the_root() {
-        assert_eq!(safe_relative("/assets/x.js"), Some(PathBuf::from("assets/x.js")));
+        assert_eq!(
+            safe_relative("/assets/x.js"),
+            Some(PathBuf::from("assets/x.js"))
+        );
         assert!(safe_relative("/../secret").is_none());
         assert!(safe_relative("/a/../../b").is_none());
         assert!(safe_relative("/").is_none());

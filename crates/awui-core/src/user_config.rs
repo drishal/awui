@@ -45,6 +45,18 @@ pub struct UserConfig {
     pub theme: Option<String>,
     /// Which theme library file `theme: base16` uses; theme.yml when unset.
     pub theme_scheme: Option<String>,
+    pub autocollapse_sidebar: Option<bool>,
+    pub show_status_bar: Option<bool>,
+    pub desktop_background: Option<bool>,
+    pub text_scale: Option<f64>,
+    pub chat_width: Option<String>,
+    pub density: Option<String>,
+    pub sidebar_style: Option<String>,
+    pub tool_style: Option<String>,
+    pub status_place: Option<String>,
+    pub font: Option<String>,
+    pub herdr: Option<bool>,
+    pub settle_after_days: Option<i64>,
 }
 
 /// A parsed config.yml, the file it came from, and whether its mode was tightened to 0600.
@@ -58,9 +70,16 @@ pub struct ReadUserConfig {
 /// The settings folder, or None when AWUI_CONFIG_DIR is set to "".
 pub fn config_dir(env: &Env, home: &Path) -> Option<PathBuf> {
     if let Some(explicit) = env.get("AWUI_CONFIG_DIR") {
-        return if explicit.is_empty() { None } else { Some(PathBuf::from(explicit)) };
+        return if explicit.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(explicit))
+        };
     }
-    Some(default_config_dir(&|k| env.get(k).map(str::to_string), home))
+    Some(default_config_dir(
+        &|k| env.get(k).map(str::to_string),
+        home,
+    ))
 }
 
 fn type_error(file: &Path, where_: &str, what: &str) -> UserConfigError {
@@ -78,14 +97,53 @@ fn optional_string(file: &Path, doc: &Value, key: &str) -> Result<Option<String>
     optional_string_at(file, doc, key, key)
 }
 
-fn optional_string_at(file: &Path, doc: &Value, key: &str, name: &str) -> Result<Option<String>, UserConfigError> {
+fn optional_string_at(
+    file: &Path,
+    doc: &Value,
+    key: &str,
+    name: &str,
+) -> Result<Option<String>, UserConfigError> {
     match doc.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => string_at(file, value, name).map(Some),
     }
 }
 
-fn optional_string_list(file: &Path, doc: &Value, key: &str) -> Result<Option<Vec<String>>, UserConfigError> {
+fn optional_bool(file: &Path, doc: &Value, key: &str) -> Result<Option<bool>, UserConfigError> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(type_error(file, key, "Expected boolean")),
+    }
+}
+
+fn optional_number(file: &Path, doc: &Value, key: &str) -> Result<Option<f64>, UserConfigError> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(value)) => value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| type_error(file, key, "Expected number")),
+        Some(_) => Err(type_error(file, key, "Expected number")),
+    }
+}
+
+fn optional_int(file: &Path, doc: &Value, key: &str) -> Result<Option<i64>, UserConfigError> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(value)) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| type_error(file, key, "Expected integer")),
+        Some(_) => Err(type_error(file, key, "Expected number")),
+    }
+}
+
+fn optional_string_list(
+    file: &Path,
+    doc: &Value,
+    key: &str,
+) -> Result<Option<Vec<String>>, UserConfigError> {
     match doc.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Sequence(items)) => {
@@ -102,7 +160,11 @@ fn optional_string_list(file: &Path, doc: &Value, key: &str) -> Result<Option<Ve
 /// Check the parts of config.yml this server reads, with the schema's wording.
 pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserConfigError> {
     let Some(map) = doc.as_mapping() else {
-        return Err(type_error(file, "top level", "Expected object, received something else"));
+        return Err(type_error(
+            file,
+            "top level",
+            "Expected object, received something else",
+        ));
     };
     let mut config = UserConfig::default();
     match map.get(Value::String("port".to_string())) {
@@ -119,6 +181,18 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.allowed_tailscale_users = optional_string_list(file, doc, "allowed_tailscale_users")?;
     config.theme = optional_string(file, doc, "theme")?;
     config.theme_scheme = optional_string(file, doc, "theme_scheme")?;
+    config.autocollapse_sidebar = optional_bool(file, doc, "autocollapse_sidebar")?;
+    config.show_status_bar = optional_bool(file, doc, "show_status_bar")?;
+    config.desktop_background = optional_bool(file, doc, "desktop_background")?;
+    config.text_scale = optional_number(file, doc, "text_scale")?;
+    config.chat_width = optional_string(file, doc, "chat_width")?;
+    config.density = optional_string(file, doc, "density")?;
+    config.sidebar_style = optional_string(file, doc, "sidebar_style")?;
+    config.tool_style = optional_string(file, doc, "tool_style")?;
+    config.status_place = optional_string(file, doc, "status_place")?;
+    config.font = optional_string(file, doc, "font")?;
+    config.herdr = optional_bool(file, doc, "herdr")?;
+    config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
     match doc.get("auth") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(auth)) => {
@@ -140,33 +214,52 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(UserConfigError(format!("cannot read {}: {error}", file.display()))),
+        Err(error) => {
+            return Err(UserConfigError(format!(
+                "cannot read {}: {error}",
+                file.display()
+            )));
+        }
     };
     let doc: Value = match serde_norway::from_str(&text) {
         Ok(doc) => doc,
         Err(error) => {
             let first = error.to_string();
             let first = first.lines().next().unwrap_or("invalid YAML");
-            return Err(UserConfigError(format!("{} is not valid YAML: {first}", file.display())));
+            return Err(UserConfigError(format!(
+                "{} is not valid YAML: {first}",
+                file.display()
+            )));
         }
     };
-    let doc = if doc.is_null() { Value::Mapping(Default::default()) } else { doc };
+    let doc = if doc.is_null() {
+        Value::Mapping(Default::default())
+    } else {
+        doc
+    };
     let config = check_user_config(&doc, &file)?;
     let mut tightened = false;
-    let holds_secret = config.auth.as_ref().is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()));
+    let holds_secret = config
+        .auth
+        .as_ref()
+        .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()));
     if holds_secret {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::metadata(&file) {
-                if meta.permissions().mode() & 0o077 != 0 {
-                    let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
-                    tightened = true;
-                }
+            if let Ok(meta) = std::fs::metadata(&file)
+                && meta.permissions().mode() & 0o077 != 0
+            {
+                let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+                tightened = true;
             }
         }
     }
-    Ok(Some(ReadUserConfig { file, config, tightened }))
+    Ok(Some(ReadUserConfig {
+        file,
+        config,
+        tightened,
+    }))
 }
 
 /// The file's settings as the environment variables the loader reads.
@@ -187,12 +280,19 @@ pub fn config_env_of(config: &UserConfig) -> Vec<(String, String)> {
         }
     }
     if let Some(roots) = config.workspace_roots.as_ref().filter(|r| !r.is_empty()) {
-        env.push(("WORKSPACE_ROOTS".to_string(), roots.join(if cfg!(windows) { ";" } else { ":" })));
+        env.push((
+            "WORKSPACE_ROOTS".to_string(),
+            roots.join(if cfg!(windows) { ";" } else { ":" }),
+        ));
     }
     if let Some(hosts) = config.allowed_hosts.as_ref().filter(|h| !h.is_empty()) {
         env.push(("ALLOWED_HOSTS".to_string(), hosts.join(",")));
     }
-    if let Some(users) = config.allowed_tailscale_users.as_ref().filter(|u| !u.is_empty()) {
+    if let Some(users) = config
+        .allowed_tailscale_users
+        .as_ref()
+        .filter(|u| !u.is_empty())
+    {
         env.push(("ALLOWED_TAILSCALE_USERS".to_string(), users.join(",")));
     }
     env
@@ -200,7 +300,13 @@ pub fn config_env_of(config: &UserConfig) -> Vec<(String, String)> {
 
 /// The page's theme choice (`uiSettings`): `custom` was the old name for `base16`.
 pub fn theme_choice(config: Option<&UserConfig>) -> Option<String> {
-    config.and_then(|c| c.theme.as_ref()).map(|theme| if theme == "custom" { "base16".to_string() } else { theme.clone() })
+    config.and_then(|c| c.theme.as_ref()).map(|theme| {
+        if theme == "custom" {
+            "base16".to_string()
+        } else {
+            theme.clone()
+        }
+    })
 }
 
 #[cfg(test)]
@@ -220,8 +326,14 @@ mod tests {
         let config = check_user_config(&doc, &file()).unwrap();
         assert_eq!(config.port, Some(4800));
         assert_eq!(config.host.as_deref(), Some("0.0.0.0"));
-        assert_eq!(config.auth.as_ref().unwrap().username.as_deref(), Some("me"));
-        assert_eq!(config.allowed_hosts.as_deref(), Some(&["a.ts.net".to_string()][..]));
+        assert_eq!(
+            config.auth.as_ref().unwrap().username.as_deref(),
+            Some("me")
+        );
+        assert_eq!(
+            config.allowed_hosts.as_deref(),
+            Some(&["a.ts.net".to_string()][..])
+        );
         assert_eq!(theme_choice(Some(&config)).as_deref(), Some("base16"));
         assert_eq!(config.theme_scheme.as_deref(), Some("dracula"));
         let env = config_env_of(&config);
@@ -231,8 +343,14 @@ mod tests {
     #[test]
     fn a_wrong_type_names_its_key() {
         let doc: Value = serde_norway::from_str("port: nope\n").unwrap();
-        assert_eq!(check_user_config(&doc, &file()).unwrap_err().0, "/tmp/config.yml: port: Expected number");
+        assert_eq!(
+            check_user_config(&doc, &file()).unwrap_err().0,
+            "/tmp/config.yml: port: Expected number"
+        );
         let doc: Value = serde_norway::from_str("allowed_hosts: 3\n").unwrap();
-        assert_eq!(check_user_config(&doc, &file()).unwrap_err().0, "/tmp/config.yml: allowed_hosts: Expected array");
+        assert_eq!(
+            check_user_config(&doc, &file()).unwrap_err().0,
+            "/tmp/config.yml: allowed_hosts: Expected array"
+        );
     }
 }

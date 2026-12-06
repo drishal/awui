@@ -6,9 +6,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::platform::{default_config_dir, default_state_dir, expand_home};
-use crate::user_config::{config_env_of, UserConfig};
+use crate::user_config::{UserConfig, config_env_of};
 
 pub const DEFAULT_PORT: u16 = 4783;
+
+/// The harnesses a server starts with when AWUI_HARNESSES names none.
+pub const DEFAULT_HARNESSES: [&str; 9] = [
+    "pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui",
+];
 
 /// Bad settings (EX_CONFIG): retrying cannot help, so supervisors should not restart on it.
 pub const EXIT_CONFIG: i32 = 78;
@@ -39,7 +44,12 @@ impl Env {
     }
 
     pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
-        Self(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+        Self(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -97,6 +107,8 @@ pub struct ServerConfig {
     pub workspace_roots: Vec<PathBuf>,
     pub allowed_hosts: Vec<String>,
     pub allowed_tailscale_users: Vec<String>,
+    /// The harnesses this server was built for (AWUI_HARNESSES, else the built-ins).
+    pub harnesses: Vec<String>,
     /// ~/.config/awui (config.yml, theme.yml), or None when ignored.
     pub config_dir: Option<PathBuf>,
     pub theme_file: PathBuf,
@@ -108,7 +120,11 @@ pub struct ServerConfig {
 /// A username `npm run set-password` accepts.
 pub fn valid_username(name: &str) -> bool {
     let bytes = name.as_bytes();
-    !bytes.is_empty() && bytes.len() <= 64 && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'-'))
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'-'))
 }
 
 /// A hostname or `host:port` as the one authority parser accepts: no whitespace, `/`,
@@ -124,7 +140,11 @@ pub struct Authority {
 /// lower cased, a default port dropped, a bracketed IPv6 host kept in brackets.
 pub fn parse_authority(value: Option<&str>) -> Option<Authority> {
     let trimmed = value.map(str::trim)?;
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '@' | '?' | '#' | '\\' | '/')) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '@' | '?' | '#' | '\\' | '/'))
+    {
         return None;
     }
     let lowered = trimmed.to_ascii_lowercase();
@@ -146,7 +166,9 @@ pub fn parse_authority(value: Option<&str>) -> Option<Authority> {
             return None;
         }
         match lowered.rfind(':') {
-            Some(at) if !lowered[..at].contains(':') => (lowered[..at].to_string(), lowered[at + 1..].to_string()),
+            Some(at) if !lowered[..at].contains(':') => {
+                (lowered[..at].to_string(), lowered[at + 1..].to_string())
+            }
             Some(_) => return None, // more than one colon: only a bracketed IPv6 host may hold one
             None => (lowered.clone(), String::new()),
         }
@@ -155,10 +177,22 @@ pub fn parse_authority(value: Option<&str>) -> Option<Authority> {
         return None;
     }
     // The URL parser's host grammar: letters, digits, dots, dashes, underscores, and a bracketed IPv6 literal.
-    let host_ok = raw_host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).map_or_else(
-        || raw_host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')),
-        |inner| !inner.is_empty() && inner.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '%')),
-    );
+    let host_ok = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .map_or_else(
+            || {
+                raw_host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            },
+            |inner| {
+                !inner.is_empty()
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '%'))
+            },
+        );
     if !host_ok {
         return None;
     }
@@ -170,10 +204,22 @@ pub fn parse_authority(value: Option<&str>) -> Option<Authority> {
             return None;
         }
         // The URL parser drops the scheme's default port from the authority.
-        if number == 80 { String::new() } else { number.to_string() }
+        if number == 80 {
+            String::new()
+        } else {
+            number.to_string()
+        }
     };
-    let authority = if port.is_empty() { raw_host.clone() } else { format!("{raw_host}:{port}") };
-    Some(Authority { hostname: raw_host, port, authority })
+    let authority = if port.is_empty() {
+        raw_host.clone()
+    } else {
+        format!("{raw_host}:{port}")
+    };
+    Some(Authority {
+        hostname: raw_host,
+        port,
+        authority,
+    })
 }
 
 /// Normalize an ALLOWED_HOSTS entry to a lowercase `host` or `host:port` authority.
@@ -186,18 +232,32 @@ pub fn normalize_authority(entry: &str) -> Result<String, ConfigError> {
 /// The settings folder, or None when AWUI_CONFIG_DIR is set to "".
 pub fn config_dir(env: &Env) -> Option<PathBuf> {
     if let Some(explicit) = env.get("AWUI_CONFIG_DIR") {
-        return if explicit.is_empty() { None } else { Some(resolve(explicit, &home_dir(env))) };
+        return if explicit.is_empty() {
+            None
+        } else {
+            Some(resolve(explicit, &home_dir(env)))
+        };
     }
-    Some(default_config_dir(&|k| env.get(k).map(str::to_string), &home_dir(env)))
+    Some(default_config_dir(
+        &|k| env.get(k).map(str::to_string),
+        &home_dir(env),
+    ))
 }
 
 fn home_dir(env: &Env) -> PathBuf {
-    env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    env.get("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn resolve(p: &str, home: &Path) -> PathBuf {
     let expanded = expand_home(p, home);
-    if expanded.is_absolute() { expanded } else { std::path::absolute(&expanded).unwrap_or(expanded) }
+    if expanded.is_absolute() {
+        expanded
+    } else {
+        std::path::absolute(&expanded).unwrap_or(expanded)
+    }
 }
 
 fn list(value: Option<&str>, sep: char) -> Vec<String> {
@@ -211,9 +271,14 @@ fn list(value: Option<&str>, sep: char) -> Vec<String> {
 }
 
 fn parse_port(raw: &str) -> Result<u16, ConfigError> {
-    let number: i64 = raw.trim().parse().map_err(|_| ConfigError("PORT must be an integer".to_string()))?;
+    let number: i64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| ConfigError("PORT must be an integer".to_string()))?;
     if !(1024..=65535).contains(&number) {
-        return Err(ConfigError("PORT must be between 1024 and 65535".to_string()));
+        return Err(ConfigError(
+            "PORT must be between 1024 and 65535".to_string(),
+        ));
     }
     Ok(number as u16)
 }
@@ -226,10 +291,13 @@ const OLD_CONFIG_DIR_NAME: &str = "agentwebui";
 /// Move the state folder from its old name the first time this version starts, so the
 /// sign-in, cookie secret, checkpoints, pins, and push keys carry over.
 pub fn migrate_state_dir(state_dir: &Path) -> bool {
-    if state_dir.file_name().and_then(|n| n.to_str()) != Some(STATE_DIR_NAME) || state_dir.exists() {
+    if state_dir.file_name().and_then(|n| n.to_str()) != Some(STATE_DIR_NAME) || state_dir.exists()
+    {
         return false;
     }
-    let Some(parent) = state_dir.parent() else { return false };
+    let Some(parent) = state_dir.parent() else {
+        return false;
+    };
     let old = parent.join(OLD_STATE_DIR_NAME);
     if !old.exists() {
         return false;
@@ -243,7 +311,9 @@ pub fn migrate_config_dir(env: &Env) -> bool {
         return false;
     }
     let dir = default_config_dir(&|k| env.get(k).map(str::to_string), &home_dir(env));
-    let Some(parent) = dir.parent() else { return false };
+    let Some(parent) = dir.parent() else {
+        return false;
+    };
     let old = parent.join(OLD_CONFIG_DIR_NAME);
     if !old.exists() || dir.exists() {
         return false;
@@ -291,20 +361,31 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
                     "auth.password (AUTH_PASSWORD) needs auth.username (AUTH_USERNAME): 1-64 letters, digits, or . _ @ -".to_string(),
                 ));
             }
-            Some(Login { username, password: password.to_string() })
+            Some(Login {
+                username,
+                password: password.to_string(),
+            })
         }
         None => None,
     };
     // WORKSPACE_ROOTS is a path list: `:` between folders on POSIX, `;` on Windows.
-    let roots: Vec<PathBuf> = list(merged.non_empty("WORKSPACE_ROOTS"), if cfg!(windows) { ';' } else { ':' })
-        .iter()
-        .map(|root| resolve(root, &home))
-        .collect();
+    let roots: Vec<PathBuf> = list(
+        merged.non_empty("WORKSPACE_ROOTS"),
+        if cfg!(windows) { ';' } else { ':' },
+    )
+    .iter()
+    .map(|root| resolve(root, &home))
+    .collect();
     let config_dir = config_dir(&merged);
-    let explicit_theme = merged.non_empty("THEME_FILE").map(|file| resolve(file, &home));
-    let theme_file = explicit_theme
-        .clone()
-        .unwrap_or_else(|| config_dir.clone().unwrap_or_else(|| default_config_dir(&|k| merged.get(k).map(str::to_string), &home)).join(crate::user_config::THEME_FILE));
+    let explicit_theme = merged
+        .non_empty("THEME_FILE")
+        .map(|file| resolve(file, &home));
+    let theme_file = explicit_theme.clone().unwrap_or_else(|| {
+        config_dir
+            .clone()
+            .unwrap_or_else(|| default_config_dir(&|k| merged.get(k).map(str::to_string), &home))
+            .join(crate::user_config::THEME_FILE)
+    });
     Ok(ServerConfig {
         port,
         host,
@@ -313,9 +394,27 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
             None => state_dir.join("credentials.json"),
         },
         login,
-        workspace_roots: if roots.is_empty() { vec![home.clone()] } else { roots },
-        allowed_hosts: list(merged.non_empty("ALLOWED_HOSTS"), ',').iter().map(|entry| normalize_authority(entry)).collect::<Result<_, _>>()?,
-        allowed_tailscale_users: list(merged.non_empty("ALLOWED_TAILSCALE_USERS"), ',').into_iter().map(|u| u.to_lowercase()).collect(),
+        workspace_roots: if roots.is_empty() {
+            vec![home.clone()]
+        } else {
+            roots
+        },
+        allowed_hosts: list(merged.non_empty("ALLOWED_HOSTS"), ',')
+            .iter()
+            .map(|entry| normalize_authority(entry))
+            .collect::<Result<_, _>>()?,
+        allowed_tailscale_users: list(merged.non_empty("ALLOWED_TAILSCALE_USERS"), ',')
+            .into_iter()
+            .map(|u| u.to_lowercase())
+            .collect(),
+        harnesses: {
+            let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
+            if named.is_empty() {
+                DEFAULT_HARNESSES.iter().map(|id| id.to_string()).collect()
+            } else {
+                named
+            }
+        },
         theme_file_explicit: explicit_theme.is_some(),
         theme_file,
         config_dir,
@@ -330,12 +429,32 @@ mod tests {
 
     #[test]
     fn authorities_match_the_url_parser() {
-        assert_eq!(parse_authority(Some("localhost:5173")).unwrap().authority, "localhost:5173");
-        assert_eq!(parse_authority(Some("[::1]:4783")).unwrap().authority, "[::1]:4783");
-        assert_eq!(parse_authority(Some("a.ts.net")).unwrap().authority, "a.ts.net");
-        assert_eq!(parse_authority(Some("b.example:8443")).unwrap().authority, "b.example:8443");
-        assert_eq!(parse_authority(Some("example.com:80")).unwrap().authority, "example.com");
-        assert_eq!(parse_authority(Some("127.0.0.1.evil.example")).unwrap().authority, "127.0.0.1.evil.example");
+        assert_eq!(
+            parse_authority(Some("localhost:5173")).unwrap().authority,
+            "localhost:5173"
+        );
+        assert_eq!(
+            parse_authority(Some("[::1]:4783")).unwrap().authority,
+            "[::1]:4783"
+        );
+        assert_eq!(
+            parse_authority(Some("a.ts.net")).unwrap().authority,
+            "a.ts.net"
+        );
+        assert_eq!(
+            parse_authority(Some("b.example:8443")).unwrap().authority,
+            "b.example:8443"
+        );
+        assert_eq!(
+            parse_authority(Some("example.com:80")).unwrap().authority,
+            "example.com"
+        );
+        assert_eq!(
+            parse_authority(Some("127.0.0.1.evil.example"))
+                .unwrap()
+                .authority,
+            "127.0.0.1.evil.example"
+        );
         assert!(parse_authority(Some("user@127.0.0.1")).is_none());
         assert!(parse_authority(Some("a b")).is_none());
         assert!(parse_authority(Some("h:99999")).is_none());
@@ -349,8 +468,14 @@ mod tests {
         assert_eq!(parse_port("4783").unwrap(), 4783);
         assert_eq!(parse_port("x").unwrap_err().0, "PORT must be an integer");
         assert_eq!(parse_port("1.5").unwrap_err().0, "PORT must be an integer");
-        assert_eq!(parse_port("70000").unwrap_err().0, "PORT must be between 1024 and 65535");
-        assert_eq!(parse_port("80").unwrap_err().0, "PORT must be between 1024 and 65535");
+        assert_eq!(
+            parse_port("70000").unwrap_err().0,
+            "PORT must be between 1024 and 65535"
+        );
+        assert_eq!(
+            parse_port("80").unwrap_err().0,
+            "PORT must be between 1024 and 65535"
+        );
     }
 
     #[test]

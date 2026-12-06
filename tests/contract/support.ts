@@ -12,6 +12,7 @@ export interface Route {
   localOnly: boolean;
   guest: boolean;
   sse: boolean;
+  body: boolean;
 }
 
 export function routes(): Route[] {

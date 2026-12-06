@@ -33,11 +33,20 @@ pub fn compressible(content_type: &str, byte_length: usize) -> bool {
     if byte_length < MIN_BYTES {
         return false;
     }
-    let kind = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let kind = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     kind.starts_with("text/")
         || matches!(
             kind.as_str(),
-            "application/javascript" | "application/json" | "application/manifest+json" | "application/wasm" | "image/svg+xml"
+            "application/javascript"
+                | "application/json"
+                | "application/manifest+json"
+                | "application/wasm"
+                | "image/svg+xml"
         )
 }
 
@@ -55,7 +64,7 @@ pub fn negotiate(accept_encoding: Option<&str>) -> Option<Encoding> {
         let q = name_and_params.find(|p| p.starts_with("q="));
         if let Some(q) = q {
             let value: f64 = q[2..].trim().parse().unwrap_or(0.0);
-            if !(value > 0.0) {
+            if value <= 0.0 || value.is_nan() {
                 continue;
             }
         }
@@ -90,7 +99,10 @@ pub fn compress_blocking(encoding: Encoding, body: &[u8], asset: bool) -> std::i
         }
         Encoding::Gzip => {
             let level = if asset { 9 } else { 5 };
-            let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 3 + 64), flate2::Compression::new(level));
+            let mut encoder = flate2::write::GzEncoder::new(
+                Vec::with_capacity(body.len() / 3 + 64),
+                flate2::Compression::new(level),
+            );
             encoder.write_all(body)?;
             Ok(Bytes::from(encoder.finish()?))
         }
@@ -111,18 +123,33 @@ impl CompressionCache {
 
     /// A cached compressed body, or None when compression failed (the caller then
     /// falls back to the raw bytes).
-    pub async fn get(&self, key: &str, encoding: Encoding, body: Arc<Vec<u8>>, asset: bool) -> Option<Arc<Bytes>> {
+    pub async fn get(
+        &self,
+        key: &str,
+        encoding: Encoding,
+        body: Arc<Vec<u8>>,
+        asset: bool,
+    ) -> Option<Arc<Bytes>> {
         let at = format!("{}:{key}", encoding.as_str());
-        if let Some(held) = self.entries.lock().ok().and_then(|entries| entries.get(&at).cloned()) {
+        if let Some(held) = self
+            .entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.get(&at).cloned())
+        {
             return Some(held);
         }
-        let compressed = tokio::task::spawn_blocking(move || compress_blocking(encoding, &body, asset).map(Bytes::from).ok()).await.ok().flatten()?;
+        let compressed =
+            tokio::task::spawn_blocking(move || compress_blocking(encoding, &body, asset).ok())
+                .await
+                .ok()
+                .flatten()?;
         let shared = Arc::new(compressed);
         if let Ok(mut entries) = self.entries.lock() {
-            if entries.len() >= MAX_ENTRIES {
-                if let Some(oldest) = entries.keys().next().cloned() {
-                    entries.remove(&oldest);
-                }
+            if entries.len() >= MAX_ENTRIES
+                && let Some(oldest) = entries.keys().next().cloned()
+            {
+                entries.remove(&oldest);
             }
             entries.insert(at, shared.clone());
         }
