@@ -52,10 +52,10 @@ state and config folder, `WORKSPACE_ROOTS=/tmp`, one process, port 4820/4823.
 
 | Metric | Rust `awui-serve` (release) | `node dist/server/server/index.js` |
 |---|---|---|
-| Stripped release binary | 10.6 MiB (11 092 136 B) | n/a (the shipped TS is the 131 MiB Bun binary) |
-| Cold start to `/api/health` | 7 ms | 621 ms |
-| Idle PSS, 30 s window | 4.6 MB | 156 MB |
-| Idle RSS | 7.0 MB | 185 MB |
+| Stripped release binary | 10.59 MiB (11 102 128 B) | n/a (the shipped TS is the 131 MiB Bun binary) |
+| Cold start to `/api/health` | 9 ms | 613 ms |
+| Idle PSS, 30 s window | 4.6 MB (4 560 kB) | 156 MB (156 303 kB) |
+| Idle RSS | 6.8 MB | 180 MB |
 | Idle CPU, 30 s | 0 ticks | 1 tick |
 
 Targets (plan v2 §10.9): idle PSS ≤ 80 MB, binary ≤ 25 MB, cold start ≤ 200 ms.
