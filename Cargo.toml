@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/awui-proto", "crates/awui-core", "crates/awui-http", "crates/awui-serve"]
+exclude = ["crates/spike-rune", "crates/spike-gpui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+awui-proto = { path = "crates/awui-proto" }
+awui-core = { path = "crates/awui-core" }
+awui-http = { path = "crates/awui-http" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path", "original-uri", "macros"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "time", "sync", "io-util", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+brotli = "8"
+flate2 = "1"
+http-body-util = "0.1"
+bytes = "1"
+sha2 = "0.10"
+base64 = "0.22"
+hmac = "0.12"
+subtle = "2"
+rand = "0.9"
+scrypt = "0.11"
+serde_norway = "0.9"
+libc = "0.2"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4
