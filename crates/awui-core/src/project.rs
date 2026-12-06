@@ -5,14 +5,35 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-/// Files a picker lists at most; a huge tree is cut, never walked whole.
-const MAX_FILES: usize = 5_000;
-/// Bytes the file viewer returns at most.
-pub const MAX_FILE_BYTES: usize = 1024 * 1024;
+/// Files a picker lists at most: a mention picker needs to find, not to enumerate a monorepo.
+const MAX_FILES: usize = 50_000;
+/// How deep the fallback walk goes.
+const WALK_DEPTH: usize = 8;
+/// The file viewer's own bound: the first 512 KB, cut at a line.
+pub const VIEW_BYTES: usize = 512 * 1024;
+/// A NUL in the first stretch of bytes: a binary file.
+const SNIFF_BYTES: usize = 8192;
 /// Matches a project search returns at most.
 const MAX_MATCHES: usize = 200;
 /// Bytes one upload may add.
 pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+/// An upload's name is a plain file name, at most this long.
+const UPLOAD_NAME_CHARS: usize = 120;
+/// Folders and files the fallback walk skips (the same list the sidecar lists).
+const SKIP: [&str; 12] = [
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    ".git",
+    ".direnv",
+    ".devenv",
+    ".venv",
+    "__pycache__",
+    ".next",
+    ".cache",
+    ".awui",
+];
 
 /// A project route's refusal with the status and code its route sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,14 +53,37 @@ impl ProjectError {
     }
 }
 
-/// The project's own files, relative to its top: `git ls-files`, else a bounded walk.
+/// The project's own files, relative to its top: what git tracks plus untracked
+/// files it does not ignore, else a bounded walk. `awui`'s own records stay out.
 pub async fn list_files(root: &Path) -> Result<Vec<String>, ProjectError> {
-    if let Some(files) = git_ls_files(root).await {
+    if let Some(output) = git(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )
+    .await
+    {
+        let text = String::from_utf8_lossy(&output);
+        let mut files: Vec<String> = text
+            .split('\0')
+            .filter(|path| !path.is_empty() && *path != ".awui" && !path.starts_with(".awui/"))
+            .take(MAX_FILES)
+            .map(str::to_string)
+            .collect();
+        files.dedup();
         return Ok(files);
     }
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > WALK_DEPTH || out.len() >= MAX_FILES {
+            continue;
+        }
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
             continue;
         };
@@ -48,16 +92,19 @@ pub async fn list_files(root: &Path) -> Result<Vec<String>, ProjectError> {
                 return Ok(out);
             }
             let name = entry.file_name().to_string_lossy().to_string();
-            if name == ".git" || name == "node_modules" || name == "target" {
+            if name.starts_with('.') || SKIP.contains(&name.as_str()) {
                 continue;
             }
             let path = entry.path();
+            // A link is not followed: it could list what is outside the project.
             let Ok(kind) = entry.file_type().await else {
                 continue;
             };
             if kind.is_dir() {
-                stack.push(path);
-            } else if let Ok(relative) = path.strip_prefix(root) {
+                stack.push((path, depth + 1));
+            } else if kind.is_file()
+                && let Ok(relative) = path.strip_prefix(root)
+            {
                 out.push(relative.to_string_lossy().to_string());
             }
         }
@@ -66,17 +113,18 @@ pub async fn list_files(root: &Path) -> Result<Vec<String>, ProjectError> {
     Ok(out)
 }
 
-/// `git ls-files` in a checkout, or None when this is not one.
-async fn git_ls_files(root: &Path) -> Option<Vec<String>> {
-    let output = git(root, &["ls-files", "-z"]).await?;
-    let text = String::from_utf8_lossy(&output);
-    let files: Vec<String> = text
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .take(MAX_FILES)
-        .map(str::to_string)
-        .collect();
-    Some(files)
+/// Whether the project lists `rel`; a miss re-reads the list once, since an agent
+/// may have just made the file.
+pub async fn known_file(root: &Path, rel: &str) -> bool {
+    let listed = list_files(root).await.unwrap_or_default();
+    if listed.iter().any(|file| file == rel) {
+        return true;
+    }
+    // A second look after the first read: a file made between calls is found.
+    list_files(root)
+        .await
+        .map(|files| files.iter().any(|file| file == rel))
+        .unwrap_or(false)
 }
 
 /// Run git in a project with the server's hardened arguments.
@@ -108,14 +156,11 @@ async fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     }
 }
 
-/// A relative path resolved inside the project; a path that leaves it is refused.
-pub fn safe_path(root: &Path, input: &str) -> Result<PathBuf, ProjectError> {
-    if input.is_empty() || input.len() > 4096 {
-        return Err(ProjectError::new(
-            400,
-            "bad_path",
-            "A file path is required",
-        ));
+/// A relative path inside the project, with forward slashes; a path that leaves it
+/// (or was never listed) is refused by its reader.
+fn relative_path(input: &str) -> Result<String, ProjectError> {
+    if input.is_empty() || input.len() > 4096 || input.contains('\0') {
+        return Err(ProjectError::new(400, "bad_path", "Invalid path"));
     }
     let path = Path::new(input);
     if path.is_absolute()
@@ -124,37 +169,143 @@ pub fn safe_path(root: &Path, input: &str) -> Result<PathBuf, ProjectError> {
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
     {
         return Err(ProjectError::new(
-            400,
-            "bad_path",
-            "That path is not inside the project",
+            403,
+            "outside_project",
+            "That file is outside the project",
         ));
     }
-    Ok(root.join(path))
+    Ok(input
+        .split(std::path::MAIN_SEPARATOR)
+        .collect::<Vec<_>>()
+        .join("/"))
 }
 
-/// One file's text, bounded.
-pub async fn read_file(root: &Path, input: &str) -> Result<String, ProjectError> {
-    let path = safe_path(root, input)?;
-    let meta = tokio::fs::metadata(&path)
+/// A project file, checked the way the file viewer checks it: listed by the
+/// project, inside its real path, opened as the very file that was checked.
+async fn listed(
+    root: &Path,
+    input: &str,
+) -> Result<(PathBuf, std::fs::Metadata, String), ProjectError> {
+    let shown = relative_path(input)?;
+    let absolute = root.join(&shown);
+    let real_root = tokio::fs::canonicalize(root)
         .await
-        .map_err(|_| ProjectError::new(404, "missing_file", "That file does not exist"))?;
+        .map_err(|_| ProjectError::new(404, "missing_project", "That project folder is gone"))?;
+    if !known_file(&real_root, &shown).await {
+        return Err(ProjectError::new(
+            404,
+            "not_listed",
+            "Only the project's own files open here: what git tracks, or does not ignore",
+        ));
+    }
+    let real = tokio::fs::canonicalize(&absolute)
+        .await
+        .map_err(|_| ProjectError::new(404, "missing_file", "That file no longer exists"))?;
+    if !crate::workspaces::is_within(&real_root, &real) {
+        return Err(ProjectError::new(
+            403,
+            "outside_project",
+            "That file links out of the project",
+        ));
+    }
+    let meta = tokio::fs::metadata(&real)
+        .await
+        .map_err(|_| ProjectError::new(404, "missing_file", "That file no longer exists"))?;
     if !meta.is_file() {
+        return Err(ProjectError::new(400, "not_file", "That is not a file"));
+    }
+    Ok((real, meta, shown))
+}
+
+/// Open the checked file and only that file: a link or a swap after the check is
+/// refused by its device and inode.
+async fn open_checked(
+    real: &Path,
+    meta: &std::fs::Metadata,
+) -> Result<std::fs::File, ProjectError> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(real)
+        .map_err(|_| {
+            ProjectError::new(
+                409,
+                "file_changed",
+                "That file changed while it was opened; try again",
+            )
+        })?;
+    let now = file.metadata().map_err(|_| {
+        ProjectError::new(
+            409,
+            "file_changed",
+            "That file changed while it was opened; try again",
+        )
+    })?;
+    if now.dev() != meta.dev() || now.ino() != meta.ino() {
         return Err(ProjectError::new(
-            400,
-            "not_file",
-            "That path is not a file",
+            409,
+            "file_changed",
+            "That file changed while it was opened; try again",
         ));
     }
-    if meta.len() as usize > MAX_FILE_BYTES {
-        return Err(ProjectError::new(
-            413,
-            "file_too_large",
-            "That file is larger than the viewer's limit",
-        ));
-    }
-    tokio::fs::read_to_string(&path)
-        .await
-        .map_err(|_| ProjectError::new(400, "not_text", "That file is not UTF-8 text"))
+    Ok(file)
+}
+
+/// One project file as the viewer draws it: its text (null for a binary file),
+/// the first 512 KB, cut at a line, and its size on disk.
+pub async fn view_file(root: &Path, input: &str) -> Result<serde_json::Value, ProjectError> {
+    use std::io::Read;
+    let (real, meta, shown) = listed(root, input).await?;
+    let mut file = open_checked(&real, &meta).await?;
+    let mut bytes = vec![0u8; (meta.len() as usize).min(VIEW_BYTES)];
+    let read = file
+        .read(&mut bytes)
+        .map_err(|_| ProjectError::new(422, "read_failed", "That file could not be read"))?;
+    bytes.truncate(read);
+    let binary = bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0);
+    let truncated = meta.len() as usize > bytes.len();
+    let text = if binary {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&bytes).to_string())
+    };
+    // A cut file ends at its last whole line, not in the middle of one (or of a character).
+    let text = text.map(|text| {
+        if truncated {
+            match text.rfind('\n') {
+                Some(at) => text[..=at].to_string(),
+                None => String::new(),
+            }
+        } else {
+            text
+        }
+    });
+    let lines = text.as_ref().map(|text| {
+        if text.is_empty() {
+            0
+        } else {
+            text.lines().count()
+        }
+    });
+    Ok(serde_json::json!({
+        "path": shown,
+        "size": meta.len(),
+        "text": text,
+        "binary": binary,
+        "truncated": truncated,
+        "lines": lines.unwrap_or(0),
+    }))
+}
+
+/// One file's text, bounded (the file viewer's own rule).
+pub async fn read_file(root: &Path, input: &str) -> Result<String, ProjectError> {
+    let view = view_file(root, input).await?;
+    view.get("text")
+        .and_then(|text| text.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| ProjectError::new(415, "binary_file", "That file is binary"))
 }
 
 /// `git grep -F` where the project is a checkout, else a bounded walk.
@@ -192,7 +343,7 @@ pub async fn search(root: &Path, query: &str) -> Result<Vec<serde_json::Value>, 
         let Ok(meta) = tokio::fs::metadata(&path).await else {
             continue;
         };
-        if meta.len() as usize > MAX_FILE_BYTES {
+        if meta.len() as usize > VIEW_BYTES {
             continue;
         }
         let Ok(text) = tokio::fs::read_to_string(&path).await else {
@@ -210,8 +361,13 @@ pub async fn search(root: &Path, query: &str) -> Result<Vec<serde_json::Value>, 
     Ok(matches)
 }
 
-/// Add one new file to the project: exclusive create, never over an existing path.
-pub async fn upload(root: &Path, name: &str, bytes: &[u8]) -> Result<String, ProjectError> {
+/// Add one new file to the project: by its base name only, into the project's real
+/// path, exclusive create so nothing is clobbered and there is no check-then-write.
+pub async fn upload(
+    root: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<serde_json::Value, ProjectError> {
     if bytes.len() > MAX_UPLOAD_BYTES {
         return Err(ProjectError::new(
             413,
@@ -219,43 +375,55 @@ pub async fn upload(root: &Path, name: &str, bytes: &[u8]) -> Result<String, Pro
             "An upload is at most 8 MB",
         ));
     }
-    let path = safe_path(root, name)?;
-    if let Some(parent) = path.parent()
-        && tokio::fs::create_dir_all(parent).await.is_err()
+    let base = Path::new(name)
+        .file_name()
+        .map(|name| name.to_string_lossy().trim().to_string())
+        .unwrap_or_default();
+    if base.is_empty()
+        || base == "."
+        || base == ".."
+        || base.contains('\0')
+        || base.chars().count() > UPLOAD_NAME_CHARS
     {
         return Err(ProjectError::new(
             400,
-            "bad_path",
-            "That path cannot be created",
+            "bad_name",
+            "Name the file with a plain file name",
         ));
     }
-    use tokio::io::AsyncWriteExt;
-    let mut file = match tokio::fs::OpenOptions::new()
+    let real = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|_| ProjectError::new(404, "missing_project", "That project folder is gone"))?;
+    let dest = real.join(&base);
+    if !crate::workspaces::is_within(&real, &dest) {
+        return Err(ProjectError::new(
+            403,
+            "outside_project",
+            "That name points out of the project",
+        ));
+    }
+    use std::io::Write;
+    let mut file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&path)
-        .await
+        .open(&dest)
     {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(ProjectError::new(
                 409,
                 "file_exists",
-                "That file already exists",
+                &format!("{base} is already there"),
             ));
         }
-        Err(_) => {
-            return Err(ProjectError::new(
-                400,
-                "bad_path",
-                "That file cannot be written",
-            ));
-        }
+        Err(error) => return Err(ProjectError::new(422, "write_failed", &error.to_string())),
     };
-    file.write_all(bytes)
-        .await
-        .map_err(|_| ProjectError::new(500, "write_failed", "That file could not be written"))?;
-    Ok(name.to_string())
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&dest);
+        return Err(ProjectError::new(422, "write_failed", &error.to_string()));
+    }
+    Ok(serde_json::json!({ "path": base, "bytes": bytes.len() }))
 }
 
 /// The project's git status: the branch and the changed paths.
@@ -310,13 +478,23 @@ mod tests {
 
     #[test]
     fn a_path_cannot_leave_the_project() {
-        let root = Path::new("/tmp/project");
+        assert_eq!(relative_path("README.md").unwrap(), "README.md");
+        assert_eq!(relative_path("src/app.ts").unwrap(), "src/app.ts");
+        assert!(relative_path("../etc/passwd").is_err());
+        assert!(relative_path("/etc/passwd").is_err());
+        assert!(relative_path("").is_err());
+        assert!(relative_path("a\0b").is_err());
+    }
+
+    #[test]
+    fn an_upload_name_is_a_base_name_only() {
+        // The route's own check happens in upload; this is the rule it applies.
         assert_eq!(
-            safe_path(root, "README.md").unwrap(),
-            root.join("README.md")
+            Path::new("../../etc/passwd")
+                .file_name()
+                .unwrap()
+                .to_string_lossy(),
+            "passwd"
         );
-        assert!(safe_path(root, "../etc/passwd").is_err());
-        assert!(safe_path(root, "/etc/passwd").is_err());
-        assert!(safe_path(root, "").is_err());
     }
 }

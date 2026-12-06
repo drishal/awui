@@ -33,13 +33,32 @@ fn yaml_key(name: &str) -> Option<&'static str> {
     })
 }
 
-/// A save the schema refuses, with the dialog's own words.
+/// Why a save was refused: a value the schema refuses (400) or a change that would
+/// shut the saving device out (422).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsError(pub String);
+pub struct SettingsError {
+    pub message: String,
+    pub kind: SettingsErrorKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsErrorKind {
+    Schema,
+    Lockout,
+}
+
+impl SettingsError {
+    fn schema(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: SettingsErrorKind::Schema,
+        }
+    }
+}
 
 impl std::fmt::Display for SettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -168,11 +187,25 @@ pub fn write_patch(
     file: &Path,
     patch: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<UserConfig, SettingsError> {
+    // The schema's own refusals, before anything is written.
+    if let Some(port) = patch.get("port").filter(|value| !value.is_null()) {
+        let valid = port.as_i64().filter(|port| (1024..=65535).contains(port));
+        if valid.is_none() {
+            return Err(SettingsError::schema(
+                "port: must be an integer between 1024 and 65535",
+            ));
+        }
+    }
+    if let Some(host) = patch.get("host").filter(|value| !value.is_null())
+        && !matches!(host.as_str(), Some("127.0.0.1") | Some("0.0.0.0"))
+    {
+        return Err(SettingsError::schema("host: must be 127.0.0.1 or 0.0.0.0"));
+    }
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     for (name, value) in patch {
         let Some(key) = yaml_key(name) else {
-            return Err(SettingsError(format!(
+            return Err(SettingsError::schema(format!(
                 "{name}: is not a setting this server saves"
             )));
         };
@@ -183,7 +216,9 @@ pub fn write_patch(
         match value {
             serde_json::Value::Array(items) => {
                 let Some(list) = yaml_list(items) else {
-                    return Err(SettingsError(format!("{name}: must be a list of strings")));
+                    return Err(SettingsError::schema(format!(
+                        "{name}: must be a list of strings"
+                    )));
                 };
                 set_path(&mut lines, key, Some(list));
             }
@@ -197,7 +232,7 @@ pub fn write_patch(
             }
             other => {
                 let Some(rendered) = yaml_scalar(other) else {
-                    return Err(SettingsError(format!(
+                    return Err(SettingsError::schema(format!(
                         "{name}: must be a string, number, boolean, or list"
                     )));
                 };
@@ -210,17 +245,18 @@ pub fn write_patch(
     if let Some(parent) = file.parent()
         && std::fs::create_dir_all(parent).is_err()
     {
-        return Err(SettingsError(
-            "The settings folder cannot be created".to_string(),
+        return Err(SettingsError::schema(
+            "The settings folder cannot be created",
         ));
     }
-    std::fs::write(file, body)
-        .map_err(|error| SettingsError(format!("config.yml could not be written: {error}")))?;
+    std::fs::write(file, body).map_err(|error| {
+        SettingsError::schema(format!("config.yml could not be written: {error}"))
+    })?;
     // The saved file is checked the way startup checks it.
     match read_user_config(file.parent()) {
         Ok(Some(read)) => Ok(read.config),
-        Ok(None) => Err(SettingsError("config.yml was not saved".to_string())),
-        Err(UserConfigError(message)) => Err(SettingsError(message)),
+        Ok(None) => Err(SettingsError::schema("config.yml was not saved")),
+        Err(UserConfigError(message)) => Err(SettingsError::schema(message)),
     }
 }
 

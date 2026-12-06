@@ -129,7 +129,10 @@ async fn run() -> u8 {
             return 1;
         }
     };
-    let password = match login_password(&config) {
+    // The agents' shells inherit this environment; the password must not reach them.
+    // SAFETY: this runs before any thread reads the environment again for the password.
+    unsafe { std::env::remove_var("AUTH_PASSWORD") };
+    let password = match login_password(&config, &secret) {
         Ok(password) => password,
         Err(error) => {
             eprintln!("awui: {error}");

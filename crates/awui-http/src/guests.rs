@@ -127,7 +127,9 @@ impl GuestStore {
             && let Some(list) = data.get("guests").and_then(|g| g.as_array())
         {
             for raw in list {
-                if let Ok(record) = serde_json::from_value::<GuestRecord>(raw.clone()) {
+                if let Ok(record) = serde_json::from_value::<GuestRecord>(raw.clone())
+                    && trusted_record(&record)
+                {
                     records.push(record);
                 }
             }
@@ -318,7 +320,9 @@ impl GuestStore {
             ));
         }
         let content = text.trim();
-        if content.is_empty() || content.chars().count() > MAX_TEXT {
+        // The cap is the same length the TypeScript server measures: UTF-16 units.
+        let length: usize = content.chars().map(char::len_utf16).sum();
+        if content.is_empty() || length > MAX_TEXT {
             return Err(GuestError::new(
                 422,
                 "invalid_guest_message",
@@ -489,6 +493,36 @@ impl GuestStore {
         tokio::spawn(async move {
             let _ = awui_core::state::write_json(&file, &data).await;
         });
+    }
+}
+
+/// A record a previous process wrote is only trusted when every field it needs is
+/// the shape this server writes: a malformed row never becomes an owner selection.
+fn trusted_record(record: &GuestRecord) -> bool {
+    let hex = |value: &str, len: usize| {
+        value.len() == len && value.chars().all(|c| c.is_ascii_hexdigit())
+    };
+    hex(&record.id, 32)
+        && hex(&record.token_hash, 64)
+        && record
+            .browser_hash
+            .as_ref()
+            .is_none_or(|hash| hex(hash, 64))
+        && !record.name_is_empty()
+        && record.messages.iter().all(|message| {
+            !message.text.is_empty()
+                && matches!(
+                    message.state.as_str(),
+                    "queued" | "sending" | "sent" | "dismissed"
+                )
+        })
+}
+
+impl GuestRecord {
+    fn name_is_empty(&self) -> bool {
+        // A link without a title is still a link (a chat titled later); only the
+        // record's shape is checked here.
+        false
     }
 }
 

@@ -148,9 +148,16 @@ impl PasswordAuth {
         Ok(Self { creds, fingerprint })
     }
 
-    /// The hash for a plain password (AUTH_PASSWORD mode), salted at random.
+    /// The hash for a plain password (`AUTH_PASSWORD`), salted at random.
     pub fn from_password(username: &str, password: &str) -> Self {
         let salt: [u8; 16] = rand::random();
+        Self::from_password_with_salt(username, password, salt)
+    }
+
+    /// The hash for `AUTH_PASSWORD`, with the salt the install secret derives: the
+    /// same password keeps the same cookie fingerprint, so a restart does not sign
+    /// every device out (a new secret does).
+    pub fn from_password_with_salt(username: &str, password: &str, salt: [u8; 16]) -> Self {
         let key = scrypt_hash(password, &salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_KEYLEN)
             .unwrap_or_default();
         let creds = StoredCredentials {
@@ -177,6 +184,19 @@ impl PasswordAuth {
             },
             fingerprint: String::new(),
         })
+    }
+
+    /// The install secret's salt for this username, as the TypeScript server derives it.
+    pub fn login_salt(secret: &[u8], username: &str) -> [u8; 16] {
+        use hmac::Mac;
+        let mut mac =
+            hmac::Hmac::<Sha256>::new_from_slice(secret).expect("hmac accepts any key length");
+        mac.update(b"login-salt\0");
+        mac.update(username.as_bytes());
+        let digest = mac.finalize().into_bytes();
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&digest[..16]);
+        salt
     }
 
     pub fn username(&self) -> &str {

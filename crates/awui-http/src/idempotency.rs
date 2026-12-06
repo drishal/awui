@@ -5,6 +5,7 @@
 //! store bounded (1000 answers of 64 KB at most).
 use std::collections::HashMap;
 use std::sync::Mutex;
+use tokio::sync::Notify;
 
 use sha2::{Digest, Sha256};
 
@@ -61,6 +62,9 @@ struct Entry {
     answer: Option<Answer>,
     /// The request ran and its answer was too big to keep: a repeat is refused, never run again.
     dropped: bool,
+    /// False while the first request still runs: a repeat waits for it, then 409s.
+    done: bool,
+    wake: std::sync::Arc<Notify>,
 }
 
 /// The answers this process remembers.
@@ -80,7 +84,12 @@ pub enum Decision {
     Reused,
     /// The answer was too big to keep: 409, never run again.
     NotKept,
+    /// The first request with this key is still running: a repeat waits, then 409s.
+    InProgress,
 }
+
+/// How long a repeat waits for a request that is still running.
+pub const WAIT_MS: u64 = 30_000;
 
 impl Idempotency {
     pub fn new() -> Self {
@@ -105,9 +114,8 @@ impl Idempotency {
             if let Some(answer) = &seen.answer {
                 return Decision::Replay(answer.clone());
             }
-            // A request still running: there is nothing to replay yet, so run this one too;
-            // the first answer to land is the one kept.
-            return Decision::Run { id };
+            // A request still running: a repeat waits for it instead of running beside it.
+            return Decision::InProgress;
         }
         // Make room before the insert: the oldest answer leaves first.
         while entries.len() >= MAX_ENTRIES {
@@ -128,6 +136,8 @@ impl Idempotency {
                 at: now,
                 answer: None,
                 dropped: false,
+                done: false,
+                wake: std::sync::Arc::new(Notify::new()),
             },
         );
         Decision::Run { id }
@@ -144,6 +154,13 @@ impl Idempotency {
         let Some(entry) = entries.get_mut(id) else {
             return;
         };
+        entry.done = true;
+        entry.wake.notify_waiters();
+        if status >= 500 {
+            // The request ran and failed; the same key may try again.
+            entries.remove(id);
+            return;
+        }
         if body.len() > MAX_BODY_BYTES {
             entry.dropped = true;
             return;
@@ -153,6 +170,21 @@ impl Idempotency {
             body,
             content_type: content_type.to_string(),
         });
+    }
+
+    /// Wait for a first request with this key to finish, at most `WAIT_MS`.
+    pub async fn wait_done(&self, who: &str, key: &str) {
+        let id = format!("{who}\u{0}{key}");
+        let wake = self
+            .entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.get(&id).map(|entry| entry.wake.clone()));
+        if let Some(wake) = wake {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(WAIT_MS), wake.notified())
+                    .await;
+        }
     }
 }
 

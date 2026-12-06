@@ -546,8 +546,19 @@ async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Re
     response
 }
 
+/// The one document that sets its own CSP: the terminal's own page may compile
+/// WebAssembly, which the app's policy never allows.
+fn is_own_csp_document(path: &str) -> bool {
+    (path.starts_with("/api/render/") && path.ends_with("/doc"))
+        || path == "/terminal-shell.html"
+        || (path.starts_with("/api/chats/") && path.ends_with("/form"))
+        || (path.starts_with("/api/rooms/") && path.ends_with("/form"))
+}
+
 /// The headers helmet sets, plus the Date express always sends.
 async fn helmet(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let own_csp = is_own_csp_document(&path);
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     const FIXED: [(&str, &str); 11] = [
@@ -566,10 +577,25 @@ async fn helmet(req: Request, next: Next) -> Response {
         ("x-permitted-cross-domain-policies", "none"),
         ("x-xss-protection", "0"),
     ];
-    for (name, value) in FIXED {
+    // A document with its own policy sets it itself, exactly as helmet is skipped there.
+    if !own_csp {
+        for (name, value) in FIXED {
+            headers.insert(
+                header::HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+    }
+    if path == "/terminal-shell.html" {
         headers.insert(
-            header::HeaderName::from_static(name),
-            HeaderValue::from_static(value),
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; sandbox allow-scripts allow-same-origin",
+            ),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-frame-options"),
+            HeaderValue::from_static("SAMEORIGIN"),
         );
     }
     headers.insert(
@@ -1461,11 +1487,14 @@ async fn open_workspace(State(state): State<AppState>, req: Request) -> Response
     }
 }
 
-/// One query parameter as text.
+/// One query parameter as text: a pair without `=` is skipped, and a value is
+/// decoded as UTF-8 bytes (not one character per byte).
 fn query_param(req: &Request, name: &str) -> Option<String> {
     let query = req.uri().query()?;
     for pair in query.split('&') {
-        let (key, value) = pair.split_once('=')?;
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
         if key == name {
             return Some(percent_decode_text(value));
         }
@@ -1474,32 +1503,32 @@ fn query_param(req: &Request, name: &str) -> Option<String> {
 }
 
 fn percent_decode_text(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
     let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&value[i + 1..i + 3], 16) {
                 Ok(byte) => {
-                    out.push(byte as char);
+                    out.push(byte);
                     i += 3;
                 }
                 Err(_) => {
-                    out.push('%');
+                    out.push(b'%');
                     i += 1;
                 }
             },
             b'+' => {
-                out.push(' ');
+                out.push(b' ');
                 i += 1;
             }
             byte => {
-                out.push(byte as char);
+                out.push(byte);
                 i += 1;
             }
         }
     }
-    out
+    String::from_utf8_lossy(&out).to_string()
 }
 
 /// `POST /api/chats { harnessId, workspaceId }`: a new chat, or a refusal in words.
@@ -1698,7 +1727,7 @@ async fn chat_events(
                 return;
             }
         }
-        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(20_000));
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
@@ -2086,7 +2115,7 @@ fn chat_of(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
 
 /// `PUT /api/settings`: a save waits on the settings writer (not ported yet); the
 /// harness launch fields are machine-only and refused first, as the TypeScript server does.
-async fn put_settings(State(_state): State<AppState>, req: Request) -> Response {
+async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
     let trusted = trusted_of(&req);
     let body = match object_body(req, 1024 * 1024).await {
         Ok(body) => body,
@@ -2103,7 +2132,7 @@ async fn put_settings(State(_state): State<AppState>, req: Request) -> Response 
     {
         return refusal;
     }
-    let Some(file) = awui_core::settings_edit::config_file(_state.config().config_dir.as_deref())
+    let Some(file) = awui_core::settings_edit::config_file(state.config().config_dir.as_deref())
     else {
         return error_response(
             StatusCode::CONFLICT,
@@ -2113,15 +2142,34 @@ async fn put_settings(State(_state): State<AppState>, req: Request) -> Response 
         );
     };
     let patch = body.as_object().cloned().unwrap_or_default();
-    if let Err(error) = awui_core::settings_edit::write_patch(&file, &patch) {
+    // A device must not shut itself out: a remote session cannot move the server to
+    // loopback, drop the host it arrives through, or leave its own login off the list.
+    if let Some(lockout) = device_lockout(&state, trusted.as_ref(), &patch) {
         return error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_settings",
-            &error.0,
+            &lockout,
             None,
         );
     }
-    let values = settings_values(&_state);
+    if let Err(error) = awui_core::settings_edit::write_patch(&file, &patch) {
+        let schema = error.kind == awui_core::settings_edit::SettingsErrorKind::Schema;
+        return error_response(
+            if schema {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            },
+            if schema {
+                "invalid_request"
+            } else {
+                "invalid_settings"
+            },
+            &error.message,
+            None,
+        );
+    }
+    let values = settings_values(&state);
     Json(json!({
         "editable": trusted.as_ref().is_some_and(|trusted| trusted.trust.local),
         "writable": true,
@@ -2441,8 +2489,18 @@ async fn idempotent_run(
             None,
         ));
     }
-    // An upload's body is the file itself: it is not a JSON body to hash or replay.
+    // An upload's body is the file itself, an event stream is not a command: neither
+    // is a JSON body to hash or replay.
     if req.uri().path().starts_with("/api/workspaces/") && req.uri().path().ends_with("/upload") {
+        return Ok(next.run(req).await);
+    }
+    if req.uri().path().starts_with("/api/orchestration/")
+        || req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("text/event-stream"))
+    {
         return Ok(next.run(req).await);
     }
     let (parts, body) = req.into_parts();
@@ -2466,7 +2524,30 @@ async fn idempotent_run(
             .unwrap_or_else(|| "remote".to_string())
     };
     let route = format!("{} {}", method, parts.uri.path());
-    let hash = idempotency::digest(&bytes);
+    // The digest is of the parsed body, so whitespace and key order do not matter.
+    let is_json = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+        .unwrap_or(false);
+    let hash = if is_json {
+        match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value) => {
+                idempotency::digest(serde_json::to_string(&value).unwrap_or_default().as_bytes())
+            }
+            Err(_) => idempotency::digest(&bytes),
+        }
+    } else {
+        idempotency::digest(&bytes)
+    };
     match state.idempotency().begin(&who, &key, &route, &hash) {
         idempotency::Decision::Reused => Err(error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -2474,6 +2555,15 @@ async fn idempotent_run(
             "That Idempotency-Key was used for a different request",
             None,
         )),
+        idempotency::Decision::InProgress => {
+            state.idempotency().wait_done(&who, &key).await;
+            Err(error_response(
+                StatusCode::CONFLICT,
+                "request_in_progress",
+                "That request is still running; wait for its answer instead of sending it again",
+                None,
+            ))
+        }
         idempotency::Decision::NotKept => Err(error_response(
             StatusCode::CONFLICT,
             "idempotency_answer_not_kept",
@@ -2716,7 +2806,7 @@ async fn terminal_events(
             let _ = tx.send(Ok(bytes::Bytes::from(frame))).await;
             return;
         }
-        let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
@@ -2992,13 +3082,14 @@ async fn list_rooms(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
+    // The list route answers an array, as the TypeScript server does.
     let rooms: Vec<Value> = state
         .boards()
         .rooms()
         .iter()
         .map(|room| json!({ "id": room.id, "name": room.name, "topic": room.topic, "archived": room.archived, "workspaceId": room.workspace_id, "workspaceName": room.workspace_name, "memberCount": room.members.len() }))
         .collect();
-    Json(json!({ "rooms": rooms })).into_response()
+    Json(rooms).into_response()
 }
 
 /// `POST /api/rooms { name, workspaceId, members }`: a room and its opening snapshot.
@@ -3165,7 +3256,7 @@ async fn room_events(
         if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() {
             return;
         }
-        let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             heartbeat.tick().await;
@@ -3203,7 +3294,7 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
         if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() {
             return;
         }
-        let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             heartbeat.tick().await;
@@ -4160,6 +4251,84 @@ async fn orchestration_prompts(State(_state): State<AppState>, req: Request) -> 
     )
 }
 
+/// Why a patch would shut the saving device out, or None when it would not.
+fn device_lockout(
+    state: &AppState,
+    trusted: Option<&Trusted>,
+    patch: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    let trusted = trusted?;
+    if on_this_machine(Some(trusted)) {
+        return None;
+    }
+    let config = state.user_config();
+    let current_host = config.as_ref().and_then(|read| read.config.host.clone());
+    let next_host = patch
+        .get("host")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+        .or(current_host);
+    if trusted.trust.kind == HostKind::Lan && next_host.as_deref() != Some("0.0.0.0") {
+        return Some("the server would listen on its own machine only, and this device reaches it over the network; that would lock this device out".to_string());
+    }
+    if trusted.trust.kind == HostKind::Remote {
+        let authority = trusted.trust.authority.clone();
+        let hostname = authority.split(':').next().unwrap_or("").to_string();
+        let allowed = patch
+            .get("allowedHosts")
+            .and_then(|value| value.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .or_else(|| {
+                config
+                    .as_ref()
+                    .and_then(|read| read.config.allowed_hosts.clone())
+            })
+            .unwrap_or_default();
+        let still_allowed = allowed.iter().any(|entry| {
+            if entry.contains(':') {
+                *entry == authority
+            } else {
+                entry.eq_ignore_ascii_case(&hostname)
+            }
+        });
+        if !still_allowed {
+            return Some(format!(
+                "{hostname} would no longer be an allowed host, and this device comes in through it; that would lock this device out"
+            ));
+        }
+        let users = patch
+            .get("allowedTailscaleUsers")
+            .and_then(|value| value.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|value| value.as_str().map(|value| value.to_lowercase()))
+                    .collect::<Vec<_>>()
+            })
+            .or_else(|| {
+                config
+                    .as_ref()
+                    .and_then(|read| read.config.allowed_tailscale_users.clone())
+            })
+            .unwrap_or_default();
+        if !users.is_empty() {
+            let login = trusted
+                .headers
+                .get("tailscale-user-login")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_lowercase();
+            if !users.contains(&login) {
+                return Some("your Tailscale login would no longer be an allowed user; that would lock this device out".to_string());
+            }
+        }
+    }
+    None
+}
+
 /// The JSON error body every failed route sends.
 pub fn error_response(
     status: StatusCode,
@@ -4189,6 +4358,15 @@ async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Re
         "Expected an object body",
         None,
     ))
+}
+
+/// The stream heartbeat: `AWUI_HEARTBEAT_MS` when the launcher sets it, else 20 s.
+fn heartbeat_ms() -> u64 {
+    std::env::var("AWUI_HEARTBEAT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .unwrap_or(20_000)
 }
 
 /// Express's JSON parsers: only a JSON body is read, a malformed one is a 400, and
@@ -4261,12 +4439,21 @@ fn decode_hex(text: &str) -> std::io::Result<Vec<u8>> {
 }
 
 /// The sign-in hash for `AUTH_USERNAME`/`AUTH_PASSWORD`, or the stored credentials file.
-pub fn login_password(config: &ServerConfig) -> Result<Option<Arc<PasswordAuth>>, CredentialError> {
+pub fn login_password(
+    config: &ServerConfig,
+    secret: &[u8],
+) -> Result<Option<Arc<PasswordAuth>>, CredentialError> {
     match &config.login {
-        Some(login) => Ok(Some(Arc::new(PasswordAuth::from_password(
-            &login.username,
-            &login.password,
-        )))),
+        Some(login) => {
+            // Salt from the install secret: the same password keeps the same cookie
+            // fingerprint, so a restart does not sign every device out.
+            let salt = PasswordAuth::login_salt(secret, &login.username);
+            Ok(Some(Arc::new(PasswordAuth::from_password_with_salt(
+                &login.username,
+                &login.password,
+                salt,
+            ))))
+        }
         None => match load_credentials(&config.credentials_file) {
             Ok(creds) => Ok(Some(Arc::new(PasswordAuth::new(creds)?))),
             Err(error) => {
