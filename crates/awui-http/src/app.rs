@@ -1540,11 +1540,16 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let harness_id = body.get("harnessId").and_then(|v| v.as_str()).unwrap_or("");
-    let workspace_id = body
+    let Some(harness_id) = body.get("harnessId").and_then(|v| v.as_str()).filter(|id| !id.is_empty()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harnessId: must be a string", None);
+    };
+    let Some(workspace_id) = body
         .get("workspaceId")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .filter(|id| !id.is_empty())
+    else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "workspaceId: must be a string", None);
+    };
     let Some(adapter) = state.adapter().filter(|adapter| adapter.id == harness_id) else {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -2684,8 +2689,24 @@ async fn create_terminal(
         Ok(body) => body,
         Err(response) => return response,
     };
-    let cols = body.get("cols").and_then(|v| v.as_u64()).unwrap_or(80) as u16;
-    let rows = body.get("rows").and_then(|v| v.as_u64()).unwrap_or(24) as u16;
+    // The schema is strict and bounded: the terminal's own grid, nothing else.
+    let cols = match body.get("cols") {
+        None | Some(serde_json::Value::Null) => 80,
+        Some(value) => match value.as_u64() {
+            Some(cols) if (10..=400).contains(&cols) => cols as u16,
+            _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "cols: must be 10-400", None),
+        },
+    };
+    let rows = match body.get("rows") {
+        None | Some(serde_json::Value::Null) => 24,
+        Some(value) => match value.as_u64() {
+            Some(rows) if (4..=120).contains(&rows) => rows as u16,
+            _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "rows: must be 4-120", None),
+        },
+    };
+    if let Some(extra) = body.as_object().and_then(|object| object.keys().find(|key| !matches!(key.as_str(), "cols" | "rows"))) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", &format!("{extra}: is not a terminal setting"), None);
+    }
     match state
         .terminals()
         .create(&id, std::path::Path::new(&workspace.path), cols, rows)
