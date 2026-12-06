@@ -27,3 +27,4 @@ graphify-out/
 
 # Rust build output (the workspace budgets CARGO_TARGET_DIR, but never commit one)
 /target/
+crates/*/target/
