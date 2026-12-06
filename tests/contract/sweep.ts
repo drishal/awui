@@ -96,7 +96,7 @@ export async function driveRoute(baseUrl: string, route: Route, ctx: SweepContex
 
 export function assertResponse(res: Reply, route: Route): void {
   const expected = responses()[`${route.method} ${route.path}`];
-  expect(expected, `no recorded answer for ${route.method} ${route.path}`).toBeTruthy();
+  if (!expected) throw new Error(`no recorded answer for ${route.method} ${route.path}`);
   expect(res.status, `${route.method} ${route.path}`).toBe(expected.status);
   if (expected.code !== undefined) {
     let code: string | undefined;
