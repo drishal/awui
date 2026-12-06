@@ -5,6 +5,7 @@
 pub mod app;
 pub mod assets;
 pub mod compress;
+pub mod guests;
 pub mod invites;
 pub mod network;
 pub mod security;

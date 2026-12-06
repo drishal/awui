@@ -7,3 +7,4 @@ pub mod pressure;
 pub mod state;
 pub mod theme;
 pub mod user_config;
+pub mod workspaces;

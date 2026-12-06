@@ -11,6 +11,10 @@ use awui_core::config::{
 };
 use awui_core::state::write_json;
 use awui_core::user_config::{UserConfigError, read_user_config};
+use awui_core::workspaces::Workspaces;
+use awui_harness::chats::Chats;
+use awui_harness::fake::FakeAdapter;
+use awui_harness::types::{Capabilities, HarnessStatus};
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
 use awui_http::invites::{InviteStore, invites_file_of};
@@ -142,6 +146,25 @@ async fn run() -> u8 {
         );
     }
 
+    // The folders a chat may work in, resolved once: a replaced root is refused by every route.
+    let (workspaces, warnings) =
+        Workspaces::create(&config.workspace_roots, config.home.clone()).await;
+    for warning in &warnings {
+        eprintln!("awui: {warning}");
+    }
+    if workspaces.root_list().is_empty() {
+        eprintln!("awui: no usable WORKSPACE_ROOTS");
+        return EXIT_CONFIG as u8;
+    }
+    // The harnesses this binary can run today: the deterministic fake, and a row
+    // for every other configured harness that says it is not ported yet.
+    let adapter = config
+        .harnesses
+        .iter()
+        .any(|id| id == "fake")
+        .then(|| FakeAdapter::new(None, None));
+    let harnesses = harness_rows(&config.harnesses, adapter.as_ref());
+    let chats = Arc::new(Chats::new());
     let invites = InviteStore::open(Some(invites_file_of(&config.state_dir)));
     let web = web_assets();
     let log: Arc<dyn Fn(&str) + Send + Sync> =
@@ -153,6 +176,10 @@ async fn run() -> u8 {
         password,
         user_config: settings,
         version: VERSION.to_string(),
+        workspaces: Arc::new(workspaces),
+        chats,
+        harnesses,
+        adapter,
         log,
     };
     let (router, app_state) = build_app(options, invites);
@@ -358,6 +385,47 @@ async fn probe_health(port: u16) -> Option<String> {
     .await
     .ok()
     .flatten()
+}
+
+/// A display name for a built-in harness this binary does not run yet.
+fn display_name_of(id: &str) -> &'static str {
+    match id {
+        "pi" => "Pi",
+        "omp" => "omp",
+        "hermes" => "Hermes",
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "grok" => "Grok Build",
+        "dsh" => "DeepSeek Harness",
+        "awui" => "Awui",
+        _ => "Agent",
+    }
+}
+
+/// The harness rows in the person's configured order: the fake when selected, and
+/// every other harness as unavailable until its adapter is ported.
+fn harness_rows(ids: &[String], fake: Option<&FakeAdapter>) -> Vec<HarnessStatus> {
+    let mut rows = Vec::new();
+    for id in ids {
+        if let Some(fake) = fake.filter(|fake| fake.id == *id) {
+            rows.push(fake.status());
+            continue;
+        }
+        rows.push(HarnessStatus {
+            id: id.clone(),
+            display_name: display_name_of(id).to_string(),
+            available: false,
+            version: None,
+            version_detail: None,
+            reason: Some("This harness is not ported to the Rust server yet".to_string()),
+            warnings: Vec::new(),
+            capabilities: Capabilities::default(),
+            overrides: serde_json::Map::new(),
+            accent: "muted".to_string(),
+        });
+    }
+    rows
 }
 
 /// The web bundle: `AWUI_WEB_DIR`, else a `dist/web` folder in the working directory

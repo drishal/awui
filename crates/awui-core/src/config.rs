@@ -10,6 +10,11 @@ use crate::user_config::{UserConfig, config_env_of};
 
 pub const DEFAULT_PORT: u16 = 4783;
 
+/// The harnesses a server starts with when AWUI_HARNESSES names none.
+pub const DEFAULT_HARNESSES: [&str; 9] = [
+    "pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui",
+];
+
 /// Bad settings (EX_CONFIG): retrying cannot help, so supervisors should not restart on it.
 pub const EXIT_CONFIG: i32 = 78;
 
@@ -102,6 +107,8 @@ pub struct ServerConfig {
     pub workspace_roots: Vec<PathBuf>,
     pub allowed_hosts: Vec<String>,
     pub allowed_tailscale_users: Vec<String>,
+    /// The harnesses this server was built for (AWUI_HARNESSES, else the built-ins).
+    pub harnesses: Vec<String>,
     /// ~/.config/awui (config.yml, theme.yml), or None when ignored.
     pub config_dir: Option<PathBuf>,
     pub theme_file: PathBuf,
@@ -400,6 +407,14 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
             .into_iter()
             .map(|u| u.to_lowercase())
             .collect(),
+        harnesses: {
+            let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
+            if named.is_empty() {
+                DEFAULT_HARNESSES.iter().map(|id| id.to_string()).collect()
+            } else {
+                named
+            }
+        },
         theme_file_explicit: explicit_theme.is_some(),
         theme_file,
         config_dir,
