@@ -1,0 +1,3 @@
+[net]
+# Fetch git dependencies with the CLI so mirrors and proxies work like git does.
+git-fetch-with-cli = true
