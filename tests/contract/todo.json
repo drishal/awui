@@ -12,11 +12,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/bootstrap",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/bot-memory/about",
       "reason": "not yet driven by a contract case"
     },
@@ -547,37 +542,7 @@
     },
     {
       "method": "GET",
-      "path": "/api/invites",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/invites",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/invites/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/invites/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/limits",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/login",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/logout",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -978,11 +943,6 @@
     {
       "method": "GET",
       "path": "/api/sessions/search",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/settings",
       "reason": "not yet driven by a contract case"
     },
     {
