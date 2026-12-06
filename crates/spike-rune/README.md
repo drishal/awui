@@ -113,7 +113,7 @@ Status: **done**, **partial** (with the reason), **missing** (with the reason).
 | Small diff block with +/− colours | done | Hand-drawn rows (add = `ok` tint, remove = `danger` tint). The kit's full `DiffView` exists and was not used: the spec asks for a small block, and `DiffView` needs a `DiffState` in the app. |
 | Auto-scroll at bottom | done | `ScrollSpec::stick_bottom()`, with a spacer as the last row so the dock never covers the tail. |
 | Glass composer dock, blur 12 px + saturate, over the moving transcript | partial | `backdrop_blur(6.0)` is the CSS 12 px blur (σ = radius/2). Saturation has no Rune equivalent on a backdrop pass: the tint stands in for it. Blur drops while streaming/scrolling, returns 600 ms after; the solid tier plus a `no blur` tag shows while gated. |
-| IME-capable input | done | `rune_edit::TextEdit` + Rune's Wayland `zwp_text_input_v3` bridge (see "IME" below). Not exercised with a live IME on this box: fcitx5/ibus are not installed here. |
+| IME-capable input | partial | `rune_edit::TextEdit` in a `TextInput`, with Rune's own Wayland `zwp_text_input_v3` bridge behind it (see "IME" below). No seat and no fcitx5/ibus on this box, so a composition session could not be driven; the preedit/commit path is Rune's code, not this app's. |
 | Right column ~340 px | done | 340 px, one growth stack, scrollable. |
 | Tool card: chevron, click/Space expand, spring unfurl, measured height, content fade | done | Column is a growth stack; the body is a row whose height glides on awui's `--spring` and is measured, and the chevron is a rotated vector path (never a scaled glyph). |
 | Liquid progress bar: `--filled` spring, surface wave/meniscus, ring swell, loop 0–100 | partial | The fill springs on awui's `--spring` and loops 0 ↔ 100 % every 2.4 s with a meniscus cap. The CSS `fluid-surface`/`ring-swell` keyframes are not ported 1:1: the meniscus is a static lighter cap, and the ring's swell is a plain arc. Reason: those are CSS keyframe effects on an `@property`; reproducing them needs one more custom-animation pass, which the spike did not need to judge the kit. |
@@ -136,17 +136,20 @@ Status: **done**, **partial** (with the reason), **missing** (with the reason).
 
 ## IME on Wayland
 
-Rune's Wayland host implements `zwp_text_input_v3` itself (`crates/rune/src/platform/ime/`): it
+Rune's Wayland host implements `zwp_text_input_v3` itself (`crates/rune/src/platform/ime/`), binding
+it per seat. It
 enables the text-input on focus, forwards `preedit_string`/`commit_string`/`delete_surrounding_text`
 into `rune_edit::TextEdit`, and puts the preedit key into the field so the caret and the selection
 follow the composition. `Return` and `Escape` during a composition stay inside the input method
 (`crates/rune/README.md`, "Key routing" steps 1 and 10). Nothing in this app has to opt in; the
 composer is an ordinary focused `TextInput`.
 
-**Not verified here**: fcitx5 and ibus are not installed on this box, so a real composition session
-was not driven. A Wayland seat and `WAYLAND_DEBUG=1` (looking for `zwp_text_input_v3.commit_string`)
-are what the owner should watch on Hyprland. X11 IME goes through winit's own XIM path; Rune's own
-IME work is the Wayland one.
+**Not verified here, and precisely why**: this box has no seat. Headless Weston advertises
+`zwp_text_input_manager_v1` but creates no keyboard/seat, so a `WAYLAND_DEBUG=1` trace of a 4 s run
+shows the global and **no** `zwp_text_input_v3` object at all (Rune binds the text input per seat).
+fcitx5 and ibus are not installed either. On Hyprland, run with `WAYLAND_DEBUG=1` and look for
+`zwp_text_input_v3.enable` / `.set_cursor_rectangle` / `.commit`, then type with fcitx5 in the
+composer. X11 IME goes through winit's own XIM path; Rune's own IME work is the Wayland one.
 
 ## Measurements (software rendering on a headless box; not representative of a real GPU)
 
