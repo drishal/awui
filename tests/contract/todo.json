@@ -2,16 +2,6 @@
   "todo": [
     {
       "method": "GET",
-      "path": "/api/awui/settings",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/awui/settings",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/bot-memory/about",
       "reason": "not yet driven by a contract case"
     },
@@ -88,21 +78,6 @@
     {
       "method": "POST",
       "path": "/api/chats/:id/dispose",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/chats/:id/events",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/chats/:id/git",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/chats/:id/git/diff",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -217,46 +192,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/chats/link/:key",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/devices",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/harness-marks/:id.png",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/harnesses",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/harnesses/:id/check",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/harnesses/:id/models",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/harnesses/:id/sessions",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/harnesses/:id/status",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/heartbeats",
       "reason": "not yet driven by a contract case"
     },
@@ -268,16 +203,6 @@
     {
       "method": "GET",
       "path": "/api/images/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/limits",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/mcp/inventory",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -342,17 +267,7 @@
     },
     {
       "method": "GET",
-      "path": "/api/orchestration/prompts",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/orchestration/tools",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/overview/events",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -382,52 +297,12 @@
     },
     {
       "method": "GET",
-      "path": "/api/presets",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/prompts",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/prompts/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/push/key",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/races",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/races/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/races/:id/members/:chatId/diff",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/rooms",
       "reason": "not yet driven by a contract case"
     },
     {
       "method": "GET",
       "path": "/api/rooms/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/rooms/:id/events",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -467,11 +342,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/rooms/:id/usage",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/routines",
       "reason": "not yet driven by a contract case"
     },
@@ -492,198 +362,13 @@
     },
     {
       "method": "GET",
-      "path": "/api/sessions/browse",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/sessions/handover",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/sessions/preview",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/sessions/reclaim",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/sessions/resume-command",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/sessions/search",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/settings/harness-marks/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/settings/harness-marks/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/settings/normalizer/test",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/settings/restart",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/team-pages/:kind/:ownerId",
       "reason": "not yet driven by a contract case"
     },
     {
       "method": "GET",
-      "path": "/api/theme",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/themes",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/themes/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/themes/:id/file",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/usage",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/workspaces/:id/direnv-allow",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/file",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/files",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/github",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/workspaces/:id/github/checks",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/github/pr",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/workspaces/:id/icon",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/logo",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/media",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/pr-stack",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/workspaces/:id/pr-stack/:stackId",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/pr-tour",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/project-config",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/project-skills",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/search",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/workspaces/:id/terminal/:termId",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/terminal/:termId/events",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/workspaces/:id/upload",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/:id/worktrees",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/workspaces/:id/worktrees/:treeId",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/workspaces/:id/worktrees/:treeId/archive",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/workspaces/:id/worktrees/:treeId/setup",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/workspaces/browse",
-      "reason": "not yet driven by a contract case"
+      "reason": "TS server answers 500 internal when no PR is present; need a repo with a real PR fixture before asserting a stable contract"
     },
     {
       "method": "GET",
