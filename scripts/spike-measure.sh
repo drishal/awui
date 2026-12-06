@@ -35,12 +35,21 @@ cleanup() {
 trap cleanup EXIT
 
 children_of() {
-  local parent="$1" dir child ppid
-  for dir in /proc/[0-9]*; do
-    child="${dir##*/}"
-    [[ -r "$dir/stat" ]] || continue
-    ppid=$(awk '{print $4}' "$dir/stat" 2>/dev/null || echo "")
-    if [[ "$ppid" == "$parent" ]]; then
+  local parent="$1" child
+  declare -A parents=()
+  local stat pid rest state ppid
+  # One pass over /proc with bash builtins: spawning awk per process would take
+  # seconds and would stretch the one-second sampling interval.
+  for stat in /proc/[0-9]*/stat; do
+    [[ -r "$stat" ]] || continue
+    pid="${stat#/proc/}"; pid="${pid%/stat}"
+    IFS= read -r rest <"$stat" || continue
+    rest="${rest##*) }"
+    read -r state ppid _ <<<"$rest"
+    parents[$pid]="$ppid"
+  done
+  for child in "${!parents[@]}"; do
+    if [[ "${parents[$child]}" == "$parent" ]]; then
       printf '%s\n' "$child"
       children_of "$child"
     fi
@@ -54,11 +63,16 @@ rss_of() { awk '/^Rss:/ {print $2; exit}' "/proc/$1/smaps_rollup" 2>/dev/null ||
 HZ=$(getconf CLK_TCK)
 START_MS=$(date +%s%3N)
 for ((i=1; i<=SECONDS_TO_SAMPLE; i++)); do
+  SAMPLE_START_MS=$(date +%s%3N)
   mapfile -t PIDS < <({ printf '%s\n' "$PID"; children_of "$PID"; } | sort -nu)
   for p in "${PIDS[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$p" "$(pss_of "$p")" "$(rss_of "$p")" "$(ticks_of "$p")" >>"$WORK/samples"
   done
-  if ((i < SECONDS_TO_SAMPLE)); then sleep 1; fi
+  if ((i < SECONDS_TO_SAMPLE)); then
+    SAMPLE_END_MS=$(date +%s%3N)
+    REMAINING=$((1000 - SAMPLE_END_MS + SAMPLE_START_MS))
+    if ((REMAINING > 0)); then sleep "$(awk -v ms="$REMAINING" 'BEGIN {printf "%.3f", ms/1000}')"; fi
+  fi
 done
 END_MS=$(date +%s%3N)
 ELAPSED=$(awk -v a="$START_MS" -v b="$END_MS" 'BEGIN { d=(b-a)/1000; print (d > 0 ? d : 1) }')
