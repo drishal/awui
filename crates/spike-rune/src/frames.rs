@@ -8,8 +8,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
-/// How many frame intervals the window keeps: two seconds at 120 Hz.
-pub const WINDOW: usize = 240;
+/// The window the summary covers, in seconds.
+pub const WINDOW_SECONDS: f64 = 2.0;
 
 /// One drawn frame's report.
 #[derive(Clone, Copy, Debug)]
@@ -39,8 +39,8 @@ pub struct Snapshot {
 /// The last two seconds of intervals, plus a lifetime missed-frame count.
 #[derive(Debug)]
 pub struct FrameStats {
+    /// `(at, interval_ms)` for the last few seconds; older samples are dropped on push.
     samples: Vec<FrameSample>,
-    intervals: Vec<f64>,
     missed: u64,
     last_at: Option<f64>,
     started: Option<f64>,
@@ -49,8 +49,7 @@ pub struct FrameStats {
 impl FrameStats {
     pub fn new() -> FrameStats {
         FrameStats {
-            samples: Vec::with_capacity(WINDOW),
-            intervals: Vec::with_capacity(WINDOW),
+            samples: Vec::with_capacity(256),
             missed: 0,
             last_at: None,
             started: None,
@@ -73,20 +72,27 @@ impl FrameStats {
                     self.missed += (interval / period).round().max(2.0) as u64 - 1;
                 }
             }
-            self.intervals.push(interval);
-            if self.intervals.len() > WINDOW {
-                self.intervals.remove(0);
-            }
         }
-        self.samples.push(FrameSample { at: start, interval_ms: interval, refresh_hz });
-        if self.samples.len() > WINDOW {
+        self.samples.push(FrameSample { at, interval_ms: interval, refresh_hz });
+        // A two-second window whatever the refresh rate: 240 frames at 120 Hz, 120 at 60.
+        while self.samples.first().is_some_and(|s| s.at < at - WINDOW_SECONDS) {
             self.samples.remove(0);
         }
     }
 
+    /// The intervals inside the last `WINDOW_SECONDS`, oldest first.
+    fn window(&self) -> Vec<f64> {
+        let end = self.samples.last().map_or(0.0, |s| s.at);
+        self.samples
+            .iter()
+            .filter(|s| s.at >= end - WINDOW_SECONDS && s.interval_ms > 0.0)
+            .map(|s| s.interval_ms)
+            .collect()
+    }
+
     /// The summary over the retained window.
     pub fn snapshot(&self) -> Snapshot {
-        let mut sorted = self.intervals.clone();
+        let mut sorted = self.window();
         sorted.sort_by(f64::total_cmp);
         let pick = |q: f64| -> f64 {
             if sorted.is_empty() {
@@ -110,7 +116,6 @@ impl FrameStats {
 
     pub fn reset(&mut self) {
         self.samples.clear();
-        self.intervals.clear();
         self.missed = 0;
         self.last_at = None;
         self.started = None;
@@ -156,6 +161,7 @@ mod tests {
             let _ = dt;
         }
         let snap = s.snapshot();
+        // 0.99 s of samples fall inside the two-second window, minus the first frame's zero.
         assert_eq!(snap.frames, 99);
         assert!((snap.p50_ms - 10.0).abs() < 0.01, "p50 {}", snap.p50_ms);
         assert!((snap.max_ms - 10.0).abs() < 0.01, "max {}", snap.max_ms);
@@ -173,12 +179,16 @@ mod tests {
     }
 
     #[test]
-    fn the_window_keeps_the_last_two_seconds() {
-        let mut s = FrameStats::new();
-        for i in 0..1000 {
-            s.push(i as f64 / 100.0, Some(100.0));
+    fn the_window_keeps_the_last_two_seconds_at_any_rate() {
+        for rate in [60.0f64, 120.0] {
+            let mut s = FrameStats::new();
+            let frames = (10.0 * rate) as usize;
+            for i in 0..frames {
+                s.push(i as f64 / rate, Some(rate));
+            }
+            let n = s.snapshot().frames;
+            assert!((n as f64 - 2.0 * rate).abs() <= 2.0, "{rate} Hz keeps two seconds: {n} frames");
         }
-        assert!(s.snapshot().frames <= WINDOW);
     }
 
     #[test]
