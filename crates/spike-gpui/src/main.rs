@@ -1,6 +1,8 @@
 // spike-gpui: Phase 0 demo screen (GPUI + gpui-component via gpui-kit).
 mod app;
+mod feed;
 mod flags;
+mod md;
 mod shot;
 mod stats;
 mod theme;
@@ -66,8 +68,12 @@ fn main() {
             ..Default::default()
         };
         let flags_for_view = flags.clone();
-        let (_, view) = gpui_kit::open_window(options, cx, |_, cx| {
-            cx.new(|cx| Demo::new(flags_for_view, cx))
+        let (_, view) = gpui_kit::open_window(options, cx, |window, cx| {
+            let input = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .placeholder("Message the agent…")
+            });
+            cx.new(|cx| Demo::new(flags_for_view, input, cx))
         })
         .expect("failed to open window");
         let overlay = view.clone();

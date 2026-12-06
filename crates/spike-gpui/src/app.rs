@@ -1,17 +1,27 @@
-// Root view: three-column skeleton, FPS overlay, key handling, bench/shot exits.
+// Root view: inbox, streaming transcript, composer; FPS overlay, keys, bench/shot.
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, Context, Div, FocusHandle, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Render, Stateful, Styled, Window, div, hsla, px,
+    App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, Stateful, Styled, WeakEntity, Window, div, hsla, px,
+    uniform_list,
 };
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
+use crate::feed::{self, CHARS_PER_TICK, MAX_MESSAGES, SCRIPT, TICK};
 use crate::flags::Flags;
+use crate::md;
 use crate::shot;
 use crate::stats::{FrameStats, FrameSummary};
 use crate::theme;
 
 gpui_kit::actions!(spike, [ToggleOverlay, ToggleReducedMotion, ToggleStream]);
+
+pub struct ChatMsg {
+    pub source: String,
+}
 
 pub struct Demo {
     flags: Flags,
@@ -22,28 +32,107 @@ pub struct Demo {
     start: Instant,
     shot_done: bool,
     bench_done: bool,
-    focus_a: FocusHandle,
-    focus_b: FocusHandle,
-    focus_c: FocusHandle,
-    focus_d: FocusHandle,
+    inbox: Rc<Vec<feed::InboxRow>>,
+    messages: Vec<ChatMsg>,
+    script_ix: usize,
+    feed_bytes: usize,
+    scroller: Entity<MessageScrollerState>,
+    input: Entity<InputState>,
+    focus_inbox: FocusHandle,
+    focus_side: FocusHandle,
 }
 
 impl Demo {
-    pub fn new(flags: Flags, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        flags: Flags,
+        input: Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
+        cx.set_reduce_motion(flags.reduced_motion);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if this.update(cx, |v, cx| v.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Demo {
             reduced_motion: flags.reduced_motion,
-            overlay: true,
             stream_paused: flags.no_stream,
+            overlay: true,
             stats: FrameStats::new(),
             start: Instant::now(),
             shot_done: false,
             bench_done: false,
-            focus_a: cx.focus_handle(),
-            focus_b: cx.focus_handle(),
-            focus_c: cx.focus_handle(),
-            focus_d: cx.focus_handle(),
+            inbox: Rc::new(feed::inbox_rows()),
+            messages: vec![ChatMsg {
+                source: String::new(),
+            }],
+            script_ix: 0,
+            feed_bytes: 0,
+            scroller,
+            input,
+            focus_inbox: cx.focus_handle(),
+            focus_side: cx.focus_handle(),
             flags,
         }
+    }
+
+    /// One synthetic tick: append characters, roll messages, cap the list.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.stream_paused {
+            return;
+        }
+        let script = SCRIPT[self.script_ix % SCRIPT.len()];
+        let rest = &script[self.feed_bytes.min(script.len())..];
+        let chunk: String = rest.chars().take(CHARS_PER_TICK).collect();
+        if let Some(last) = self.messages.last_mut() {
+            last.source.push_str(&chunk);
+        }
+        self.feed_bytes += chunk.len();
+        if self.feed_bytes >= script.len() {
+            self.script_ix += 1;
+            self.feed_bytes = 0;
+            self.messages.push(ChatMsg {
+                source: String::new(),
+            });
+            let overflow = self.messages.len().saturating_sub(MAX_MESSAGES);
+            if overflow > 0 {
+                self.messages.drain(..overflow);
+            }
+            let n = self.messages.len();
+            self.scroller.update(cx, |s, cx| {
+                s.reset(n, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn send_composer(&mut self, window: &mut Window, cx: &mut App) {
+        let text = self
+            .input
+            .read_with(cx, |s, _| s.value().to_string());
+        if text.is_empty() {
+            return;
+        }
+        self.input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        self.messages.push(ChatMsg {
+            source: format!("**You**\n\n{text}"),
+        });
+        let overflow = self.messages.len().saturating_sub(MAX_MESSAGES);
+        if overflow > 0 {
+            self.messages.drain(..overflow);
+        }
+        let n = self.messages.len();
+        self.scroller.update(cx, |s, cx| {
+            s.reset(n, cx);
+        });
+        cx.notify(self.scroller.entity_id());
     }
 
     fn frame_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -59,9 +148,8 @@ impl Demo {
             }
             return;
         }
-        if self.overlay {
-            window.request_animation_frame();
-        }
+        // The stream, the pulse, and the overlay all need fresh frames.
+        window.request_animation_frame();
         if let Some(path) = self.flags.shot.clone() {
             let after = Duration::from_millis(self.flags.shot_after_ms);
             if !self.shot_done && now.duration_since(self.start) >= after {
@@ -78,7 +166,7 @@ impl Demo {
         }
     }
 
-    fn overlay_box(&self, window: &mut Window, cx: &mut App) -> Div {
+    fn overlay_box(&mut self, window: &mut Window, cx: &mut App) -> Div {
         let s = self.stats.summary();
         let hz = window
             .refresh_interval(cx)
@@ -127,22 +215,164 @@ impl Demo {
             )))
     }
 
-    fn pane(&self, id: &'static str, handle: &FocusHandle, label: &str, w: f32) -> Stateful<Div> {
+    fn inbox_panel(&self, now: Instant) -> Stateful<Div> {
+        let inbox = self.inbox.clone();
+        // 2.6 s shared working clock, awui's --dur-pulse.
+        let phase = now.duration_since(self.start).as_secs_f32() % 2.6 / 2.6;
+        let pulse = 1.0 - 0.45 * (std::f32::consts::PI * phase).sin().powi(2);
+        let list = uniform_list("inbox", inbox.len(), move |range, _window, _cx| {
+            range
+                .map(|ix| {
+                    let row = &inbox[ix];
+                    let dot = if row.working {
+                        div()
+                            .w(px(8.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(theme::OK)
+                            .opacity(pulse)
+                    } else {
+                        div()
+                            .w(px(8.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(theme::BORDER)
+                    };
+                    div()
+                        .h(px(56.))
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.))
+                        .child(div().mt(px(5.)).child(dot))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .font_family("Inter")
+                                        .text_size(px(12.))
+                                        .text_color(theme::TEXT)
+                                        .child(row.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("Inter")
+                                        .text_size(px(11.))
+                                        .text_color(theme::MUTED)
+                                        .child(row.subtitle.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family("JetBrains Mono")
+                                .text_size(px(11.))
+                                .text_color(theme::MUTED)
+                                .child(row.time.clone()),
+                        )
+                })
+                .collect::<Vec<_>>()
+        });
         div()
-            .id(id)
-            .track_focus(handle)
+            .id("inbox")
+            .track_focus(&self.focus_inbox)
             .tab_index(0)
-            .w(px(w))
+            .w(px(300.))
+            .h_full()
+            .bg(theme::SURFACE)
+            .border_r_1()
+            .border_color(theme::BORDER)
+            .focus(|s| s.border_color(theme::ACCENT))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .font_family("Inter")
+                    .text_size(px(11.))
+                    .text_color(theme::MUTED)
+                    .child(format!("Sessions · {}", self.inbox.len())),
+            )
+            .child(div().flex_1().child(list))
+    }
+
+    fn transcript(&self, weak: WeakEntity<Demo>) -> MessageScroller {
+        MessageScroller::new("transcript", self.scroller.clone(), move |ix, window, cx| {
+            let source = weak
+                .update(cx, |v, _| v.messages.get(ix).map(|m| m.source.clone()))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            div()
+                .w_full()
+                .px(px(10.))
+                .py(px(6.))
+                .child(md::render_message(&source, window, cx))
+        })
+    }
+
+    fn composer(&self, submit: WeakEntity<Demo>) -> Stateful<Div> {
+        // Solid glass fallback: the kit has no backdrop blur (step 4 tags it).
+        // Enter propagates out of the single-line input, so the dock handles
+        // submit here, where a window is available to clear the field.
+        div()
+            .id("composer")
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.key == "enter" {
+                    submit
+                        .update(cx, |v, cx| v.send_composer(window, cx))
+                        .ok();
+                }
+            })
+            .m(px(8.))
+            .rounded(px(8.))
+            .bg(theme::SURFACE_2)
+            .border_1()
+            .border_color(theme::BORDER)
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(Input::new(&self.input)))
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(10.))
+                            .text_color(theme::MUTED)
+                            .border_1()
+                            .border_color(theme::BORDER)
+                            .rounded(px(4.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .child("no blur".to_string()),
+                    ),
+            )
+    }
+
+    fn side_panel(&self) -> Stateful<Div> {
+        div()
+            .id("side")
+            .track_focus(&self.focus_side)
+            .tab_index(0)
+            .w(px(340.))
             .h_full()
             .p(px(8.))
             .bg(theme::SURFACE)
-            .border_1()
+            .border_l_1()
             .border_color(theme::BORDER)
             .focus(|s| s.border_color(theme::ACCENT))
             .font_family("Inter")
             .text_size(px(12.))
             .text_color(theme::TEXT_2)
-            .child(label.to_string())
+            .child("cards (step 4)".to_string())
     }
 
     pub fn toggle_overlay(&mut self, cx: &mut Context<Self>) {
@@ -152,6 +382,7 @@ impl Demo {
 
     pub fn toggle_reduced(&mut self, cx: &mut Context<Self>) {
         self.reduced_motion = !self.reduced_motion;
+        cx.set_reduce_motion(self.reduced_motion);
         cx.notify();
     }
 
@@ -164,56 +395,19 @@ impl Demo {
 impl Render for Demo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame_tick(window, cx);
-        self.frame_tick(window, cx);
-        let mut root = div()
-            .size_full()
-            .bg(theme::BG)
-            .text_color(theme::TEXT)
-            .font_family("Inter")
-            .flex()
-            .flex_row();
-        root = root.child(self.pane("inbox", &self.focus_a, "inbox · 300 rows (step 3)", 300.));
+        let now = Instant::now();
+        let weak = cx.weak_entity();
+        let mut root = div().size_full().bg(theme::BG).flex().flex_row();
+        root = root.child(self.inbox_panel(now));
         let center = div()
             .flex_1()
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("transcript")
-                    .track_focus(&self.focus_b)
-                    .tab_index(0)
-                    .flex_1()
-                    .p(px(8.))
-                    .bg(theme::BG)
-                    .focus(|s| s.border_color(theme::ACCENT))
-                    .border_1()
-                    .border_color(theme::BG)
-                    .font_family("Inter")
-                    .text_size(px(13.))
-                    .text_color(theme::TEXT_2)
-                    .child("transcript (step 3)".to_string()),
-            )
-            .child(
-                div()
-                    .id("composer")
-                    .track_focus(&self.focus_c)
-                    .tab_index(0)
-                    .h(px(64.))
-                    .m(px(8.))
-                    .p(px(8.))
-                    .rounded(px(8.))
-                    .bg(theme::SURFACE_2)
-                    .border_1()
-                    .border_color(theme::BORDER)
-                    .focus(|s| s.border_color(theme::ACCENT))
-                    .font_family("Inter")
-                    .text_size(px(13.))
-                    .text_color(theme::MUTED)
-                    .child("composer (step 3)".to_string()),
-            );
+            .child(div().flex_1().child(self.transcript(weak.clone())))
+            .child(self.composer(weak));
         root = root.child(center);
-        root = root.child(self.pane("side", &self.focus_d, "cards (step 4)", 340.));
+        root = root.child(self.side_panel());
         if self.overlay {
             root = root.child(self.overlay_box(window, cx));
         }
