@@ -176,14 +176,15 @@ real GPU.
 | Idle CPU, same 30 s | **3.1 %** of one core (92 ticks at 100 Hz) | `/proc/<pid>/stat` |
 | PSS while streaming, 30 s | **141.7 MiB** peak (145 072 KiB) | `/proc/<pid>/smaps_rollup`, sampled 1 Hz |
 | CPU while streaming (software raster, 2560×1600) | ~16 % of one core | `/proc/<pid>/stat` |
-| `--bench 30` (headless runtime, app CPU only) | p50 **0.31 ms**, p95 1.50, p99 1.75, max 4.60; 0 frames over the 16.67 ms budget; 1 480 "fps" = 1/frame-cost | `spike-rune --bench 30` |
+| `--bench 30` (headless runtime, app CPU only), awui-look layout | p50 **1.31 ms**, p95 1.86, p99 2.09, max 24.3; 2 frames over the 16.67 ms budget; 889 "fps" = 1/frame-cost | `spike-rune --bench 30` |
 | `--bench 1 --no-stream` | p50 1.27 ms, p95 3.03, max 4.53 | same |
 | Windowed frame CPU, 1280×800 at scale 2 (lavapipe) | p50 34–41 ms, p95 48–79 ms | Rune's `--native --snap` summary |
 
 Read the two frame-time rows together: `--bench` is the app's own build + layout + instance work with
 no rasterization, and the windowed numbers add lavapipe filling 2560×1600 device pixels. **Neither
 says anything about 120 Hz on a real GPU.** What it does say is that the app's own per-frame CPU cost
-is 0.3 ms (p50) even while a 40 token/s stream re-runs the view 40 times a second.
+is 1.3 ms (p50) in the awui-look layout even while a 40 chunks/s stream re-runs the view 40
+times a second (the earlier, plainer layout measured 0.31 ms).
 
 Idle CPU is not zero because the demo deliberately keeps loops running (the 2.4 s liquid bar, the
 1.8 s context ring, the 5 Hz overlay refresh). With F12 pressed and `--no-stream`, Rune still wakes
