@@ -442,51 +442,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/guest",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/guest/history",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/guest/messages",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/guests/:harnessId/:nativeId",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/guests/:harnessId/:nativeId",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/guests/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/guests/:id/messages/:messageId/dismiss",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/guests/:id/messages/:messageId/send",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/guests/redeem",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/harness-marks/:id.png",
       "reason": "not yet driven by a contract case"
     },
@@ -897,11 +852,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/sessions",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
       "path": "/api/sessions/browse",
       "reason": "not yet driven by a contract case"
     },
@@ -1203,11 +1153,6 @@
     {
       "method": "POST",
       "path": "/api/workspaces/open",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/page-guest/:token",
       "reason": "not yet driven by a contract case"
     },
     {
