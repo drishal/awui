@@ -16,7 +16,7 @@ use std::time::Duration;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, LoopSpec, TextEdit, Tx, Waker};
 use rune_kit::{Kit, PaletteSeed};
 
-use crate::feed::{Message, Row, Stream};
+use crate::feed::{Message, Row};
 use crate::theme::Theme;
 
 /// Where the transcript last scrolled: a wall-clock instant, since `El::on_scroll_offset`
@@ -54,13 +54,19 @@ struct State {
     rows: Vec<Row>,
     messages: Vec<Message>,
     draft: TextEdit,
-    stream: Option<Stream>,
-    turn: usize,
-    next_turn_at: f64,
-    paused: bool,
-    no_stream: bool,
+    /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
+    player: feed::Player,
     /// The tool card's body is open.
     card_open: bool,
+    /// The chat's tool row is open (the transcript's own spring disclosure).
+    tool_open: bool,
+    /// The spike panel on the right (F9): every spike-only demo lives there, closed by default.
+    spike_open: bool,
+    /// The sidebar's three session groups, folded by their own heads, and the list they make.
+    folded: [bool; 3],
+    items: Vec<feed::SidebarItem>,
+    /// Which of the demo's open tabs is shown.
+    active_tab: usize,
     /// The liquid bar's fill target (springs to it), and when it steps.
     progress: f32,
     progress_up: bool,
@@ -100,21 +106,32 @@ impl State {
             fg: theme.text,
             accent: theme.accent,
         });
+        // The kit's own ramp is 13/14; awui's chat is 14.5 on a 1.62 line and its code 12.5.
+        let mut kit = kit;
+        kit.ty.body = theme::body();
+        kit.ty.body_medium = theme::body_medium();
+        kit.ty.ui = theme::small();
+        kit.ty.ui_medium = theme::small();
+        kit.ty.mono = theme::mono();
+        kit.ty.small = theme::label();
         let mut draft = TextEdit::new("");
         draft.focused = true;
         let effort = effort::initial_state(EFFORT_STOPS[2], &EFFORT_STOPS);
+        let rows = feed::inbox(300);
+        let folded = [false; 3];
         State {
             theme,
             kit,
-            rows: feed::inbox(300),
+            items: feed::sidebar_items(&rows, folded),
+            rows,
             messages: feed::seed_transcript(),
             draft,
-            stream: None,
-            turn: 0,
-            next_turn_at: 0.0,
-            paused: false,
-            no_stream: false,
+            player: feed::Player::new(),
             card_open: false,
+            tool_open: false,
+            spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
+            folded,
+            active_tab: 0,
             progress: 0.12,
             progress_up: true,
             progress_at: 0.0,
@@ -126,7 +143,7 @@ impl State {
             approvals: demo_approvals(),
             flown: false,
             menu_open: false,
-            model: "opus-4.6",
+            model: "deepseek-v4.1-flash",
             overlay: true,
             reduced: false,
             ripple: None,
@@ -139,7 +156,7 @@ impl State {
 
     fn streaming(&self) -> bool {
         // A paused run draws nothing new, so it does not hold the blur off.
-        self.stream.is_some() && !self.paused
+        self.player.typing()
     }
 
     /// Seconds since the transcript last scrolled (wall clock: the scroll handler has no state).
@@ -151,77 +168,37 @@ impl State {
         (millis_now() as f64 - at as f64) / 1000.0
     }
 
+    /// Fold or unfold one of the sidebar's groups.
+    fn toggle_fold(&mut self, group: usize) {
+        if let Some(folded) = self.folded.get_mut(group) {
+            *folded = !*folded;
+        }
+        self.items = feed::sidebar_items(&self.rows, self.folded);
+    }
+
     /// The glass gate: no blur while a run streams or a scroll is settling (600 ms), as
     /// `backdrop-live.ts` does.
     fn blur_sigma(&self) -> f32 {
         // A still page (`--no-stream`, or a paused run) never needs the gate: nothing moves.
-        let moving = self.streaming() || (!self.no_stream && !self.paused && self.since_scroll() < 0.6);
+        let moving = self.streaming() || (!self.player.no_stream && !self.player.paused && self.since_scroll() < 0.6);
         if moving { 0.0 } else { 6.0 }
-    }
-
-    fn next_turn(&mut self, t: f64) {
-        let (prompt, answer) = feed::next_turn(self.turn);
-        self.turn += 1;
-        // A turn that is still streaming is cut short, as a queued send would be.
-        if let Some(stream) = &mut self.stream {
-            if let Some(last) = self.messages.last_mut() {
-                stream.finish(last.tail_markdown());
-            }
-        }
-        feed::push_capped(&mut self.messages, prompt);
-        self.stream = Some(Stream::new(answer_text(&answer)));
-        feed::push_capped(&mut self.messages, answer);
-        self.next_turn_at = t + feed::TURN_SECONDS;
-    }
-}
-
-/// The Markdown source of a scripted answer.
-fn answer_text(m: &Message) -> &str {
-    match m.parts.first() {
-        Some(feed::Part::Markdown(s)) => s,
-        _ => "",
     }
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let dt = (t - s.now).max(0.0).min(0.25);
-    let first = s.now == 0.0;
     s.now = t;
     s.scale_hint = tx.scale();
     let mut changed = false;
 
-    // Stream: land the tokens this frame bought, then a turn every six seconds.
-    if !s.no_stream && !s.paused {
-        if let Some(mut stream) = s.stream.take() {
-            let mut text = String::new();
-            let done = {
-                let tail = s.messages.last_mut().map(|m| {
-                    let t = m.tail_markdown();
-                    (stream.advance(dt as f32, t), t.len())
-                });
-                let _ = &mut text;
-                tail.map(|(d, _)| d).unwrap_or(true)
-            };
-            if done {
-                // The tool card's diff lands with the settled answer.
-                if let Some(last) = s.messages.last_mut() {
-                    if last.parts.len() == 1 && s.turn % 2 == 0 {
-                        last.parts.push(feed::Part::Diff(feed::demo_diff()));
-                    }
-                }
-            } else {
-                s.stream = Some(stream);
-            }
-            changed = true;
-        }
-        if t >= s.next_turn_at || first {
-            s.next_turn(t.max(feed::TURN_SECONDS));
-            changed = true;
-        }
-        if s.stream.is_some() {
+    // Stream: one frame of the demo clock. It lands this frame's tokens in the answer's own
+    // message, and the next turn starts only after that answer settled plus the pause.
+    if !s.player.no_stream && !s.player.paused {
+        changed |= s.player.tick(&mut s.messages, t, dt as f32);
+        if s.player.typing() {
             tx.wake_after(Duration::from_millis(16));
         } else {
-            let left = (s.next_turn_at - t).max(0.016);
+            let left = (s.player.next_turn_at - t).max(0.016);
             tx.wake_after(Duration::from_secs_f64(left));
         }
     }
@@ -232,7 +209,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.progress = if s.progress_up { 1.0 } else { 0.0 };
         s.progress_up = !s.progress_up;
         changed = true;
-        if s.no_stream {
+        if s.player.no_stream {
             tx.wake_after(Duration::from_secs_f64(2.4));
         }
     }
@@ -242,7 +219,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let phase = (t * 0.21).sin() as f32;
         s.context = 0.65 + 0.13 * phase;
         changed = true;
-        if s.no_stream {
+        if s.player.no_stream {
             tx.wake_after(Duration::from_millis(900));
         }
     }
@@ -280,6 +257,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     match key.key {
+        Key::Function(9) => {
+            s.spike_open = !s.spike_open;
+            true
+        }
         Key::Function(12) => {
             s.overlay = !s.overlay;
             true
@@ -289,7 +270,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Function(10) => {
-            s.paused = !s.paused;
+            s.player.paused = !s.player.paused;
             tx.request_poll();
             true
         }
@@ -315,6 +296,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let no_stream = args.iter().any(|a| a == "--no-stream");
     let reduced = args.iter().any(|a| a == "--reduced-motion");
+    SPIKE_OPEN.store(args.iter().any(|a| a == "--spike-panel"), Ordering::Relaxed);
     NO_STREAM.store(no_stream, Ordering::Relaxed);
     REDUCED.store(reduced, Ordering::Relaxed);
     if let Some(secs) = bench_request(&args) {
@@ -340,7 +322,7 @@ fn main() {
                     rune_args.push(format!("{secs:.3}"));
                 }
             }
-            "--no-stream" | "--reduced-motion" => {}
+            "--no-stream" | "--reduced-motion" | "--spike-panel" => {}
             _ => rune_args.push(a.clone()),
         }
     }
@@ -359,6 +341,19 @@ fn main() {
             ("empty", |s| {
                 s.approvals.clear();
                 s.flown = true;
+            }),
+            ("spike", |s| {
+                s.spike_open = true;
+                s.card_open = true;
+            }),
+            // A short turn with the tool row open, so the spring disclosure is in the still's view.
+            ("tool", |s| {
+                s.tool_open = true;
+                s.player.no_stream = true;
+                s.messages = vec![
+                    Message::prompt("Gate the composer blur the way backdrop-live does?"),
+                    Message::assistant("The gate is a live read of two booleans plus a 600 ms settle timer, so a scroll never re-renders the draft."),
+                ];
             }),
         ],
         poll: Some(poll),
@@ -383,10 +378,11 @@ static FONTS: &[&[u8]] = &[
 /// Flags `main` parsed, since `AppSpec::init` takes a plain fn and cannot capture them.
 static NO_STREAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static REDUCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SPIKE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn start_state() -> State {
     let mut s = State::new();
-    s.no_stream = NO_STREAM.load(Ordering::Relaxed);
+    s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
     s.reduced = REDUCED.load(Ordering::Relaxed);
     s
 }

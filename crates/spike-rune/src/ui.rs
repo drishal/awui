@@ -135,9 +135,8 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
 
 fn transcript(s: &State) -> El {
     let mut rows = col().key("transcript-rows").w_full().gap(14.0).growth(GrowthSpec::default());
-    let last = s.messages.len().saturating_sub(1);
     for (i, m) in s.messages.iter().enumerate() {
-        let streaming = s.stream.is_some() && i == last && !m.user;
+        let streaming = s.player.target() == Some(m.id) && !m.user;
         rows = rows.child(message(s, i, m, streaming));
     }
     if s.flown {
@@ -166,13 +165,7 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
     let mut body = col().w_full().gap(10.0);
     for (j, part) in m.parts.iter().enumerate() {
         body = match part {
-            Part::Markdown(src) => {
-                let md = Markdown::new(src.as_str())
-                    .streaming(streaming && j + 1 == m.parts.len())
-                    .selectable(true)
-                    .reveal(if streaming { 0.18 } else { 0.0 });
-                body.child(md.build(&s.kit).key(format!("md-{i}-{j}")))
-            }
+            Part::Markdown(src) => body.child(markdown_part(s, i, j, src, streaming && j + 1 == m.parts.len())),
             Part::Diff(lines) => body.child(diff_block(s, lines)),
         };
     }
@@ -209,6 +202,115 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
             .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
             .transition_motion(theme::ENTER, theme::LEAVE)
     }
+}
+
+/// A message's Markdown drawn block by block: prose through the kit's parser, a fence as a numbered
+/// panel and a pipe table as a table. While the answer streams, the line still being typed is plain
+/// text under the last complete block, so an unfinished block never redraws the ones above it.
+fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool) -> El {
+    let t = &s.theme;
+    let (blocks, tail) = feed::blocks(src, streaming);
+    let mut body = col().w_full().gap(10.0);
+    for (k, block) in blocks.iter().enumerate() {
+        body = body.child(match block {
+            feed::Block::Prose(source) => Markdown::new(source.as_str())
+                .selectable(true)
+                .reveal(if streaming { 0.18 } else { 0.0 })
+                .build(&s.kit)
+                .key(format!("md-{i}-{j}-{k}")),
+            feed::Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
+            feed::Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
+        });
+    }
+    if !tail.is_empty() {
+        body = body.child(
+            text(tail.as_str())
+                .key(format!("tail-{i}-{j}"))
+                .font(theme::body())
+                .color(t.text)
+                .wrap(),
+        );
+    }
+    body
+}
+
+/// A fenced block as awui draws it: a rounded dark panel, the language in its header and a line
+/// number beside every line.
+fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
+    let t = &s.theme;
+    let label = if lang.is_empty() { "code".to_string() } else { lang.to_string() };
+    let mut panel = col()
+        .key(key)
+        .w_full()
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(t.code_bg())
+        .border(1.0, t.hairline())
+        .child(
+            row()
+                .key("code-head")
+                .w_full()
+                .h(30.0)
+                .px(12.0)
+                .center_y()
+                .child(text(label).font(theme::mono_small()).color(t.muted))
+                .child(el().grow(1.0))
+                .child(text(format!("{} lines", lines.len())).font(theme::mono_small()).color(t.faint())),
+        )
+        .child(hairline(t));
+    for (n, line) in lines.iter().enumerate() {
+        panel = panel.child(
+            row()
+                .key(format!("code-line-{n}"))
+                .w_full()
+                .px(12.0)
+                .gap(12.0)
+                .child(el().w(18.0).child(text(format!("{}", n + 1)).font(theme::mono_small()).color(t.faint())))
+                .child(text(line.as_str()).font(theme::mono()).color(t.text_2).truncate()),
+        );
+    }
+    panel.child(el().w_full().h(8.0))
+}
+
+/// A pipe table: a tinted label band over its rules, then one row per record.
+fn table_block(s: &State, key: String, head: &[String], rows: &[Vec<String>]) -> El {
+    let t = &s.theme;
+    let mut header = row().key("table-head").w_full().h(32.0).fill(t.code_bg());
+    for cell in head {
+        header = header.child(
+            row()
+                .grow(1.0)
+                .px(10.0)
+                .center_y()
+                .child(text(cell.to_uppercase()).font(TextStyle::new(11.0, 700.0)).color(t.muted)),
+        );
+    }
+    let mut table = col()
+        .key(key)
+        .w_full()
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(t.card())
+        .border(1.0, t.hairline())
+        .child(header)
+        .child(el().w_full().h(2.0).fill(t.hairline_strong()));
+    for (n, cells) in rows.iter().enumerate() {
+        let mut line = row().key(format!("table-row-{n}")).w_full().h(32.0);
+        for cell in cells {
+            line = line.child(
+                row()
+                    .grow(1.0)
+                    .px(10.0)
+                    .center_y()
+                    .child(text(cell.as_str()).font(theme::small()).color(t.text_2).truncate()),
+            );
+        }
+        table = table.child(line);
+        if n + 1 < rows.len() {
+            table = table.child(hairline(t));
+        }
+    }
+    table
 }
 
 fn user_text(m: &Message) -> String {
@@ -304,7 +406,10 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             }
         })
         .on_press_tx(|s: &mut State, tx: &mut rune::Tx| send(s, tx))
-        .child(text("↑").font(TextStyle::new(15.0, 700.0)).color(t.accent_fg));
+        .center()
+        .child(el().size(16.0, 16.0).child(el().shape(
+            Shape::new().stroke_svg("M8 13V3M3.75 7.25L8 3l4.25 4.25", 1.5, LineCap::Round, t.accent_fg),
+        )));
 
     let mut actions = row().gap(6.0).center_y().child(send_btn);
     if s.ripple.is_some() {
@@ -461,8 +566,8 @@ fn send(s: &mut State, tx: &mut rune::Tx) {
     feed::push_capped(&mut s.messages, Message::prompt(&draft));
     s.draft = TextEdit::new("");
     s.draft.focused = true;
-    s.stream = None;
-    s.next_turn_at = s.now;
+    s.player.stream = None;
+    s.player.next_turn_at = s.now + feed::TURN_GAP_SECONDS;
     tx.request_poll();
 }
 
@@ -936,7 +1041,7 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
         format!("missed {}  ·  {}", stats.missed, physical),
         format!(
             "{}  ·  {}",
-            if s.paused { "stream paused (F10)" } else { "streaming" },
+            if s.player.paused { "stream paused (F10)" } else { "streaming" },
             if s.reduced { "reduced motion (F11)" } else { "motion on (F11)" }
         ),
     ];
