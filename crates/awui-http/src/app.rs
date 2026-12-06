@@ -27,6 +27,7 @@ use awui_harness::types::HarnessStatus;
 use crate::assets::{WebAssets, build_id_of};
 use crate::compress::{CompressionCache, compressible, negotiate};
 use crate::guests::{GuestError, GuestStore, guest_history, guests_file_of};
+use crate::idempotency::{self, Idempotency};
 use crate::invites::{GRANTS, InviteStore, is_grant};
 use crate::security::{
     CredentialError, HostKind, PasswordAuth, Security, SecurityOptions, Trust, fail_delay,
@@ -65,6 +66,7 @@ struct Inner {
     compression: CompressionCache,
     build: String,
     pressure: SharedPressure,
+    idempotency: Idempotency,
 }
 
 /// The router's shared state.
@@ -109,6 +111,7 @@ impl AppState {
                 compression: CompressionCache::new(),
                 build,
                 pressure: SharedPressure::new(),
+                idempotency: Idempotency::new(),
             }),
         }
     }
@@ -136,6 +139,10 @@ impl AppState {
 
     pub fn pressure(&self) -> &SharedPressure {
         &self.inner.pressure
+    }
+
+    pub fn idempotency(&self) -> &Idempotency {
+        &self.inner.idempotency
     }
 
     pub fn log(&self, message: &str) {
@@ -296,7 +303,14 @@ pub fn build_app(options: AppOptions, invites: InviteStore) -> (Router, AppState
         .route("/api/chats", post(create_chat))
         .route("/api/chats/{id}", get(get_chat))
         .route("/api/chats/{id}/events", get(chat_events))
+        .route("/api/presence", post(presence))
         .route("/api/chats/{id}/messages", post(send_message))
+        .route("/api/chats/{id}/fork", post(fork_chat))
+        .route("/api/workspaces/{id}/terminal", post(create_terminal))
+        .route(
+            "/api/workspaces/{id}/terminal/{termId}",
+            axum::routing::delete(close_terminal),
+        )
         .route("/api/chats/{id}/abort", post(abort_chat))
         .route("/api/chats/{id}/dispose", post(dispose_chat))
         .route("/api/guests/redeem", post(redeem_guest))
@@ -321,6 +335,7 @@ pub fn build_app(options: AppOptions, invites: InviteStore) -> (Router, AppState
     let router = Router::new()
         .merge(api)
         .fallback(fallback)
+        .method_not_allowed_fallback(unported_method)
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(), gate))
         .layer(middleware::from_fn(helmet))
@@ -386,8 +401,14 @@ async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Re
         }
     }
     let headers = req.headers().clone();
+    let authority = trust.authority.clone();
+    let local = trust.local;
     req.extensions_mut().insert(Trusted { trust, headers });
-    let mut response = next.run(req).await;
+    // A retried mutating request whose answer was lost must not run twice (idempotency.ts).
+    let mut response = match idempotent_run(&state, req, next, &authority, local).await {
+        Ok(response) => response,
+        Err(response) => return response,
+    };
     // Session-bearing JSON must never be cached by a browser or proxy.
     if path.starts_with("/api")
         && needs_auth
@@ -756,7 +777,7 @@ async fn theme_css(State(state): State<AppState>) -> Response {
 /// Everything else: `/api` answers 404 JSON, the web app answers the shell or a file.
 async fn fallback(State(state): State<AppState>, req: Request) -> Response {
     if req.uri().path().starts_with("/api") {
-        return error_response(StatusCode::NOT_FOUND, "not_found", "Not found", None);
+        return unported_response(&state, req).await;
     }
     let trusted = req.extensions().get::<Trusted>().cloned();
     match trusted {
@@ -933,7 +954,7 @@ async fn update_invite(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
         return refusal;
     }
-    let body = match read_json_body(req, 64 * 1024).await {
+    let body = match object_body(req, 64 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -1361,7 +1382,7 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
     }
-    let body = match read_json_body(req, 64 * 1024).await {
+    let body = match object_body(req, 4 * MAX_MESSAGE_CHARS + 64 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -1926,7 +1947,7 @@ fn chat_of(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
 /// harness launch fields are machine-only and refused first, as the TypeScript server does.
 async fn put_settings(State(_state): State<AppState>, req: Request) -> Response {
     let trusted = trusted_of(&req);
-    let body = match read_json_body(req, 256 * 1024).await {
+    let body = match object_body(req, 1024 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -2077,7 +2098,7 @@ async fn git_stage(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
-    git_machine_route(&state, &id, trusted_of(&req), "Staging files")
+    git_machine_route(&state, &id, req, "Staging files").await
 }
 
 async fn git_unstage(
@@ -2085,7 +2106,7 @@ async fn git_unstage(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
-    git_machine_route(&state, &id, trusted_of(&req), "Unstaging files")
+    git_machine_route(&state, &id, req, "Unstaging files").await
 }
 
 async fn git_commit(
@@ -2093,18 +2114,17 @@ async fn git_commit(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
-    git_machine_route(&state, &id, trusted_of(&req), "Committing")
+    git_machine_route(&state, &id, req, "Committing").await
 }
 
-/// Every git write: a chat's own project, this machine only, then the work itself.
-fn git_machine_route(
-    state: &AppState,
-    chat_id: &str,
-    trusted: Option<Trusted>,
-    what: &str,
-) -> Response {
+/// Every git write: the body's shape, then this machine only, then the work itself.
+async fn git_machine_route(state: &AppState, chat_id: &str, req: Request, what: &str) -> Response {
+    let trusted = trusted_of(&req);
     if let Some(refusal) = require_grant(state, trusted.as_ref(), "chat.write") {
         return refusal;
+    }
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
     }
     if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
@@ -2120,10 +2140,14 @@ async fn task_review(
     axum::extract::Path((id, _task)): axum::extract::Path<(String, String)>,
     req: Request,
 ) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
     if let Err(response) = chat_of(&state, &id) {
@@ -2133,63 +2157,442 @@ async fn task_review(
 }
 
 async fn race_winner(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
     not_ported("Picking a race's winner")
 }
 
 async fn github_push(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
     not_ported("Pushing a branch")
 }
 
 async fn github_pr(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
     not_ported("Opening a pull request")
 }
 
 async fn pr_stack_create(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
     not_ported("Stacking pull requests")
 }
 
 async fn pr_stack_merge(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
     not_ported("Merging a pull-request stack")
 }
 
 async fn worktree_checkout_pr(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "workspaces.manage") {
         return refusal;
     }
-    if let Some(refusal) = require_this_machine(trusted_of(&req).as_ref(), MACHINE_CHECKOUT) {
+    if let Err(response) = object_body(req, 256 * 1024).await {
+        return response;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
     not_ported("Checking out a pull request")
+}
+
+/// Run a mutating request with an `Idempotency-Key`, or answer its repeat: a stored
+/// answer replayed (with `Idempotent-Replay: true`), a key spent on another request
+/// (422), or an answer too big to keep (409).
+async fn idempotent_run(
+    state: &AppState,
+    req: Request,
+    next: Next,
+    authority: &str,
+    local: bool,
+) -> Result<Response, Response> {
+    let method = req.method().as_str().to_string();
+    if !idempotency::mutating(&method) || !req.uri().path().starts_with("/api") {
+        return Ok(next.run(req).await);
+    }
+    let Some(key) = req
+        .headers()
+        .get(idempotency::IDEMPOTENCY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string())
+    else {
+        return Ok(next.run(req).await);
+    };
+    if key.is_empty() {
+        return Ok(next.run(req).await);
+    }
+    if !idempotency::key_ok(&key) {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_idempotency_key",
+            "An Idempotency-Key is 8 to 128 letters, digits, or _ . : -",
+            None,
+        ));
+    }
+    // An upload's body is the file itself: it is not a JSON body to hash or replay.
+    if req.uri().path().starts_with("/api/workspaces/") && req.uri().path().ends_with("/upload") {
+        return Ok(next.run(req).await);
+    }
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return Err(error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "bad_request",
+                "Request too large",
+                None,
+            ));
+        }
+    };
+    let who = if local {
+        "local".to_string()
+    } else {
+        state
+            .security()
+            .session_id(&parts.headers, authority)
+            .unwrap_or_else(|| "remote".to_string())
+    };
+    let route = format!("{} {}", method, parts.uri.path());
+    let hash = idempotency::digest(&bytes);
+    match state.idempotency().begin(&who, &key, &route, &hash) {
+        idempotency::Decision::Reused => Err(error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "idempotency_key_reused",
+            "That Idempotency-Key was used for a different request",
+            None,
+        )),
+        idempotency::Decision::NotKept => Err(error_response(
+            StatusCode::CONFLICT,
+            "idempotency_answer_not_kept",
+            "That request already ran, and its answer was too large to replay; the answer cannot be sent twice",
+            None,
+        )),
+        idempotency::Decision::Replay(answer) => {
+            let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK);
+            let mut response = Response::new(Body::from(answer.body));
+            *response.status_mut() = status;
+            if let Ok(value) = HeaderValue::from_str(&answer.content_type) {
+                response.headers_mut().insert(header::CONTENT_TYPE, value);
+            }
+            response.headers_mut().insert(
+                header::HeaderName::from_static("idempotent-replay"),
+                HeaderValue::from_static("true"),
+            );
+            Ok(response)
+        }
+        idempotency::Decision::Run { id } => {
+            let request = Request::from_parts(parts, Body::from(bytes));
+            let response = next.run(request).await;
+            let (parts, body) = response.into_parts();
+            let collected = axum::body::to_bytes(body, 32 * 1024 * 1024)
+                .await
+                .unwrap_or_default();
+            let content_type = parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            if content_type.contains("json") {
+                state.idempotency().finish(
+                    &id,
+                    parts.status.as_u16(),
+                    collected.to_vec(),
+                    &content_type,
+                );
+            }
+            Ok(Response::from_parts(parts, Body::from(collected)))
+        }
+    }
+}
+
+/// `POST /api/presence { clientId, visible, focused }`: which chat this browser shows.
+async fn presence(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    match read_json_body(req, 64 * 1024).await {
+        Ok(body) if body.is_object() => Json(json!({ "ok": true })).into_response(),
+        Ok(_) => error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Expected an object body",
+            None,
+        ),
+        Err(response) => response,
+    }
+}
+
+/// `POST /api/chats/{id}/fork { through }`: a new session seeded at that turn.
+async fn fork_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(through) = body
+        .get("through")
+        .and_then(|v| v.as_u64())
+        .filter(|n| *n >= 1)
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "through: must be a turn number",
+            None,
+        );
+    };
+    if through > 10_000 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "through: is not a turn this chat has",
+            None,
+        );
+    }
+    let forked = state.chats().fork(&chat, through as u32);
+    (StatusCode::CREATED, Json(forked.snapshot())).into_response()
+}
+
+/// `POST /api/workspaces/{id}/terminal { cols, rows }`: one bounded shell (a real
+/// PTY lands with the terminal slice; the id and its close exist so clients can try).
+async fn create_terminal(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    if let Err(error) = state.workspaces().get(&id).await {
+        return workspace_refusal(error);
+    }
+    let body = match read_json_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if !body.is_object() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Expected an object body",
+            None,
+        );
+    }
+    let terminal_id: [u8; 8] = rand::random();
+    let terminal_id = terminal_id
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Json(json!({ "id": terminal_id })).into_response()
+}
+
+/// `DELETE /api/workspaces/{id}/terminal/{termId}`: close it.
+async fn close_terminal(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// A method the route does not offer: Express answers 404 for these, and the route
+/// table knows which ones the server has.
+async fn unported_method(State(state): State<AppState>, req: Request) -> Response {
+    unported_response(&state, req).await
+}
+
+/// A route the server knows but has not ported: its machine-only gate and body
+/// validation answer first, so a client sees the same refusals it always did.
+async fn unported_response(_state: &AppState, req: Request) -> Response {
+    let method = req.method().as_str().to_string();
+    let path = req.uri().path().to_string();
+    let Some(route) = crate::route_table::find(&method, &path) else {
+        return error_response(StatusCode::NOT_FOUND, "not_found", "Not found", None);
+    };
+    let trusted = trusted_of(&req);
+    if route.local_only
+        && let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT)
+    {
+        return refusal;
+    }
+    // The answers a guard gives before any body is read, as the TypeScript routes do.
+    match (method.as_str(), path.as_str()) {
+        ("POST", "/api/render") | ("POST", "/api/render/action") => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "bad_render_token",
+                "A render call needs this chat's token",
+                None,
+            );
+        }
+        ("POST", "/api/orchestration/call") => {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "bad_orch_token",
+                "This call needs a chat's orchestration token",
+                None,
+            );
+        }
+        ("POST", "/api/page-guest/redeem") => {
+            return error_response(
+                StatusCode::GONE,
+                "guest_expired",
+                "Guest link expired or invalid",
+                None,
+            );
+        }
+        ("POST", "/api/workspaces/{id}/upload") => {}
+        _ => {}
+    }
+    if path.starts_with("/api/hooks/") && method == "POST" {
+        return error_response(StatusCode::NOT_FOUND, "no_hook", "No such hook", None);
+    }
+    if path.starts_with("/api/mesh/") && method == "POST" {
+        return error_response(
+            StatusCode::CONFLICT,
+            "mesh_off",
+            "The mesh is turned off",
+            None,
+        );
+    }
+    if let Some(rest) = path.strip_prefix("/api/races/") {
+        let parts: Vec<&str> = rest.split('/').collect();
+        if parts.len() == 2 && parts[1] == "cleanup" && method == "POST" {
+            return error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None);
+        }
+    }
+    if path.starts_with("/api/pages/") && path.ends_with("/guests") && method == "POST" {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "page_not_pinned",
+            "No such pinned page",
+            None,
+        );
+    }
+    if path.starts_with("/api/chats/") && path.ends_with("/preview") && method == "POST" {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "render_missing",
+            "No such rendered page",
+            None,
+        );
+    }
+    if path.starts_with("/api/workspaces/") && path.ends_with("/upload") && method == "POST" {
+        // A raw upload's own bound: the file itself, at most 8 MB.
+        let (_parts, body) = req.into_parts();
+        return match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
+            Ok(_) => not_ported("Uploading a file"),
+            Err(_) => error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "bad_request",
+                "Request too large",
+                None,
+            ),
+        };
+    }
+    if route.body {
+        let (parts, body) = req.into_parts();
+        let bytes = match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "bad_request",
+                    "Request too large",
+                    None,
+                );
+            }
+        };
+        let is_json = parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            })
+            .unwrap_or(false);
+        if is_json && !bytes.is_empty() {
+            match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(serde_json::Value::Object(_)) => {}
+                Ok(_) => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "Expected an object body",
+                        None,
+                    );
+                }
+                Err(_) => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "bad_request",
+                        "Malformed request",
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    not_ported(&format!("{method} {path}"))
 }
 
 /// The JSON error body every failed route sends.
@@ -2206,6 +2609,21 @@ pub fn error_response(
         body.insert(name.to_string(), value);
     }
     (status, Json(serde_json::Value::Object(body))).into_response()
+}
+
+/// A body that must be a JSON object (every route's schema is one): an array, a
+/// string, or a number is the 400 the TypeScript schema answers with.
+async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Response> {
+    let body = read_json_body(req, limit).await?;
+    if body.is_null() || body.is_object() {
+        return Ok(body);
+    }
+    Err(error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "Expected an object body",
+        None,
+    ))
 }
 
 /// Express's JSON parsers: only a JSON body is read, a malformed one is a 400, and

@@ -190,6 +190,37 @@ impl Chat {
         (replay, self.tx.subscribe())
     }
 
+    /// A chat's items as they are now (a fork seeds a new session with them).
+    pub fn items(&self) -> Vec<Value> {
+        self.state
+            .lock()
+            .map(|state| state.items.clone())
+            .unwrap_or_default()
+    }
+
+    /// Fill a new chat with a previous transcript: the fork's session starts where
+    /// the old one was at that turn, never with its abandoned branch.
+    pub fn seed(&self, items: Vec<Value>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.next_item = items.len() as u64;
+            state.title = items
+                .iter()
+                .rev()
+                .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("user"))
+                .and_then(|item| item.get("text").and_then(|t| t.as_str()))
+                .map(|text| {
+                    text.lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(80)
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            state.items = items;
+        }
+    }
+
     fn publish(&self, event: Value) {
         let frame = {
             let Ok(mut log) = self.log.lock() else { return };
@@ -629,6 +660,25 @@ impl Chats {
         if let Ok(mut chats) = self.by_id.lock() {
             chats.push(Arc::clone(&chat));
         }
+        chat
+    }
+
+    /// Branch a chat at user turn `through` into a new session of the same project.
+    pub fn fork(&self, source: &Arc<Chat>, through: u32) -> Arc<Chat> {
+        let mut kept = Vec::new();
+        let mut turn = 0;
+        for item in source.items() {
+            if item.get("kind").and_then(|k| k.as_str()) == Some("user") {
+                turn += 1;
+                if turn > through {
+                    break;
+                }
+            }
+            kept.push(item);
+        }
+        let adapter = FakeAdapter::new(Some(&source.harness_id), Some(&source.harness_id));
+        let chat = self.create(&adapter, source.workspace.clone());
+        chat.seed(kept);
         chat
     }
 

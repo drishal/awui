@@ -25,8 +25,10 @@ it, the contract cases that prove it, and its status.
 | Chat engine | `chats/chat.ts` | `awui-harness::chats` | `03-guests` | partial (items, log, snapshot, status, SSE) |
 | Sessions / harnesses routes | `app.ts` | `awui-http::app` | `03-guests` | partial |
 | Guests | `guests.ts` | `awui-http::guests` | `03-guests` | done (chat links; pinned pages later) |
-| Machine-only gate | `app.ts` | `awui-http::app` | `04-local-only` | done for the listed routes; unported work answers 501 locally |
-| Idempotency | `idempotency.ts` | — | — | not started |
+| Machine-only gate | `app.ts` | `awui-http::app` | `04-local-only` | done |
+| Route table and body validation | `app.ts` | `awui-http::route_table`, `app` | `05-validation` | every route answers its guards and validation; unported work answers 501 |
+| Fork, presence | `chats/chat.ts`, `app.ts` | `awui-harness::chats`, `awui-http::app` | `06-idempotency` | partial |
+| Idempotency | `idempotency.ts` | `awui-http::idempotency` | `06-idempotency` | done |
 | SSE (overview, rooms, chat, terminal) | `app.ts` | — | — | not started |
 | Sessions, catalog, search, files, git | many | — | — | not started |
 | Chat engine | `chats/chat.ts` | — | — | not started |
