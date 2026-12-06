@@ -181,23 +181,8 @@
       "reason": "not yet driven by a contract case"
     },
     {
-      "method": "POST",
-      "path": "/api/chats/:id/git/commit",
-      "reason": "not yet driven by a contract case"
-    },
-    {
       "method": "GET",
       "path": "/api/chats/:id/git/diff",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/chats/:id/git/stage",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/chats/:id/git/unstage",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -397,11 +382,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/chats/:id/tasks/:taskId/review",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
       "path": "/api/chats/:id/tasks/:taskId/review/cleanup",
       "reason": "not yet driven by a contract case"
     },
@@ -478,11 +458,6 @@
     {
       "method": "DELETE",
       "path": "/api/heartbeats/:id",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/herdr/focus",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -727,11 +702,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/races/:id/winner",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
       "path": "/api/render",
       "reason": "not yet driven by a contract case"
     },
@@ -896,26 +866,6 @@
       "reason": "not yet driven by a contract case"
     },
     {
-      "method": "PUT",
-      "path": "/api/settings",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/settings/acp/detect",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/settings/acp/registry",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "GET",
-      "path": "/api/settings/acp/registry/icons/:id.svg",
-      "reason": "not yet driven by a contract case"
-    },
-    {
       "method": "POST",
       "path": "/api/settings/acp/test",
       "reason": "not yet driven by a contract case"
@@ -1011,16 +961,6 @@
       "reason": "not yet driven by a contract case"
     },
     {
-      "method": "POST",
-      "path": "/api/workspaces/:id/github/pr",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/workspaces/:id/github/push",
-      "reason": "not yet driven by a contract case"
-    },
-    {
       "method": "DELETE",
       "path": "/api/workspaces/:id/icon",
       "reason": "not yet driven by a contract case"
@@ -1051,18 +991,8 @@
       "reason": "not yet driven by a contract case"
     },
     {
-      "method": "POST",
-      "path": "/api/workspaces/:id/pr-stack",
-      "reason": "not yet driven by a contract case"
-    },
-    {
       "method": "DELETE",
       "path": "/api/workspaces/:id/pr-stack/:stackId",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/workspaces/:id/pr-stack/:stackId/merge",
       "reason": "not yet driven by a contract case"
     },
     {
@@ -1138,11 +1068,6 @@
     {
       "method": "POST",
       "path": "/api/workspaces/:id/worktrees/:treeId/setup",
-      "reason": "not yet driven by a contract case"
-    },
-    {
-      "method": "POST",
-      "path": "/api/workspaces/:id/worktrees/checkout-pr",
       "reason": "not yet driven by a contract case"
     },
     {
