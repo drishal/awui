@@ -9,6 +9,7 @@ use std::time::Duration;
 use awui_core::config::{
     BindHost, EXIT_CONFIG, Env, load_config, migrate_config_dir, migrate_state_dir,
 };
+use awui_core::saved_prompts::SavedPrompts;
 use awui_core::state::write_json;
 use awui_core::user_config::{UserConfigError, read_user_config};
 use awui_core::workspaces::Workspaces;
@@ -17,7 +18,9 @@ use awui_harness::fake::FakeAdapter;
 use awui_harness::types::{Capabilities, HarnessStatus};
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
+use awui_http::boards::Board;
 use awui_http::invites::{InviteStore, invites_file_of};
+use awui_http::terminal::Terminals;
 use awui_proto::desktop::{parse_endpoint, parse_health};
 
 /// The release version, baked from package.json at build time.
@@ -113,6 +116,15 @@ async fn run() -> u8 {
         );
         return 1;
     }
+    // One process owns the state folder: an exclusive lock makes the check race-free,
+    // and a second starter answers "owner exists" instead of writing beside it.
+    let _owner_lock = match take_owner_lock(&config.state_dir).await {
+        Ok(lock) => lock,
+        Err(message) => {
+            eprintln!("awui: {message}");
+            return 1;
+        }
+    };
     if let Some(owner) = owner_exists(&config.state_dir, config.port).await {
         eprintln!(
             "awui: an awui server already owns this state folder: {owner}. Stop it, or use another --state-dir or AWUI_STATE_DIR; two servers must not write the same session files."
@@ -126,7 +138,10 @@ async fn run() -> u8 {
             return 1;
         }
     };
-    let password = match login_password(&config) {
+    // The agents' shells inherit this environment; the password must not reach them.
+    // SAFETY: this runs before any thread reads the environment again for the password.
+    unsafe { std::env::remove_var("AUTH_PASSWORD") };
+    let password = match login_password(&config, &secret) {
         Ok(password) => password,
         Err(error) => {
             eprintln!("awui: {error}");
@@ -165,7 +180,10 @@ async fn run() -> u8 {
         .then(|| FakeAdapter::new(None, None));
     let harnesses = harness_rows(&config.harnesses, adapter.as_ref());
     let chats = Arc::new(Chats::new());
+    let terminals = Arc::new(Terminals::new());
     let invites = InviteStore::open(Some(invites_file_of(&config.state_dir)));
+    let boards = Board::open(Some(config.state_dir.join("boards.json")));
+    let prompts = SavedPrompts::open(Some(config.state_dir.join("saved-prompts.json")));
     let web = web_assets();
     let log: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(|message: &str| eprintln!("awui: {message}"));
@@ -176,13 +194,14 @@ async fn run() -> u8 {
         password,
         user_config: settings,
         version: VERSION.to_string(),
+        terminals,
         workspaces: Arc::new(workspaces),
         chats,
         harnesses,
         adapter,
         log,
     };
-    let (router, app_state) = build_app(options, invites);
+    let (router, app_state) = build_app(options, invites, boards, prompts);
 
     let address = (config.host.as_str(), config.port);
     let listener = match tokio::net::TcpListener::bind(address).await {
@@ -365,6 +384,33 @@ async fn owner_exists(state_dir: &Path, port: u16) -> Option<String> {
     } else {
         Some(format!("port {} (pid {pid})", endpoint.port))
     }
+}
+
+/// The state folder's owner lock (`owner.lock`, held for this process's life). A lock
+/// another process holds is the "owner exists" answer, with no race between check and
+/// write.
+async fn take_owner_lock(state_dir: &Path) -> Result<std::fs::File, String> {
+    let file = state_dir.join("owner.lock");
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&file)
+    };
+    let handle = open().map_err(|error| format!("cannot open {}: {error}", file.display()))?;
+    // SAFETY: flock on an open descriptor, with no memory touched.
+    let locked = unsafe {
+        libc::flock(
+            std::os::unix::io::AsRawFd::as_raw_fd(&handle),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
+    if locked != 0 {
+        return Err("an awui server already owns this state folder (another process holds its lock). Stop it, or use another --state-dir or AWUI_STATE_DIR".to_string());
+    }
+    Ok(handle)
 }
 
 /// One `/api/health` request on this machine, bounded so a stale record never delays startup.

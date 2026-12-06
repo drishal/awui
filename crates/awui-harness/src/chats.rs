@@ -190,6 +190,37 @@ impl Chat {
         (replay, self.tx.subscribe())
     }
 
+    /// A chat's items as they are now (a fork seeds a new session with them).
+    pub fn items(&self) -> Vec<Value> {
+        self.state
+            .lock()
+            .map(|state| state.items.clone())
+            .unwrap_or_default()
+    }
+
+    /// Fill a new chat with a previous transcript: the fork's session starts where
+    /// the old one was at that turn, never with its abandoned branch.
+    pub fn seed(&self, items: Vec<Value>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.next_item = items.len() as u64;
+            state.title = items
+                .iter()
+                .rev()
+                .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("user"))
+                .and_then(|item| item.get("text").and_then(|t| t.as_str()))
+                .map(|text| {
+                    text.lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(80)
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            state.items = items;
+        }
+    }
+
     fn publish(&self, event: Value) {
         let frame = {
             let Ok(mut log) = self.log.lock() else { return };
@@ -490,6 +521,36 @@ impl Chat {
     }
 }
 
+/// An ISO-8601 timestamp for an overview row.
+fn now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let days = secs.div_euclid(86_400);
+    let time = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        time / 3600,
+        (time % 3600) / 60,
+        time % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 fn usage_json(usage: StepUsage) -> Value {
     json!({
         "turns": 1,
@@ -565,15 +626,97 @@ fn tool_paths(args: &Value) -> Vec<String> {
     out
 }
 
-/// The chats this process keeps, and the one live chat per native session.
-#[derive(Debug, Default)]
+/// The chats this process keeps, one live chat per native session, and the
+/// metadata-only overview stream every tab shares (no transcripts in it).
+#[derive(Debug)]
 pub struct Chats {
     by_id: Mutex<Vec<Arc<Chat>>>,
+    overview: broadcast::Sender<Frame>,
+    overview_log: Mutex<Vec<Frame>>,
+    overview_next: Mutex<u64>,
 }
+
+impl Default for Chats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// How many overview entries a reconnecting client may replay.
+const OVERVIEW_LOG: usize = 500;
 
 impl Chats {
     pub fn new() -> Self {
-        Self::default()
+        let (overview, _) = broadcast::channel(BROADCAST_CAPACITY);
+        Self {
+            by_id: Mutex::new(Vec::new()),
+            overview,
+            overview_log: Mutex::new(Vec::new()),
+            overview_next: Mutex::new(0),
+        }
+    }
+
+    /// One metadata row on the overview stream: a chat's status, title or last activity.
+    fn emit_overview(&self, chat: &Chat) {
+        let native_id = chat
+            .session_id()
+            .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
+        let event = json!({
+            "type": "session",
+            "nativeId": native_id.split_once(':').map(|(_, native)| native).unwrap_or(""),
+            "harnessId": chat.harness_id,
+            "workspaceId": chat.workspace.id,
+            "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
+            "liveChatId": chat.chat_id,
+            "status": chat.status().as_str(),
+            "updatedAt": now_iso(),
+        });
+        let frame = {
+            let Ok(mut next) = self.overview_next.lock() else {
+                return;
+            };
+            *next += 1;
+            let frame = Frame { id: *next, event };
+            if let Ok(mut log) = self.overview_log.lock() {
+                log.push(frame.clone());
+                while log.len() > OVERVIEW_LOG {
+                    log.remove(0);
+                }
+            }
+            frame
+        };
+        let _ = self.overview.send(frame);
+    }
+
+    /// The overview stream: a snapshot marker when there is no replay point, the
+    /// entries after `last`, then live rows.
+    pub fn subscribe_overview(
+        &self,
+        last: Option<u64>,
+    ) -> (Vec<Frame>, broadcast::Receiver<Frame>, u64) {
+        let (replay, marker) = {
+            let log = self.overview_log.lock().ok();
+            let next = self.overview_next.lock().map(|next| *next).unwrap_or(0);
+            match log {
+                Some(log) => {
+                    let oldest = log.first().map(|frame| frame.id).unwrap_or(next + 1);
+                    let replayable = last.is_some_and(|last| last + 1 >= oldest - 1);
+                    if replayable {
+                        (
+                            log.iter()
+                                .filter(|frame| last.is_some_and(|last| frame.id > last))
+                                .cloned()
+                                .collect(),
+                            None,
+                        )
+                    } else {
+                        (Vec::new(), Some(next))
+                    }
+                }
+                None => (Vec::new(), Some(next)),
+            }
+        };
+        (replay, self.overview.subscribe(), marker.unwrap_or(0))
     }
 
     /// Open a chat on the fake adapter and start its event pump.
@@ -629,6 +772,26 @@ impl Chats {
         if let Ok(mut chats) = self.by_id.lock() {
             chats.push(Arc::clone(&chat));
         }
+        self.emit_overview(&chat);
+        chat
+    }
+
+    /// Branch a chat at user turn `through` into a new session of the same project.
+    pub fn fork(&self, source: &Arc<Chat>, through: u32) -> Arc<Chat> {
+        let mut kept = Vec::new();
+        let mut turn = 0;
+        for item in source.items() {
+            if item.get("kind").and_then(|k| k.as_str()) == Some("user") {
+                turn += 1;
+                if turn > through {
+                    break;
+                }
+            }
+            kept.push(item);
+        }
+        let adapter = FakeAdapter::new(Some(&source.harness_id), Some(&source.harness_id));
+        let chat = self.create(&adapter, source.workspace.clone());
+        chat.seed(kept);
         chat
     }
 

@@ -4,6 +4,9 @@
 pub mod config;
 pub mod platform;
 pub mod pressure;
+pub mod project;
+pub mod saved_prompts;
+pub mod settings_edit;
 pub mod state;
 pub mod theme;
 pub mod user_config;
