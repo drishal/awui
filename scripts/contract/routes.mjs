@@ -54,10 +54,16 @@ function collect({ file, receiver, prefix }) {
     const first = hit.paths[0] ?? "";
     const guest = /^\/api\/(?:guest|guests\/redeem|page-guest)/.test(first) || /^\/page-guest\//.test(first);
     const sse = code.includes("text/event-stream");
+    const body = /\bbody\(|express\.json\(/.test(code);
     const line = text.slice(0, hit.start).split("\n").length;
     for (const route of hit.paths) {
-      const url = prefix && route === "/" ? `${prefix}/` : `${prefix}${route}`;
-      found.push({ method: hit.method, path: url, file, line, localOnly, guest, sse });
+      // app.ts registers the terminal write/resize pair in one loop with a
+      // template path; name both wire routes, not the template source text.
+      const concrete = route.includes("${action}") ? ["write", "resize"].map((a) => route.replace("${action}", a)) : [route];
+      for (const path of concrete) {
+        const url = prefix && path === "/" ? `${prefix}/` : `${prefix}${path}`;
+        found.push({ method: hit.method, path: url, file, line, localOnly, guest, sse, body });
+      }
     }
   }
   return found;
@@ -74,4 +80,4 @@ const routes = sources.flatMap(collect).filter((r) => {
 }).sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));
 const out = path.join(root, "tests/contract/routes.gen.json");
 writeFileSync(out, `${JSON.stringify({ routes }, null, 2)}\n`);
-console.log(`routes: ${routes.length} (${routes.filter((r) => r.localOnly).length} local_only, ${routes.filter((r) => r.sse).length} SSE, ${routes.filter((r) => r.guest).length} guest) -> ${path.relative(root, out)}`);
+console.log(`routes: ${routes.length} (${routes.filter((r) => r.localOnly).length} local_only, ${routes.filter((r) => r.sse).length} SSE, ${routes.filter((r) => r.guest).length} guest, ${routes.filter((r) => r.body).length} body) -> ${path.relative(root, out)}`);
