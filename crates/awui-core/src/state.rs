@@ -2,8 +2,8 @@
 //! read leniently, written whole through a temp file and a rename with mode 0600.
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// Parse one of the folder's JSON files. None when it is missing or not JSON:
 /// a stale or half-written file is expected after a crash.

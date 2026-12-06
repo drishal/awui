@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awui_core::config::{load_config, migrate_config_dir, migrate_state_dir, BindHost, Env, EXIT_CONFIG};
+use awui_core::config::{
+    BindHost, EXIT_CONFIG, Env, load_config, migrate_config_dir, migrate_state_dir,
+};
 use awui_core::state::write_json;
-use awui_core::user_config::{read_user_config, UserConfigError};
-use awui_http::app::{build_app, load_or_create_secret, login_password, AppOptions};
+use awui_core::user_config::{UserConfigError, read_user_config};
+use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
-use awui_proto::desktop::{parse_health, parse_endpoint};
+use awui_http::invites::{InviteStore, invites_file_of};
+use awui_proto::desktop::{parse_endpoint, parse_health};
 
 /// The release version, baked from package.json at build time.
 const VERSION: &str = match option_env!("AWUI_VERSION") {
@@ -37,7 +40,10 @@ mod embedded {
 }
 
 fn main() -> std::process::ExitCode {
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("awui: fatal: {error}");
@@ -66,20 +72,20 @@ async fn run() -> u8 {
     }
     let mut env = Env::from_process();
     // A flag matches its documented precedence: it beats config.yml, loses to a real environment variable.
-    if let Some(port) = &flags.port {
-        if !env.contains("PORT") {
-            env.set("PORT", port.clone());
-        }
+    if let Some(port) = &flags.port
+        && !env.contains("PORT")
+    {
+        env.set("PORT", port.clone());
     }
-    if let Some(host) = &flags.host {
-        if !env.contains("HOST") {
-            env.set("HOST", host.clone());
-        }
+    if let Some(host) = &flags.host
+        && !env.contains("HOST")
+    {
+        env.set("HOST", host.clone());
     }
-    if let Some(dir) = &flags.state_dir {
-        if !env.contains("AWUI_STATE_DIR") {
-            env.set("AWUI_STATE_DIR", dir.clone());
-        }
+    if let Some(dir) = &flags.state_dir
+        && !env.contains("AWUI_STATE_DIR")
+    {
+        env.set("AWUI_STATE_DIR", dir.clone());
     }
 
     let mut settings = None;
@@ -90,11 +96,17 @@ async fn run() -> u8 {
     if let Some(read) = &settings {
         println!("  settings: {}", read.file.display());
         if read.tightened {
-            println!("  {} holds a password; its mode is now 0600", read.file.display());
+            println!(
+                "  {} holds a password; its mode is now 0600",
+                read.file.display()
+            );
         }
     }
     if let Err(error) = prepare_state_dir(&config.state_dir).await {
-        eprintln!("awui: cannot use the state folder {}: {error}", config.state_dir.display());
+        eprintln!(
+            "awui: cannot use the state folder {}: {error}",
+            config.state_dir.display()
+        );
         return 1;
     }
     if let Some(owner) = owner_exists(&config.state_dir, config.port).await {
@@ -124,20 +136,26 @@ async fn run() -> u8 {
         }
     };
     if password.is_some() && (config.host.is_lan() || !config.allowed_hosts.is_empty()) {
-        println!("  other devices sign in as \"{}\"", password.as_ref().map(|p| p.username()).unwrap_or(""));
+        println!(
+            "  other devices sign in as \"{}\"",
+            password.as_ref().map(|p| p.username()).unwrap_or("")
+        );
     }
 
+    let invites = InviteStore::open(Some(invites_file_of(&config.state_dir)));
     let web = web_assets();
-    let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|message: &str| eprintln!("awui: {message}"));
+    let log: Arc<dyn Fn(&str) + Send + Sync> =
+        Arc::new(|message: &str| eprintln!("awui: {message}"));
     let options = AppOptions {
         config: config.clone(),
         web: web.clone(),
         secret,
         password,
         user_config: settings,
+        version: VERSION.to_string(),
         log,
     };
-    let (router, app_state) = build_app(options);
+    let (router, app_state) = build_app(options, invites);
 
     let address = (config.host.as_str(), config.port);
     let listener = match tokio::net::TcpListener::bind(address).await {
@@ -166,8 +184,15 @@ async fn run() -> u8 {
     if let Err(error) = write_json(&endpoint_file, &endpoint).await {
         eprintln!("awui: cannot write {}: {error}", endpoint_file.display());
     }
-    println!("awui {VERSION} listening on http://{}:{}", config.host.as_str(), config.port);
-    println!("Local: http://127.0.0.1:{}/ (no sign-in on this machine)", config.port);
+    println!(
+        "awui {VERSION} listening on http://{}:{}",
+        config.host.as_str(),
+        config.port
+    );
+    println!(
+        "Local: http://127.0.0.1:{}/ (no sign-in on this machine)",
+        config.port
+    );
     if config.host == BindHost::Lan {
         for ip in awui_http::network::sample_lan_hosts().1 {
             println!("LAN:   http://{ip}:{}/", config.port);
@@ -177,10 +202,14 @@ async fn run() -> u8 {
         println!("Serve: https://{host}/");
     }
     if config.host == BindHost::Lan {
-        println!("  warning: LAN access is plain HTTP; the password and chats are not encrypted on the network. Prefer Tailscale.");
+        println!(
+            "  warning: LAN access is plain HTTP; the password and chats are not encrypted on the network. Prefer Tailscale."
+        );
     }
     match &web.disk_dir {
-        Some(dir) if !dir.join("index.html").is_file() => println!("  (no built UI found; run `npm run build`, or use `npm run dev`)"),
+        Some(dir) if !dir.join("index.html").is_file() => {
+            println!("  (no built UI found; run `npm run build`, or use `npm run dev`)")
+        }
         None => println!("  (no built UI on disk; serving the copy this binary carries)"),
         _ => {}
     }
@@ -198,9 +227,12 @@ async fn run() -> u8 {
     });
 
     let shutdown = shutdown_signal();
-    let result = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown)
-        .await;
+    let result = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await;
     sampler.abort();
     if let Err(error) = result {
         eprintln!("awui: server stopped: {error}");
@@ -226,9 +258,15 @@ fn parse_flags(args: impl Iterator<Item = String>) -> Result<Flags, String> {
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--port" | "-p" => flags.port = Some(args.next().ok_or_else(|| format!("{arg} needs a value"))?),
-            "--host" => flags.host = Some(args.next().ok_or_else(|| format!("{arg} needs a value"))?),
-            "--state-dir" => flags.state_dir = Some(args.next().ok_or_else(|| format!("{arg} needs a value"))?),
+            "--port" | "-p" => {
+                flags.port = Some(args.next().ok_or_else(|| format!("{arg} needs a value"))?)
+            }
+            "--host" => {
+                flags.host = Some(args.next().ok_or_else(|| format!("{arg} needs a value"))?)
+            }
+            "--state-dir" => {
+                flags.state_dir = Some(args.next().ok_or_else(|| format!("{arg} needs a value"))?)
+            }
             "--help" | "-h" => flags.help = true,
             "--version" | "-v" => flags.version = true,
             other if other.starts_with('-') => return Err(format!("unknown flag: {other}")),
@@ -239,9 +277,17 @@ fn parse_flags(args: impl Iterator<Item = String>) -> Result<Flags, String> {
 }
 
 /// The settings: migrate the old folders once, read config.yml, then resolve the environment over it.
-fn start_config(env: &Env, settings: &mut Option<awui_core::user_config::ReadUserConfig>) -> Result<awui_core::config::ServerConfig, u8> {
+fn start_config(
+    env: &Env,
+    settings: &mut Option<awui_core::user_config::ReadUserConfig>,
+) -> Result<awui_core::config::ServerConfig, u8> {
     if migrate_config_dir(env) {
-        println!("  config: moved from agentwebui to {}", awui_core::config::config_dir(env).map(|d| d.display().to_string()).unwrap_or_default());
+        println!(
+            "  config: moved from agentwebui to {}",
+            awui_core::config::config_dir(env)
+                .map(|d| d.display().to_string())
+                .unwrap_or_default()
+        );
     }
     let dir = awui_core::config::config_dir(env);
     let read = match read_user_config(dir.as_deref()) {
@@ -259,7 +305,10 @@ fn start_config(env: &Env, settings: &mut Option<awui_core::user_config::ReadUse
         }
     };
     if migrate_state_dir(&config.state_dir) {
-        println!("  state: moved from agent-web-ui to {}", config.state_dir.display());
+        println!(
+            "  state: moved from agent-web-ui to {}",
+            config.state_dir.display()
+        );
     }
     *settings = read;
     Ok(config)
@@ -274,7 +323,9 @@ async fn prepare_state_dir(dir: &Path) -> std::io::Result<()> {
 /// The process that already owns this state folder, when one answers: a live
 /// server must not be joined by a second writer of the same session files.
 async fn owner_exists(state_dir: &Path, port: u16) -> Option<String> {
-    let body = tokio::fs::read_to_string(state_dir.join(awui_proto::desktop::ENDPOINT_FILE)).await.ok()?;
+    let body = tokio::fs::read_to_string(state_dir.join(awui_proto::desktop::ENDPOINT_FILE))
+        .await
+        .ok()?;
     let endpoint = parse_endpoint(&body)?;
     let pid = endpoint.pid;
     // Its own record names it: ask the port who it is (a stale file after a crash says nothing).
@@ -291,7 +342,7 @@ async fn owner_exists(state_dir: &Path, port: u16) -> Option<String> {
 
 /// One `/api/health` request on this machine, bounded so a stale record never delays startup.
 async fn probe_health(port: u16) -> Option<String> {
-    let body = tokio::time::timeout(Duration::from_millis(400), async {
+    tokio::time::timeout(Duration::from_millis(400), async {
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         stream
@@ -306,8 +357,7 @@ async fn probe_health(port: u16) -> Option<String> {
     })
     .await
     .ok()
-    .flatten();
-    body
+    .flatten()
 }
 
 /// The web bundle: `AWUI_WEB_DIR`, else a `dist/web` folder in the working directory
@@ -321,44 +371,56 @@ fn web_assets() -> WebAssets {
             dir.join("index.html").is_file().then_some(dir)
         });
     let embedded = embedded::EMBEDDED_WEB.to_vec();
-    WebAssets { disk_dir: disk, embedded }
+    WebAssets {
+        disk_dir: disk,
+        embedded,
+    }
 }
 
-fn shutdown_signal() -> impl std::future::Future<Output = ()> + Send + 'static {
-    async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            let mut term = match signal(SignalKind::terminate()) {
-                Ok(term) => term,
-                Err(_) => {
-                    let _ = tokio::signal::ctrl_c().await;
-                    return;
-                }
-            };
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => println!("awui: SIGINT, shutting down"),
-                _ = term.recv() => println!("awui: SIGTERM, shutting down"),
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(term) => term,
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+                return;
             }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => println!("awui: SIGINT, shutting down"),
+            _ = term.recv() => println!("awui: SIGTERM, shutting down"),
         }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// An ISO-8601 timestamp, as the TypeScript server's `startedAt` writes it.
 fn iso_now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
     let days = secs.div_euclid(86_400);
     let time = secs.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", time / 3600, (time % 3600) / 60, time % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        time / 3600,
+        (time % 3600) / 60,
+        time % 60
+    )
 }
 
 fn civil_from_days(days: i64) -> (i64, u32, u32) {

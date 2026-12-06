@@ -21,8 +21,14 @@ pub struct Reading {
 
 /// A machine sample as the OS reports it right now.
 pub fn read() -> Reading {
-    let cores = std::thread::available_parallelism().map(|n| n.get() as f64).unwrap_or(1.0).max(1.0);
-    Reading { load_per_core: load_average() / cores, mem_share: mem_share() }
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get() as f64)
+        .unwrap_or(1.0)
+        .max(1.0);
+    Reading {
+        load_per_core: load_average() / cores,
+        mem_share: mem_share(),
+    }
 }
 
 /// The 1-minute load average (`/proc/loadavg`, else `getloadavg`).
@@ -40,7 +46,9 @@ fn load_average() -> f64 {
 
 /// The memory share in use, from `/proc/meminfo`'s MemFree (what Node's os.freemem reports).
 fn mem_share() -> f64 {
-    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return 0.0 };
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return 0.0;
+    };
     let mut total = 0f64;
     let mut free = 0f64;
     for line in text.lines() {
@@ -53,7 +61,11 @@ fn mem_share() -> f64 {
             _ => {}
         }
     }
-    if total <= 0.0 { 0.0 } else { 1.0 - free / total }
+    if total <= 0.0 {
+        0.0
+    } else {
+        1.0 - free / total
+    }
 }
 
 pub fn is_high(reading: Reading) -> bool {
@@ -108,13 +120,17 @@ impl PressureMonitor {
             }
             self.warned = false;
         }
-        if let Some(last) = self.last_toast_at {
-            if now - last < COOLDOWN_MS {
-                return None;
-            }
+        if let Some(last) = self.last_toast_at
+            && now - last < COOLDOWN_MS
+        {
+            return None;
         }
         self.last_toast_at = Some(now);
-        Some(if self.warned { Verdict::Warn } else { Verdict::Recover })
+        Some(if self.warned {
+            Verdict::Warn
+        } else {
+            Verdict::Recover
+        })
     }
 
     pub fn status(&self) -> PressureStatus {
@@ -137,11 +153,22 @@ impl SharedPressure {
     }
 
     pub fn push(&self, reading: Reading, now: i64) -> Option<Verdict> {
-        self.0.lock().map(|mut held| held.push(reading, now)).unwrap_or(None)
+        self.0
+            .lock()
+            .map(|mut held| held.push(reading, now))
+            .unwrap_or(None)
     }
 
     pub fn status(&self) -> PressureStatus {
-        self.0.lock().map(|held| held.status()).unwrap_or(PressureStatus { state: "ok", high_samples: 0, low_samples: 0, last_toast_at: None })
+        self.0
+            .lock()
+            .map(|held| held.status())
+            .unwrap_or(PressureStatus {
+                state: "ok",
+                high_samples: 0,
+                low_samples: 0,
+                last_toast_at: None,
+            })
     }
 }
 
@@ -150,11 +177,17 @@ mod tests {
     use super::*;
 
     fn high() -> Reading {
-        Reading { load_per_core: 4.0, mem_share: 0.5 }
+        Reading {
+            load_per_core: 4.0,
+            mem_share: 0.5,
+        }
     }
 
     fn low() -> Reading {
-        Reading { load_per_core: 0.1, mem_share: 0.2 }
+        Reading {
+            load_per_core: 0.1,
+            mem_share: 0.2,
+        }
     }
 
     #[test]

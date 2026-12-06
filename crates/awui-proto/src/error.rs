@@ -12,6 +12,10 @@ pub struct ErrorBody<'a> {
 
 impl<'a> ErrorBody<'a> {
     pub fn new(code: &'a str, error: &'a str) -> Self {
-        Self { error, code, details: None }
+        Self {
+            error,
+            code,
+            details: None,
+        }
     }
 }

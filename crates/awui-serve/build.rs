@@ -6,18 +6,27 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string()));
-    let workspace = manifest.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(manifest.clone());
+    let manifest =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string()));
+    let workspace = manifest
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or(manifest.clone());
     let web = workspace.join("dist").join("web");
     println!("cargo:rerun-if-changed={}", web.display());
     let out_dir = std::env::var("OUT_DIR").unwrap_or_else(|_| ".".to_string());
-    let mut code = String::from("pub static EMBEDDED_WEB: &[awui_http::assets::EmbeddedFile] = &[\n");
+    let mut code =
+        String::from("pub static EMBEDDED_WEB: &[awui_http::assets::EmbeddedFile] = &[\n");
     if web.join("index.html").is_file() {
         let mut files = Vec::new();
         walk(&web, "/", &mut files);
         files.sort();
         for (served, file) in files {
-            let ext = Path::new(&served).extension().and_then(|e| e.to_str()).unwrap_or("");
+            let ext = Path::new(&served)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
             // Source maps are huge and the binary has no debugger to read them.
             if ext.eq_ignore_ascii_case("map") {
                 continue;
@@ -34,15 +43,19 @@ fn main() {
     }
     code.push_str("];\n");
     let target = Path::new(&out_dir).join("web_embed.rs");
-    std::fs::write(&target, code).unwrap_or_else(|error| panic!("cannot write {}: {error}", target.display()));
+    std::fs::write(&target, code)
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", target.display()));
     println!("cargo:rerun-if-changed=build.rs");
     // The awui release version: the repository's package.json, so the binary and the
     // server it replaces report the same number.
-    println!("cargo:rerun-if-changed={}", workspace.join("package.json").display());
-    if let Ok(text) = std::fs::read_to_string(workspace.join("package.json")) {
-        if let Some(version) = package_version(&text) {
-            println!("cargo:rustc-env=AWUI_VERSION={version}");
-        }
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace.join("package.json").display()
+    );
+    if let Ok(text) = std::fs::read_to_string(workspace.join("package.json"))
+        && let Some(version) = package_version(&text)
+    {
+        println!("cargo:rustc-env=AWUI_VERSION={version}");
     }
 }
 
@@ -58,7 +71,9 @@ fn package_version(text: &str) -> Option<String> {
 }
 
 fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();

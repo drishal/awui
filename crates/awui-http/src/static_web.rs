@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 
@@ -45,21 +45,45 @@ pub async fn static_response(state: &AppState, req: Request<Body>, trusted: &Tru
         return shell_response(state, trusted).await;
     }
     // The binary carries the bundle: an unknown path gets the shell, never a 404.
-    let served = if state.web().embedded_file(&path).is_some() { path.clone() } else { "/index.html".to_string() };
+    let served = if state.web().embedded_file(&path).is_some() {
+        path.clone()
+    } else {
+        "/index.html".to_string()
+    };
     let Some(file) = state.web().embedded_file(&served) else {
         return (StatusCode::NOT_FOUND, "").into_response();
     };
     let cache = cache_control_for(&served);
     let head_only = method == Method::HEAD;
     let body_bytes = Bytes::from_static(file.bytes);
-    let accept = req.headers().get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
-    let encoding = if compressible(file.content_type, body_bytes.len()) { negotiate(accept) } else { None };
+    let accept = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
+    let encoding = if compressible(file.content_type, body_bytes.len()) {
+        negotiate(accept)
+    } else {
+        None
+    };
     let mut response = if let Some(encoding) = encoding {
-        match state.compression().get(&served, encoding, Arc::new(body_bytes.to_vec()), true).await {
+        match state
+            .compression()
+            .get(&served, encoding, Arc::new(body_bytes.to_vec()), true)
+            .await
+        {
             Some(compressed) => {
-                let mut response = (StatusCode::OK, body_or_empty(head_only, compressed.as_ref().clone())).into_response();
-                response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding.as_str()));
-                response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+                let mut response = (
+                    StatusCode::OK,
+                    body_or_empty(head_only, compressed.as_ref().clone()),
+                )
+                    .into_response();
+                response.headers_mut().insert(
+                    header::CONTENT_ENCODING,
+                    HeaderValue::from_static(encoding.as_str()),
+                );
+                response
+                    .headers_mut()
+                    .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
                 response
             }
             None => (StatusCode::OK, body_or_empty(head_only, body_bytes.clone())).into_response(),
@@ -69,16 +93,29 @@ pub async fn static_response(state: &AppState, req: Request<Body>, trusted: &Tru
     };
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(file.content_type));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(file.content_type),
+    );
     if !headers.contains_key(header::CONTENT_LENGTH) {
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&body_bytes.len().to_string()).unwrap_or(HeaderValue::from_static("0")));
+        headers.insert(
+            header::CONTENT_LENGTH,
+            HeaderValue::from_str(&body_bytes.len().to_string())
+                .unwrap_or(HeaderValue::from_static("0")),
+        );
     }
-    response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     response
 }
 
 fn body_or_empty(head_only: bool, bytes: Bytes) -> Body {
-    if head_only { Body::empty() } else { Body::from(bytes) }
+    if head_only {
+        Body::empty()
+    } else {
+        Body::from(bytes)
+    }
 }
 
 /// The shell, with the theme a signed-in page boots with.
@@ -87,21 +124,37 @@ async fn shell_response(state: &AppState, trusted: &Trusted) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     // A visitor who is not signed in is told no more than /api/theme tells them: no theme at all.
-    let body = if state.signed_in(&trusted.trust, &trusted.headers) { boot_html(&html, &state.boot_theme()) } else { html };
+    let body = if state.signed_in(&trusted.trust, &trusted.headers) {
+        boot_html(&html, &state.boot_theme())
+    } else {
+        html
+    };
     let mut response = Response::new(Body::from(body));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
     response
 }
 
 /// A text asset as brotli or gzip, compressed once and kept; null when the file is
 /// missing, is not text, or the client accepts no encoding (the static file path
 /// then answers it unchanged).
-async fn compressed_static(state: &AppState, headers: &HeaderMap, method: &Method, path: &str) -> Option<Response> {
+async fn compressed_static(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+    path: &str,
+) -> Option<Response> {
     if path.ends_with('/') {
         return None;
     }
-    let accept = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let accept = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let encoding = negotiate(accept)?;
     let (file, meta) = state.web().disk_file(path).await?;
     let content_type = content_type_for_path(path);
@@ -110,25 +163,51 @@ async fn compressed_static(state: &AppState, headers: &HeaderMap, method: &Metho
     }
     let body = tokio::fs::read(&file).await.ok()?;
     let version = format!("{}:{}", mtime_ms(&meta), meta.len());
-    let out = state.compression().get(&format!("{path}:{version}"), encoding, Arc::new(body), true).await?;
+    let out = state
+        .compression()
+        .get(&format!("{path}:{version}"), encoding, Arc::new(body), true)
+        .await?;
     let head_only = *method == Method::HEAD;
-    let mut response = (StatusCode::OK, body_or_empty(head_only, out.as_ref().clone())).into_response();
+    let mut response = (
+        StatusCode::OK,
+        body_or_empty(head_only, out.as_ref().clone()),
+    )
+        .into_response();
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding.as_str()));
+    headers.insert(
+        header::CONTENT_ENCODING,
+        HeaderValue::from_static(encoding.as_str()),
+    );
     headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control_for(path)));
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&out.len().to_string()).unwrap_or(HeaderValue::from_static("0")));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control_for(path)),
+    );
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&out.len().to_string()).unwrap_or(HeaderValue::from_static("0")),
+    );
     Some(response)
 }
 
 /// A file as express.static sends it: Cache-Control by path, Last-Modified and a
 /// weak ETag, a conditional request answered 304, and one byte range at a time.
-async fn disk_static(state: &AppState, headers: &HeaderMap, method: &Method, path: &str) -> Option<Response> {
+async fn disk_static(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+    path: &str,
+) -> Option<Response> {
     let decoded = path.to_string();
     let (file, meta) = match state.web().disk_file(&decoded).await {
         Some(found) => Some(found),
-        None if decoded.ends_with('/') => state.web().disk_file(&format!("{}index.html", decoded.trim_end_matches('/'))).await,
+        None if decoded.ends_with('/') => {
+            state
+                .web()
+                .disk_file(&format!("{}index.html", decoded.trim_end_matches('/')))
+                .await
+        }
         None => None,
     }?;
     let content_type = content_type_for_path(file.to_str().unwrap_or(&decoded));
@@ -137,10 +216,16 @@ async fn disk_static(state: &AppState, headers: &HeaderMap, method: &Method, pat
     let last_modified = http_date(meta.modified().unwrap_or(UNIX_EPOCH));
     let etag = format!("W/\"{:x}-{:x}\"", len, mtime_ms(&meta));
     let mut response_headers = HeaderMap::new();
-    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control_for(&decoded)));
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control_for(&decoded)),
+    );
     response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    response_headers.insert(header::LAST_MODIFIED, HeaderValue::from_str(&last_modified).ok()?);
+    response_headers.insert(
+        header::LAST_MODIFIED,
+        HeaderValue::from_str(&last_modified).ok()?,
+    );
     response_headers.insert(header::ETAG, HeaderValue::from_str(&etag).ok()?);
 
     if !fresh(headers, &etag, &last_modified) {
@@ -149,17 +234,43 @@ async fn disk_static(state: &AppState, headers: &HeaderMap, method: &Method, pat
         let (status, bytes) = match range {
             Some(RangeResult::Satisfiable { start, end }) => {
                 let slice = Bytes::copy_from_slice(&body[start..=end]);
-                response_headers.insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")).ok()?);
-                response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&slice.len().to_string()).ok()?);
-                (StatusCode::PARTIAL_CONTENT, if head_only { Body::empty() } else { Body::from(slice) })
+                response_headers.insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")).ok()?,
+                );
+                response_headers.insert(
+                    header::CONTENT_LENGTH,
+                    HeaderValue::from_str(&slice.len().to_string()).ok()?,
+                );
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    if head_only {
+                        Body::empty()
+                    } else {
+                        Body::from(slice)
+                    },
+                )
             }
             Some(RangeResult::Unsatisfiable) => {
-                response_headers.insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes */{len}")).ok()?);
+                response_headers.insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!("bytes */{len}")).ok()?,
+                );
                 return Some((StatusCode::RANGE_NOT_SATISFIABLE, response_headers).into_response());
             }
             None => {
-                response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&len.to_string()).ok()?);
-                (StatusCode::OK, if head_only { Body::empty() } else { Body::from(body) })
+                response_headers.insert(
+                    header::CONTENT_LENGTH,
+                    HeaderValue::from_str(&len.to_string()).ok()?,
+                );
+                (
+                    StatusCode::OK,
+                    if head_only {
+                        Body::empty()
+                    } else {
+                        Body::from(body)
+                    },
+                )
             }
         };
         let mut response = (status, bytes).into_response();
@@ -195,13 +306,20 @@ fn range_of(headers: &HeaderMap, len: usize) -> Option<RangeResult> {
             return Some(RangeResult::Unsatisfiable);
         }
         let start = len.saturating_sub(suffix);
-        return Some(RangeResult::Satisfiable { start, end: len - 1 });
+        return Some(RangeResult::Satisfiable {
+            start,
+            end: len - 1,
+        });
     }
     let start: usize = from.trim().parse().ok()?;
     if start >= len {
         return Some(RangeResult::Unsatisfiable);
     }
-    let end = if to.trim().is_empty() { len - 1 } else { to.trim().parse::<usize>().ok()?.min(len - 1) };
+    let end = if to.trim().is_empty() {
+        len - 1
+    } else {
+        to.trim().parse::<usize>().ok()?.min(len - 1)
+    };
     if end < start {
         return Some(RangeResult::Unsatisfiable);
     }
@@ -210,15 +328,22 @@ fn range_of(headers: &HeaderMap, len: usize) -> Option<RangeResult> {
 
 /// Whether a conditional GET matches what this server would send.
 fn fresh(headers: &HeaderMap, etag: &str, last_modified: &str) -> bool {
-    if let Some(if_none_match) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
-        return if_none_match.split(',').map(str::trim).any(|tag| tag == etag || tag == "*");
+    if let Some(if_none_match) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        return if_none_match
+            .split(',')
+            .map(str::trim)
+            .any(|tag| tag == etag || tag == "*");
     }
-    if let Some(since) = headers.get(header::IF_MODIFIED_SINCE).and_then(|v| v.to_str().ok()) {
-        if let Some(modified) = parse_http_date(last_modified) {
-            if let Some(since) = parse_http_date(since) {
-                return since >= modified;
-            }
-        }
+    if let Some(since) = headers
+        .get(header::IF_MODIFIED_SINCE)
+        .and_then(|v| v.to_str().ok())
+        && let Some(modified) = parse_http_date(last_modified)
+        && let Some(since) = parse_http_date(since)
+    {
+        return since >= modified;
     }
     false
 }
@@ -233,12 +358,17 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 
 /// A date as `Sun, 06 Nov 1994 08:49:37 GMT`.
 pub fn http_date(at: SystemTime) -> String {
-    let secs = at.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let secs = at
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
     let days = secs.div_euclid(86_400);
     let time = secs.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
     let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days.rem_euclid(7)) as usize];
-    let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let names = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     format!(
         "{weekday}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
         names[(month - 1) as usize],
@@ -349,7 +479,10 @@ mod tests {
             _ => panic!("expected the last two bytes"),
         }
         headers.insert(header::RANGE, "bytes=20-".parse().unwrap());
-        assert!(matches!(range_of(&headers, 10), Some(RangeResult::Unsatisfiable)));
+        assert!(matches!(
+            range_of(&headers, 10),
+            Some(RangeResult::Unsatisfiable)
+        ));
         headers.insert(header::RANGE, "bytes=0-1,4-5".parse().unwrap());
         assert!(range_of(&headers, 10).is_none());
     }
