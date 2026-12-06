@@ -19,26 +19,22 @@ use gpui_kit::{
 use app::{ClosePopup, Demo, ToggleOverlay, ToggleReducedMotion, ToggleStream, bind_keys};
 use flags::Flags;
 
-// Same files both spikes bundle (OFL: Inter by Rasmus Andersson,
-// JetBrains Mono by JetBrains). Path is relative to this file.
-const FONT_SANS: &[u8] = include_bytes!(
-    "../../../../../plans/rust-port/spikes/fonts/Inter-VariableFont_opsz,wght.ttf"
-);
-const FONT_SANS_ITALIC: &[u8] = include_bytes!(
-    "../../../../../plans/rust-port/spikes/fonts/Inter-Italic-VariableFont_opsz,wght.ttf"
-);
-const FONT_MONO: &[u8] = include_bytes!(
-    "../../../../../plans/rust-port/spikes/fonts/JetBrainsMono-VariableFont_wght.ttf"
-);
+// Bundled UI + mono fonts (OFL texts in assets/fonts/). Paths are relative
+// to this file, inside the crate, so a clean clone builds.
+const FONT_SANS: &[u8] = include_bytes!("../assets/fonts/Inter-VariableFont_opsz,wght.ttf");
+const FONT_SANS_ITALIC: &[u8] =
+    include_bytes!("../assets/fonts/Inter-Italic-VariableFont_opsz,wght.ttf");
+const FONT_MONO: &[u8] =
+    include_bytes!("../assets/fonts/JetBrainsMono-VariableFont_wght.ttf");
 const FONT_MONO_ITALIC: &[u8] =
-    include_bytes!("../../../../../plans/rust-port/spikes/fonts/JetBrainsMono-Italic-VariableFont_wght.ttf");
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic-VariableFont_wght.ttf");
 
 fn main() {
     let flags = match Flags::parse(std::env::args()) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
-            eprintln!("usage: spike-gpui [--bench <s>] [--shot <file> [--shot-after <ms>]] [--reduced-motion] [--no-stream]");
+            eprintln!("usage: spike-gpui [--bench <s>] [--shot <file> [--shot-after <ms>] [--script flight|drag|collapse]] [--reduced-motion] [--no-stream]");
             std::process::exit(2);
         }
     };

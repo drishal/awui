@@ -8,12 +8,13 @@ Same content, sizes, timings and colours. Dark awui theme.
 Standalone Cargo workspace. Do not add to the root `Cargo.toml`.
 
 ```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-export CARGO_TARGET_DIR=/workspace/rust-cargo-target/spike-gpui
+# From a clean clone, at the repo root (this crate is standalone,
+# not a member of any parent workspace):
 cd crates/spike-gpui
 flock /tmp/awui-cargo.lock cargo build -j4            # debug
 flock /tmp/awui-cargo.lock cargo build --release -j4  # release (stripped)
 flock /tmp/awui-cargo.lock cargo test -j4             # unit tests (sim + curves)
+./target/debug/spike-gpui --shot /tmp/shot.png --shot-after 1500
 ```
 
 Toolchain: rustup stable 1.100.1 (no rust-toolchain.toml pin).
@@ -33,17 +34,19 @@ llvmpipe: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
 
 System packages by attr name: `vulkan-loader`, `wayland`, `xorg.xvfb`,
 `fontconfig`, `inter`, `jetbrains-mono`. The demo embeds its own Inter +
-JetBrains Mono copies (see Fonts), so system fonts are a fallback only.
+JetBrains Mono copies under `assets/fonts/`, so system fonts are a fallback only.
 `nixpkgs` provides Playwright browsers; not needed here.
 
 ### Run
 
 ```bash
-export DISPLAY=:99                                  # X11; or Wayland below
-export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json   # software GL only
 ./spike-gpui [--bench <s>] [--shot <file> [--shot-after <ms>] [--script flight|drag|collapse]]
              [--reduced-motion] [--no-stream]
 ```
+Run from `crates/spike-gpui` with the binary at `./target/debug/spike-gpui`
+or `./target/release/spike-gpui`. Copies under `assets/fonts/` travel with
+the repo; no absolute paths needed. (`CARGO_TARGET_DIR` may point elsewhere;
+`$HOME/.cargo/bin` on PATH for rustup.)
 
 Wayland first, then X11, then headless (kit order). Force Wayland:
 
@@ -53,8 +56,7 @@ WAYLAND_DISPLAY=weston-x11 ./spike-gpui
 
 Force X11: unset `WAYLAND_DISPLAY`, set `DISPLAY=:99`. No scale env var:
 fractional scale comes from `wp-fractional-scale-v1` automatically.
-`RUST_LOG` is not read (no logging dependency). Binary copies to
-`/workspace/plans/rust-port/spikes/spike-gpui`.
+`RUST_LOG` is not read (no logging dependency).
 
 ## Keys
 
@@ -86,7 +88,7 @@ Faked: content (synthetic script, no harness); backdrop blur (solid fallback
 ## Spec status
 
 Window 1280x800, title, dark theme, Inter + JetBrains Mono (OFL, embedded
-from `/workspace/plans/rust-port/spikes/fonts/`): done. Layout 300/center/340:
+from `assets/fonts/` (OFL texts beside them)): done. Layout 300/center/340:
 done. Inbox 300 rows + 3 pulsing (2.6 s): done (kit `MessageScroller`; the
 core `uniform_list` renders nothing in this tree — recorded, not worked
 around). Streaming ~40 tok/s (25 ms tick x 4 chars), cap 200, auto-scroll:
