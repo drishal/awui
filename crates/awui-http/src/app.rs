@@ -505,6 +505,7 @@ pub fn build_app(
         .route("/api/chats/{id}/config", axum::routing::patch(patch_chat_config))
         .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
         .route("/api/chats/{id}/rename", post(rename_chat))
+        .route("/api/chats/{id}/run", post(run_block))
         .route("/api/chats/{id}/compact", post(compact_chat))
         .route("/api/chats/{id}/rewind", post(rewind_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
@@ -6202,6 +6203,70 @@ async fn rewind_chat(
             error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None)
         }
     }
+}
+
+/// `POST /api/chats/{id}/run { command, shell? }`: one line from a shell code block, run in
+/// the chat's project. A minute, 100 KB of output, and the same shape the page reads.
+async fn run_block(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(command) = body.get("command").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty() && c.chars().count() <= 4000 && !c.contains('\n')) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "command: one line, 1-4000 characters", None);
+    };
+    let shell = match body.get("shell").and_then(Value::as_str).unwrap_or("bash") {
+        shell @ ("bash" | "sh" | "zsh" | "fish") => shell,
+        _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "shell: must be bash, sh, zsh or fish", None),
+    };
+    let started = std::time::Instant::now();
+    let mut process = tokio::process::Command::new(shell);
+    process.arg("-c").arg(command).current_dir(&chat.workspace.path).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let child = match process.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return Json(json!({
+                "exitCode": Value::Null,
+                "output": error.to_string(),
+                "truncated": false,
+                "timedOut": false,
+                "durationMs": started.elapsed().as_millis() as u64,
+            }))
+            .into_response();
+        }
+    };
+    let (exit_code, mut output, timed_out) = match tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await {
+        Ok(Ok(done)) => {
+            let mut text = String::from_utf8_lossy(&done.stdout).to_string();
+            text.push_str(&String::from_utf8_lossy(&done.stderr));
+            (done.status.code(), text, false)
+        }
+        Ok(Err(error)) => (None, error.to_string(), false),
+        Err(_) => (None, "Command timed out after 60 s".to_string(), true),
+    };
+    let truncated = output.chars().count() > 100_000;
+    if truncated {
+        output = output.chars().take(100_000).collect();
+    }
+    Json(json!({
+        "exitCode": exit_code,
+        "output": output,
+        "truncated": truncated,
+        "timedOut": timed_out,
+        "durationMs": started.elapsed().as_millis() as u64,
+    }))
+    .into_response()
 }
 
 /// `POST /api/chats/{id}/compact { instructions? }`: compact the context, as the chip and
