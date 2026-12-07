@@ -922,6 +922,8 @@ function ActiveWash() {
   // When this list's row left. The row that becomes open may be marked a render later (the chat it opens
   // loads first); until then the wash keeps its box, ready to carry it across.
   const leavingSince = useRef(0);
+  // The animation carrying this wash to a row in another list: until it ends, later renders leave it alone.
+  const carrying = useRef<{ id: string } | null>(null);
   const stopFollowing = () => {
     if (following.current !== null) cancelAnimationFrame(following.current);
     following.current = null;
@@ -935,6 +937,8 @@ function ActiveWash() {
     // and the wash must not keep painting the one it had.
     const laidOut = row ? row.getBoundingClientRect() : null;
     if (!row || !laidOut || laidOut.height < 1 || laidOut.width < 1) {
+      // Already carrying itself to another list's row: its own finish puts it away.
+      if (carrying.current) return;
       // The open row left this list: the highlight is one thing across the inbox's lists, so this wash carries
       // itself to the row that is open now (it is still the same box on screen), then the arriving list's wash
       // takes over. Without a new row (a fold, a close) it simply goes.
@@ -948,9 +952,14 @@ function ActiveWash() {
         place(el, target);
         el.dataset.moved = "true";
         washTravellingUntil = Date.now() + 520;
+        carrying.current = { id: "morph:session-active" };
         const run = glide(from ?? targetBox, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
-        if (run) void run.finished.then(() => { el.hidden = true; }).catch(() => undefined);
-        else el.hidden = true;
+        const done = () => {
+          carrying.current = null;
+          el.hidden = true;
+        };
+        if (run) void run.finished.then(done).catch(done);
+        else done();
         previous.current = { row: null, box: null };
         leavingSince.current = 0;
         stopFollowing();
@@ -973,6 +982,7 @@ function ActiveWash() {
       return;
     }
     el.hidden = false;
+    carrying.current = null;
     const box = place(el, row);
     lastWash = box;
     const from = previous.current;
