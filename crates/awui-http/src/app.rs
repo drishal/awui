@@ -90,6 +90,8 @@ struct Inner {
     handoff_writers: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
     /// Hand-made session orders, by `harnessId:workspaceId`: the sidebar's Move up/down.
     session_orders: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// Agent presets (atui's named harness + model + level bundles), written whole.
+    presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
 
 /// The router's shared state.
@@ -145,6 +147,11 @@ impl AppState {
         }
         let review_threads = crate::review_threads::ReviewThreads::open(&options.config.state_dir);
         let terminals = options.terminals.clone();
+        let loaded_presets = std::fs::read_to_string(options.config.state_dir.join("agent-presets.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("presets").and_then(serde_json::Value::as_array).cloned())
+            .unwrap_or_default();
         Self {
             inner: Arc::new(Inner {
                 options,
@@ -162,6 +169,7 @@ impl AppState {
                 review_threads,
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
+                presets: std::sync::Mutex::new(loaded_presets),
             }),
         }
     }
@@ -454,7 +462,6 @@ pub fn build_app(
             "/api/races/{id}/members/{chatId}/diff",
             get(race_member_diff),
         )
-        .route("/api/presets", get(presets))
         .route("/api/push/key", get(push_key))
         .route("/api/settings/restart", post(restart))
         .route("/api/settings/normalizer/test", post(normalizer_test))
@@ -521,6 +528,7 @@ pub fn build_app(
         .route("/api/chats/{id}/rename", post(rename_chat))
         .route("/api/chats/{id}/run", post(run_block))
         .route("/api/sessions/order", post(set_session_order))
+        .route("/api/presets", get(list_presets).put(replace_presets))
         .route("/api/chats/{id}/compact", post(compact_chat))
         .route("/api/chats/{id}/rewind", post(rewind_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
@@ -1594,6 +1602,61 @@ fn future_snooze(change: &crate::session_marks::MarkChange) -> Option<Response> 
             None,
         )
     })
+}
+
+/// `GET /api/presets`: the named harness + model + level bundles every client shares.
+async fn list_presets(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let presets = state.inner.presets.lock().map(|p| p.clone()).unwrap_or_default();
+    Json(json!({ "presets": presets })).into_response()
+}
+
+/// `PUT /api/presets { presets }`: replace the list whole. Names are unique ignoring case and
+/// one line, at most 32 characters; at most 12 presets (the reference's bounds).
+async fn replace_presets(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(list) = body.get("presets").and_then(Value::as_array) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "presets: must be an array", None);
+    };
+    if list.len() > 12 {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "presets: at most 12", None);
+    }
+    let mut presets: Vec<Value> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for item in list {
+        let Some(name) = item.get("name").and_then(Value::as_str).map(str::trim).filter(|name| {
+            !name.is_empty() && name.chars().count() <= 32 && !name.chars().any(char::is_control)
+        }) else {
+            return error_response(StatusCode::BAD_REQUEST, "invalid_request", "preset name: one line, 1-32 characters", None);
+        };
+        let Some(harness) = item.get("harnessId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 64) else {
+            return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harnessId: is required", None);
+        };
+        if names.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+            return error_response(StatusCode::CONFLICT, "name_taken", &format!("Two presets are called “{name}”"), None);
+        }
+        names.push(name.to_string());
+        let mut preset = json!({ "name": name, "harnessId": harness });
+        for key in ["model", "thinkingLevel", "permissionMode"] {
+            if let Some(value) = item.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                preset[key] = json!(value);
+            }
+        }
+        presets.push(preset);
+    }
+    if let Ok(mut held) = state.inner.presets.lock() {
+        *held = presets.clone();
+    }
+    let _ = awui_core::state::write_json(&state.config().state_dir.join("agent-presets.json"), &json!({ "presets": presets })).await;
+    Json(json!({ "presets": presets })).into_response()
 }
 
 /// `POST /api/sessions/order { harnessId, workspaceId, ids }`: the sidebar's hand-made order
@@ -6690,12 +6753,6 @@ async fn race_member_diff(State(state): State<AppState>, req: Request) -> Respon
     error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None)
 }
 
-async fn presets(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    Json(json!({ "presets": [] })).into_response()
-}
 
 /// `GET /api/push/key`: the VAPID public key a browser subscribes with (not ported yet).
 async fn push_key(State(state): State<AppState>, req: Request) -> Response {
