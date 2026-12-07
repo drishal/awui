@@ -2312,6 +2312,13 @@ impl OverviewSink {
         {
             row.insert("inbox".to_string(), json!(true));
         }
+        // A request waiting on a person is the sidebar's "Needs you" mark, and it travels
+        // with the row so a live list moves the chat the moment the harness asks.
+        if !chat.pending_requests().is_empty()
+            && let Some(row) = event.as_object_mut()
+        {
+            row.insert("asking".to_string(), json!(true));
+        }
         let frame = {
             let Ok(mut next) = self.next.lock() else {
                 return;

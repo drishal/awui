@@ -1849,6 +1849,11 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             "status": snapshot["status"],
             "workspaceId": workspace.id,
         });
+        // An approval or question waiting on a person: the sidebar's Needs you group reads
+        // `asking`, and the reference omits the key unless one is pending.
+        if !chat.pending_requests().is_empty() {
+            row["asking"] = json!(true);
+        }
         // A chat worked in here belongs in the inbox. The chat's own flag is the live
         // truth, because the session id can change when the harness names it; the mark
         // is what carries that across a restart, so it is written under the id the row
@@ -6414,6 +6419,7 @@ async fn sessions_search(State(state): State<AppState>, req: Request) -> Respons
             "liveChatId": chat.chat_id,
             "status": chat.status().as_str(),
             "updatedAt": chat.talked_at(),
+            "asking": if chat.pending_requests().is_empty() { Value::Null } else { json!(true) },
         });
         let shown: Vec<Value> = hits.iter().take(3).cloned().collect();
         results.push(json!({
