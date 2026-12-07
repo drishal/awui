@@ -3084,10 +3084,11 @@ mod tests {
             .filter_map(|item| item.get("jobs").cloned())
             .collect();
         assert_eq!(jobs.len(), 2, "both the spawn and the wait carry jobs: {jobs:?}");
-        // The spawn's own shell row, as the harness described it.
+        // The spawn's own shell row, as the harness described it; the wait's report then
+        // reaches it too, so the command and the wait draw one state.
         assert_eq!(jobs[0][0]["id"], "bg_1");
         assert_eq!(jobs[0][0]["kind"], "shell");
-        assert_eq!(jobs[0][0]["status"], "running");
+        assert_eq!(jobs[0][0]["status"], "done");
         assert_eq!(jobs[0][0]["title"], "Running the e2e suite");
         // The wait's row, its widget and how long it took.
         assert_eq!(jobs[1][0]["id"], "bg_1");
