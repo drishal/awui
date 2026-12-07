@@ -2165,11 +2165,10 @@ impl Chats {
             tx,
         });
         // What the session already said. Seeded before the chat is handed out, so its first
-        // snapshot is the whole record and no subscriber has to replay into an empty one.
-        if !history.is_empty()
-            && let Ok(mut state) = chat.state.lock()
-        {
-            state.items = history;
+        // snapshot is the whole record and no subscriber has to replay into an empty one; the
+        // seed also names the chat from its last prompt, as a reopened tab is expected to be.
+        if !history.is_empty() {
+            chat.seed(history);
         }
         // The session id the adapter assigned at open, announced before the first prompt.
         let native = chat.live.native_id();
@@ -2312,8 +2311,17 @@ impl Chats {
 
     /// Drop a chat a client closed.
     pub fn remove(&self, chat_id: &str) {
-        if let Ok(mut chats) = self.by_id.lock() {
+        let removed = if let Ok(mut chats) = self.by_id.lock() {
+            let before = chats.len();
             chats.retain(|chat| chat.chat_id != chat_id);
+            chats.len() != before
+        } else {
+            false
+        };
+        // The sidebar's row must learn the chat is gone: without this it keeps the dead
+        // `liveChatId` and opening the session asks for a chat that answers 404.
+        if removed {
+            self.overview.emit_gone(chat_id);
         }
     }
 }
