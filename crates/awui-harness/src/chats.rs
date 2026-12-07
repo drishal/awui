@@ -1497,6 +1497,20 @@ impl Chat {
                     {
                         item["plan"] = json!(plan);
                     }
+                    // A codemode call is the script it ran: the harness's record of the calls made
+                    // from inside it, worded here so every client draws one row and not ten.
+                    if name.eq_ignore_ascii_case("codemode") {
+                        // Pi's report header ("Script completed", a wall time, "Output:") is the
+                        // server's to take off: what is left is the log, a failure, and the values.
+                        if let Some(text) = item.get("output").and_then(Value::as_str)
+                            && let Some((_, body)) = text.split_once("Output:\n")
+                        {
+                            item["output"] = json!(body);
+                        }
+                        if let Some(script) = Self::script_info(details.as_ref()) {
+                            item["script"] = script;
+                        }
+                    }
                     // The row family is decided once, on settle, so no client re-derives it. The
                     // output's own kind is read here: a command that ran a test runner is a
                     // test run, and the page prefers this field over reading the facts itself.
@@ -1669,6 +1683,97 @@ impl Chat {
             }
         }
     }
+
+
+/// A codemode call's inner calls as `ScriptInfo` (`src/server/harness/agent-events.ts`): the
+/// harness's own record (Pi's `nestedCalls.calls`, or `calls`), worded here with a category,
+/// a one-line summary, and a path so a client can draw each like a row of its own.
+fn script_info(details: Option<&Value>) -> Option<Value> {
+    let details = details?;
+    let nested = details.get("nestedCalls");
+    let rows: Vec<Value> = nested
+        .and_then(|nested| nested.get("calls"))
+        .and_then(Value::as_array)
+        .or_else(|| details.get("calls").and_then(Value::as_array))?
+        .clone();
+    let mut calls: Vec<Value> = Vec::new();
+    let mut dropped = 0_i64;
+    for row in rows {
+        if calls.len() >= 20 {
+            dropped += 1;
+            continue;
+        }
+        let name = row.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let arguments = row.get("arguments").cloned().unwrap_or_else(|| {
+            row.get("args")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or(Value::Null)
+        });
+        let args_text = row
+            .get("args")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| serde_json::to_string(&arguments).unwrap_or_default());
+        let category = crate::tool_kind::tool_category(&name);
+        let paths: Vec<String> = {
+            let mut found = Vec::new();
+            if let Some(path) = arguments.get("path").and_then(Value::as_str) {
+                found.push(path.to_string());
+            } else if let Some(list) = arguments.get("paths").and_then(Value::as_array) {
+                found.extend(list.iter().filter_map(Value::as_str).map(str::to_string));
+            }
+            found
+        };
+        let summary = match category {
+            crate::tool_kind::ToolCategory::Command => arguments.get("command").and_then(Value::as_str).unwrap_or("").to_string(),
+            crate::tool_kind::ToolCategory::Search => arguments.get("pattern").and_then(Value::as_str).unwrap_or("").to_string(),
+            crate::tool_kind::ToolCategory::Web => arguments
+                .get("url")
+                .and_then(Value::as_str)
+                .or_else(|| arguments.get("query").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string(),
+            _ => paths.first().cloned().unwrap_or_default(),
+        };
+        let status = match row.get("status").and_then(Value::as_str).unwrap_or("running") {
+            "ok" | "done" | "success" | "completed" => "done",
+            "error" | "failed" => "error",
+            "cancelled" | "unfinished" | "stopped" => "stopped",
+            _ => "running",
+        };
+        let mut call = json!({
+            "id": row.get("id").and_then(Value::as_str).unwrap_or(""),
+            "name": name,
+            "args": args_text.chars().take(200).collect::<String>(),
+            "category": category.as_str(),
+            "summary": summary.chars().take(300).collect::<String>(),
+            "paths": paths,
+            "status": status,
+        });
+        if let Some(duration) = row.get("durationMs").and_then(Value::as_f64) {
+            call["durationMs"] = json!(duration.round() as i64);
+        }
+        if let Some(error) = row.get("error").and_then(Value::as_str) {
+            call["error"] = json!(error.chars().take(1000).collect::<String>());
+        }
+        calls.push(call);
+    }
+    if calls.is_empty() {
+        return None;
+    }
+    let mut script = json!({ "calls": calls });
+    if dropped > 0 {
+        script["dropped"] = json!(dropped);
+    }
+    if nested.and_then(|nested| nested.get("complete")).and_then(Value::as_bool) == Some(false) {
+        script["incomplete"] = json!(true);
+    }
+    Some(script)
+}
 
     /// A job report reaches the rows every call carries, not only the one that reported it:
     /// the command that started a job keeps its own card, and it must read the same state as

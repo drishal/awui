@@ -261,6 +261,10 @@ fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'sta
     ]
 }
 
+
+/// The fake codemode script's source: a purpose comment, then more lines than the body shows folded.
+const CODEMODE_SOURCE: &str = "// Find where the session list is sorted, then check its tests\nconst hits = await tools.grep({ pattern: \"sortSessions\", path: \"src\" });\nconsole.log(`matches: ${hits.length}`);\nconst source = await tools.read({ path: \"src/web/session-order.ts\" });\nconst spec = await tools.read({ path: \"tests/unit/session-order.test.ts\" });\nconst run = await tools.bash({ command: \"npx vitest run tests/unit/session-order.test.ts\" });\nconst lines = source.split(\"\\n\").length;\nconst cases = (spec.match(/\\bit\\(/g) ?? []).length;\nif (cases === 0) {\n  throw new Error(\"no tests\");\n}\nconst summary = { lines, cases, passed: run.includes(\"passed\") };\nreturn [summary, \"done\"];";
+
 /// One live fake chat: it streams a scripted answer for every prompt.
 #[derive(Debug, Clone)]
 pub struct FakeChat {
@@ -765,6 +769,48 @@ impl FakeChat {
                 });
                 send(HarnessEvent::Settled);
                 return;
+            }
+            if word(&text, "codemode") {
+                // A Pi codemode script: the calls it made from inside it (one failed, one cut off
+                // with the script), its source, and what it logged and returned.
+                let id = "fake-codemode-1";
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                send(HarnessEvent::AssistantEnd { text: String::new(), thinking: String::new(), error: None, usage: None });
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: id.to_string(),
+                    name: "codemode".to_string(),
+                    args: serde_json::json!({ "code": CODEMODE_SOURCE }),
+                });
+                tokio::time::sleep(chunk_delay() * 3).await;
+                let calls = serde_json::json!([
+                    { "id": format!("{id}/1"), "name": "grep", "args": "{\"pattern\":\"sortSessions\",\"path\":\"src\"}", "status": "ok", "durationMs": 42 },
+                    { "id": format!("{id}/2"), "name": "read", "args": "{\"path\":\"src/web/session-order.ts\"}", "status": "ok", "durationMs": 3 },
+                    { "id": format!("{id}/3"), "name": "read", "args": "{\"path\":\"tests/unit/session-order.test.ts\"}", "status": "error", "durationMs": 1, "error": "ENOENT: no such file or directory, open 'tests/unit/session-order.test.ts'" },
+                    { "id": format!("{id}/4"), "name": "bash", "args": "{\"command\":\"npx vitest run tests/unit/session-order.test.ts\"}", "status": "cancelled", "durationMs": 1204 }
+                ]);
+                let nested = serde_json::json!({
+                    "complete": true,
+                    "calls": [
+                        { "id": format!("{id}/1"), "name": "grep", "arguments": { "pattern": "sortSessions", "path": "src" }, "status": "ok", "durationMs": 42 },
+                        { "id": format!("{id}/2"), "name": "read", "arguments": { "path": "src/web/session-order.ts" }, "status": "ok", "durationMs": 3 },
+                        { "id": format!("{id}/3"), "name": "read", "arguments": { "path": "tests/unit/session-order.test.ts" }, "status": "error", "durationMs": 1, "error": "ENOENT: no such file or directory, open 'tests/unit/session-order.test.ts'" },
+                        { "id": format!("{id}/4"), "name": "bash", "arguments": { "command": "npx vitest run tests/unit/session-order.test.ts" }, "status": "unfinished", "durationMs": 1204 }
+                    ]
+                });
+                send(HarnessEvent::ToolUpdate {
+                    tool_call_id: id.to_string(),
+                    output: "Script running".to_string(),
+                    details: Some(serde_json::json!({ "calls": calls.as_array().map(|rows| rows[..2].to_vec()).unwrap_or_default() })),
+                });
+                tokio::time::sleep(chunk_delay() * 3).await;
+                let output = "Script completed\nWall time 1.3 seconds\nOutput:\n<console_output>\nmatches: 1\n</console_output>\n==> text 1/2 <==\n{\"lines\":1,\"cases\":0,\"passed\":false}\n==> text 2/2 <==\ndone";
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: id.to_string(),
+                    output: output.to_string(),
+                    is_error: false,
+                    details: Some(serde_json::json!({ "calls": calls, "nestedCalls": nested })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
             }
             if word(&text, "stopstuck") {
                 // A stop the harness takes without ever saying the run is over, with a question
