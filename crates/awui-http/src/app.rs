@@ -411,7 +411,7 @@ pub fn build_app(
         .route("/api/workspaces/{id}/logo", get(workspace_logo))
         .route("/api/workspaces/{id}/media", get(workspace_media))
         .route("/api/workspaces/{id}/pr-tour", get(pr_tour))
-        .route("/api/workspaces/{id}/worktrees", get(worktrees))
+        .route("/api/workspaces/{id}/worktrees", get(worktrees).post(create_worktree))
         .route(
             "/api/workspaces/{id}/worktrees/{treeId}",
             axum::routing::delete(worktree_delete),
@@ -4982,6 +4982,79 @@ async fn pr_tour(
         "pr: a pull request number is required",
         None,
     )
+}
+
+/// `POST /api/workspaces/{id}/worktrees { name, base? }`: a managed checkout under
+/// `<project>/.awui/worktrees`, created with git and opened as a workspace.
+async fn create_worktree(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    let ws = match state.workspaces().get(&id).await {
+        Ok(ws) => ws,
+        Err(error) => return workspace_refusal(error),
+    };
+    let body = match object_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(name) = body.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 64) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "name: 1-64 characters are required", None);
+    };
+    let base = body.get("base").and_then(Value::as_str).unwrap_or("HEAD");
+    let slug: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let slug = if slug.is_empty() { "tree".to_string() } else { slug };
+    let suffix: u32 = rand::random();
+    let tree_id = format!("{slug}-{suffix:04x}");
+    let path = std::path::Path::new(&ws.path).join(".awui").join("worktrees").join(&tree_id);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let branch = format!("awui/{tree_id}");
+    let output = tokio::process::Command::new("git")
+        .arg("worktree")
+        .arg("add")
+        .arg("-b")
+        .arg(&branch)
+        .arg(&path)
+        .arg(base)
+        .current_dir(&ws.path)
+        .output()
+        .await;
+    match output {
+        Ok(done) if done.status.success() => {}
+        Ok(done) => {
+            let why = String::from_utf8_lossy(&done.stderr).trim().to_string();
+            return error_response(StatusCode::UNPROCESSABLE_ENTITY, "worktree_failed", &why, None);
+        }
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "worktree_failed", &error.to_string(), None),
+    }
+    let opened = match state.workspaces().open(&path.to_string_lossy()).await {
+        Ok(opened) => opened,
+        Err(error) => return workspace_refusal(error),
+    };
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "id": tree_id,
+            "name": name,
+            "branch": branch,
+            "base": base,
+            "path": path.to_string_lossy(),
+            "workspace": opened,
+        })),
+    )
+        .into_response()
 }
 
 async fn worktrees(
