@@ -413,6 +413,55 @@ impl FakeChat {
                 source,
             });
             send(HarnessEvent::Busy);
+            // A handoff's briefing writer: its request carries the whole record, whose words must
+            // not run the scripts below. The six headings are the reference's; the failure cases
+            // are chosen by words in the record, as its stand-in does.
+            if text.starts_with("You are writing a handoff briefing.") {
+                if text.contains("brieffail") {
+                    send(HarnessEvent::AssistantStart {
+                        model: Some(FAKE_MODEL.to_string()),
+                    });
+                    send(HarnessEvent::AssistantEnd {
+                        text: String::new(),
+                        thinking: String::new(),
+                        error: Some("The fake writer failed".to_string()),
+                        usage: None,
+                    });
+                    send(HarnessEvent::Settled);
+                    return;
+                }
+                if text.contains("briefslow") {
+                    // No answer until the writer is stopped: the caller's Stop removes the chat.
+                    return;
+                }
+                let mut briefing = format!(
+                    "Fake writer briefing ({FAKE_MODEL}). It read {} characters of record.\n",
+                    text.len()
+                );
+                for heading in ["Goal", "Done", "Decisions", "Files", "Next steps", "Pitfalls"] {
+                    briefing.push_str(&format!(
+                        "\n## {heading}\n\nFake writer: nothing recorded under {} beyond the record it was given.",
+                        heading.to_lowercase()
+                    ));
+                }
+                send(HarnessEvent::AssistantStart {
+                    model: Some(FAKE_MODEL.to_string()),
+                });
+                for chunk in chunks(&briefing, 8) {
+                    send(HarnessEvent::AssistantDelta {
+                        field: DeltaField::Text,
+                        delta: chunk,
+                    });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: briefing,
+                    thinking: String::new(),
+                    error: None,
+                    usage: None,
+                });
+                send(HarnessEvent::Settled);
+                return;
+            }
             // The stand-in's own command: a harness reports it without a model call, as the
             // reference's fake does. Its output is a fenced block, like a command's result.
             if text.trim() == "/fake-status" {

@@ -133,6 +133,9 @@ pub struct Chat {
     /// The overview stream this chat announces its own status changes on, so a sidebar
     /// stops drawing a finished run as running.
     overview: Option<Arc<OverviewSink>>,
+    /// A chat the server made for itself (a briefing writer, a PR writer): never in the
+    /// person's session list, never a tab. It is removed when its work is done.
+    hidden: std::sync::atomic::AtomicBool,
     /// File checkpoints, when the server keeps them: a snapshot before each prompt.
     pub checkpoints: Option<Arc<crate::checkpoints::ChatCheckpoints>>,
     /// Whether a model refresh was taken since this chat opened.
@@ -737,6 +740,20 @@ impl Chat {
             .unwrap_or_default()
     }
 
+    /// Set the model the next run starts on, as the composer's picker does.
+    pub fn set_model(&self, model: &str) {
+        self.apply(HarnessEvent::Config { config: serde_json::json!({ "model": model }) });
+    }
+
+    /// Keep this chat out of the person's session list: the server made it for itself.
+    pub fn hide(&self) {
+        self.hidden.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.hidden.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Rename the chat: the title a person sees and the sidebar lists. The harness's own
     /// session may keep its own name; this is awui's title, as the reference's rename is.
     pub fn rename(&self, name: &str) {
@@ -849,6 +866,7 @@ impl Chat {
         // A sidebar draws the row by its status: a run that settled must say so, or the
         // session stays in "working" until the page is reloaded.
         if self.status() != before
+            && !self.hidden.load(std::sync::atomic::Ordering::Relaxed)
             && let Some(overview) = &self.overview
         {
             overview.emit(self);
@@ -1693,6 +1711,7 @@ impl Chats {
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
             viewers_timer: std::sync::atomic::AtomicBool::new(false),
             overview: Some(Arc::clone(&self.overview)),
+            hidden: std::sync::atomic::AtomicBool::new(false),
             ran_here: std::sync::atomic::AtomicBool::new(false),
             last_seen: std::sync::atomic::AtomicI64::new(now_ms()),
             chat_id: chat_id.clone(),
