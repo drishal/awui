@@ -1624,6 +1624,10 @@ impl Chat {
                 // follow-up expects it spoken, not left in a list nobody empties.
                 self.drain_queue();
                 self.publish(json!({ "type": "status", "status": self.status().as_str(), "runStartedAt": null }));
+                // A harness's list is a reading taken when the run ends (the reference refreshes
+                // todos on agent_settled), so this frame follows the idle one: a settled chat
+                // draws its todos folded instead of closing a group it opened while running.
+                self.publish(json!({ "type": "todos", "todos": self.live.todos() }));
             }
         }
     }
@@ -2506,7 +2510,7 @@ mod tests {
         WorkspaceInfo {
             id: "w".to_string(),
             path: "/tmp".to_string(),
-            name: "tmp".to_string(),
+            name: "tmp".to_string(), direnv: None,
         }
     }
 

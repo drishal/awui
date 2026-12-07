@@ -740,36 +740,6 @@ impl FakeChat {
                 send(HarnessEvent::Settled);
                 return;
             }
-            if word(&text, "todo") {
-                // The list the chat carries is read through the same normalizer a real harness's
-                // payload goes through, so the stand-in exercises that path rather than a
-                // hand-built `Vec`.
-                // The reference fake's own list (`fake.ts`'s `getTodos`): two phases, so the
-                // status stack's tree has something to fold.
-                let args = serde_json::json!({
-                    "todos": [
-                        { "phase": "Plan", "content": "Read the code", "status": "completed" },
-                        { "phase": "Plan", "content": "Write the fix", "status": "in_progress" },
-                        { "phase": "Verify", "content": "Run the tests", "status": "pending" },
-                    ]
-                });
-                if let Ok(mut held) = todos.lock() {
-                    *held = crate::todos::normalize(&args);
-                }
-                send(HarnessEvent::ToolStart {
-                    tool_call_id: "fake-todo-1".to_string(),
-                    name: "todo_write".to_string(),
-                    args,
-                });
-                tokio::time::sleep(chunk_delay()).await;
-                send(HarnessEvent::ToolEnd {
-                    tool_call_id: "fake-todo-1".to_string(),
-                    output: "Todos have been modified successfully.".to_string(),
-                    is_error: false,
-                    details: None,
-                });
-                tokio::time::sleep(chunk_delay()).await;
-            }
             if word(&text, "wait") {
                 send(HarnessEvent::ExtensionStatus {
                     key: "fake:status".to_string(),
@@ -1970,6 +1940,18 @@ impl FakeChat {
                     "streaming": false,
                     "at": now_millis(),
                 }));
+            }
+            // A prompt that names todos has its list read at the run's end, as the
+            // reference's `getTodos` is read: the settle and the list land in one frame, so
+            // a settled chat draws them folded instead of closing a group it opened.
+            if word(&text, "todo") {
+                if let Ok(mut held) = todos.lock() {
+                    *held = vec![
+                        TodoItem { text: "Read the code".to_string(), status: "completed".to_string(), phase: Some("Plan".to_string()) },
+                        TodoItem { text: "Write the fix".to_string(), status: "in_progress".to_string(), phase: Some("Plan".to_string()) },
+                        TodoItem { text: "Run the tests".to_string(), status: "pending".to_string(), phase: Some("Verify".to_string()) },
+                    ];
+                }
             }
             send(HarnessEvent::AssistantEnd {
                 text: body,
