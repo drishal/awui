@@ -88,6 +88,8 @@ struct Inner {
     /// Writers a summary handoff asked for, by the source chat's id: a Stop sets the flag
     /// and the waiting request answers 409 handoff_stopped.
     handoff_writers: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    /// Hand-made session orders, by `harnessId:workspaceId`: the sidebar's Move up/down.
+    session_orders: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 /// The router's shared state.
@@ -159,6 +161,7 @@ impl AppState {
                 session_marks,
                 review_threads,
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
+                session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
         }
     }
@@ -284,6 +287,17 @@ impl AppState {
 
     pub fn chats(&self) -> &Arc<Chats> {
         &self.inner.options.chats
+    }
+
+    /// The hand-made session orders, as `GET /api/sessions` reports them.
+    pub fn session_orders(&self) -> serde_json::Value {
+        serde_json::Value::Object(
+            self.inner
+                .session_orders
+                .lock()
+                .map(|orders| orders.iter().map(|(key, ids)| (key.clone(), json!(ids))).collect())
+                .unwrap_or_default(),
+        )
     }
 
     pub fn terminals(&self) -> &Arc<Terminals> {
@@ -506,6 +520,7 @@ pub fn build_app(
         .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
         .route("/api/chats/{id}/rename", post(rename_chat))
         .route("/api/chats/{id}/run", post(run_block))
+        .route("/api/sessions/order", post(set_session_order))
         .route("/api/chats/{id}/compact", post(compact_chat))
         .route("/api/chats/{id}/rewind", post(rewind_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
@@ -1581,6 +1596,47 @@ fn future_snooze(change: &crate::session_marks::MarkChange) -> Option<Response> 
     })
 }
 
+/// `POST /api/sessions/order { harnessId, workspaceId, ids }`: the sidebar's hand-made order
+/// for one project and harness. Bounded to 500 ids and 300 projects, as the reference's store.
+async fn set_session_order(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let (Some(harness), Some(workspace)) = (
+        body.get("harnessId").and_then(Value::as_str),
+        body.get("workspaceId").and_then(Value::as_str),
+    ) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harnessId and workspaceId are required", None);
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for id in body.get("ids").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(id) = id.as_str()
+            && !id.is_empty()
+            && id.len() <= 512
+            && !ids.iter().any(|seen| seen == id)
+        {
+            ids.push(id.to_string());
+        }
+    }
+    ids.truncate(500);
+    if let Ok(mut orders) = state.inner.session_orders.lock() {
+        let key = format!("{harness}:{workspace}");
+        orders.remove(&key);
+        if !ids.is_empty() {
+            orders.insert(key, ids.clone());
+        }
+        while orders.len() > 300 {
+            let Some(oldest) = orders.keys().next().cloned() else { break };
+            orders.remove(&oldest);
+        }
+    }
+    Json(json!({ "ids": ids })).into_response()
+}
+
 async fn list_sessions(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
@@ -1707,7 +1763,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         "sessions": sessions,
         "errors": [],
         "checkouts": {},
-        "orders": {},
+        "orders": state.session_orders(),
         "icons": {},
     }))
     .into_response()
