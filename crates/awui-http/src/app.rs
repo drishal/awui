@@ -92,6 +92,8 @@ struct Inner {
     session_orders: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
     /// Sessions handed to a terminal, by the namespaced session id: the resume lock.
     handovers: crate::handover::Handovers,
+    /// Projects' icon picks, and what each folder holds (project_icons.rs).
+    project_icons: crate::project_icons::ProjectIcons,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
@@ -136,6 +138,7 @@ impl AppState {
         let guests = GuestStore::open(Some(guests_file_of(&options.config.state_dir)));
         let session_marks = crate::session_marks::SessionMarks::open(&options.config.state_dir);
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
+        let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
         // The reaper the reference starts in its manager: an idle chat with nobody reading it
         // is closed, so a long-lived server does not keep every chat it ever served. Only when
         // a runtime exists — a unit test that builds a state has nothing to schedule on.
@@ -173,6 +176,7 @@ impl AppState {
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
                 handovers,
+                project_icons,
                 presets: std::sync::Mutex::new(loaded_presets),
             }),
         }
@@ -298,6 +302,11 @@ impl AppState {
         &self.inner.handovers
     }
 
+    /// Projects' icon picks and their detection cache.
+    pub fn project_icons(&self) -> &crate::project_icons::ProjectIcons {
+        &self.inner.project_icons
+    }
+
     pub fn workspaces(&self) -> &Arc<Workspaces> {
         &self.inner.options.workspaces
     }
@@ -413,7 +422,7 @@ pub fn build_app(
         .route("/api/workspaces/{id}/direnv-allow", post(direnv_allow))
         .route(
             "/api/workspaces/{id}/icon",
-            axum::routing::delete(delete_icon),
+            axum::routing::delete(delete_icon).put(put_icon),
         )
         .route("/api/workspaces/{id}/project-config", get(project_config))
         .route("/api/workspaces/{id}/project-skills", get(project_skills))
@@ -2030,13 +2039,23 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             .unwrap_or("")
             .cmp(a["updatedAt"].as_str().unwrap_or(""))
     });
+    // Every project's badge, from the pick, the repo's logo, or what the folder holds: the
+    // sidebar draws them straight from this list, so one request places every row.
+    let mut icons = serde_json::Map::new();
+    for project in &projects {
+        if let Some(icon) = state.project_icons().icon_of(project)
+            && let Ok(value) = serde_json::to_value(&icon)
+        {
+            icons.insert(project.id.clone(), value);
+        }
+    }
     Json(json!({
         "workspaces": projects,
         "sessions": sessions,
         "errors": [],
         "checkouts": checkouts_json(&projects).await,
         "orders": state.session_orders(),
-        "icons": {},
+        "icons": Value::Object(icons),
     }))
     .into_response()
 }
@@ -5117,6 +5136,50 @@ async fn direnv_allow(
     )
 }
 
+/// `PUT /api/workspaces/{id}/icon`: a person's pick for a project's icon, the same on every
+/// device. Cosmetic, but it changes what every device shows, so it takes the grant that
+/// manages projects rather than chat.read.
+async fn put_icon(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    // The pick schema is strict: a key it does not know, a glyph beside a text, or a value
+    // outside the picker's choices is a refusal, never silently dropped.
+    let fields = body.as_object().cloned().unwrap_or_default();
+    let unknown = fields.keys().any(|key| !matches!(key.as_str(), "glyph" | "text" | "hue"));
+    let both = fields.contains_key("glyph") && fields.contains_key("text");
+    let glyph_bad = fields.get("glyph").is_some_and(|value| {
+        value.as_str().is_none_or(|glyph| !crate::project_icons::GLYPHS.contains(&glyph))
+    });
+    let text_bad = fields.get("text").is_some_and(|value| {
+        value.as_str().is_none_or(|text| text.trim().is_empty() || text.chars().count() > 16)
+    });
+    let hue_bad = fields.get("hue").is_some_and(|value| {
+        value.as_u64().is_none_or(|hue| !(1..=6).contains(&hue))
+    });
+    if unknown || both || glyph_bad || text_bad || hue_bad {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "Not a project icon pick", None);
+    }
+    let pick = crate::project_icons::Pick::from_json(&body);
+    let stored = state.project_icons().set_pick(&workspace.id, pick);
+    let icon = state.project_icons().icon_of(&workspace);
+    Json(json!({ "icon": icon, "pick": stored })).into_response()
+}
+
+/// `DELETE /api/workspaces/{id}/icon`: drop the pick; the repo's logo or what the folder holds
+/// shows again.
 async fn delete_icon(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -5125,10 +5188,12 @@ async fn delete_icon(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
-    }
-    Json(json!({ "ok": true })).into_response()
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    state.project_icons().set_pick(&workspace.id, None);
+    Json(json!({ "icon": state.project_icons().icon_of(&workspace) })).into_response()
 }
 
 async fn project_config(
@@ -5173,15 +5238,30 @@ async fn workspace_logo(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    // The logo is a raster file the server found at a fixed place inside the project and
+    // checked by its first bytes; the browser names only the workspace, never a path.
+    let Some(logo) = state.project_icons().logo_of(&workspace.path) else {
+        return error_response(StatusCode::NOT_FOUND, "no_logo", "This project has no logo", None);
+    };
+    let Ok(bytes) = std::fs::read(&logo.file) else {
+        return error_response(StatusCode::NOT_FOUND, "no_logo", "This project has no logo", None);
+    };
+    if bytes.len() as u64 > crate::project_icons::MAX_LOGO_BYTES
+        || crate::project_icons::raster_type(&bytes[..bytes.len().min(12)]) != Some(logo.mime)
+    {
+        return error_response(StatusCode::NOT_FOUND, "no_logo", "This project has no logo", None);
     }
-    error_response(
-        StatusCode::NOT_FOUND,
-        "no_logo",
-        "This project has no logo",
-        None,
-    )
+    let mut response = bytes.into_response();
+    if let Ok(kind) = HeaderValue::from_str(logo.mime) {
+        response.headers_mut().insert(header::CONTENT_TYPE, kind);
+    }
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=300"));
+    response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response
 }
 
 async fn workspace_media(
