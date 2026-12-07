@@ -1577,7 +1577,14 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let mut projects: Vec<WorkspaceInfo> = Vec::new();
+    // `?path=` names the folder the page is in. It heads the project list even when the
+    // folder has no session yet: a project navigation drawn only from rows would not
+    // show the empty project a person just opened (atui's `n` needs that group).
+    let current = match query_param(&req, "path") {
+        Some(path) if !path.is_empty() => state.workspaces().open(&path).await.ok(),
+        _ => None,
+    };
+    let mut projects: Vec<WorkspaceInfo> = current.into_iter().collect();
     let mut sessions: Vec<serde_json::Value> = Vec::new();
     for chat in state.chats().list() {
         let snapshot = chat.snapshot();
