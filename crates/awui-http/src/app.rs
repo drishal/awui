@@ -8125,9 +8125,25 @@ async fn run_room_turn(state: AppState, room_id: String, mut turn: Value) {
             if stop.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
-            if run_room_invocation(&state, &room_id, &turn_id, &member_id, &text, &stop).await {
-                invocations += 1;
+            let Some(member) = state.boards().room(&room_id).and_then(|room| room.members.into_iter().find(|member| member.id == member_id)) else { continue };
+            // The bot is told which members it may consult, so its harness can name them.
+            let mut prompt = text.clone();
+            if !member.consultants.is_empty()
+                && let Some(room) = state.boards().room(&room_id)
+            {
+                let handles: Vec<String> = room.members.iter().filter(|row| member.consultants.contains(&row.id)).map(|row| row.handle.clone()).collect();
+                if !handles.is_empty() {
+                    prompt.push_str(&format!("\n\n(consult: {})", handles.join(", ")));
+                }
             }
+            let Some(record) = run_room_invocation(&state, &room_id, &turn_id, &member_id, &prompt, &stop, None).await else { continue };
+            let answer = last_answer(&record["items"]);
+            if let Some((to, question)) = consult_request(&answer) {
+                run_room_consult(&state, &room_id, &turn_id, &member_id, &to, &question, &stop, &text).await;
+            } else {
+                state.boards().append_records(&room_id, vec![record]);
+            }
+            invocations += 1;
             turn["invocationCount"] = json!(invocations);
             emit_turn(&state, &room_id, &turn);
         }
@@ -8148,16 +8164,66 @@ async fn run_room_turn(state: AppState, room_id: String, mut turn: Value) {
     }
 }
 
+/// One consultation: the record of the ask, the consultant's own run inside it, and the
+/// requester's synthesis afterwards. A request outside its allowlist is recorded as refused.
+async fn run_room_consult(
+    state: &AppState,
+    room_id: &str,
+    turn_id: &str,
+    asker_id: &str,
+    to_handle: &str,
+    question: &str,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    room_text: &str,
+) -> bool {
+    let Some(room) = state.boards().room(room_id) else { return false };
+    let Some(asker) = room.members.iter().find(|member| member.id == asker_id) else { return false };
+    let target = room
+        .members
+        .iter()
+        .find(|member| member.id != asker_id && member.handle.eq_ignore_ascii_case(to_handle));
+    let allowed = target.is_some_and(|target| target.consultable && asker.consultants.contains(&target.id));
+    let consult_id = awui_harness::chats::uuid_v4();
+    let mut record = json!({
+        "kind": "consultation",
+        "id": consult_id,
+        "turnId": turn_id,
+        "fromMemberId": asker_id,
+        "toMemberId": target.map(|target| target.id.clone()).unwrap_or_default(),
+        "question": question,
+        "outcome": if allowed { "requested" } else { "refused" },
+    });
+    if !allowed {
+        record["reason"] = json!("That member is not open to this bot's consultations");
+        state.boards().append_records(room_id, vec![record]);
+        return false;
+    }
+    let target = target.expect("checked above");
+    state.boards().append_records(room_id, vec![record]);
+    let Some(consultation) = run_room_invocation(state, room_id, turn_id, &target.id, question, stop, Some(&consult_id)).await else {
+        let _ = state.boards().update_record(room_id, &consult_id, json!({ "outcome": "failed" }));
+        return false;
+    };
+    let answer = last_answer(&consultation["items"]);
+    let _ = state.boards().update_record(room_id, &consult_id, json!({ "outcome": "answered" }));
+    state.boards().append_records(room_id, vec![consultation]);
+    let synthesis = format!("{room_text}\n\n[BOARD_CONSULTATION_RESULTS]\n@{} answered: {answer}", target.handle);
+    if let Some(final_record) = run_room_invocation(state, room_id, turn_id, asker_id, &synthesis, stop, None).await {
+        state.boards().append_records(room_id, vec![final_record]);
+    }
+    true
+}
+
 /// One bot's run in a room; true when it started at all. The bot's own chat is hidden, and its
 /// items are namespaced under the invocation so two runs never collide.
-async fn run_room_invocation(state: &AppState, room_id: &str, turn_id: &str, member_id: &str, text: &str, stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> bool {
-    let Some(room) = state.boards().room(room_id) else { return false };
-    let Some(member) = room.members.iter().find(|member| member.id == member_id).cloned() else { return false };
-    let Some(bot) = state.boards().bot(&member.bot_id) else { return false };
-    let Some(adapter) = state.adapter_for(&bot.harness_id) else { return false };
+async fn run_room_invocation(state: &AppState, room_id: &str, turn_id: &str, member_id: &str, text: &str, stop: &std::sync::Arc<std::sync::atomic::AtomicBool>, consult_of: Option<&str>) -> Option<Value> {
+    let Some(room) = state.boards().room(room_id) else { return None };
+    let Some(member) = room.members.iter().find(|member| member.id == member_id).cloned() else { return None };
+    let Some(bot) = state.boards().bot(&member.bot_id) else { return None };
+    let Some(adapter) = state.adapter_for(&bot.harness_id) else { return None };
     let workspace = match state.workspaces().get(&room.workspace_id).await {
         Ok(workspace) => workspace,
-        Err(_) => return false,
+        Err(_) => return None,
     };
     let invocation = awui_harness::chats::uuid_v4();
     let chat = state.chats().create_with(adapter.as_ref(), workspace, None, Vec::new());
@@ -8233,9 +8299,45 @@ async fn run_room_invocation(state: &AppState, room_id: &str, turn_id: &str, mem
         "usage": Value::Null,
         "latencyMs": started.elapsed().as_millis() as i64,
     });
-    state.boards().append_records(room_id, vec![record]);
     state.boards().set_active_chat(room_id, None);
-    true
+    let mut record = record;
+    if let Some(consult_of) = consult_of {
+        record["consultOf"] = json!(consult_of);
+    }
+    Some(record)
+}
+
+/// The last thing a run said as an answer (not thinking or a tool result).
+fn last_answer(items: &Value) -> String {
+    items
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .rev()
+                .find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"))
+                .and_then(|item| item.get("text").and_then(Value::as_str))
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
+/// A consultation control document's first request, when the answer is exactly one envelope.
+fn consult_request(answer: &str) -> Option<(String, String)> {
+    let trimmed = answer.trim();
+    let body = trimmed.strip_prefix("<<<AWUI_BOARD_CONTROL")?;
+    let (json_text, _) = body.split_once("AWUI_BOARD_CONTROL")?;
+    if !body.trim_end().ends_with("AWUI_BOARD_CONTROL") {
+        return None;
+    }
+    let document: Value = serde_json::from_str(json_text.trim()).ok()?;
+    if document.get("version").and_then(Value::as_i64) != Some(1) || document.get("action").and_then(Value::as_str) != Some("consult") {
+        return None;
+    }
+    let request = document.get("requests")?.as_array()?.first()?.clone();
+    let to = request.get("to")?.as_str()?.trim().to_string();
+    let question = request.get("question")?.as_str()?.trim().to_string();
+    (!to.is_empty() && !question.is_empty()).then_some((to, question))
 }
 
 /// `POST /api/rooms/{id}/requests/{requestId}`: the person answers a bot's approval in its room.

@@ -770,6 +770,26 @@ impl FakeChat {
                 send(HarnessEvent::Settled);
                 return;
             }
+            if word(&text, "consult") && text.contains("(consult:") {
+                // Board's consultation control document, naming the first consultant the room's
+                // prompt lists (the reference fake's consult scenarios).
+                let handle = text
+                    .split("(consult: ")
+                    .nth(1)
+                    .and_then(|rest| rest.split(')').next())
+                    .map(|list| list.split(',').next().unwrap_or("").trim().to_string())
+                    .filter(|handle| !handle.is_empty())
+                    .unwrap_or_else(|| "sage-bot".to_string());
+                let body = format!("<<<AWUI_BOARD_CONTROL\n{{\"version\":1,\"action\":\"consult\",\"requests\":[{{\"to\":\"{handle}\",\"question\":\"Is that the right approach?\"}}]}}\nAWUI_BOARD_CONTROL");
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks(&body, 24) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                }
+                send(HarnessEvent::AssistantEnd { text: body, thinking: String::new(), error: None, usage: None });
+                send(HarnessEvent::Settled);
+                return;
+            }
             if word(&text, "codemode") {
                 // A Pi codemode script: the calls it made from inside it (one failed, one cut off
                 // with the script), its source, and what it logged and returned.

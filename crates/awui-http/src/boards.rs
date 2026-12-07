@@ -219,6 +219,23 @@ impl Board {
         out
     }
 
+    /// Replace fields on one record already in the log (a consultation's outcome), and say so.
+    pub fn update_record(&self, room_id: &str, id: &str, patch: Value) -> Option<Value> {
+        let updated = {
+            let mut runtime = self.runtime.lock().ok()?;
+            let state = runtime.get_mut(room_id)?;
+            let record = state.records.iter_mut().find(|record| record.get("id").and_then(Value::as_str) == Some(id))?;
+            if let (Some(record), Some(patch)) = (record.as_object_mut(), patch.as_object()) {
+                for (key, value) in patch {
+                    record.insert(key.clone(), value.clone());
+                }
+            }
+            record.clone()
+        };
+        self.emit_room(room_id, json!({ "type": "record", "record": updated.clone() }));
+        Some(updated)
+    }
+
     /// `PATCH /api/rooms/{id}/members/{memberId}`: a seat's own settings (its consultants
     /// today), answered with the room's fresh snapshot.
     pub fn patch_member(&self, room_id: &str, member_id: &str, patch: &serde_json::Map<String, Value>) -> Result<Value, BoardError> {
@@ -237,7 +254,8 @@ impl Board {
         let room_view = room.clone();
         drop(rooms);
         self.save();
-        Ok(self.snapshot(&room_view))
+        // The client's patch answers the room itself, not the page snapshot.
+        Ok(self.snapshot(&room_view)["room"].clone())
     }
 
     /// A room's live state as one reply.
