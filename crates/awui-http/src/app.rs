@@ -2387,6 +2387,9 @@ async fn send_message(
             None,
         );
     }
+    // The status says busy before the snapshot, as the reference's send does: the checkpoint is
+    // a git operation, and a client that waits for the run to start must not see idle through it.
+    chat.mark_running();
     // The snapshot a prompt's restore would need is taken before the prompt goes: after it, the
     // files it changed are already the ones a restore would keep.
     chat.checkpoint_before(&text).await;

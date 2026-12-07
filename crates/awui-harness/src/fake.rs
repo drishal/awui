@@ -115,6 +115,9 @@ impl FakeAdapter {
                 tx,
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 answers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                priced: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                usagevary: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 run_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 model: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 turns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -257,6 +260,12 @@ pub struct FakeChat {
     /// Answers that arrived for this run's requests, by request id. The run waits for them
     /// where it raised them, as the reference fake awaits its own dialogs.
     answers: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    /// Assistant records so far: each tool call and each answer, like the reference's
+    /// `getUsage` counting `role: assistant` messages.
+    steps: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Whether this session asked for priced figures, or for usagevary's per-model ones.
+    priced: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    usagevary: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// A stop the script honours: each prompt takes a generation, and a stop moves it on so
     /// the streamed answer stops where it is, as a real harness's does.
     run_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -349,6 +358,42 @@ impl FakeChat {
 }
 
 impl LiveChat for FakeChat {
+    /// The stand-in's own session reading (`fake.ts`'s `getUsage`): counts of assistant records
+    /// and prompts, with the reference's per-model figures and pricing.
+    fn usage(&self) -> Option<serde_json::Value> {
+        let steps = self.steps.load(std::sync::atomic::Ordering::Relaxed) as f64;
+        let turns = self.turns.load(std::sync::atomic::Ordering::Relaxed) as f64;
+        let model = self.model_name();
+        let varied = self.usagevary.load(std::sync::atomic::Ordering::Relaxed);
+        let priced = self.priced.load(std::sync::atomic::Ordering::Relaxed);
+        let slow = model.ends_with("/slow");
+        let (input, cached, write, output, cost) = if varied {
+            (
+                steps * 2000.0,
+                steps * 500.0,
+                steps * 100.0,
+                steps * if slow { 90.0 } else { 40.0 },
+                if slow { serde_json::Value::Null } else { serde_json::json!(steps * 0.002) },
+            )
+        } else {
+            (
+                steps * 1200.0,
+                (steps - 1.0).max(0.0) * 900.0,
+                0.0,
+                steps * 40.0,
+                if priced { serde_json::json!(steps * 0.014) } else { serde_json::Value::Null },
+            )
+        };
+        Some(serde_json::json!({
+            "turns": turns,
+            "steps": steps,
+            "input": input,
+            "cachedInput": cached,
+            "cacheWrite": write,
+            "output": output,
+            "cost": cost,
+        }))
+    }
     /// The stand-in's scripted reading (`fake.ts`'s `getContextUsage`): three categories over a
     /// 100 000-token window, so the ring and the context panel have something true to draw.
     fn context(&self) -> Option<serde_json::Value> {
@@ -469,7 +514,15 @@ impl FakeChat {
                 items.push(serde_json::json!({ "kind": "user", "id": format!("fake-user-{}", items.len()), "text": text, "at": 0 }));
             }
         }
-        self.turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let turn_index = self.turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("priced") {
+            self.priced.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if lower.contains("usagevary") {
+            self.usagevary.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let steps = std::sync::Arc::clone(&self.steps);
         if let Ok(mut meta) = self.adapter.meta.lock()
             && let Some((_, at)) = meta.get_mut(&self.native_id)
         {
@@ -526,6 +579,11 @@ impl FakeChat {
         let session_answer = session.clone();
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
+                // The reference's usage reading counts assistant messages; a tool call is one,
+                // and so is every answer (a thought's own closing frame included).
+                if matches!(event, HarnessEvent::ToolStart { .. } | HarnessEvent::AssistantEnd { .. }) {
+                    steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let _ = tx.send(event);
             };
             send(HarnessEvent::UserMessage {
@@ -1630,7 +1688,10 @@ impl FakeChat {
             let usage = crate::types::StepUsage {
                 input: 1200,
                 output,
-                cache_read: 0,
+                // The reference's session reading counts every step after the first as a cache
+                // hit (its `getUsage`: (steps - 1) * 900), so the footer's cache share has a
+                // true figure to draw.
+                cache_read: if turn_index > 0 { 900 } else { 0 },
                 cache_write: 0,
                 // The reference fake's own price, so a report has something real to add up; a
                 // "priced" prompt is its flat $0.014 a call, for atui's per-turn Σ line.

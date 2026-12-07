@@ -297,6 +297,28 @@ impl Chat {
         }
     }
 
+    /// Say a run is starting before a slow pre-prompt step (the checkpoint takes a git
+    /// snapshot first). The reference sets the status before its own checkpoint for the same
+    /// reason: the chat already says busy, so nothing else starts meanwhile, and a client's
+    /// "wait until idle" never sees the old state while the snapshot is taken.
+    pub fn mark_running(&self) {
+        let mut started = None;
+        if let Ok(mut state) = self.state.lock() {
+            if state.status == Status::Disposed {
+                return;
+            }
+            if state.status != Status::Running {
+                state.status = Status::Running;
+                state.run_started_at = Some(now_ms());
+                state.talked_at = now_ms();
+                started = Some(state.run_started_at);
+            }
+        }
+        if let Some(at) = started {
+            self.publish(json!({ "type": "status", "status": "running", "runStartedAt": at }));
+        }
+    }
+
     /// When this chat was last worked in, in milliseconds.
     pub fn talked_at(&self) -> i64 {
         self.state.lock().map(|state| state.talked_at).unwrap_or(0)
@@ -492,7 +514,10 @@ impl Chat {
                     .collect::<String>();
             }
             state.status = Status::Running;
-            state.run_started_at = Some(now_ms());
+            // A pre-prompt mark already named this run's start; both frames must name one moment.
+            if state.run_started_at.is_none() {
+                state.run_started_at = Some(now_ms());
+            }
             state.talked_at = now_ms();
             // The user's own prompt takes the place of a scheduled continuation.
             let had = state.continue_at.is_some();
@@ -1154,9 +1179,14 @@ impl Chat {
                 let at = match open {
                     Some(at) => at,
                     None if text.is_empty() && thinking.is_empty() && error.is_none() => {
-                        if let Some(usage) = usage {
-                            let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
-                            let value = accumulate_usage(prior.as_ref(), usage, None, None, None);
+                        // The harness's own session reading wins; a harness that states none
+                        // keeps the running sum of this chat's frames.
+                        let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
+                        let value = self
+                            .live
+                            .usage()
+                            .or_else(|| usage.map(|usage| accumulate_usage(prior.as_ref(), usage, None, None, None)));
+                        if let Some(value) = value {
                             if let Ok(mut state) = self.state.lock() {
                                 state.usage = Some(value.clone());
                                 state.current_model = None;
@@ -1201,7 +1231,23 @@ impl Chat {
                     return;
                 };
                 let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
-                let merged = usage.map(|usage| accumulate_usage(prior.as_ref(), usage, timing.0, timing.1, timing.2));
+                let merged = match self.live.usage() {
+                    Some(mut session) => {
+                        // The harness's reading of the whole session, with this step's measured
+                        // time on it, as the reference composes `getUsage`.
+                        if let Some(llm) = timing.0 {
+                            session["llmMs"] = json!(llm);
+                        }
+                        if let Some(ttft) = timing.1 {
+                            session["ttftMs"] = json!(ttft);
+                        }
+                        if let Some(tps) = timing.2 {
+                            session["tokensPerSecond"] = json!(tps);
+                        }
+                        Some(session)
+                    }
+                    None => usage.map(|usage| accumulate_usage(prior.as_ref(), usage, timing.0, timing.1, timing.2)),
+                };
                 if let Ok(mut state) = self.state.lock() {
                     state.stream_item = None;
                     state.current_model = None;

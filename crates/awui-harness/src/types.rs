@@ -376,6 +376,11 @@ pub trait LiveChat: Send + Sync {
     fn context(&self) -> Option<serde_json::Value> {
         None
     }
+    /// The session's own usage reading, when the harness states one (the reference's
+    /// `getUsage`): the chat prefers it over adding up this run's `usage` frames.
+    fn usage(&self) -> Option<serde_json::Value> {
+        None
+    }
     /// Put a prompt after the current run. False when the harness has no such queue.
     /// Ask the harness to compact its context. True when it started.
     fn compact(&self, _instructions: Option<&str>) -> bool {
