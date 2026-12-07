@@ -28,22 +28,32 @@ export async function startServer(opts: { port?: number; config?: string; env?: 
   const configDir = path.join(base, "config");
   mkdirSync(configDir, { recursive: true });
   if (opts.config !== undefined) writeFileSync(path.join(configDir, "config.yml"), opts.config);
-  const server: ChildProcess = spawn("node", ["dist/server/server/index.js"], {
-    env: {
-      ...process.env,
-      AWUI_CONFIG_DIR: configDir,
-      // Never the developer's herdr: this server's sessions are not in any pane.
-      AWUI_HERDR: "0",
-      PORT: String(opts.port ?? PORT),
-      AWUI_HARNESSES: "fake,fake-b",
-      AWUI_FAKE_DELAY_MS: "20",
-      AWUI_HEARTBEAT_MS: "1000",
-      WORKSPACE_ROOTS: root,
-      XDG_STATE_HOME: path.join(base, "state"),
-      ...opts.env,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const env = {
+    ...process.env,
+    AWUI_CONFIG_DIR: configDir,
+    // Never the developer's herdr: this server's sessions are not in any pane.
+    AWUI_HERDR: "0",
+    PORT: String(opts.port ?? PORT),
+    AWUI_HARNESSES: "fake,fake-b",
+    AWUI_FAKE_DELAY_MS: "20",
+    AWUI_HEARTBEAT_MS: "1000",
+    WORKSPACE_ROOTS: root,
+    XDG_STATE_HOME: path.join(base, "state"),
+    ...opts.env,
+  };
+  // AWUI_ATUI_SERVER names another server binary to drive instead of the built TypeScript
+  // one: the Rust port's client run points it at `awui-serve`, and every test then exercises
+  // atui against that server.
+  const rustServer = process.env.AWUI_ATUI_SERVER;
+  const server: ChildProcess = rustServer
+    ? spawn(rustServer, [], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    : spawn("node", ["dist/server/server/index.js"], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
   // A server that dies mid-run (the clients then fail with "Cannot reach") must say why.
   server.once("exit", (code, signal) => process.stderr.write(`[atui-test] server exited code=${code} signal=${signal}\n${output.slice(-2000)}\n`));
   let output = "";
