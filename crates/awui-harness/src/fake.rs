@@ -1586,8 +1586,9 @@ impl FakeChat {
                 output,
                 cache_read: 0,
                 cache_write: 0,
-                // The reference fake's own price, so a report has something real to add up.
-                cost: Some((1200 + output * 5) as f64 / 1_000_000.0),
+                // The reference fake's own price, so a report has something real to add up; a
+                // "priced" prompt is its flat $0.014 a call, for atui's per-turn Σ line.
+                cost: Some(if text.to_ascii_lowercase().contains("priced") { 0.014 } else { (1200 + output * 5) as f64 / 1_000_000.0 }),
             };
             if let Some(into) = &record_answer
                 && let Ok(mut sessions) = into.lock()

@@ -1096,7 +1096,8 @@ impl Chat {
                     Some(at) => at,
                     None if text.is_empty() && thinking.is_empty() && error.is_none() => {
                         if let Some(usage) = usage {
-                            let value = usage_json(usage);
+                            let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
+                            let value = accumulate_usage(prior.as_ref(), usage, None, None, None);
                             if let Ok(mut state) = self.state.lock() {
                                 state.usage = Some(value.clone());
                                 state.current_model = None;
@@ -1140,18 +1141,20 @@ impl Chat {
                 }) else {
                     return;
                 };
+                let prior = self.state.lock().ok().and_then(|s| s.usage.clone());
+                let merged = usage.map(|usage| accumulate_usage(prior.as_ref(), usage, timing.0, timing.1, timing.2));
                 if let Ok(mut state) = self.state.lock() {
                     state.stream_item = None;
                     state.current_model = None;
                     state.step_started_at = None;
                     state.first_token_at = None;
-                    if let Some(usage) = usage {
-                        state.usage = Some(usage_json_with(usage, timing.0, timing.1, timing.2));
+                    if let Some(merged) = &merged {
+                        state.usage = Some(merged.clone());
                     }
                 }
                 self.publish(json!({ "type": "item", "item": item }));
-                if let Some(usage) = usage {
-                    self.publish(json!({ "type": "usage", "usage": usage_json_with(usage, timing.0, timing.1, timing.2) }));
+                if let Some(merged) = &merged {
+                    self.publish(json!({ "type": "usage", "usage": merged.clone() }));
                 }
             }
             HarnessEvent::Config { config } => {
@@ -1732,6 +1735,28 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn accumulate_usage(prior: Option<&Value>, usage: StepUsage, llm: Option<i64>, ttft: Option<i64>, tps: Option<i64>) -> Value {
+    let number = |key: &str| prior.and_then(|p| p.get(key)).and_then(Value::as_f64).unwrap_or(0.0);
+    let cost = match (prior.and_then(|p| p.get("cost")).and_then(Value::as_f64), usage.cost) {
+        (Some(a), Some(b)) => Some(a + b),
+        (None, Some(b)) => Some(b),
+        (Some(a), None) => Some(a),
+        (None, None) => None,
+    };
+    json!({
+        "turns": number("turns") + 1.0,
+        "steps": number("steps") + 1.0,
+        "input": number("input") + usage.input as f64,
+        "cachedInput": number("cachedInput") + usage.cache_read as f64,
+        "cacheWrite": number("cacheWrite") + usage.cache_write as f64,
+        "output": number("output") + usage.output as f64,
+        "cost": cost,
+        "llmMs": llm,
+        "ttftMs": ttft,
+        "tokensPerSecond": tps,
+    })
 }
 
 fn usage_json(usage: StepUsage) -> Value {
