@@ -111,6 +111,7 @@ impl FakeAdapter {
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 asks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 run_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                model: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 turns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 cwd: String::new(),
                 queues: std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), Vec::new()))),
@@ -215,6 +216,8 @@ pub struct FakeChat {
     /// A stop the script honours: each prompt takes a generation, and a stop moves it on so
     /// the streamed answer stops where it is, as a real harness's does.
     run_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The model the picker chose, reported on the answer as a harness reports its own.
+    model: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// How many turns this chat has run, which its scripted context reading counts messages from.
     turns: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Where the chat works: a delegation's transcripts are files inside it.
@@ -340,8 +343,13 @@ impl LiveChat for FakeChat {
         true
     }
     /// The stand-in takes any model, thinking level or role its catalogue offers: the
-    /// chat holds the chosen value, so a picker change must not be refused.
-    fn set_config(&self, _patch: &serde_json::Value) -> bool {
+    /// chat holds the chosen value, and the answer reports it as a harness reports its own.
+    fn set_config(&self, patch: &serde_json::Value) -> bool {
+        if let Some(model) = patch.get("model").and_then(serde_json::Value::as_str)
+            && let Ok(mut held) = self.model.lock()
+        {
+            *held = Some(model.to_string());
+        }
         true
     }
     fn set_permission_mode(&self, mode: &str) -> bool {
@@ -430,6 +438,11 @@ impl LiveChat for FakeChat {
 }
 
 impl FakeChat {
+    /// The model to report: the one the picker chose, else the stand-in's own.
+    fn model_name(&self) -> String {
+        self.model.lock().ok().and_then(|m| m.clone()).unwrap_or_else(|| FAKE_MODEL.to_string())
+    }
+
     /// Run one prompt's script: this returns once accepted, the events follow.
     pub fn prompt(&self, text: String, source: Option<&'static str>) {
         let tx = self.tx.clone();
@@ -491,6 +504,7 @@ impl FakeChat {
         let asks = std::sync::Arc::clone(&self.asks);
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let model_name = self.model_name();
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
                 let _ = tx.send(event);
@@ -1475,7 +1489,7 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay() * 60).await;
             }
             send(HarnessEvent::AssistantStart {
-                model: Some(FAKE_MODEL.to_string()),
+                model: Some(model_name.clone()),
             });
             // The reference thinks about the answer it is about to give, which opens with
             // the user's words, not about the raw prompt.
