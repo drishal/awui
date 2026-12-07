@@ -15,6 +15,7 @@ import {
   saveTabs,
   syncActive,
   syncRoomTitles,
+  syncTab,
   type Tab,
   type TabState,
 } from "../../src/web/tabs.js";
@@ -94,6 +95,17 @@ describe("session tabs", () => {
     expect(syncActive(named, snap("a", "fake:a1", "Fix the build"))).toBe(named);
     // Another chat (being swapped in) does not overwrite the tab.
     expect(syncActive(named, snap("zzz"))).toBe(named);
+  });
+
+  it("renames the tab that holds a chat even after it went background", () => {
+    const s = placeChat(placeChat(NO_TABS, snap("a", null, "New chat")), snap("b"), { newTab: true });
+    const named = syncTab(s, snap("a", "fake:a1", "Fix the build"));
+    expect(named.tabs[0]).toMatchObject({ chatId: "a", sessionId: "fake:a1", title: "Fix the build" });
+    expect(named.active).toBe(s.active);
+    // Its own session names it too, after a resume minted a new chat id.
+    expect(syncTab(named, snap("a2", "fake:a1", "Renamed")).tabs[0]?.title).toBe("Renamed");
+    expect(syncTab(named, snap("a", "fake:a1", "Fix the build"))).toBe(named);
+    expect(syncTab(named, snap("zzz"))).toBe(named);
   });
 
   it("keeps a tab pinned through its chat's updates, and opens new tabs after the pinned ones", () => {

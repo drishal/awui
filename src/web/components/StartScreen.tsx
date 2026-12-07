@@ -355,7 +355,9 @@ export function StartScreen({
               className="composer-input"
               rows={2}
               value={text}
-              readOnly={busy}
+              // Held for the morph, the box is a picture of what was sent: without the readOnly its inert
+              // textarea still answers a programmatic fill, and the words leave with the screen.
+              readOnly={busy || landing !== null}
               placeholder={`Ask ${name} to…`}
               aria-label="Message"
               onChange={(e) => setText(e.target.value)}

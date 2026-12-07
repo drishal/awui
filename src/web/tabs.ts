@@ -171,6 +171,20 @@ export function closeTab(state: TabState, index: number): TabState {
   return { tabs, active };
 }
 
+/**
+ * Keep the tab holding this chat or session in step with it, wherever it is. A send can name a
+ * chat after its tab has already gone background, and the tab is found by its id, not its place.
+ */
+export function syncTab(state: TabState, chat: Pick<ChatSnapshot, "chatId" | "sessionId" | "title">): TabState {
+  const at = state.tabs.findIndex((t) => (chat.chatId !== null && t.chatId === chat.chatId) || (chat.sessionId !== null && t.sessionId === chat.sessionId));
+  if (at < 0) return state;
+  const tab = state.tabs[at] as Tab;
+  if (tab.title === chat.title && tab.sessionId === chat.sessionId) return state;
+  const tabs = state.tabs.slice();
+  tabs[at] = { ...tab, title: chat.title, sessionId: chat.sessionId };
+  return { tabs, active: state.active };
+}
+
 /** Keep the shown tab in step with its chat (title, session id once named, chat id after a resume). */
 export function syncActive(state: TabState, chat: ChatSnapshot | null): TabState {
   const tab = state.tabs[state.active];

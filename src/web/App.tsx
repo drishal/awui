@@ -120,7 +120,7 @@ import { chatMarkdown, downloadText, exportFileName } from "./export.js";
 import { IconEdit, IconFile, IconGauge, IconMenu, IconMore, IconSearch, IconSidebar, IconSplit, IconTerminal, IconBranch } from "./icons.js";
 import { applyHarnessAccents, harnessColor } from "./harness-colors.js";
 import { moveTab, pinnedCount, setPinned } from "./tab-order.js";
-import { closeTab, draftTab, findRoomTab, findTab, loadTabs, markUnread, placeChat, placeRoomTab, placeTab, runningChats, saveTabs, syncActive, syncRoomTitles, type Tab, type TabState } from "./tabs.js";
+import { closeTab, draftTab, findRoomTab, findTab, loadTabs, markUnread, placeChat, placeRoomTab, placeTab, runningChats, saveTabs, syncActive, syncRoomTitles, syncTab, type Tab, type TabState } from "./tabs.js";
 import { useLimits } from "./limits.js";
 import { useNotifications } from "./notify.js";
 import { usePresenceReporting } from "./presence.js";
@@ -1279,6 +1279,12 @@ export function App() {
       } else {
         setLanding({ chatId: snapshot.chatId, text: sent, images, key: startKey });
         showChat(snapshot);
+        // The create snapshot predates the message, so it carries neither the title the prompt gives the
+        // chat nor its session. Read the chat back once and name its tab: a user who switches tabs before
+        // the stream's first snapshot would otherwise keep a tab called "New chat" for a named chat.
+        void api<ChatSnapshot>(`/api/chats/${snapshot.chatId}`)
+          .then((fresh) => setTabState((st) => syncTab(st, fresh)))
+          .catch(() => undefined);
       }
       void refreshSessions();
       landed = true;
