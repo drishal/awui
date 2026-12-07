@@ -272,6 +272,8 @@ impl Board {
         Ok(view)
     }
 
+    /// Forget a bot profile. A route that must refuse an in-use bot goes through
+    /// `delete_bot`, which is the reference's entry point.
     pub fn remove_bot(&self, id: &str) -> bool {
         let gone = self
             .bots
@@ -286,6 +288,34 @@ impl Board {
             self.save();
         }
         gone
+    }
+
+    /// `DELETE /api/bots/{id}`: a bot a room seats is refused, so a room can never
+    /// name a profile that no longer exists.
+    pub fn delete_bot(&self, id: &str) -> Result<(), BoardError> {
+        let rooms = self.rooms.lock().map(|rooms| rooms.clone()).unwrap_or_default();
+        let bot = self.bot(id).ok_or_else(|| BoardError {
+            status: 404,
+            code: "no_bot",
+            message: "No such bot".to_string(),
+        })?;
+        let used_by = rooms
+            .iter()
+            .filter(|room| room.members.iter().any(|member| member.bot_id == id))
+            .count();
+        if used_by > 0 {
+            return Err(BoardError {
+                status: 409,
+                code: "bot_in_use",
+                message: format!(
+                    "\"{}\" is a member of {used_by} room{}; remove it there first",
+                    bot.name,
+                    if used_by == 1 { "" } else { "s" }
+                ),
+            });
+        }
+        self.remove_bot(id);
+        Ok(())
     }
 
     pub fn rooms(&self) -> Vec<RoomRecord> {
@@ -405,6 +435,31 @@ impl Board {
         Ok(view)
     }
 
+    /// A room as the overview stream carries it: the one row a sidebar lists, small enough
+    /// to send on every change. The turn engine is not ported, so a room is always idle with
+    /// nothing pending — the honest state of a room that cannot run.
+    pub fn summary(&self, room: &RoomRecord) -> Value {
+        let lead = room
+            .members
+            .iter()
+            .find(|member| member.can_lead)
+            .map(|member| member.handle.clone());
+        json!({
+            "id": room.id,
+            "name": room.name,
+            "topic": room.topic,
+            "archived": room.archived,
+            "workspaceId": room.workspace_id,
+            "leadName": lead,
+            "memberCount": room.members.len(),
+            "botIds": room.members.iter().map(|member| member.bot_id.clone()).collect::<Vec<_>>(),
+            "status": "idle",
+            "pendingCount": 0,
+            "lastActivityAt": Value::Null,
+            "usage": { "turns": 0, "steps": 0, "input": 0, "cachedInput": 0, "cacheWrite": 0, "output": 0, "cost": null, "unpriced": 0 },
+        })
+    }
+
     /// A room as the page opens it: its info, no records yet, its members' usage.
     pub fn snapshot(&self, room: &RoomRecord) -> Value {
         let members: Vec<Value> = room
@@ -441,12 +496,122 @@ impl Board {
             "queued": [],
             "pending": [],
             "usage": {
-                "cost": 0,
-                "invocations": 0,
-                "members": [],
+                "turns": 0,
+                "steps": 0,
+                "input": 0,
+                "cachedInput": 0,
+                "cacheWrite": 0,
+                "output": 0,
+                "cost": null,
+                "unpriced": 0,
             },
             "lastEventId": 0,
         })
+    }
+
+    /// The room a route names, or the reference's `no_room` refusal.
+    fn require_room(&self, room_id: &str) -> Result<RoomRecord, BoardError> {
+        self.room(room_id).ok_or_else(|| BoardError {
+            status: 404,
+            code: "no_room",
+            message: "No such room".to_string(),
+        })
+    }
+
+    fn unknown_member() -> BoardError {
+        BoardError {
+            status: 404,
+            code: "unknown_member",
+            message: "No such member in this room".to_string(),
+        }
+    }
+
+    /// `DELETE /api/rooms/{id}/members/{memberId}`: the seat leaves, and every
+    /// other seat stops consulting it.
+    pub fn remove_member(&self, room_id: &str, member_id: &str) -> Result<Value, BoardError> {
+        let mut room = self.require_room(room_id)?;
+        let at = room
+            .members
+            .iter()
+            .position(|member| member.id == member_id)
+            .ok_or_else(Self::unknown_member)?;
+        room.members.remove(at);
+        for other in &mut room.members {
+            other.consultants.retain(|id| id != member_id);
+        }
+        let view = self.snapshot(&room);
+        self.write_room(room);
+        Ok(view)
+    }
+
+    /// `POST /api/rooms/{id}/members/{memberId}/reset`: the seat stays, its native
+    /// session does not. A room this port keeps has no session to forget yet, so the
+    /// seat's record is written back unchanged and the refusal is the same one the
+    /// reference gives for a member it cannot find.
+    pub fn reset_member_session(&self, room_id: &str, member_id: &str) -> Result<Value, BoardError> {
+        let room = self.require_room(room_id)?;
+        room.members
+            .iter()
+            .find(|member| member.id == member_id)
+            .ok_or_else(Self::unknown_member)?;
+        Ok(self.snapshot(&room))
+    }
+
+    /// `GET /api/rooms/{id}/history`: the room's record log, newest page first.
+    /// This port keeps no record log yet, so a room answers with no records rather
+    /// than inventing any.
+    pub fn history(&self, room_id: &str) -> Result<Value, BoardError> {
+        self.require_room(room_id)?;
+        Ok(json!({ "records": [] }))
+    }
+
+    /// `GET /api/rooms/{id}/export`: the room as Markdown. With no record log yet,
+    /// this is the heading and the room's own facts.
+    pub fn export(&self, room_id: &str) -> Result<String, BoardError> {
+        let room = self.require_room(room_id)?;
+        let mut lines = vec![format!("# {}", room.name), String::new()];
+        if let Some(topic) = room.topic.as_ref().filter(|topic| !topic.is_empty()) {
+            lines.push(format!("_{topic}_"));
+            lines.push(String::new());
+        }
+        if !room.workspace_name.is_empty() {
+            lines.push(format!("- Workspace: {}", room.workspace_name));
+        }
+        let lead = room.members.iter().find(|member| member.can_lead);
+        lines.push(format!(
+            "- Lead: {}",
+            lead.map(|member| member.handle.as_str()).unwrap_or("(none)")
+        ));
+        lines.push(String::new());
+        Ok(lines.join("\n"))
+    }
+
+    /// `POST /api/rooms/{id}/stop`: the room exists and holds no turn, because the
+    /// turn engine is not ported, so there is nothing to stop and the answer is the
+    /// reference's own.
+    pub fn stop(&self, room_id: &str) -> Result<(), BoardError> {
+        self.require_room(room_id)?;
+        Ok(())
+    }
+
+    /// `DELETE /api/rooms/{id}/queue/{turnId}`: the room's queue is empty, so a
+    /// named turn is never queued.
+    pub fn cancel_queued(&self, room_id: &str, _turn_id: &str) -> Result<Value, BoardError> {
+        self.require_room(room_id)?;
+        Err(BoardError {
+            status: 404,
+            code: "no_turn",
+            message: "That turn is no longer queued".to_string(),
+        })
+    }
+
+    fn write_room(&self, room: RoomRecord) {
+        if let Ok(mut rooms) = self.rooms.lock()
+            && let Some(slot) = rooms.iter_mut().find(|existing| existing.id == room.id)
+        {
+            *slot = room;
+        }
+        self.save();
     }
 
     fn save(&self) {
@@ -495,5 +660,89 @@ mod tests {
         let snapshot = board.snapshot(&room);
         assert_eq!(snapshot["room"]["members"][0]["handle"], "lead");
         assert!(snapshot["room"]["leadMemberId"].is_string());
+    }
+
+    /// A room with one bot seated, for the ownership tests below.
+    fn seated(board: &Board) -> (String, String, String) {
+        let bot = board
+            .create_bot("Seat", "fake", &serde_json::Map::new())
+            .unwrap();
+        let members = vec![MemberRecord {
+            id: String::new(),
+            bot_id: bot.id.clone(),
+            handle: "lead".to_string(),
+            rank: 0,
+            can_lead: true,
+            consultable: true,
+            consultants: vec![],
+        }];
+        let room = board.create_room("R", None, "w1", "proj", &members).unwrap();
+        let member_id = room.members[0].id.clone();
+        (bot.id, room.id, member_id)
+    }
+
+    #[test]
+    fn a_seated_bot_cannot_be_deleted() {
+        let board = Board::open(None);
+        let (bot_id, _, _) = seated(&board);
+        let refusal = board.delete_bot(&bot_id).unwrap_err();
+        assert_eq!((refusal.status, refusal.code), (409, "bot_in_use"));
+        assert!(board.bot(&bot_id).is_some(), "the refused bot is still there");
+    }
+
+    #[test]
+    fn a_bot_no_room_seats_is_deleted() {
+        let board = Board::open(None);
+        let bot = board
+            .create_bot("Free", "fake", &serde_json::Map::new())
+            .unwrap();
+        assert!(board.delete_bot(&bot.id).is_ok());
+        assert!(board.bot(&bot.id).is_none());
+    }
+
+    #[test]
+    fn a_member_leaves_and_stops_being_consulted() {
+        let board = Board::open(None);
+        let (_, room_id, member_id) = seated(&board);
+        let view = board.remove_member(&room_id, &member_id).unwrap();
+        assert_eq!(view["room"]["members"].as_array().map(Vec::len), Some(0));
+        assert!(
+            board.room(&room_id).unwrap().members.is_empty(),
+            "the seat is gone from the stored room"
+        );
+    }
+
+    #[test]
+    fn an_unknown_member_is_refused_the_reference_way() {
+        let board = Board::open(None);
+        let (_, room_id, _) = seated(&board);
+        for refusal in [
+            board.remove_member(&room_id, "nobody").unwrap_err(),
+            board.reset_member_session(&room_id, "nobody").unwrap_err(),
+        ] {
+            assert_eq!((refusal.status, refusal.code), (404, "unknown_member"));
+        }
+    }
+
+    #[test]
+    fn the_room_extras_answer_from_the_rooms_own_state() {
+        let board = Board::open(None);
+        let (_, room_id, _) = seated(&board);
+        assert_eq!(board.history(&room_id).unwrap()["records"], json!([]));
+        let markdown = board.export(&room_id).unwrap();
+        assert!(markdown.starts_with("# R"), "the export opens with the room name: {markdown:?}");
+        assert!(markdown.contains("- Lead: lead"), "{markdown:?}");
+        assert!(board.stop(&room_id).is_ok());
+        assert_eq!(
+            board.cancel_queued(&room_id, "t1").unwrap_err().code,
+            "no_turn"
+        );
+    }
+
+    #[test]
+    fn a_room_route_on_an_unknown_room_says_no_room() {
+        let board = Board::open(None);
+        let refusal = board.history("missing").unwrap_err();
+        assert_eq!((refusal.status, refusal.code), (404, "no_room"));
     }
 }

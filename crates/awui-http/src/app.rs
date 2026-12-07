@@ -13,8 +13,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
-use awui_core::config::ServerConfig;
+use awui_core::config::{Env, ServerConfig};
 use awui_core::pressure::SharedPressure;
 use awui_core::theme::{BootTheme, Polarity, ThemeInfo, ThemeStore, boot_theme_of};
 use awui_core::user_config::{ReadUserConfig, UserConfig, read_user_config, theme_choice};
@@ -48,6 +49,9 @@ pub struct AppOptions {
     pub password: Option<Arc<PasswordAuth>>,
     /// config.yml as read at startup; every page reload reads it again.
     pub user_config: Option<ReadUserConfig>,
+    /// The environment variables the server started with, before AUTH_PASSWORD left it: the
+    /// settings those beat config.yml on, which the dialog names and cannot change.
+    pub env: Env,
     /// The release version the binary reports.
     pub version: String,
     /// The project shells this process keeps.
@@ -59,7 +63,10 @@ pub struct AppOptions {
     /// The harness rows the sidebar and Settings draw, in the person's order.
     pub harnesses: Vec<HarnessStatus>,
     /// The deterministic adapter tests drive; None when it was not selected.
-    pub adapter: Option<FakeAdapter>,
+    /// Every stand-in harness this server runs, by id. The suite drives two (`fake` and
+    /// `fake-b`) so a cross-harness flow — a handoff, a second opinion — has somewhere to go;
+    /// a server with one harness offers none of those actions, because it has nowhere to go.
+    pub adapters: Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -75,6 +82,8 @@ struct Inner {
     build: String,
     pressure: SharedPressure,
     idempotency: Idempotency,
+    session_marks: crate::session_marks::SessionMarks,
+    review_threads: crate::review_threads::ReviewThreads,
 }
 
 /// The router's shared state.
@@ -115,6 +124,20 @@ impl AppState {
             .or_else(|| options.web.embedded_shell_text());
         let build = build_id_of(shell.as_deref());
         let guests = GuestStore::open(Some(guests_file_of(&options.config.state_dir)));
+        let session_marks = crate::session_marks::SessionMarks::open(&options.config.state_dir);
+        // The reaper the reference starts in its manager: an idle chat with nobody reading it
+        // is closed, so a long-lived server does not keep every chat it ever served. Only when
+        // a runtime exists — a unit test that builds a state has nothing to schedule on.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let chats = options.chats.clone();
+            handle.spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    chats.reap_idle(30 * 60_000);
+                }
+            });
+        }
+        let review_threads = crate::review_threads::ReviewThreads::open(&options.config.state_dir);
         let terminals = options.terminals.clone();
         Self {
             inner: Arc::new(Inner {
@@ -129,6 +152,8 @@ impl AppState {
                 build,
                 pressure: SharedPressure::new(),
                 idempotency: Idempotency::new(),
+                session_marks,
+                review_threads,
             }),
         }
     }
@@ -160,6 +185,16 @@ impl AppState {
 
     pub fn idempotency(&self) -> &Idempotency {
         &self.inner.idempotency
+    }
+
+    /// Where each session sits: pinned, archived, settled, snoozed, and the inbox mark.
+    pub fn session_marks(&self) -> &crate::session_marks::SessionMarks {
+        &self.inner.session_marks
+    }
+
+    /// Comments pinned to a chat's diff lines, kept for every device.
+    pub fn review_threads(&self) -> &crate::review_threads::ReviewThreads {
+        &self.inner.review_threads
     }
 
     pub fn log(&self, message: &str) {
@@ -254,8 +289,19 @@ impl AppState {
         &self.inner.options.harnesses
     }
 
-    pub fn adapter(&self) -> Option<&FakeAdapter> {
-        self.inner.options.adapter.as_ref()
+    /// The harness a route names, when this server runs one by that id.
+    pub fn adapter_for(&self, id: &str) -> Option<&std::sync::Arc<dyn awui_harness::types::Adapter>> {
+        self.inner.options.adapters.iter().find(|adapter| adapter.id() == id)
+    }
+
+    /// The first harness: every route that names none uses it.
+    pub fn adapter(&self) -> Option<&std::sync::Arc<dyn awui_harness::types::Adapter>> {
+        self.inner.options.adapters.first()
+    }
+
+    /// Every harness this server runs.
+    pub fn adapters(&self) -> &[std::sync::Arc<dyn awui_harness::types::Adapter>] {
+        &self.inner.options.adapters
     }
 
     pub fn version(&self) -> &str {
@@ -306,6 +352,8 @@ pub fn build_app(
             "/api/invites/{id}",
             axum::routing::patch(update_invite).delete(remove_invite),
         )
+        .route("/api/sessions/marks", post(set_session_mark))
+        .route("/api/sessions/marks/bulk", post(set_session_marks))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/bots", get(list_bots).post(create_bot))
         .route(
@@ -316,6 +364,12 @@ pub fn build_app(
         .route("/api/rooms/{id}", get(get_room).patch(patch_room))
         .route("/api/rooms/{id}/usage", get(room_usage))
         .route("/api/rooms/{id}/events", get(room_events))
+        .route("/api/rooms/{id}/history", get(room_history))
+        .route("/api/rooms/{id}/export", get(room_export))
+        .route("/api/rooms/{id}/stop", post(room_stop))
+        .route("/api/rooms/{id}/queue/{turnId}", axum::routing::delete(room_cancel_queued))
+        .route("/api/rooms/{id}/members/{memberId}", axum::routing::delete(room_remove_member))
+        .route("/api/rooms/{id}/members/{memberId}/reset", post(room_reset_member))
         .route("/api/workspaces/{id}/files", get(workspace_files))
         .route("/api/workspaces/{id}/file", get(workspace_file))
         .route("/api/workspaces/{id}/search", get(workspace_search))
@@ -418,6 +472,44 @@ pub fn build_app(
         .route("/api/workspaces/browse", get(browse_workspaces))
         .route("/api/workspaces/open", post(open_workspace))
         .route("/api/chats", post(create_chat))
+        .route("/api/chats/resume", post(resume_chat))
+        .route(
+            "/api/chats/{id}/review-threads",
+            get(list_review_threads).post(create_review_thread),
+        )
+        .route(
+            "/api/chats/{id}/review-threads/{threadId}",
+            axum::routing::delete(delete_review_thread),
+        )
+        .route(
+            "/api/chats/{id}/review-threads/{threadId}/notes",
+            post(add_review_note),
+        )
+        .route(
+            "/api/chats/{id}/review-threads/{threadId}/status",
+            post(set_review_status),
+        )
+        .route("/api/chats/{id}/review-threads/reanchor", post(reanchor_review_threads))
+        .route("/api/chats/{id}/review-threads/send", post(send_review_threads))
+        .route("/api/images/{id}", get(image))
+        .route(
+            "/api/chats/{id}/handoff",
+            post(handoff_chat).delete(cancel_handoff),
+        )
+        .route("/api/chats/{id}/requests/{requestId}", post(answer_request))
+        .route("/api/chats/{id}/config", axum::routing::patch(patch_chat_config))
+        .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
+        .route("/api/chats/{id}/restart", axum::routing::post(restart_chat))
+        .route("/api/chats/{id}/models/refresh", axum::routing::post(chat_models_refresh))
+        .route("/api/chats/{id}/commands", get(chat_commands))
+        .route("/api/chats/{id}/checkpoints", get(chat_checkpoints))
+        .route("/api/chats/{id}/checkpoints/compare", get(chat_checkpoints_compare))
+        .route("/api/chats/{id}/checkpoints/{turn}", get(chat_checkpoint_preview))
+        .route("/api/chats/{id}/checkpoints/{turn}/restore", axum::routing::post(chat_checkpoint_restore))
+        .route("/api/chats/{id}/checkpoints/put-back", axum::routing::post(chat_checkpoint_put_back))
+        .route("/api/chats/{id}/pastes", post(create_paste))
+        .route("/api/chats/{id}/pastes/{pasteId}", axum::routing::delete(delete_paste))
+        .route("/api/chats/{id}/attribution", get(chat_attribution))
         .route("/api/chats/{id}", get(get_chat))
         .route("/api/chats/{id}/events", get(chat_events))
         .route("/api/presence", post(presence))
@@ -427,6 +519,10 @@ pub fn build_app(
         .route(
             "/api/workspaces/{id}/terminal/{termId}/write",
             post(terminal_write),
+        )
+        .route(
+            "/api/workspaces/{id}/terminal/{termId}/resize",
+            post(terminal_resize),
         )
         .route(
             "/api/workspaces/{id}/terminal/{termId}/events",
@@ -456,7 +552,10 @@ pub fn build_app(
         .route("/api/guest/history", get(guest_history_route))
         .route("/api/guest/messages", post(offer_guest_message))
         .route("/api/theme", get(api_theme))
-        .route("/theme.css", get(theme_css));
+        .route("/theme.css", get(theme_css))
+        // Each area's own routes: they state their grants, shapes, and refusals.
+        .merge(crate::routines::routes())
+        .merge(crate::unported_guards::routes());
     let router = Router::new()
         .merge(api)
         .fallback(fallback)
@@ -939,7 +1038,7 @@ async fn fallback(State(state): State<AppState>, req: Request) -> Response {
 
 /// The per-route grant gate (`makeRequireGrant`): full sessions pass, a limited one
 /// needs the grant, and a refusal names it.
-fn require_grant(
+pub(crate) fn require_grant(
     state: &AppState,
     trusted: Option<&Trusted>,
     grant: &'static str,
@@ -957,7 +1056,7 @@ fn require_grant(
     }
 }
 
-fn trusted_of(req: &Request) -> Option<Trusted> {
+pub(crate) fn trusted_of(req: &Request) -> Option<Trusted> {
     req.extensions().get::<Trusted>().cloned()
 }
 
@@ -1191,16 +1290,43 @@ async fn get_settings(State(state): State<AppState>, req: Request) -> Response {
             && !t.headers.contains_key("tailscale-user-login")
     });
     let values = settings_values(&state);
+    let (restart_pending, env_overrides) = settings_meta(&state);
     Json(json!({
         "editable": trusted.as_ref().is_some_and(|t| t.trust.local),
         "writable": state.config().config_dir.is_some(),
         "values": values,
-        "restartPending": [],
-        "envOverrides": [],
+        "restartPending": restart_pending,
+        "envOverrides": env_overrides,
         "canRestart": std::env::var_os("INVOCATION_ID").is_some(),
         "launchEditable": launch_editable,
     }))
     .into_response()
+}
+
+/// What a saved setting waits on, and what the environment already decides: the two lists
+/// every settings answer carries. The baseline is what the server started with, never
+/// config.yml as it is now (a save has just rewritten that), so a field a save changed
+/// reads as pending until a restart applies it. A broken file since startup keeps the
+/// last good answer `user_config` gives, as the values do.
+fn settings_meta(state: &AppState) -> (Vec<&'static str>, Vec<&'static str>) {
+    let running = awui_core::settings_edit::RunningSettings::of(
+        state.config(),
+        state
+            .inner
+            .options
+            .user_config
+            .as_ref()
+            .map(|read| &read.config),
+    );
+    let saved = state.user_config().map(|read| read.config).unwrap_or_default();
+    let pending = awui_core::settings_edit::needs_restart(
+        &running,
+        &saved,
+        &state.inner.options.env,
+        &state.config().home,
+    );
+    let overrides = awui_core::settings_edit::env_overrides(&state.inner.options.env);
+    (pending, overrides)
 }
 
 /// config.yml's saved values, with the defaults the dialog shows for an unset key.
@@ -1370,6 +1496,80 @@ async fn list_harnesses(State(state): State<AppState>, req: Request) -> Response
 }
 
 /// `GET /api/sessions`: every live chat as a sidebar row, by project.
+/// `POST /api/sessions/marks { sessionId, … }`: pin, archive, settle, snooze, or see.
+async fn set_session_mark(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    // The inbox, origin, and bot marks are the server's own: a client may not set them.
+    if let Some(name) = crate::session_marks::MarkChange::server_owned_attempt(&body) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "server_mark",
+            &format!("`{name}` is the server's own mark; a client cannot set it"),
+            None,
+        );
+    }
+    let Some(session_id) = body.get("sessionId").and_then(|id| id.as_str()).map(str::to_string) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "sessionId: is required", None);
+    };
+    let change = crate::session_marks::MarkChange::from_json(&body);
+    if let Some(refusal) = future_snooze(&change) {
+        return refusal;
+    }
+    Json(state.session_marks().set(&session_id, &change)).into_response()
+}
+
+/// `POST /api/sessions/marks/bulk { ids, … }`: one change, one write, for a selection.
+async fn set_session_marks(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if let Some(name) = crate::session_marks::MarkChange::server_owned_attempt(&body) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "server_mark",
+            &format!("`{name}` is the server's own mark; a client cannot set it"),
+            None,
+        );
+    }
+    let ids: Vec<String> = body
+        .get("ids")
+        .and_then(|ids| ids.as_array())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let change = crate::session_marks::MarkChange::from_json(&body);
+    if let Some(refusal) = future_snooze(&change) {
+        return refusal;
+    }
+    Json(json!({ "marks": state.session_marks().set_many(&ids, &change) })).into_response()
+}
+
+/// A snooze is a time to come: one in the past would hide a row that is already due.
+fn future_snooze(change: &crate::session_marks::MarkChange) -> Option<Response> {
+    let until = change.snoozed_until.flatten()?;
+    (until <= now_millis()).then(|| {
+        error_response(
+            StatusCode::BAD_REQUEST,
+            "bad_snooze",
+            "Snooze until a time to come",
+            None,
+        )
+    })
+}
+
 async fn list_sessions(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
@@ -1388,15 +1588,92 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         let session_id = chat
             .session_id()
             .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
-        sessions.push(json!({
+        let mut row = json!({
             "id": session_id,
             "harnessId": chat.harness_id,
             "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
-            "updatedAt": chrono_now_iso(),
+            // The chat's own last activity, not the moment the list is built: a list
+            // ordered by "now" for every row has no order, and a row created a moment ago
+            // can fall onto a later page than rows that have not been touched for hours.
+            "updatedAt": awui_harness::chats::iso_of(chat.talked_at()),
             "liveChatId": chat.chat_id,
             "status": snapshot["status"],
             "workspaceId": workspace.id,
-        }));
+        });
+        // A chat worked in here belongs in the inbox. The chat's own flag is the live
+        // truth, because the session id can change when the harness names it; the mark
+        // is what carries that across a restart, so it is written under the id the row
+        // actually has.
+        let worked = chat.ran_here();
+        if worked {
+            state.session_marks().note_worked(&session_id);
+        }
+        // Where the session sits travels with it, so the sidebar can place the row
+        // without a second request: `inbox` is what puts it in the unified list.
+        if let Some(marks) = state.session_marks().json_of(&session_id)
+            && let (Some(row), Some(marks)) = (row.as_object_mut(), marks.as_object())
+        {
+            for (key, value) in marks {
+                row.insert(key.clone(), value.clone());
+            }
+        }
+        if worked
+            && let Some(row) = row.as_object_mut()
+        {
+            row.insert("inbox".to_string(), json!(true));
+        }
+        sessions.push(row);
+    }
+    // The sessions each harness already has on disk, for projects inside a workspace root. A
+    // live chat's row wins: the same session opened here is one row, not two. Each session's own
+    // folder is a project row too, because that is what its `workspaceId` names.
+    let roots: Vec<std::path::PathBuf> = state
+        .config()
+        .workspace_roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    if !roots.is_empty() {
+        let live: std::collections::HashSet<String> = sessions
+            .iter()
+            .filter_map(|row| row["id"].as_str().map(str::to_string))
+            .collect();
+        for adapter in state.adapters() {
+            for session in adapter.recent_sessions(&roots, 200) {
+                let id = format!("{}:{}", adapter.id(), session.native_id);
+                if live.contains(&id) {
+                    continue;
+                }
+                // The project is the session's own folder, which is the workspace a person
+                // opened. Without one, the row belongs to no project and is not listed.
+                let Some(cwd) = session.cwd.as_deref() else { continue };
+                let Ok(real) = std::fs::canonicalize(cwd) else { continue };
+                let workspace = WorkspaceInfo {
+                    id: awui_core::workspaces::workspace_id(&real),
+                    path: real.to_string_lossy().to_string(),
+                    name: real.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+                };
+                if !projects.iter().any(|project| project.id == workspace.id) {
+                    projects.push(workspace.clone());
+                }
+                let mut row = json!({
+                    "id": id,
+                    "harnessId": adapter.id(),
+                    "title": session.title,
+                    "updatedAt": session.updated_at.map(awui_harness::chats::iso_of).unwrap_or_default(),
+                    "status": "idle",
+                    "workspaceId": workspace.id,
+                });
+                if let Some(marks) = state.session_marks().json_of(&id)
+                    && let (Some(row), Some(marks)) = (row.as_object_mut(), marks.as_object())
+                {
+                    for (key, value) in marks {
+                        row.insert(key.clone(), value.clone());
+                    }
+                }
+                sessions.push(row);
+            }
+        }
     }
     sessions.sort_by(|a, b| {
         b["updatedAt"]
@@ -1564,7 +1841,7 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     };
-    let Some(adapter) = state.adapter().filter(|adapter| adapter.id == harness_id) else {
+    let Some(adapter) = state.adapter_for(&harness_id) else {
         return error_response(
             StatusCode::NOT_FOUND,
             "unknown_harness",
@@ -1576,8 +1853,127 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
         Ok(workspace) => workspace,
         Err(error) => return workspace_refusal(error),
     };
-    let chat = state.chats().create(adapter, workspace);
+    let chat = state.chats().create(adapter.as_ref(), workspace);
     (StatusCode::CREATED, Json(chat.snapshot())).into_response()
+}
+
+/// `POST /api/chats/resume { harnessId, workspaceId, sessionId }`: open a session the harness
+/// already has on disk, with its own record already in it.
+///
+/// A session the store does not hold is a 404, not a chat with nothing in it: an empty chat that
+/// claims to be a session is the one answer a person cannot tell apart from a bug.
+async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let field = |name: &str| body.get(name).and_then(|value| value.as_str()).filter(|text| !text.is_empty());
+    let (Some(harness_id), Some(workspace_id), Some(session_id)) =
+        (field("harnessId"), field("workspaceId"), field("sessionId"))
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "harnessId, workspaceId and sessionId must all be non-empty strings",
+            None,
+        );
+    };
+    let Some(adapter) = state.adapter_for(harness_id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "unknown_harness",
+            "The selected harness is not available",
+            None,
+        );
+    };
+    let workspace = match state.workspaces().get(workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return workspace_refusal(error),
+    };
+    let history = adapter.history(std::path::Path::new(&workspace.path), session_id);
+    // A harness that replays a loaded session over the wire needs no file read here: its record
+    // arrives as events, so an empty history is not a missing session.
+    if history.is_empty() && !adapter.replays_on_open() {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "session_not_found",
+            "Session not found in this harness's own store",
+            None,
+        );
+    }
+    let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(session_id), history);
+    (StatusCode::CREATED, Json(chat.snapshot())).into_response()
+}
+
+/// `GET /api/chats/{id}/commands`: the slash commands this harness offers, with `/rewind-to`
+/// dropped — that one belongs to Edit and Retry, and run by hand it would move the session behind
+/// the chat's back.
+async fn chat_commands(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let commands: Vec<Value> = chat
+        .commands()
+        .into_iter()
+        .filter(|command| command.get("name").and_then(|n| n.as_str()) != Some("rewind-to"))
+        .collect();
+    Json(json!({ "commands": commands })).into_response()
+}
+
+/// `POST /api/chats/{id}/models/refresh`: re-read the models the harness offers, and answer the
+/// config that follows so the picker can draw the new list.
+async fn chat_models_refresh(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    match chat_or_404(&state, &id) {
+        Ok(chat) => Json(chat.refresh_models()).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// `POST /api/chats/{id}/restart`: stop the harness child and open the same session again, in the
+/// same project. The conversation is the harness's own file, so it comes back with the chat; what
+/// is new is the process. A run in progress is refused rather than killed under the person's hand.
+async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let old = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if !matches!(old.status(), awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error) {
+        return error_response(StatusCode::CONFLICT, "busy", "Wait until the agent is idle", None);
+    }
+    let Some(session_id) = old.session_id().filter(|id| !id.is_empty()) else {
+        return error_response(StatusCode::CONFLICT, "no_session", "This chat has no saved session to restart yet", None);
+    };
+    // The session id is the adapter's own, prefixed by the harness: the harness is the prefix.
+    let prefix = format!("{}:", old.harness_id);
+    let Some(native) = session_id.strip_prefix(&prefix) else {
+        return error_response(StatusCode::CONFLICT, "no_session", "This chat has no saved session to restart yet", None);
+    };
+    if native.is_empty() {
+        return error_response(StatusCode::CONFLICT, "no_session", "This chat has no saved session to restart yet", None);
+    }
+    let Some(adapter) = state.adapter_for(&old.harness_id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "The selected harness is not available", None);
+    };
+    let workspace = old.workspace.clone();
+    let history = adapter.history(std::path::Path::new(&workspace.path), native);
+    // The old child lets go of the session before another opens it: one live writer per session.
+    old.dispose("Restarted");
+    state.chats().remove(&old.chat_id);
+    let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
+    Json(chat.snapshot()).into_response()
 }
 
 /// The chat a route names, or the 404 its client draws.
@@ -1638,7 +2034,46 @@ async fn send_message(
         .and_then(|v| v.as_str())
         .unwrap_or("normal")
         .to_string();
+    // A person ran a turn here: the session joins the unified sidebar's inbox and stays
+    // there, so a session found on disk is browsed rather than listed until someone
+    // works in it (session-marks.ts's `noteWorked`).
+    if let Some(session_id) = chat.session_id() {
+        state.session_marks().note_worked(&session_id);
+    }
+    // Steering and a follow-up are prompts inside or after a run, not new turns: a chat takes
+    // them through its own queue, and a harness without one says so.
+    if mode != "normal" {
+        match chat.send_mode(&text, &mode) {
+            Ok(()) => {
+                state.chats().announce(&chat);
+                return (StatusCode::ACCEPTED, Json(json!({ "accepted": true, "mode": mode }))).into_response();
+            }
+            Err((status, code)) => {
+                let message = match code {
+                    "not_running" => "Nothing is running to take that",
+                    "busy" => "The agent is busy; steer, queue a follow-up, or stop it first",
+                    _ => "This harness cannot do that",
+                };
+                return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None);
+            }
+        }
+    }
+    // A run in progress refuses an ordinary prompt: the page offers steering, a follow-up, or a
+    // stop instead, as the reference's `busy` does.
+    if matches!(chat.status(), awui_harness::chats::Status::Running) {
+        return error_response(
+            StatusCode::CONFLICT,
+            "busy",
+            "The agent is busy; steer, queue a follow-up, or stop it first",
+            None,
+        );
+    }
+    // The snapshot a prompt's restore would need is taken before the prompt goes: after it, the
+    // files it changed are already the ones a restore would keep.
+    chat.checkpoint_before(&text).await;
     chat.send(text);
+    // The row's marks travel with it, so an open sidebar places it without a reload.
+    state.chats().announce(&chat);
     (
         StatusCode::ACCEPTED,
         Json(json!({ "accepted": true, "mode": mode })),
@@ -1711,16 +2146,21 @@ async fn chat_events(
         Err(response) => return response,
     };
     let last = last_event_id(&req);
-    // Without a place to resume from, the stream opens with the whole chat: a client
-    // never has to guess what it missed.
-    let opening = if last.is_none() {
-        let log_id = chat.snapshot()["lastEventId"].as_u64().unwrap_or(0);
+    // Where a client cannot resume — no cursor at all, or one outside the replay window —
+    // the stream opens with the whole chat: a client never has to guess what it missed.
+    // A cursor still inside the window replays just the frames it missed instead.
+    let (replay, mut live, resumable) = chat.subscribe(last);
+    // One more stream is watching: the count is said a second after it settles.
+    chat.note_viewers();
+    let opening = if resumable {
+        None
+    } else {
+        let snapshot = chat.snapshot();
+        let log_id = snapshot["lastEventId"].as_u64().unwrap_or(0);
         Some(format!(
             "id: {log_id}\nevent: chat\ndata: {}\n\n",
-            json!({ "type": "snapshot", "snapshot": chat.snapshot() })
+            json!({ "type": "snapshot", "snapshot": snapshot })
         ))
-    } else {
-        None
     };
     // A chat's first frame is its whole snapshot, the largest thing a phone loads:
     // a client that asks for compression (`?z=1`) gets the frames as gzip, flushed
@@ -1735,7 +2175,6 @@ async fn chat_events(
                     .split(',')
                     .any(|part| part.trim().split(';').next().unwrap_or("") == "gzip")
             });
-    let (replay, mut live) = chat.subscribe(last);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
         // One gzip stream for the whole response: each frame is flushed as it is made.
@@ -1782,7 +2221,22 @@ async fn chat_events(
                             return;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // The client's chat stream has fallen behind the broadcast. A partial
+                        // replay cannot rebuild its transcript, so send a fresh snapshot at the
+                        // current log cursor. The client replaces its state rather than guessing
+                        // which item deltas disappeared while this socket was backpressured.
+                        let snapshot = chat.snapshot();
+                        let marker = snapshot["lastEventId"].as_u64().unwrap_or(0);
+                        let opening = format!(
+                            "id: {marker}\nevent: chat\ndata: {}\n\n",
+                            json!({ "type": "snapshot", "snapshot": snapshot })
+                        );
+                        if !send(&mut encoder, bytes::Bytes::from(opening)) {
+                            return;
+                        }
+                        continue;
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
                 _ = heartbeat.tick() => {
@@ -1862,7 +2316,7 @@ async fn create_guest(
             None,
         );
     }
-    let Some(adapter) = state.adapter().filter(|adapter| adapter.id == harness_id) else {
+    let Some(adapter) = state.adapter_for(&harness_id) else {
         return error_response(
             StatusCode::NOT_FOUND,
             "unknown_harness",
@@ -2219,12 +2673,15 @@ async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
         );
     }
     let values = settings_values(&state);
+    // The file has just been rewritten, so the lists are read against what this server
+    // started with: a field this save changed says it waits for a restart.
+    let (restart_pending, env_overrides) = settings_meta(&state);
     Json(json!({
         "editable": trusted.as_ref().is_some_and(|trusted| trusted.trust.local),
         "writable": true,
         "values": values,
-        "restartPending": [],
-        "envOverrides": [],
+        "restartPending": restart_pending,
+        "envOverrides": env_overrides,
         "canRestart": std::env::var_os("INVOCATION_ID").is_some(),
     }))
     .into_response()
@@ -2372,6 +2829,295 @@ async fn git_unstage(
     req: Request,
 ) -> Response {
     git_machine_route(&state, &id, req, "Unstaging files").await
+}
+
+/// The chat's checkpoints, or the reference's refusal: a project that is not a repository, or a
+/// server that keeps none, has no timeline to draw.
+fn checkpoints_of(chat: &Chat) -> Result<Arc<awui_harness::checkpoints::ChatCheckpoints>, Response> {
+    chat.checkpoints
+        .clone()
+        .ok_or_else(|| error_response(StatusCode::NOT_FOUND, "no_checkpoints", "This chat keeps no file checkpoints", None))
+}
+
+fn checkpoint_failure(error: awui_core::project::ProjectError) -> Response {
+    error_response(
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY),
+        error.code,
+        &error.message,
+        None,
+    )
+}
+
+/// `GET /api/chats/{id}/checkpoints`: the file timeline — each prompt's checkpoint.
+async fn chat_checkpoints(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let checkpoints = match checkpoints_of(&chat) {
+        Ok(checkpoints) => checkpoints,
+        Err(response) => return response,
+    };
+    checkpoints.start().await;
+    Json(json!({ "points": checkpoints.points() })).into_response()
+}
+
+/// `GET /api/chats/{id}/checkpoints/compare?from=&to=`: what changed between two points.
+async fn chat_checkpoints_compare(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let checkpoints = match checkpoints_of(&chat) {
+        Ok(checkpoints) => checkpoints,
+        Err(response) => return response,
+    };
+    // Read the query before the first await: a `Request`'s body is `Send` but not `Sync`, so a
+    // borrow of it may not live across one, and the handler would stop being a handler.
+    fn point(raw: Option<String>) -> Result<Option<u32>, Response> {
+        match raw.as_deref() {
+            // Both ends are required, as `checkpointCompareSchema` requires them: "now" is the
+            // work tree as it is, a turn is a 1-based ordinal.
+            None => Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "from and to: two points are required", None)),
+            Some("now") => Ok(None),
+            Some(text) => text
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=100_000).contains(n))
+                .map(Some)
+                .ok_or_else(|| error_response(StatusCode::BAD_REQUEST, "invalid_request", "Not a turn", None)),
+        }
+    }
+    let (from, to) = match (point(query_param(&req, "from")), point(query_param(&req, "to"))) {
+        (Ok(from), Ok(to)) => (from, to),
+        (Err(response), _) | (_, Err(response)) => return response,
+    };
+    match checkpoints.compare(from, to).await {
+        Ok(comparison) => Json(comparison).into_response(),
+        Err(error) => checkpoint_failure(error),
+    }
+}
+
+/// `GET /api/chats/{id}/checkpoints/{turn}`: what restoring that turn would do.
+async fn chat_checkpoint_preview(
+    State(state): State<AppState>,
+    axum::extract::Path((id, turn)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let checkpoints = match checkpoints_of(&chat) {
+        Ok(checkpoints) => checkpoints,
+        Err(response) => return response,
+    };
+    let Ok(turn) = turn.parse::<u32>() else {
+        return error_response(StatusCode::BAD_REQUEST, "bad_turn", "Not a turn", None);
+    };
+    match checkpoints.preview(turn).await {
+        Ok(preview) => Json(json!({ "files": preview.get("files").cloned().unwrap_or_else(|| json!([])) })).into_response(),
+        Err(error) => checkpoint_failure(error),
+    }
+}
+
+/// A chat that is mid-run cannot have its files put back: the run would keep writing over them.
+fn require_rest_idle(chat: &Chat) -> Option<Response> {
+    let status = chat.status();
+    if status == awui_harness::chats::Status::Idle || status == awui_harness::chats::Status::Error {
+        return None;
+    }
+    Some(error_response(StatusCode::CONFLICT, "busy", "Wait until the agent is idle", None))
+}
+
+/// `POST /api/chats/{id}/checkpoints/{turn}/restore`: put `paths` back as they were before it.
+async fn chat_checkpoint_restore(
+    State(state): State<AppState>,
+    axum::extract::Path((id, turn)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let checkpoints = match checkpoints_of(&chat) {
+        Ok(checkpoints) => checkpoints,
+        Err(response) => return response,
+    };
+    if let Some(response) = require_rest_idle(&chat) {
+        return response;
+    }
+    let Ok(turn) = turn.parse::<u32>() else {
+        return error_response(StatusCode::BAD_REQUEST, "bad_turn", "Not a turn", None);
+    };
+    let body = match object_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let paths: Vec<String> = body
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    match checkpoints.restore(Some(turn), &paths, None).await {
+        Ok(restored) => Json(restored).into_response(),
+        Err(error) => checkpoint_failure(error),
+    }
+}
+
+/// `POST /api/chats/{id}/checkpoints/put-back`: undo a restore, by the tree it answered.
+async fn chat_checkpoint_put_back(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let checkpoints = match checkpoints_of(&chat) {
+        Ok(checkpoints) => checkpoints,
+        Err(response) => return response,
+    };
+    if let Some(response) = require_rest_idle(&chat) {
+        return response;
+    }
+    let body = match object_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(tree) = body.get("tree").and_then(|v| v.as_str()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "tree: a checkpoint is required", None);
+    };
+    let paths: Option<Vec<String>> = body
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|p| p.as_str().map(str::to_string)).collect());
+    let wanted = match paths {
+        Some(paths) => paths,
+        None => match checkpoints.preview_tree(tree).await {
+            Ok(preview) => preview
+                .get("files")
+                .and_then(|f| f.as_array())
+                .map(|files| files.iter().filter_map(|f| f.get("path").and_then(|p| p.as_str()).map(str::to_string)).collect())
+                .unwrap_or_default(),
+            Err(error) => return checkpoint_failure(error),
+        },
+    };
+    if wanted.is_empty() {
+        return Json(json!({ "files": [], "undo": tree })).into_response();
+    }
+    match checkpoints.restore(None, &wanted, Some(tree)).await {
+        Ok(restored) => Json(restored).into_response(),
+        Err(error) => checkpoint_failure(error),
+    }
+}
+
+/// `GET /api/chats/{id}/tools/{toolId}/agents/{runId}`: one subagent run's transcript, read from
+/// the file its harness wrote. The browser names the call and the run, never a path.
+async fn subagent_transcript(
+    State(state): State<AppState>,
+    axum::extract::Path((id, tool_id, run_id)): axum::extract::Path<(String, String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    match chat.subagent_transcript(&tool_id, &run_id) {
+        Some((run, items)) => Json(json!({ "run": run, "items": items })).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "no_subagent", "No such subagent in this chat", None),
+    }
+}
+
+/// `PATCH /api/chats/{id}/config`: what the composer may change — a permission mode mid-run, a
+/// model, thinking level or agent only at rest. Answers the chat's whole config, as the reference
+/// does, so a client never has to merge the patch itself.
+async fn patch_chat_config(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Ok(chat) = chat_or_404(&state, &id) else {
+        return chat_or_404(&state, &id).err().unwrap_or_else(|| {
+            error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None)
+        });
+    };
+    match chat.set_config(&body) {
+        Ok(config) => Json(config).into_response(),
+        Err((status, code)) => {
+            let message = match code {
+                "busy" => "Settings can only change while the agent is idle",
+                "config_rejected" => "The harness refused the change",
+                _ => "This harness has no such setting",
+            };
+            error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None)
+        }
+    }
+}
+
+/// Answer a request a harness raised (an approval, a question).
+///
+/// The answer is the protocol's own shape (`{kind:"select", value}` or `{kind:"confirm",
+/// confirmed}`); the adapter maps it onto its harness's wire, so this route never learns one.
+async fn answer_request(
+    State(state): State<AppState>,
+    axum::extract::Path((id, request_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.approve") {
+        return refusal;
+    }
+    let body = match object_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(answer) = body.get("answer").filter(|answer| answer.is_object()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "An answer needs an \"answer\" object",
+            None,
+        );
+    };
+    let Some(chat) = state.chats().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "not_found", "Chat not found", None);
+    };
+    match chat.answer(&request_id, answer.clone()) {
+        Ok(outcome) => Json(json!({ "outcome": outcome })).into_response(),
+        Err(code) => error_response(
+            StatusCode::CONFLICT,
+            code,
+            "This request was already answered or cancelled",
+            None,
+        ),
+    }
 }
 
 async fn git_commit(
@@ -2714,7 +3460,7 @@ async fn create_terminal(
     };
     // The schema is strict and bounded: the terminal's own grid, nothing else.
     let cols = match body.get("cols") {
-        None | Some(serde_json::Value::Null) => 80,
+        None | Some(serde_json::Value::Null) => 100,
         Some(value) => match value.as_u64() {
             Some(cols) if (10..=400).contains(&cols) => cols as u16,
             _ => {
@@ -2728,7 +3474,7 @@ async fn create_terminal(
         },
     };
     let rows = match body.get("rows") {
-        None | Some(serde_json::Value::Null) => 24,
+        None | Some(serde_json::Value::Null) => 30,
         Some(value) => match value.as_u64() {
             Some(rows) if (4..=120).contains(&rows) => rows as u16,
             _ => {
@@ -2759,9 +3505,7 @@ async fn create_terminal(
     {
         Ok(terminal) => (
             StatusCode::CREATED,
-            Json(
-                json!({ "id": terminal.id, "createdAt": now_millis(), "cols": cols, "rows": rows }),
-            ),
+            Json(json!({ "id": terminal.id, "createdAt": now_millis() })),
         )
             .into_response(),
         Err(error) => error_response(
@@ -2776,17 +3520,15 @@ async fn create_terminal(
 /// `DELETE /api/workspaces/{id}/terminal/{termId}`: close it and its shell.
 async fn close_terminal(
     State(state): State<AppState>,
-    axum::extract::Path((id, term_id)): axum::extract::Path<(String, String)>,
+    axum::extract::Path((_workspace_id, term_id)): axum::extract::Path<(String, String)>,
     req: Request,
 ) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
         return refusal;
     }
-    let _ = id;
-    if let Some(terminal) = state.terminals().get(&term_id) {
-        terminal.close();
-        state.terminals().remove(&term_id);
-    }
+    // The path's workspace is not a second key: every terminal id is unique, and the
+    // registry's `remove` hangs the shell up even while viewers are attached.
+    state.terminals().remove(&term_id);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -2839,6 +3581,70 @@ async fn terminal_write(
     }
 }
 
+/// `POST /api/workspaces/{id}/terminal/{termId}/resize { cols, rows }`: the client's grid.
+async fn terminal_resize(
+    State(state): State<AppState>,
+    axum::extract::Path((id, term_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    let _ = id;
+    let Some(terminal) = state.terminals().get(&term_id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "terminal_gone",
+            "That shell is closed",
+            None,
+        );
+    };
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let cols = body.get("cols").and_then(serde_json::Value::as_u64);
+    let rows = body.get("rows").and_then(serde_json::Value::as_u64);
+    let (Some(cols), Some(rows)) = (cols, rows) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "cols and rows are required",
+            None,
+        );
+    };
+    if !(10..=400).contains(&cols) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "cols: must be 10-400",
+            None,
+        );
+    }
+    if !(4..=120).contains(&rows) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "rows: must be 4-120",
+            None,
+        );
+    }
+    if let Some(extra) = body.as_object().and_then(|object| {
+        object
+            .keys()
+            .find(|key| !matches!(key.as_str(), "cols" | "rows"))
+    }) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            &format!("{extra}: is not a terminal setting"),
+            None,
+        );
+    }
+    terminal.resize(cols as u16, rows as u16);
+    Json(json!({ "ok": true })).into_response()
+}
+
 /// `GET /api/workspaces/{id}/terminal/{termId}/events`: the replay, then the live bytes.
 async fn terminal_events(
     State(state): State<AppState>,
@@ -2857,66 +3663,114 @@ async fn terminal_events(
             None,
         );
     };
-    let replay = terminal.replay_chunks();
-    let exited = terminal.has_exited().then(|| terminal.exit_code());
-    let mut live = terminal.subscribe();
+    // The replay and the live receiver are taken together, so output that lands
+    // while a client joins is delivered exactly once, before or after the split.
+    let (replay, receiver) = terminal.subscribe_with_replay();
+    let mut live = TerminalViewer::new(state.terminals().clone(), term_id, receiver);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
+        // A handle that only watches the response also closes the shell at once
+        // when a viewer leaves: the send path would otherwise notice at the next
+        // heartbeat.
+        let closing = tx.clone();
+        let closed = closing.closed();
+        tokio::pin!(closed);
         if tx
-            .send(Ok(bytes::Bytes::from_static(
-                b"retry: 2000
-
-",
-            )))
+            .send(Ok(bytes::Bytes::from_static(b"retry: 2000\n\n")))
             .await
             .is_err()
         {
             return;
         }
+        // What a reconnecting client missed is marked as replay: its screen starts
+        // over, and queries in the replayed bytes are not answered a second time.
         for chunk in replay {
             let frame = format!("event: replay\ndata: {}\n\n", json!({ "text": chunk }));
             if tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() {
                 return;
             }
         }
-        if let Some(code) = exited {
-            let frame = format!(
-                "event: exit\ndata: {}\n\n",
-                json!({ "code": code, "signal": null })
-            );
-            let _ = tx.send(Ok(bytes::Bytes::from(frame))).await;
+        // An exit that happened before this view joined is delivered from the
+        // shell's own record: a broadcast has no backlog for a late receiver.
+        if terminal.has_exited() {
+            let _ = tx.send(Ok(bytes::Bytes::from(terminal_exit_frame(terminal.exit_code())))).await;
             return;
         }
         let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                event = live.recv() => match event {
+                biased;
+                event = live.receiver().recv() => match event {
                     Ok(TerminalEvent::Data(bytes)) => {
-                        let frame = format!("event: data\ndata: {}\n\n", json!({ "text": String::from_utf8_lossy(&bytes) }));
+                        let frame = format!("event: terminal\ndata: {}\n\n", json!({ "text": String::from_utf8_lossy(&bytes) }));
                         if tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() {
                             return;
                         }
                     }
                     Ok(TerminalEvent::Exit(code)) => {
-                        let frame = format!("event: exit\ndata: {}\n\n", json!({ "code": code, "signal": null }));
-                        let _ = tx.send(Ok(bytes::Bytes::from(frame))).await;
+                        let _ = tx.send(Ok(bytes::Bytes::from(terminal_exit_frame(code)))).await;
                         return;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // This viewer fell behind the broadcast; the retained replay is
+                        // the only complete screen it can still be given.
+                        for chunk in terminal.replay_chunks() {
+                            let frame = format!("event: replay\ndata: {}\n\n", json!({ "text": chunk }));
+                            if tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
                 _ = heartbeat.tick() => {
+                    // A shell can exit between this view's subscribe and its first
+                    // live read; ask the record rather than hanging on a lost event.
+                    if terminal.has_exited() {
+                        let _ = tx.send(Ok(bytes::Bytes::from(terminal_exit_frame(terminal.exit_code())))).await;
+                        return;
+                    }
                     if tx.send(Ok(bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n"))).await.is_err() {
                         return;
                     }
                 }
+                _ = &mut closed => return,
             }
         }
     });
     sse_response(rx)
 }
 
+/// The terminal stream's last frame: its exit status, then the response ends.
+fn terminal_exit_frame(code: Option<i32>) -> String {
+    format!("event: exit\ndata: {}\n\n", json!({ "code": code, "signal": null }))
+}
+
+/// A viewer owns its live receiver until the response task ends. Dropping the
+/// receiver first lets the registry see whether this was the last viewer.
+struct TerminalViewer {
+    terminals: Arc<Terminals>,
+    id: String,
+    receiver: Option<broadcast::Receiver<TerminalEvent>>,
+}
+
+impl TerminalViewer {
+    fn new(terminals: Arc<Terminals>, id: String, receiver: broadcast::Receiver<TerminalEvent>) -> Self {
+        Self { terminals, id, receiver: Some(receiver) }
+    }
+
+    fn receiver(&mut self) -> &mut broadcast::Receiver<TerminalEvent> {
+        self.receiver.as_mut().expect("viewer still owns its receiver")
+    }
+}
+
+impl Drop for TerminalViewer {
+    fn drop(&mut self) {
+        self.receiver.take();
+        self.terminals.viewer_gone(&self.id);
+    }
+}
 /// A method the route does not offer: Express answers 404 for these, and the route
 /// table knows which ones the server has.
 async fn unported_method(State(state): State<AppState>, req: Request) -> Response {
@@ -3085,8 +3939,17 @@ async fn list_bots(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(json!({ "bots": state.boards().bots().iter().map(bot_view).collect::<Vec<_>>() }))
-        .into_response()
+    // A bare array, as the reference answers: the page calls `.find` on it, so a wrapper
+    // object here throws in the chat view and blanks the whole screen.
+    Json(json!(
+        state
+            .boards()
+            .bots()
+            .iter()
+            .map(bot_view)
+            .collect::<Vec<_>>()
+    ))
+    .into_response()
 }
 
 fn bot_view(bot: &crate::boards::BotRecord) -> Value {
@@ -3152,10 +4015,131 @@ async fn delete_bot(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
         return refusal;
     }
-    if state.boards().remove_bot(&id) {
-        Json(json!({ "ok": true })).into_response()
-    } else {
-        error_response(StatusCode::NOT_FOUND, "no_bot", "No such bot", None)
+    // A bot a room seats is refused: a room must never name a profile that is gone.
+    match state.boards().delete_bot(&id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => error_response(
+            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            error.code,
+            &error.message,
+            None,
+        ),
+    }
+}
+
+/// `GET /api/rooms/{id}/history`: the room's own record log, a bounded page at a time.
+async fn room_history(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    match state.boards().history(&id) {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => board_refusal(error),
+    }
+}
+
+/// `GET /api/rooms/{id}/export`: one room as Markdown, named as a download.
+async fn room_export(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let markdown = match state.boards().export(&id) {
+        Ok(markdown) => markdown,
+        Err(error) => return board_refusal(error),
+    };
+    let slug = state
+        .boards()
+        .room(&id)
+        .map(|room| {
+            let lowered: String = room
+                .name
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let trimmed = lowered.trim_matches('-').chars().take(40).collect::<String>();
+            if trimmed.is_empty() { "room".to_string() } else { trimmed }
+        })
+        .unwrap_or_else(|| "room".to_string());
+    let day = now_millis() / 86_400_000;
+    let mut response = markdown.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/markdown; charset=utf-8"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "attachment; filename=\"{slug}-{day}.md\""
+    )) {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+/// `POST /api/rooms/{id}/stop`: end whatever turn the room holds.
+async fn room_stop(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
+        return refusal;
+    }
+    match state.boards().stop(&id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => board_refusal(error),
+    }
+}
+
+/// `DELETE /api/rooms/{id}/queue/{turnId}`: drop a turn before it starts, and answer the queue.
+async fn room_cancel_queued(
+    State(state): State<AppState>,
+    axum::extract::Path((id, turn_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
+        return refusal;
+    }
+    match state.boards().cancel_queued(&id, &turn_id) {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => board_refusal(error),
+    }
+}
+
+/// `DELETE /api/rooms/{id}/members/{memberId}`: the seat leaves the room.
+async fn room_remove_member(
+    State(state): State<AppState>,
+    axum::extract::Path((id, member_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
+        return refusal;
+    }
+    match state.boards().remove_member(&id, &member_id) {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => board_refusal(error),
+    }
+}
+
+/// `POST /api/rooms/{id}/members/{memberId}/reset`: a fresh session for that seat.
+async fn room_reset_member(
+    State(state): State<AppState>,
+    axum::extract::Path((id, member_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
+        return refusal;
+    }
+    match state.boards().reset_member_session(&id, &member_id) {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => board_refusal(error),
     }
 }
 
@@ -3263,7 +4247,12 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
         .boards()
         .create_room(name, topic, workspace_id, &workspace.name, &records)
     {
-        Ok(room) => (StatusCode::CREATED, Json(state.boards().snapshot(&room))).into_response(),
+        Ok(room) => {
+            // A sidebar learns about a new room from the overview stream; without this row
+            // the room exists and never appears in the list the editor returns to.
+            state.chats().announce_room(state.boards().summary(&room));
+            (StatusCode::CREATED, Json(state.boards().snapshot(&room))).into_response()
+        }
         Err(error) => board_refusal(error),
     }
 }
@@ -3296,7 +4285,11 @@ async fn patch_room(
     };
     let patch = body.as_object().cloned().unwrap_or_default();
     match state.boards().patch_room(&id, &patch) {
-        Ok(room) => Json(state.boards().snapshot(&room)).into_response(),
+        Ok(room) => {
+            // A rename or an archive is a row change: the list follows it the same way.
+            state.chats().announce_room(state.boards().summary(&room));
+            Json(state.boards().snapshot(&room)).into_response()
+        }
         Err(error) => board_refusal(error),
     }
 }
@@ -3372,7 +4365,10 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
         {
             return;
         }
-        if last.is_none() {
+        // A cursor the log can no longer replay needs the same recovery as no cursor: the
+        // client reloads the ordinary lists once, rather than applying deltas it never saw.
+        // `subscribe_overview` reports that with a nonzero cursor; zero is the newest id.
+        if last.is_none() || marker != 0 {
             let first = format!(
                 "id: {marker}\nevent: chat\ndata: {}\n\n",
                 json!({ "type": "snapshot" })
@@ -3400,7 +4396,22 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
                             return;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // The missed metadata is no longer replayable to this socket. Send the
+                        // snapshot marker at the current head, as OverviewLog::subscribe does
+                        // for an old cursor: the browser reloads the ordinary lists rather than
+                        // keeping partial live/asking state. An mpsc send preserves ordering
+                        // with the frames this task has already forwarded.
+                        let marker = state.chats().overview_head();
+                        let snapshot = format!(
+                            "id: {marker}\nevent: chat\ndata: {}\n\n",
+                            json!({ "type": "snapshot" })
+                        );
+                        if tx.send(Ok(bytes::Bytes::from(snapshot))).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
                 _ = heartbeat.tick() => {
@@ -3451,8 +4462,11 @@ async fn workspace_files(
         Ok(workspace) => workspace,
         Err(response) => return response,
     };
+    // The mention query narrows the list the way the picker expects: the reference ranks by the
+    // name, then the path, then the query's letters in order, and answers the best thirty.
+    let query = query_param(&req, "q").unwrap_or_default();
     match awui_core::project::list_files(std::path::Path::new(&workspace.path)).await {
-        Ok(files) => Json(json!({ "files": files })).into_response(),
+        Ok(files) => Json(json!({ "files": awui_core::project::search_files(&files, &query, 30) })).into_response(),
         Err(error) => error_response(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
             error.code,
@@ -3482,8 +4496,10 @@ async fn workspace_file(
             None,
         );
     };
-    match awui_core::project::read_file(std::path::Path::new(&workspace.path), &path).await {
-        Ok(text) => Json(json!({ "path": path, "text": text, "truncated": false })).into_response(),
+    // The viewer's own answer: the size, whether it is binary, the line count and the shown path,
+    // as `file-view.ts`'s `viewFile` states them. A client reads `lines` and `size` directly.
+    match awui_core::project::view_file(std::path::Path::new(&workspace.path), &path).await {
+        Ok(view) => Json(view).into_response(),
         Err(error) => error_response(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
             error.code,
@@ -3558,7 +4574,9 @@ async fn workspace_upload(
             }
         };
     match awui_core::project::upload(std::path::Path::new(&workspace.path), &name, &bytes).await {
-        Ok(path) => (StatusCode::CREATED, Json(json!({ "path": path }))).into_response(),
+        // `upload` already answers `{ path, bytes }`. Wrapping it again made `path` an object,
+        // so a client that builds an `@mention` from it put `@[object Object]` in the draft.
+        Ok(stored) => (StatusCode::CREATED, Json(stored)).into_response(),
         Err(error) => error_response(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
             error.code,
@@ -3663,15 +4681,33 @@ async fn workspace_media(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    let Some(path) = query_param(&req, "path") else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "path: a file is required", None);
+    };
+    match awui_core::project::read_media(std::path::Path::new(&workspace.path), &path).await {
+        Ok((bytes, mime)) => {
+            // The type is the one we sniffed, and nosniff keeps the browser from second-guessing it.
+            let mut response = bytes.into_response();
+            let headers = response.headers_mut();
+            if let Ok(value) = axum::http::HeaderValue::from_str(mime) {
+                headers.insert(axum::http::header::CONTENT_TYPE, value);
+            }
+            headers.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
+            headers.insert("content-disposition", axum::http::HeaderValue::from_static("inline"));
+            headers.insert("cache-control", axum::http::HeaderValue::from_static("private, max-age=60"));
+            response
+        }
+        Err(error) => error_response(
+            StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
+            error.code,
+            &error.message,
+            None,
+        ),
     }
-    error_response(
-        StatusCode::BAD_REQUEST,
-        "invalid_request",
-        "path: a project file is required",
-        None,
-    )
 }
 
 async fn pr_tour(
@@ -3763,14 +4799,30 @@ async fn chat_git(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    match awui_core::project::git_status(std::path::Path::new(&chat.workspace.path)).await {
-        Ok(status) => Json(status).into_response(),
-        Err(error) => error_response(
-            StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
-            error.code,
-            &error.message,
-            None,
-        ),
+    // A project that is not a repository is a reading, not a refusal: the reference answers
+    // `status: null` with 200, and the composer draws "no changes" from it. Answering an
+    // error here made the page log a failure on every open of a plain folder.
+    // `git_status` already answers `{ status: { branch, files, … } }`, so a success is
+    // returned as it is rather than wrapped again.
+    // The reference's whole status: branch, head, upstream, ahead/behind, each file's two sides,
+    // the four counts and the line totals. A client destructures `counts`, so an older, thinner
+    // answer crashed the page rather than drawing nothing.
+    match awui_core::git_status::status_of(std::path::Path::new(&chat.workspace.path))
+        .await
+        .map(|status| serde_json::json!({ "status": status }))
+        .ok_or(())
+    {
+        Ok(mut reading) => {
+            // The direnv state rides along in the same answer; it is not ported yet, and
+            // the client treats an absent one as "nothing to say".
+            if let Some(object) = reading.as_object_mut() {
+                object.insert("direnv".to_string(), Value::Null);
+            }
+            Json(reading).into_response()
+        }
+        // A folder that is not a repository is a reading, not a refusal: the reference
+        // answers `status: null` with 200, and the composer draws "no changes" from it.
+        Err(_) => Json(json!({ "status": null, "direnv": null })).into_response(),
     }
 }
 
@@ -3793,11 +4845,619 @@ async fn chat_git_diff(
     )
 }
 
+/// `POST /api/chats/{id}/review-threads/send { target, mode, stale }`: every open thread of
+/// this chat as one prompt. A chat that is busy takes it as a follow-up only while it is
+/// running; otherwise the send waits for an idle one, as the reference does.
+async fn send_review_threads(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let source = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let threads = state.review_threads().list(&id);
+    let open: Vec<String> = threads
+        .iter()
+        .filter(|thread| thread.status == "open")
+        .map(|thread| thread.id.clone())
+        .collect();
+    if open.is_empty() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "nothing_to_send",
+            "There are no open comments to send",
+            None,
+        );
+    }
+    let stale: Vec<String> = body
+        .get("stale")
+        .and_then(Value::as_array)
+        .map(|stale| stale.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let prompt = crate::review_threads::batch_prompt(&threads, &stale);
+    if prompt.chars().count() > MAX_MESSAGE_CHARS {
+        return error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "prompt_too_long",
+            &format!("Those comments are {} characters; the limit is {MAX_MESSAGE_CHARS}", prompt.chars().count()),
+            None,
+        );
+    }
+    let target = match body.get("target") {
+        Some(target) if target.get("kind").and_then(Value::as_str) == Some("chat") => {
+            let Some(chat_id) = target.get("chatId").and_then(Value::as_str) else {
+                return error_response(StatusCode::BAD_REQUEST, "invalid_request", "target.chatId: is required", None);
+            };
+            let Some(chat) = state.chats().get(chat_id) else {
+                return error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None);
+            };
+            // A busy chat takes the batch only as a follow-up, and only while it is running:
+            // a stopping or compacting one is a wait, not a queue.
+            let mode = body.get("mode").and_then(Value::as_str).unwrap_or("normal");
+            match chat.status() {
+                awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error => {}
+                awui_harness::chats::Status::Running if mode == "followUp" => {}
+                _ => {
+                    return error_response(StatusCode::CONFLICT, "chat_busy", "Wait until the agent is idle", None);
+                }
+            }
+            chat
+        }
+        _ => {
+            // No chat named: a fresh one in the same project, which is what the panel does
+            // when nothing else is open.
+            let harness = body
+                .get("target")
+                .and_then(|target| target.get("harnessId"))
+                .and_then(Value::as_str)
+                .unwrap_or(&source.harness_id)
+                .to_string();
+            if harness != source.harness_id {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "unsupported",
+                    "This server runs one harness; send the batch to a chat of the same one",
+                    None,
+                );
+            }
+            let adapter: std::sync::Arc<dyn awui_harness::types::Adapter> =
+                std::sync::Arc::new(FakeAdapter::new(Some(&harness), Some(&harness)));
+            state.chats().create(adapter.as_ref(), source.workspace.clone())
+        }
+    };
+    if let Some(session_id) = target.session_id() {
+        state.session_marks().note_worked(&session_id);
+    }
+    target.send(&prompt);
+    state.chats().announce(&target);
+    state
+        .review_threads()
+        .mark_sent(&id, &open, now_millis());
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "accepted": true,
+            "targetChatId": target.chat_id,
+            "sent": open.len(),
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/images/{id}`: one picture the transcript holds, by the hash of its bytes.
+/// Served with a year's cache and `nosniff`: the id never names different bytes.
+async fn image(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let Some(stored) = crate::image_store::stored_image(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "no_image",
+            "That image is no longer held; reload the chat",
+            None,
+        );
+    };
+    let mut response = stored.bytes.into_response();
+    if let Ok(kind) = axum::http::HeaderValue::from_str(&stored.mime_type) {
+        response.headers_mut().insert(header::CONTENT_TYPE, kind);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// `DELETE /api/chats/{id}/handoff`: stop a handoff its writer is still working on. This port
+/// has no briefing writer, so no handoff ever waits to be stopped — the reference's own answer
+/// for that state.
+async fn cancel_handoff(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if chat_or_404(&state, &id).is_err() {
+        return error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None);
+    }
+    error_response(
+        StatusCode::NOT_FOUND,
+        "no_handoff_writer",
+        "No handoff writer is waiting to be stopped for this chat",
+        None,
+    )
+}
+
+/// `POST /api/chats/{id}/handoff { harness, how? }`: continue this conversation on another
+/// harness, as a new chat there.
+///
+/// The reference writes a portable seed from the chat's turns and opens a native session on
+/// the target. This port's harnesses are the in-process stand-ins, whose "session" is the
+/// item list itself, so carrying the items over is the same move: the conversation continues
+/// on the target and nothing is lost. A `summary` handoff would need the briefing writer,
+/// which is not ported, so only `copy` is answered — and it says so rather than pretending.
+async fn handoff_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let source = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 32 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(harness) = body.get("harness").and_then(|h| h.as_str()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harness: is required", None);
+    };
+    if harness == source.harness_id {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "same_harness",
+            "That is this chat's own harness; pick another",
+            None,
+        );
+    }
+    let Some(target) = state.adapter_for(harness) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "unknown_harness",
+            "That harness is not available here",
+            None,
+        );
+    };
+    // A run in progress is not carried: the reference stops it and writes with a cancellable
+    // writer, which is not ported. Refusing says so instead of silently losing the run.
+    if !matches!(source.status(), awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error) {
+        return error_response(
+            StatusCode::CONFLICT,
+            "busy",
+            "Wait until the agent is idle, or stop it first",
+            None,
+        );
+    }
+    let how = body.get("how").and_then(|h| h.as_str()).unwrap_or("copy");
+    if how != "copy" {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "how_not_ported",
+            "A written summary needs the briefing writer, which is not ported; use copy",
+            None,
+        );
+    }
+    let items = source.items();
+    if items.is_empty() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "empty_seed",
+            "There is nothing to carry over yet",
+            None,
+        );
+    }
+    let turns = items
+        .iter()
+        .filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("user"))
+        .count();
+    let fresh = state.chats().create(target.as_ref(), source.workspace.clone());
+    fresh.seed(items);
+    // Both chats say where the conversation went, before the new one runs anything: the new
+    // one names where it came from, the old one names the chat a person opens to follow it.
+    let source_name = harness_display_name(&source.harness_id);
+    let target_name = harness_display_name(&fresh.harness_id);
+    let model_name = fresh
+        .snapshot()
+        .get("config")
+        .and_then(|config| config.get("model"))
+        .and_then(Value::as_str)
+        .and_then(|key| {
+            let models = fresh.snapshot().get("config")?.get("models")?.as_array()?.clone();
+            models
+                .iter()
+                .find(|model| model.get("key").and_then(Value::as_str) == Some(key))
+                .and_then(|model| model.get("name").and_then(Value::as_str).map(str::to_string))
+                .or_else(|| Some(key.to_string()))
+        });
+    fresh.note(
+        &handoff_notice(&source_name, turns, model_name.as_deref()),
+        None,
+    );
+    source.note(&format!("Continued in {target_name}"), Some(&fresh.chat_id));
+    state.chats().announce(&fresh);
+    state.chats().announce(&source);
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "chatId": fresh.chat_id,
+            "snapshot": fresh.snapshot(),
+            // The wire's own word for what happened: `copied`, not the choice's `copy`.
+            "how": "copied",
+            "turns": turns,
+            "fallback": Value::Null,
+        })),
+    )
+        .into_response()
+}
+
+/// A harness's name as a person reads it: the stand-ins carry the reference's own names.
+fn harness_display_name(id: &str) -> String {
+    match id {
+        "fake" => "Fake".to_string(),
+        "fake-b" => "Fake B".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The reference's own words for what a handoff did, so both chats and every client say it
+/// the same way. Only the copied form is reachable here: a written summary needs the
+/// briefing writer.
+fn handoff_notice(source: &str, turns: usize, model: Option<&str>) -> String {
+    let count = format!("{turns} turn{}", if turns == 1 { "" } else { "s" });
+    let mut line = format!("Continued from {source} · copied {count}");
+    if let Some(model) = model {
+        line.push_str(&format!(" · {model}"));
+    }
+    line
+}
+
+/// The refusal shape a paste route sends, from the store that decided it.
+fn paste_refusal(error: crate::paste_store::PasteProblem) -> Response {
+    error_response(
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        error.code,
+        &error.message,
+        None,
+    )
+}
+
+/// `POST /api/chats/{id}/pastes { text }`: park a large paste as a file the agent can read.
+async fn create_paste(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 1100 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(text) = body.get("text").and_then(|text| text.as_str()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: is required", None);
+    };
+    match crate::paste_store::store_paste(&chat.chat_id, text) {
+        Ok(attachment) => (StatusCode::CREATED, Json(attachment)).into_response(),
+        Err(error) => paste_refusal(error),
+    }
+}
+
+/// `DELETE /api/chats/{id}/pastes/{pasteId}`: drop an unsent attachment.
+async fn delete_paste(
+    State(state): State<AppState>,
+    axum::extract::Path((id, paste_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    match crate::paste_store::delete_paste(&chat.chat_id, &paste_id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => paste_refusal(error),
+    }
+}
+
+/// The refusal shape a review route sends, from the store that decided it.
+fn review_refusal(error: crate::review_threads::ReviewProblem) -> Response {
+    error_response(
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        error.code,
+        &error.message,
+        None,
+    )
+}
+
+/// The anchor and text a create request carries, checked the way the store checks a row.
+fn review_create_body(body: &Value) -> Result<(crate::review_threads::ReviewAnchor, String), Response> {
+    let Some(anchor) = body.get("anchor") else {
+        return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor: is required", None));
+    };
+    let Some(path) = anchor.get("path").and_then(|path| path.as_str()) else {
+        return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.path: is required", None));
+    };
+    let side = anchor.get("side").and_then(|side| side.as_str()).unwrap_or("");
+    if !matches!(side, "add" | "del" | "ctx") {
+        return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.side: must be add, del or ctx", None));
+    }
+    if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+        return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.path: must be inside the project", None));
+    }
+    let hash = anchor.get("hash").and_then(|hash| hash.as_str()).unwrap_or("");
+    if hash.len() != 8 || !hash.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "anchor.hash: must be eight lowercase hex digits", None));
+    }
+    let line = anchor.get("line").and_then(Value::as_u64).map(|line| line as u32);
+    let text = body.get("text").and_then(|text| text.as_str()).unwrap_or("");
+    if text.trim().is_empty() {
+        return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: is required", None));
+    }
+    Ok((
+        crate::review_threads::ReviewAnchor {
+            path: path.to_string(),
+            side: side.to_string(),
+            line,
+            hash: hash.to_string(),
+            text: anchor.get("text").and_then(|text| text.as_str()).unwrap_or("").to_string(),
+        },
+        text.to_string(),
+    ))
+}
+
+/// `GET /api/chats/{id}/review-threads`: a chat's comments, newest first.
+async fn list_review_threads(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let rows: Vec<Value> = state
+        .review_threads()
+        .list(&id)
+        .iter()
+        .map(crate::review_threads::ReviewThread::to_json)
+        .collect();
+    Json(json!({ "threads": rows })).into_response()
+}
+
+/// `POST /api/chats/{id}/review-threads { anchor, text }`: pin a new comment.
+async fn create_review_thread(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let (anchor, text) = match review_create_body(&body) {
+        Ok(parts) => parts,
+        Err(response) => return response,
+    };
+    match state.review_threads().create(&id, anchor, text) {
+        Ok(thread) => (
+            StatusCode::CREATED,
+            Json(thread.to_json()),
+        )
+            .into_response(),
+        Err(error) => review_refusal(error),
+    }
+}
+
+/// `DELETE /api/chats/{id}/review-threads/{threadId}`: remove a thread and its notes.
+async fn delete_review_thread(
+    State(state): State<AppState>,
+    axum::extract::Path((id, thread_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    if state.review_threads().remove(&id, &thread_id) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        error_response(StatusCode::NOT_FOUND, "no_thread", "No such comment thread", None)
+    }
+}
+
+/// `POST /api/chats/{id}/review-threads/{threadId}/notes { text }`: add a comment to a thread.
+async fn add_review_note(
+    State(state): State<AppState>,
+    axum::extract::Path((id, thread_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let text = body.get("text").and_then(Value::as_str).unwrap_or("");
+    if text.trim().is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: is required", None);
+    }
+    match state.review_threads().add_note(&id, &thread_id, text.to_string()) {
+        Ok(thread) => Json(thread.to_json()).into_response(),
+        Err(error) => review_refusal(error),
+    }
+}
+
+/// `POST /api/chats/{id}/review-threads/{threadId}/status { status }`: resolve or reopen.
+async fn set_review_status(
+    State(state): State<AppState>,
+    axum::extract::Path((id, thread_id)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let status = body.get("status").and_then(Value::as_str).unwrap_or("");
+    if !matches!(status, "open" | "resolved") {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "status: must be open or resolved", None);
+    }
+    match state.review_threads().set_status(&id, &thread_id, status) {
+        Ok(thread) => Json(thread.to_json()).into_response(),
+        Err(error) => review_refusal(error),
+    }
+}
+
+/// `POST /api/chats/{id}/review-threads/reanchor { moves }`: follow pins to new lines.
+async fn reanchor_review_threads(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let moves: Vec<(String, u32)> = body
+        .get("moves")
+        .and_then(Value::as_array)
+        .map(|moves| {
+            moves
+                .iter()
+                .filter_map(|entry| {
+                    Some((
+                        entry.get("id")?.as_str()?.to_string(),
+                        u32::try_from(entry.get("line")?.as_u64()?).ok()?,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Json(json!({ "moved": state.review_threads().move_pins(&id, &moves) })).into_response()
+}
+
+/// `GET /api/chats/{id}/attribution`: which of this chat's edited lines are still in the
+/// files, as hashes the review panel compares against what the agent wrote.
+async fn chat_attribution(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    match crate::attribution::snapshot(&state, &id).await {
+        Some(body) => Json(body).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None),
+    }
+}
+
 async fn chat_link(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    error_response(StatusCode::NOT_FOUND, "unknown_chat", "No such chat", None)
+    let key = req.uri().path().rsplit('/').next().unwrap_or("").to_string();
+    // The reference's own shape: letters, digits, and the separators a namespaced session
+    // id uses. Anything else is a malformed link, not a missing chat.
+    let valid = !key.is_empty()
+        && key.len() <= 160
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '+' | '-'));
+    if !valid {
+        return error_response(StatusCode::BAD_REQUEST, "bad_link", "Not a chat link key", None);
+    }
+    let sessions: Vec<_> = state.chats().list();
+    // A live chat answers to its own id.
+    if let Some(chat) = sessions.iter().find(|chat| chat.chat_id == key) {
+        return Json(json!({ "chatId": chat.chat_id })).into_response();
+    }
+    // A namespaced session id names its harness and its native session, which a live chat
+    // of that harness may still hold.
+    if let Some((harness, native)) = key.split_once(':')
+        && !harness.is_empty()
+        && !native.is_empty()
+        && let Some(chat) = sessions.iter().find(|chat| {
+            chat.harness_id == harness
+                && chat
+                    .session_id()
+                    .and_then(|id| id.split_once(':').map(|(_, native)| native.to_string()))
+                    .is_some_and(|held| held == native)
+        })
+    {
+        return Json(json!({ "chatId": chat.chat_id })).into_response();
+    }
+    // Otherwise the key may be a session the list draws: the tab then reopens by session.
+    for chat in &sessions {
+        let session_id = chat
+            .session_id()
+            .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
+        if session_id == key {
+            return Json(json!({
+                "session": {
+                    "id": session_id,
+                    "harnessId": chat.harness_id,
+                    "workspaceId": chat.workspace.id,
+                    "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
+                    "liveChatId": chat.chat_id,
+                }
+            }))
+            .into_response();
+        }
+    }
+    error_response(
+        StatusCode::NOT_FOUND,
+        "unknown_chat",
+        "No chat or session answers to that link",
+        None,
+    )
 }
 
 fn harness_by_id<'a>(state: &'a AppState, id: &str) -> Option<&'a HarnessStatus> {
@@ -3850,7 +5510,16 @@ async fn harness_models(
     if let Err(response) = workspace_of(&state, &workspace_id).await {
         return response;
     }
-    Json(json!({ "models": [], "thinkingLevels": [] })).into_response()
+    // A stand-in harness offers the reference's own model list; a harness this server does
+    // not run offers none, which is the truth and hides the pickers that would choose one.
+    match state.adapter_for(&id) {
+        Some(_) => Json(json!({
+            "models": awui_harness::fake::fake_models(),
+            "thinkingLevels": awui_harness::fake::fake_thinking_levels(),
+        }))
+        .into_response(),
+        None => Json(json!({ "models": [], "thinkingLevels": [] })).into_response(),
+    }
 }
 
 async fn harness_sessions(
@@ -3946,36 +5615,68 @@ async fn sessions_search(State(state): State<AppState>, req: Request) -> Respons
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let Some(query) = query_param(&req, "q").filter(|q| !q.trim().is_empty()) else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "q: a search term is required",
-            None,
-        );
+    let Some(query) = query_param(&req, "q").map(|q| q.trim().to_string()).filter(|q| q.chars().count() >= 2 && q.chars().count() <= 200) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "q: 2-200 characters are required", None);
     };
-    let needle = query.to_lowercase();
-    let mut results = Vec::new();
-    for chat in state.chats().list() {
-        let snapshot = chat.snapshot();
-        let items = snapshot["items"].as_array().cloned().unwrap_or_default();
-        if chat.title().to_lowercase().contains(&needle)
-            || items.iter().any(|item| {
-                item.get("text")
-                    .and_then(|t| t.as_str())
-                    .is_some_and(|text| text.to_lowercase().contains(&needle))
-            })
+    let harness = query_param(&req, "harnessId");
+    // The words the query names, and the pieces of each chat to look in: the pure search
+    // (`chat-search.ts`) decides what a hit is; this route hands it the live chats' items.
+    let words = awui_core::chat_search::query_words(&query);
+    let mut results: Vec<Value> = Vec::new();
+    let mut workspaces: Vec<Value> = Vec::new();
+    let chats = state.chats().list();
+    let total = chats.len();
+    let mut scanned = 0usize;
+    for chat in &chats {
+        if let Some(harness) = &harness
+            && &chat.harness_id != harness
         {
-            results.push(json!({
-                "chatId": chat.chat_id,
-                "sessionId": chat.session_id(),
-                "harnessId": chat.harness_id,
-                "title": chat.title(),
-                "workspaceId": chat.workspace.id,
-            }));
+            continue;
+        }
+        scanned += 1;
+        let snapshot = chat.snapshot();
+        let items = snapshot.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let entries = awui_core::chat_search::search_entries(&items);
+        let hits = awui_core::chat_search::session_hits(&chat.title(), &entries, &words);
+        if hits.is_empty() {
+            continue;
+        }
+        // The row the sidebar draws, and the same evidence rule as Browse: a chat whose transcript
+        // this server holds says so, and one it only lists by title does not claim content.
+        let session = json!({
+            "id": chat.session_id().unwrap_or_else(|| chat.chat_id.clone()),
+            "harnessId": chat.harness_id,
+            "workspaceId": chat.workspace.id,
+            "title": chat.title(),
+            "liveChatId": chat.chat_id,
+            "status": chat.status().as_str(),
+            "updatedAt": chat.talked_at(),
+        });
+        let shown: Vec<Value> = hits.iter().take(3).cloned().collect();
+        results.push(json!({
+            "session": session,
+            "hits": shown,
+            "more": hits.len().saturating_sub(shown.len()),
+            "contentAvailable": true,
+        }));
+        let workspace = json!({ "id": chat.workspace.id, "name": chat.workspace.name, "path": chat.workspace.path });
+        if !workspaces.iter().any(|w| w.get("id") == workspace.get("id")) {
+            workspaces.push(workspace);
+        }
+        if results.len() >= awui_core::chat_search::MAX_RESULTS {
+            break;
         }
     }
-    Json(json!({ "results": results })).into_response()
+    // What this search read: this server's own chats, which is what it can read without starting a
+    // harness. A session it never opened is not claimed as searched.
+    Json(json!({
+        "results": results,
+        "workspaces": workspaces,
+        "scanned": scanned,
+        "total": total,
+        "truncated": false,
+    }))
+    .into_response()
 }
 
 /// `GET /api/sessions/browse`: the saved sessions the sidebar can open.
@@ -4194,7 +5895,49 @@ async fn delete_theme(State(state): State<AppState>, req: Request) -> Response {
     error_response(StatusCode::NOT_FOUND, "no_theme", "No such theme", None)
 }
 
-/// `GET /api/usage?days=7`: calls and tokens per day, across the chats this server watched.
+/// How far this machine's zone is behind UTC, in minutes — `getTimezoneOffset`'s sign, which is what
+/// the usage report's day labels and range start are written against.
+fn local_utc_offset_minutes() -> i64 {
+    // `chrono` is not a dependency here; a UTC offset can be read from libc for the current instant
+    // without one, and a wrong guess only shifts a day label, never a total.
+    #[cfg(unix)]
+    {
+        // SAFETY: `localtime_r` fills a caller-owned struct and reads only the clock; the pointer
+        // outlives the call.
+        unsafe {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as libc::time_t)
+                .unwrap_or(0);
+            let mut tm: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&now, &mut tm).is_null() {
+                return 0;
+            }
+            // `tm_gmtoff` is seconds east of UTC; the report wants minutes west.
+            -(tm.tm_gmtoff / 60)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// `GET /api/usage?days=7`: the tokens and cost of the calls this server watched, added up by day,
+/// harness, model and session — the shape the unchanged usage panel draws.
+///
+/// The reference reads each harness's own session files (`adapter.readUsage`). The Rust adapters
+/// declare no such reader, so this report covers **this server's own chats**: each chat's usage as
+/// it stands. `scanned`/`total` say how many chats that was, and `unreadable` is empty rather than
+/// naming harnesses whose files were never consulted — the panel's own line then reads "counted
+/// from N chats", not "every session".
 async fn usage(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
@@ -4203,24 +5946,64 @@ async fn usage(State(state): State<AppState>, req: Request) -> Response {
         .and_then(|d| d.parse::<u32>().ok())
         .filter(|d| (1..=90).contains(d))
         .unwrap_or(30);
-    let chats = state.chats().list().len();
-    Json(json!({
-        "days": days,
-        "calls": 0,
-        "chats": chats,
-        "harnesses": [],
-        "models": [],
-        "totals": { "input": 0, "cachedInput": 0, "cacheWrite": 0, "output": 0, "cost": null },
-        "byDay": [],
-    }))
-    .into_response()
+    // A local midnight needs the zone's offset; the server's own is the person's, as the reference
+    // uses `getTimezoneOffset`'s sign and the same wall clock.
+    let tz_minutes = local_utc_offset_minutes();
+    let chats = state.chats().list();
+    let total = chats.len();
+    let mut calls: Vec<awui_core::usage_report::SessionCalls> = Vec::new();
+    let mut workspaces: Vec<Value> = Vec::new();
+    for chat in &chats {
+        let snapshot = chat.snapshot();
+        let Some(usage) = snapshot.get("usage").filter(|u| !u.is_null()) else { continue };
+        // When this chat was last worked in: the report's day is that moment, and a chat never
+        // worked in has no day to report.
+        let at = chat.talked_at();
+        let entry = awui_core::usage_report::UsageEntry {
+            at,
+            input: usage.get("input").and_then(Value::as_i64).unwrap_or(0),
+            cached_input: usage.get("cachedInput").and_then(Value::as_i64).unwrap_or(0),
+            cache_write: usage.get("cacheWrite").and_then(Value::as_i64).unwrap_or(0),
+            output: usage.get("output").and_then(Value::as_i64).unwrap_or(0),
+            cost: usage.get("cost").and_then(Value::as_f64),
+            // The call's own model when the harness reported one, else the chat's current model: a
+            // row that says "unknown" for every chat reads as if no model ran.
+            model: usage
+                .get("model")
+                .and_then(Value::as_str)
+                .or_else(|| snapshot.get("config").and_then(|c| c.get("model")).and_then(Value::as_str))
+                .map(str::to_string),
+        };
+        let session = json!({
+            "id": snapshot.get("sessionId").and_then(Value::as_str).unwrap_or(chat.chat_id.as_str()),
+            "harnessId": chat.harness_id,
+            "workspaceId": chat.workspace.id,
+            "title": snapshot.get("title").and_then(Value::as_str).unwrap_or(""),
+            "updatedAt": at,
+            "model": entry.model,
+        });
+        let workspace = json!({ "id": chat.workspace.id, "name": chat.workspace.name, "path": chat.workspace.path });
+        if !workspaces.iter().any(|w| w.get("id") == workspace.get("id")) {
+            workspaces.push(workspace);
+        }
+        calls.push(awui_core::usage_report::SessionCalls {
+            session_id: chat.chat_id.clone(),
+            session,
+            harness_id: chat.harness_id.clone(),
+            entries: vec![entry],
+        });
+    }
+    let report = awui_core::usage_report::build_report(&calls, days, tz_minutes, now_ms(), Value::Array(workspaces), total);
+    Json(report).into_response()
 }
 
 async fn limits(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(json!({ "accounts": [], "limited": [] })).into_response()
+    // The protocol's own two fields: the accounts that reported, and one line per harness that
+    // could not. No harness reader is ported yet, so both are empty and the panel says nothing.
+    Json(json!({ "accounts": [], "errors": [] })).into_response()
 }
 
 async fn list_races(State(state): State<AppState>, req: Request) -> Response {
@@ -4587,5 +6370,43 @@ mod tests {
         assert!(public_api_path("/api/hooks/abc"));
         assert!(!public_api_path("/api/bootstrap"));
         assert!(!public_api_path("/api/chats"));
+    }
+
+    #[test]
+    fn a_terminal_exit_frame_carries_the_code_and_no_signal() {
+        assert_eq!(
+            terminal_exit_frame(Some(0)),
+            "event: exit\ndata: {\"code\":0,\"signal\":null}\n\n"
+        );
+        assert_eq!(
+            terminal_exit_frame(None),
+            "event: exit\ndata: {\"code\":null,\"signal\":null}\n\n"
+        );
+    }
+
+    /// The response task owns its receiver through this guard. If `Drop` asked the
+    /// registry before releasing it, the count would include this viewer and the
+    /// shell would never be closed: the final assertion is what catches that.
+    #[test]
+    fn a_viewer_guard_takes_its_shell_when_it_drops() {
+        let terminals = Arc::new(Terminals::new());
+        let directory = std::env::temp_dir().join(format!(
+            "awui-viewer-guard-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let shell = terminals
+            .create("w", &directory, 80, 24)
+            .expect("a PTY for this test");
+        let id = shell.id.clone();
+        let (_replay, receiver) = shell.subscribe_with_replay();
+        let guard = TerminalViewer::new(Arc::clone(&terminals), id.clone(), receiver);
+        drop(guard);
+        assert!(
+            terminals.get(&id).is_none(),
+            "the last viewer's guard hangs the shell up"
+        );
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

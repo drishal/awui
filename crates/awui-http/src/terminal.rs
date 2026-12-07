@@ -29,6 +29,33 @@ pub enum TerminalEvent {
     Exit(Option<i32>),
 }
 
+/// A replay cut into pieces a client can draw without one giant frame. Splitting
+/// by characters never cuts a UTF-8 sequence or a surrogate pair in the text.
+fn replay_pieces(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .chunks(REPLAY_CHUNK)
+        .map(|piece| piece.iter().collect())
+        .collect()
+}
+
+/// A terminal id in the shape the TypeScript server's `randomUUID` gives: an id
+/// is opaque, but a client and its tests have only ever seen this one shape.
+fn terminal_id() -> String {
+    let mut bytes: [u8; 16] = rand::random();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -103,16 +130,25 @@ impl Terminal {
             .lock()
             .map(|replay| replay.clone())
             .unwrap_or_default();
-        let text = String::from_utf8_lossy(&buffer).to_string();
-        let chars: Vec<char> = text.chars().collect();
-        chars
-            .chunks(REPLAY_CHUNK)
-            .map(|piece| piece.iter().collect())
-            .collect()
+        replay_pieces(&String::from_utf8_lossy(&buffer))
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TerminalEvent> {
         self.tx.subscribe()
+    }
+
+    /// The replay and a receiver for everything after it, taken together. Output
+    /// published while a viewer joins lands either in the replay or on the stream,
+    /// never in neither and never in both: the reader holds the replay lock while
+    /// it publishes, and this holds it while it takes the snapshot and subscribes.
+    pub fn subscribe_with_replay(&self) -> (Vec<String>, broadcast::Receiver<TerminalEvent>) {
+        match self.replay.lock() {
+            Ok(replay) => {
+                let receiver = self.tx.subscribe();
+                (replay_pieces(&String::from_utf8_lossy(&replay)), receiver)
+            }
+            Err(_) => (Vec::new(), self.tx.subscribe()),
+        }
     }
 
     /// The exit status when the shell has already gone (a client that arrives after
@@ -125,13 +161,16 @@ impl Terminal {
         self.exited.load(Ordering::SeqCst)
     }
 
-    fn remember(&self, bytes: &[u8]) {
+    /// Keep one chunk for replay and hand it to every viewer in one step, under
+    /// the replay lock a joining viewer also takes (see `subscribe_with_replay`).
+    fn publish(&self, bytes: &[u8]) {
         if let Ok(mut replay) = self.replay.lock() {
             replay.extend_from_slice(bytes);
             if replay.len() > MAX_REPLAY {
                 let cut = replay.len() - MAX_REPLAY;
                 replay.drain(..cut);
             }
+            let _ = self.tx.send(TerminalEvent::Data(bytes.to_vec()));
         }
     }
 
@@ -259,9 +298,8 @@ impl Terminals {
                 message: format!("The shell could not start: {error}"),
             })?;
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
-        let id: [u8; 8] = rand::random();
         let terminal = Arc::new(Terminal {
-            id: id.iter().map(|b| format!("{b:02x}")).collect(),
+            id: terminal_id(),
             workspace_id: workspace_id.to_string(),
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
@@ -279,11 +317,7 @@ impl Terminals {
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
-                    Ok(read) => {
-                        let bytes = buffer[..read].to_vec();
-                        reader_terminal.remember(&bytes);
-                        let _ = reader_terminal.tx.send(TerminalEvent::Data(bytes));
-                    }
+                    Ok(read) => reader_terminal.publish(&buffer[..read]),
                     Err(_) => break,
                 }
             }
@@ -310,16 +344,33 @@ impl Terminals {
         self.by_id.lock().ok()?.get(id).cloned()
     }
 
+    /// Forget a shell, hanging it up first: a removed shell has no owner, so it
+    /// must not outlive the client that dropped it. Closing twice is harmless.
     pub fn remove(&self, id: &str) -> bool {
         let gone = self
             .by_id
             .lock()
-            .map(|mut shells| shells.remove(id).is_some())
-            .unwrap_or(false);
-        if gone {
-            // A removed shell has no owner: it must not outlive the client that closed it.
+            .map(|mut shells| shells.remove(id))
+            .ok()
+            .flatten();
+        if let Some(shell) = gone {
+            shell.close();
+            return true;
         }
-        gone
+        false
+    }
+
+    /// A viewer has gone away. An exited shell keeps its replay and its final exit
+    /// event. An unobserved live shell has no other writer, so it can be closed.
+    pub fn viewer_gone(&self, id: &str) {
+        let Some(shell) = self.get(id) else { return };
+        // Read the count only after the leaving viewer dropped its own receiver.
+        if shell.has_exited() || shell.tx.receiver_count() != 0 {
+            return;
+        }
+        drop(shell);
+        // `remove` hangs the shell up, so the last viewer takes the process with it.
+        self.remove(id);
     }
 
     pub fn shutdown(&self) {
@@ -386,5 +437,126 @@ mod tests {
                 .iter()
                 .all(|chunk| chunk.chars().count() <= REPLAY_CHUNK)
         );
+    }
+
+
+    #[test]
+    fn a_shell_runs_a_bounded_command_in_a_temp_directory() {
+        let terminals = Terminals::new();
+        let directory = std::env::temp_dir().join(format!("awui-terminal-test-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let terminal = terminals.create("w", &directory, 80, 24).expect("a PTY for this test");
+        terminal.write(b"printf 'terminal-replay-probe\\n'\r").expect("write one bounded probe");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let replay = terminal.replay_chunks().join("");
+            if replay.matches("terminal-replay-probe").count() >= 2 {
+                println!("bounded terminal replay: {:?}", replay);
+                terminal.close();
+                let _ = std::fs::remove_dir_all(directory);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let replay = terminal.replay_chunks().join("");
+        terminal.close();
+        let _ = std::fs::remove_dir_all(directory);
+        panic!("shell echoed but did not execute the probe; replay was {:?}", replay);
+    }
+
+
+    #[test]
+    fn a_shell_exit_is_published_after_a_bounded_command() {
+        let terminals = Terminals::new();
+        let directory = std::env::temp_dir().join(format!("awui-terminal-exit-test-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let terminal = terminals.create("w", &directory, 80, 24).expect("a PTY for this exit test");
+        let mut receiver = terminal.subscribe();
+        terminal.write(b"exit\r").expect("write the shell exit command");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match receiver.try_recv() {
+                Ok(TerminalEvent::Exit(code)) => {
+                    terminal.close();
+                    let _ = std::fs::remove_dir_all(directory);
+                    assert_eq!(code, Some(0), "the shell accepted exit without a start-up command failure");
+                    return;
+                }
+                Ok(TerminalEvent::Data(_)) => {}
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => break_panic(format!("live receiver ended before exit: {error:?}")),
+            }
+        }
+        let replay = terminal.replay_chunks().join("");
+        terminal.close();
+        let _ = std::fs::remove_dir_all(directory);
+        panic!("shell did not publish its exit event; replay was {:?}", replay);
+    }
+
+    fn break_panic(message: String) -> ! {
+        panic!("{message}")
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "awui-terminal-{name}-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn the_last_viewer_closes_an_unobserved_live_shell() {
+        let terminals = Terminals::new();
+        let directory = scratch("viewer-gone");
+        let terminal = terminals.create("w", &directory, 80, 24).expect("a PTY for this test");
+        let id = terminal.id.clone();
+        let viewer = terminal.subscribe();
+        drop(viewer);
+        terminals.viewer_gone(&id);
+        assert!(terminals.get(&id).is_none(), "the last viewer's shell is closed and forgotten");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_shell_with_another_viewer_stays() {
+        let terminals = Terminals::new();
+        let directory = scratch("viewer-stays");
+        let terminal = terminals.create("w", &directory, 80, 24).expect("a PTY for this test");
+        let id = terminal.id.clone();
+        let first = terminal.subscribe();
+        let second = terminal.subscribe();
+        drop(first);
+        terminals.viewer_gone(&id);
+        assert!(terminals.get(&id).is_some(), "one viewer remains, so the shell stays");
+        drop(second);
+        terminals.viewer_gone(&id);
+        assert!(terminals.get(&id).is_none(), "the final viewer closes the shell");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn an_exited_shell_keeps_its_replay() {
+        let terminals = Terminals::new();
+        let directory = scratch("viewer-exit");
+        let terminal = terminals.create("w", &directory, 80, 24).expect("a PTY for this test");
+        let id = terminal.id.clone();
+        let viewer = terminal.subscribe();
+        terminal.write(b"exit\r").expect("write the shell exit command");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !terminal.has_exited() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(terminal.has_exited(), "the shell exited before its replay is kept");
+        drop(viewer);
+        terminals.viewer_gone(&id);
+        let kept = terminals.get(&id).expect("an exited shell keeps its replay for a late viewer");
+        assert_eq!(kept.exit_code(), Some(0));
+        terminals.remove(&id);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
