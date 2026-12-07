@@ -10,6 +10,7 @@ pub mod pressure;
 pub mod git_status;
 pub mod image_store;
 pub mod project;
+pub mod project_config;
 pub mod saved_prompts;
 pub mod settings_edit;
 pub mod state;

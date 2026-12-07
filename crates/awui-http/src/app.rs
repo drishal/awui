@@ -98,6 +98,8 @@ struct Inner {
     side_chats: crate::side_chats::SideChats,
     /// herdr's panes, when the integration is on: its socket, read quietly.
     herdr: Option<std::sync::Arc<crate::herdr::Herdr>>,
+    /// The awui.yml versions a person trusted, in the state folder.
+    project_config_trust: std::sync::Arc<awui_core::project_config::Trust>,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
@@ -144,6 +146,7 @@ impl AppState {
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
         let side_chats = crate::side_chats::SideChats::open(&options.config.state_dir);
+        let project_config_trust = std::sync::Arc::new(awui_core::project_config::Trust::open(&options.config.state_dir));
         // The integration follows AWUI_HERDR (the launcher's own switch) then config.yml's
         // `herdr`; a herdr that is not running answers no panes, which is not an error.
         let herdr_on = match std::env::var("AWUI_HERDR") {
@@ -202,6 +205,7 @@ impl AppState {
                 project_icons,
                 side_chats,
                 herdr,
+                project_config_trust,
                 presets: std::sync::Mutex::new(loaded_presets),
             }),
         }
@@ -340,6 +344,11 @@ impl AppState {
     /// herdr's panes, when the integration is on.
     pub fn herdr(&self) -> Option<&std::sync::Arc<crate::herdr::Herdr>> {
         self.inner.herdr.as_ref()
+    }
+
+    /// The awui.yml versions a person trusted.
+    pub fn project_config_trust(&self) -> &awui_core::project_config::Trust {
+        &self.inner.project_config_trust
     }
 
     pub fn workspaces(&self) -> &Arc<Workspaces> {
@@ -482,6 +491,7 @@ pub fn build_app(
             axum::routing::delete(delete_icon).put(put_icon),
         )
         .route("/api/workspaces/{id}/project-config", get(project_config))
+        .route("/api/workspaces/{id}/project-config/trust", post(trust_project_config))
         .route("/api/workspaces/{id}/project-skills", get(project_skills))
         .route("/api/workspaces/{id}/logo", get(workspace_logo))
         .route("/api/workspaces/{id}/media", get(workspace_media))
@@ -5515,11 +5525,52 @@ async fn project_config(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    let status = awui_core::project_config::read(std::path::Path::new(&workspace.path)).map(|read| {
+        let mut out = json!({
+            "file": awui_core::project_config::PROJECT_CONFIG_FILE,
+            "hash": read.hash,
+            "trusted": state.project_config_trust().is_trusted(&workspace.path, &read.hash),
+            "config": read.config,
+        });
+        if let Some(problem) = read.problem {
+            out["problem"] = json!(problem);
+        }
+        out
+    });
+    Json(json!({ "config": status })).into_response()
+}
+
+/// `POST /api/workspaces/{id}/project-config/trust { hash }`: trust exactly one version.
+async fn trust_project_config(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
     }
-    // No project has a checked-in awui.yml in this port yet.
-    Json(json!({ "config": null, "status": "none", "trusted": false })).into_response()
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(hash) = body.get("hash").and_then(Value::as_str).filter(|hash| !hash.is_empty() && hash.chars().count() <= 64) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "hash: is required", None);
+    };
+    let Some(read) = awui_core::project_config::read(std::path::Path::new(&workspace.path)) else {
+        return error_response(StatusCode::NOT_FOUND, "no_config", "This project has no awui.yml", None);
+    };
+    if read.hash != hash {
+        return error_response(StatusCode::CONFLICT, "config_changed", "That file changed since it was shown; read it again before trusting it", None);
+    }
+    if let Some(problem) = read.problem {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "bad_config", &problem, None);
+    }
+    state.project_config_trust().trust(&workspace.path, &read.hash);
+    Json(json!({ "trusted": true, "hash": read.hash })).into_response()
 }
 
 async fn project_skills(
@@ -5690,18 +5741,51 @@ async fn create_worktree(
         Ok(opened) => opened,
         Err(error) => return workspace_refusal(error),
     };
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "id": tree_id,
-            "name": name,
-            "branch": branch,
-            "base": base,
-            "path": path.to_string_lossy(),
-            "workspace": opened,
-        })),
-    )
-        .into_response()
+    // The file's setup command runs only after the person ticked it and this exact file is
+    // trusted; it runs in the new tree, never in the project.
+    let mut setup_result = None;
+    if body.get("setup").and_then(Value::as_bool) == Some(true)
+        && let Some(read) = awui_core::project_config::read(std::path::Path::new(&ws.path))
+    {
+        if let Some(problem) = read.problem {
+            return error_response(StatusCode::UNPROCESSABLE_ENTITY, "bad_config", &problem, None);
+        }
+        let Some(setup) = read.config.get("setup").and_then(Value::as_str) else {
+            return error_response(StatusCode::NOT_FOUND, "no_setup", "This project's awui.yml has no setup command", None);
+        };
+        if !state.project_config_trust().is_trusted(&ws.path, &read.hash) {
+            return error_response(StatusCode::CONFLICT, "untrusted", "Trust this awui.yml before running its setup command", None);
+        }
+        let started = std::time::Instant::now();
+        let output = tokio::process::Command::new("/bin/sh").arg("-c").arg(setup).current_dir(&path).output().await;
+        setup_result = Some(match output {
+            Ok(done) => {
+                let mut text = String::from_utf8_lossy(&done.stdout).to_string();
+                text.push_str(&String::from_utf8_lossy(&done.stderr));
+                json!({
+                    "exitCode": done.status.code(),
+                    "output": text.chars().take(20_000).collect::<String>(),
+                    "truncated": text.chars().count() > 20_000,
+                    "timedOut": false,
+                    "durationMs": started.elapsed().as_millis() as i64,
+                })
+            }
+            Err(error) => json!({ "exitCode": Value::Null, "output": error.to_string(), "truncated": false, "timedOut": false, "durationMs": started.elapsed().as_millis() as i64 }),
+        });
+    }
+    let mut answer = json!({
+        "id": tree_id,
+        "name": name,
+        "branch": branch,
+        "base": base,
+        "path": path.to_string_lossy(),
+        "workspace": opened,
+        "seeded": { "copied": [], "linked": [], "skipped": [], "more": 0 },
+    });
+    if let Some(setup) = setup_result {
+        answer["setup"] = setup;
+    }
+    (StatusCode::CREATED, Json(answer)).into_response()
 }
 
 async fn worktrees(
