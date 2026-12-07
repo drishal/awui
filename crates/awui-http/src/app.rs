@@ -3469,17 +3469,29 @@ async fn answer_request(
             None,
         );
     };
+    // A denial may explain the correction the agent should make; it belongs to no other answer.
+    let denial_reason = match body.get("denialReason") {
+        None => None,
+        Some(value) => match value.as_str().map(str::trim) {
+            Some(reason) if !reason.is_empty() && reason.chars().count() <= 4000 => Some(reason.to_string()),
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "denialReason: 1-4000 characters are required",
+                    None,
+                );
+            }
+        },
+    };
     let Some(chat) = state.chats().get(&id) else {
         return error_response(StatusCode::NOT_FOUND, "not_found", "Chat not found", None);
     };
-    match chat.answer(&request_id, answer.clone()) {
+    match chat.answer(&request_id, answer.clone(), denial_reason.as_deref()) {
         Ok(outcome) => Json(json!({ "outcome": outcome })).into_response(),
-        Err(code) => error_response(
-            StatusCode::CONFLICT,
-            code,
-            "This request was already answered or cancelled",
-            None,
-        ),
+        Err((status, code, message)) => {
+            error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT), code, message, None)
+        }
     }
 }
 

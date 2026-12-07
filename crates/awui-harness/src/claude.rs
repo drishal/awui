@@ -857,13 +857,13 @@ mod tests {
         assert_eq!(options, vec!["Allow once", "Deny"]);
 
         let outcome = chat
-            .answer(&request_id, serde_json::json!({ "kind": "select", "value": "Allow once" }))
+            .answer(&request_id, serde_json::json!({ "kind": "select", "value": "Allow once" }), None)
             .expect("an open request takes an answer");
         // The reference words a chosen option with its quotes, and the client draws it as it stands.
         assert_eq!(outcome, "Chose \u{201c}Allow once\u{201d}");
         assert!(chat.pending_requests().is_empty(), "an answered request is no longer pending");
         // Answering twice is refused: the child has moved on.
-        assert!(chat.answer(&request_id, serde_json::json!({ "kind": "select", "value": "Deny" })).is_err());
+        assert!(chat.answer(&request_id, serde_json::json!({ "kind": "select", "value": "Deny" }), None).is_err());
 
         // The tool ran, so the turn carried on and settled.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

@@ -209,6 +209,28 @@ fn describe_answer(request: &Value, answer: &Value) -> String {
     }
 }
 
+/// Whether this answer is the request's explicit Deny (the reference's `isDenial`): a
+/// confirm's false, or the Deny option of a two-option Approve/Deny select.
+fn is_denial(request: &Value, answer: &Value) -> bool {
+    match request.get("kind").and_then(Value::as_str) {
+        Some("confirm") => answer.get("confirmed").and_then(Value::as_bool) == Some(false),
+        Some("select") => {
+            let options = request.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+            let has = |word: &str| options.iter().any(|option| option.as_str().is_some_and(|option| option.eq_ignore_ascii_case(word)));
+            if options.len() != 2 || !has("approve") || !has("deny") {
+                return false;
+            }
+            let deny = options
+                .iter()
+                .find_map(|option| option.as_str().filter(|option| option.eq_ignore_ascii_case("deny")))
+                .unwrap_or("Deny");
+            answer.get("kind").and_then(Value::as_str) == Some("select")
+                && answer.get("value").and_then(Value::as_str) == Some(deny)
+        }
+        _ => false,
+    }
+}
+
 fn item_id(chat_id: &str, counter: u64) -> String {
     format!("{chat_id}-i{counter}")
 }
@@ -796,19 +818,50 @@ impl Chat {
         ["default", "acceptEdits", "bypass"].iter().map(|id| id.to_string()).collect()
     }
 
-    pub fn answer(&self, request_id: &str, answer: Value) -> Result<String, &'static str> {
+    pub fn answer(
+        &self,
+        request_id: &str,
+        answer: Value,
+        denial_reason: Option<&str>,
+    ) -> Result<String, (u16, &'static str, &'static str)> {
         let request = {
+            let Ok(state) = self.state.lock() else {
+                return Err((409, "request_resolved", "This request was already answered or cancelled"));
+            };
+            let Some(request) = state
+                .pending
+                .iter()
+                .find(|request| request.get("id").and_then(|id| id.as_str()) == Some(request_id))
+                .cloned()
+            else {
+                return Err((409, "request_resolved", "This request was already answered or cancelled"));
+            };
+            request
+        };
+        // A reason belongs only with this approval's Deny, never beside another answer: it is an
+        // explanation of a refusal, never a second implicit approval.
+        if let Some(reason) = denial_reason
+            && !is_denial(&request, &answer)
+        {
+            let _ = reason;
+            return Err((
+                400,
+                "bad_denial_reason",
+                "A reason belongs only with this approval's Deny answer",
+            ));
+        }
+        let outcome = {
             let Ok(mut state) = self.state.lock() else {
-                return Err("request_resolved");
+                return Err((409, "request_resolved", "This request was already answered or cancelled"));
             };
             let Some(at) = state
                 .pending
                 .iter()
                 .position(|request| request.get("id").and_then(|id| id.as_str()) == Some(request_id))
             else {
-                return Err("request_resolved");
+                return Err((409, "request_resolved", "This request was already answered or cancelled"));
             };
-            let request = state.pending.remove(at);
+            state.pending.remove(at);
             // The item keeps the answer beside the question, as the reference's reducer does.
             let outcome = describe_answer(&request, &answer);
             if let Some(item) = state.items.iter_mut().find(|item| {
@@ -816,12 +869,18 @@ impl Chat {
                     && item.get("request").and_then(|r| r.get("id")).and_then(|id| id.as_str()) == Some(request_id)
             }) {
                 item["outcome"] = Value::String(outcome.clone());
+                if let Some(reason) = denial_reason {
+                    item["denialReason"] = Value::String(reason.to_string());
+                }
             }
-            request
+            outcome
         };
-        let outcome = describe_answer(&request, &answer);
         self.live.respond(request_id, answer.clone());
-        self.publish(json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome }));
+        let mut resolved = json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome });
+        if let Some(reason) = denial_reason {
+            resolved["denialReason"] = Value::String(reason.to_string());
+        }
+        self.publish(resolved);
         // The item keeps the answer beside the question, so a reopened chat shows what was decided.
         if let Ok(state) = self.state.lock() {
             if let Some(item) = state.items.iter().find(|item| {
