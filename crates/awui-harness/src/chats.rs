@@ -1317,6 +1317,28 @@ impl Chat {
                     json!({ "type": "title", "title": self.title(), "sessionId": session_id }),
                 );
             }
+            HarnessEvent::Rejected { message } => {
+                // The harness refused the prompt before running it: take back the row `send_as`
+                // recorded (the reference never adds it), then say why as a notice.
+                if let Ok(mut state) = self.state.lock() {
+                    state.expected_echo = None;
+                    // The just-sent prompt is the last row: the harness refused it before running.
+                    if state
+                        .items
+                        .last()
+                        .is_some_and(|item| item.get("kind").and_then(Value::as_str) == Some("user"))
+                    {
+                        state.items.pop();
+                    }
+                    if state.status != Status::Disposed {
+                        state.status = Status::Idle;
+                        state.run_started_at = None;
+                    }
+                }
+                let _ = message;
+                self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+                self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
+            }
             HarnessEvent::Compacting { active } => {
                 let mut restored = None;
                 if let Ok(mut state) = self.state.lock() {

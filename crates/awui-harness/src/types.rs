@@ -179,6 +179,11 @@ pub enum HarnessEvent {
         error: Option<String>,
         usage: Option<StepUsage>,
     },
+    /// A prompt the harness refused before it ran (pi's "already processing"): the row the
+    /// server optimistically recorded is taken back, and the message is the harness's own.
+    Rejected {
+        message: String,
+    },
     /// A compaction the harness started (`active`) or finished. A finished one is followed by
     /// the harness's own notice, which is the lasting boundary in the transcript.
     Compacting {

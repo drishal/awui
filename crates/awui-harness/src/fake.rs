@@ -96,6 +96,7 @@ impl FakeAdapter {
                 native_id,
                 tx,
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                asks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 turns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 cwd: String::new(),
                 queues: std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), Vec::new()))),
@@ -183,6 +184,9 @@ pub struct FakeChat {
     tx: mpsc::UnboundedSender<HarnessEvent>,
     /// The list a "todo" run writes, and the list a chat reads back.
     todos: std::sync::Arc<std::sync::Mutex<Vec<TodoItem>>>,
+    /// The approvals this run is waiting on, as (request id, tool name): two when the prompt
+    /// says "twice", so a client can stack them.
+    asks: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// How many turns this chat has run, which its scripted context reading counts messages from.
     turns: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Where the chat works: a delegation's transcripts are files inside it.
@@ -343,16 +347,42 @@ impl LiveChat for FakeChat {
     fn stop(&self) {
         // The stand-in answers a script, not a run: there is nothing to interrupt.
     }
-    fn respond(&self, _request_id: &str, answer: serde_json::Value) {
-        // A question the script asked is answered: the run carries on and says what was chosen, as
-        // the reference fake's own reply does ("Chose: …").
-        // What the run says next. A typed secret is never echoed: the reference's own sudo reply
-        // names only that it was accepted, and repeating the value would put it in the transcript.
-        let Some(reply) = reply_to(&answer) else { return };
+    fn respond(&self, request_id: &str, answer: serde_json::Value) {
+        // A request the run raised is answered: the run carries on and says what was chosen, as
+        // the reference fake's own reply does ("Approved path."). An approved tool leaves the
+        // row the turn records; a stacked pair waits for both before it answers.
+        let confirmed = answer.get("confirmed").and_then(serde_json::Value::as_bool) == Some(true);
+        let tool = self.asks.lock().ok().and_then(|mut held| {
+            let at = held.iter().position(|(id, _)| id == request_id)?;
+            Some(held.remove(at))
+        });
+        let remaining = self.asks.lock().map(|held| !held.is_empty()).unwrap_or(false);
+        let reply = reply_to(&answer);
         let tx = self.tx.clone();
         tokio::spawn(async move {
+            if let Some((id, name)) = tool.as_ref()
+                && confirmed
+            {
+                let call = format!("fake-approved-{id}");
+                let _ = tx.send(HarnessEvent::ToolStart {
+                    tool_call_id: call.clone(),
+                    name: name.clone(),
+                    args: serde_json::json!({}),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                let _ = tx.send(HarnessEvent::ToolEnd {
+                    tool_call_id: call,
+                    output: "ok".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if remaining {
+                return;
+            }
+            let Some(text) = reply else { return };
             let _ = tx.send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
-            let text = reply;
             for chunk in chunks(&text, 8) {
                 tokio::time::sleep(chunk_delay()).await;
                 let _ = tx.send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
@@ -427,6 +457,7 @@ impl FakeChat {
         // `bloat` pads the session to about two thirds of the window, so the compact chip appears.
         let bloat = word(&text, "bloat");
         let bloat_turns = std::sync::Arc::clone(&self.turns);
+        let asks = std::sync::Arc::clone(&self.asks);
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
                 let _ = tx.send(event);
@@ -751,17 +782,39 @@ impl FakeChat {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or(0);
-                send(HarnessEvent::Request(crate::types::InteractionRequest {
-                    id: "fake-ask-1".to_string(),
-                    kind: "confirm".to_string(),
-                    title: "Allow tool: read".to_string(),
-                    message: Some("The fake agent wants to read README.md".to_string()),
-                    options: None,
-                    option_details: None,
-                    secret: None,
-                    created_at,
-                }));
-                // The answer arrives through the chat's own route; nothing follows until it does.
+                // "ask twice" raises two at once, as the reference's stacked approvals do.
+                let tools: Vec<(&str, &str)> = if word(&text, "twice") {
+                    vec![("fake-ask-1", "bash"), ("fake-ask-2", "read")]
+                } else {
+                    vec![("fake-ask-1", "read")]
+                };
+                if let Ok(mut held) = asks.lock() {
+                    *held = tools.iter().map(|(id, tool)| (id.to_string(), tool.to_string())).collect();
+                }
+                for (id, tool) in tools {
+                    send(HarnessEvent::Request(crate::types::InteractionRequest {
+                        id: id.to_string(),
+                        kind: "confirm".to_string(),
+                        title: format!("Allow tool: {tool}"),
+                        message: Some(format!("The fake agent wants to {tool} README.md")),
+                        options: None,
+                        option_details: None,
+                        secret: None,
+                        created_at,
+                    }));
+                }
+                // The answers arrive through the chat's own route; nothing follows until they do.
+                return;
+            }
+            if word(&text, "contended") {
+                // pi's refusal while a run is going, verbatim: the run is not recorded.
+                let message = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
+                send(HarnessEvent::Rejected { message: message.to_string() });
+                send(HarnessEvent::Notice {
+                    level: NoticeLevel::Error,
+                    text: format!("Prompt rejected: {message}"),
+                });
+                send(HarnessEvent::Settled);
                 return;
             }
             if subagents {
