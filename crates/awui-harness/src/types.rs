@@ -226,6 +226,12 @@ pub enum HarnessEvent {
         /// row is built from (a background job's id and state, a diff, a plan).
         details: Option<serde_json::Value>,
     },
+    /// Pictures a call's result carried (a read of a screenshot): the chat keeps them and
+    /// puts only their ids on the row, so a snapshot never carries the bytes.
+    ToolImages {
+        tool_call_id: String,
+        images: Vec<InlineImage>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -433,6 +439,13 @@ pub trait LiveChat: Send + Sync {
     fn subagent_transcript(&self, _parent: &str, _child: &str) -> Option<Vec<serde_json::Value>> { None }
     /// Whether raw harness tool names reach the generic agent-card fold.
     fn raw_tool_names(&self) -> bool { false }
+}
+
+/// One picture a harness's result carried, still base64 as its wire sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineImage {
+    pub mime_type: String,
+    pub data: String,
 }
 
 /// One item of a harness's own todo list, as the status stack and the snapshot show it.

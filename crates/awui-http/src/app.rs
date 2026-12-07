@@ -2403,7 +2403,7 @@ async fn send_message(
                 if data.len() < 8 || data.len() > 5 * 1024 * 1024 / 3 * 4 + 4 || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
                     return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: data must be base64, at most 5 MiB decoded", None);
                 }
-                match crate::image_store::remember_image(mime, data) {
+                match awui_core::image_store::remember_image(mime, data) {
                     Some(image) => refs.push(image),
                     None => {
                         return error_response(
@@ -5515,7 +5515,7 @@ async fn image(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let Some(stored) = crate::image_store::stored_image(&id) else {
+    let Some(stored) = awui_core::image_store::stored_image(&id) else {
         return error_response(
             StatusCode::NOT_FOUND,
             "no_image",

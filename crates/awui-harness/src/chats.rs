@@ -1422,8 +1422,22 @@ impl Chat {
                     // An edit or a write shows what it changed. The call's own arguments say
                     // it when the harness reports no diff of its own; a harness that does is
                     // read on the result path, which is not ported yet.
-                    let category = item.get("category").and_then(|v| v.as_str()).unwrap_or("");
-                    if matches!(category, "edit" | "write") && item.get("diff").is_none() {
+                    let category = item
+                        .get("category")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    // A shell call's exit rides on the item when the harness reported one, and only
+                    // a command's: an edit's details may carry an unrelated number.
+                    if category == "command"
+                        && let Some(code) = details
+                            .as_ref()
+                            .and_then(|details| details.get("exit"))
+                            .and_then(Value::as_i64)
+                    {
+                        item["exitCode"] = json!(code);
+                    }
+                    if matches!(category.as_str(), "edit" | "write") && item.get("diff").is_none() {
                         // The harness's own numbered diff wins over the arguments' old/new text.
                         if let Some(diff) = details
                             .as_ref()
@@ -1508,6 +1522,23 @@ impl Chat {
                 }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
+            }
+            HarnessEvent::ToolImages { tool_call_id, images } => {
+                // The bytes stay here: the row keeps ids, and the browser fetches them.
+                let refs: Vec<Value> = images
+                    .iter()
+                    .filter_map(|image| {
+                        awui_core::image_store::remember_image(&image.mime_type, &image.data)
+                    })
+                    .collect();
+                if refs.is_empty() {
+                    return;
+                }
+                if let Some(item) = self.update_tool(&tool_call_id, |item| {
+                    item["images"] = Value::Array(refs.clone());
+                }) {
+                    self.publish(json!({ "type": "item", "item": item }));
+                }
             }
             HarnessEvent::Notice { level, text } => {
                 let id = {

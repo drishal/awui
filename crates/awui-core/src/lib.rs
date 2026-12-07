@@ -7,6 +7,7 @@ pub mod config;
 pub mod platform;
 pub mod pressure;
 pub mod git_status;
+pub mod image_store;
 pub mod project;
 pub mod saved_prompts;
 pub mod settings_edit;

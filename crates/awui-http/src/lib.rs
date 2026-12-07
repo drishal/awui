@@ -10,7 +10,6 @@ pub mod boards;
 pub mod compress;
 pub mod guests;
 pub mod idempotency;
-pub mod image_store;
 pub mod invites;
 pub mod network;
 pub mod paste_store;
