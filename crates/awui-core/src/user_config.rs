@@ -98,6 +98,15 @@ impl NormalizerFileConfig {
     }
 }
 
+/// config.yml's `orchestration:` block: whether delegation is on, and the model globs it
+/// may and may not use (the Settings dialog's two lists).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrchestrationBlock {
+    pub enabled: Option<bool>,
+    pub allowed_models: Option<Vec<String>>,
+    pub denied_models: Option<Vec<String>>,
+}
+
 /// What the server reads out of config.yml so far.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UserConfig {
@@ -131,6 +140,8 @@ pub struct UserConfig {
     pub agent_profiles: Vec<AgentProfile>,
     /// `normalizer:`: the optional tool-card normalizer's block, unresolved.
     pub normalizer: Option<NormalizerFileConfig>,
+    /// `orchestration:`: delegation on or off, and its model globs.
+    pub orchestration: Option<OrchestrationBlock>,
 }
 
 /// A parsed config.yml, the file it came from, and whether its mode was tightened to 0600.
@@ -231,6 +242,38 @@ fn optional_string_list(
     }
 }
 
+fn optional_bool_at(
+    file: &Path,
+    doc: &Value,
+    key: &str,
+    name: &str,
+) -> Result<Option<bool>, UserConfigError> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(type_error(file, name, "Expected boolean")),
+    }
+}
+
+fn optional_string_list_at(
+    file: &Path,
+    doc: &Value,
+    key: &str,
+    name: &str,
+) -> Result<Option<Vec<String>>, UserConfigError> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Sequence(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                out.push(string_at(file, item, &format!("{name}.{index}"))?);
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(type_error(file, name, "Expected array")),
+    }
+}
+
 /// Check the parts of config.yml this server reads, with the schema's wording.
 pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserConfigError> {
     let Some(map) = doc.as_mapping() else {
@@ -271,6 +314,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.models = models(file, doc)?;
     config.agent_profiles = agent_profiles(file, doc)?;
     config.normalizer = normalizer(file, doc)?;
+    config.orchestration = orchestration(file, doc)?;
     match doc.get("auth") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(auth)) => {
@@ -282,6 +326,23 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
         Some(_) => return Err(type_error(file, "auth", "Expected object")),
     }
     Ok(config)
+}
+
+/// `orchestration: { enabled, allowedModels, deniedModels }`: the delegation gate and its globs.
+fn orchestration(file: &Path, doc: &Value) -> Result<Option<OrchestrationBlock>, UserConfigError> {
+    let Some(value) = doc.get("orchestration") else { return Ok(None) };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(map) = value.as_mapping() else {
+        return Err(type_error(file, "orchestration", "Expected object"));
+    };
+    let block = Value::Mapping(map.clone());
+    Ok(Some(OrchestrationBlock {
+        enabled: optional_bool_at(file, &block, "enabled", "orchestration.enabled")?,
+        allowed_models: optional_string_list_at(file, &block, "allowedModels", "orchestration.allowedModels")?,
+        denied_models: optional_string_list_at(file, &block, "deniedModels", "orchestration.deniedModels")?,
+    }))
 }
 
 /// `harnesses.acp.<id>: { command, args }`: the ACP apps this server starts itself.

@@ -40,6 +40,9 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "normalizerCache" => "normalizer.cache",
         "normalizerTimeoutMs" => "normalizer.timeout_ms",
         "normalizerAllowFreeText" => "normalizer.allow_free_text",
+        "orchestrationEnabled" => "orchestration.enabled",
+        "orchestrationAllowedModels" => "orchestration.allowedModels",
+        "orchestrationDeniedModels" => "orchestration.deniedModels",
         _ => return None,
     })
 }
@@ -99,24 +102,21 @@ fn yaml_scalar(value: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// A string list as a YAML flow sequence: `[a, b]`.
-fn yaml_list(values: &[serde_json::Value]) -> Option<String> {
-    let mut out = String::from("[");
-    for (index, value) in values.iter().enumerate() {
-        let text = value.as_str()?;
-        if index > 0 {
-            out.push_str(", ");
-        }
-        out.push('"');
-        out.push_str(&text.replace('\\', "\\\\").replace('"', "\\\""));
-        out.push('"');
-    }
-    out.push(']');
-    Some(out)
+/// One setting as the file writes it: a scalar on its key's line, or a block sequence.
+enum LineValue {
+    Scalar(String),
+    List(Vec<String>),
+}
+
+/// A list item on its own line, bare unless it needs quoting.
+fn yaml_item(value: &str) -> String {
+    let bare = !value.is_empty()
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '*' | '@' | '+' | '='));
+    if bare { value.to_string() } else { format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")) }
 }
 
 /// Set one dotted path (`auth.username`) to a scalar or list, or delete it.
-fn set_path(lines: &mut Vec<String>, key: &str, value: Option<String>) {
+fn set_path(lines: &mut Vec<String>, key: &str, value: Option<LineValue>) {
     let (section, leaf) = match key.split_once('.') {
         Some((section, leaf)) => (Some(section), leaf),
         None => (None, key),
@@ -150,8 +150,14 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<String>) {
                 .position(|line| line.trim_start().starts_with(&format!("{leaf}:")))
         };
         match (existing, value) {
-            (Some(offset), Some(value)) => {
+            (Some(offset), Some(LineValue::Scalar(value))) => {
                 lines[from + offset] = format!("{leaf_indent}{leaf}: {value}")
+            }
+            (Some(offset), Some(LineValue::List(items))) => {
+                let at = from + offset;
+                let mut rendered = vec![format!("{leaf_indent}{leaf}:")];
+                rendered.extend(items.iter().map(|item| format!("{leaf_indent}  - {}", yaml_item(item))));
+                lines.splice(at..=at, rendered);
             }
             (Some(offset), None) => {
                 lines.remove(from + offset);
@@ -177,7 +183,14 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<String>) {
                         at
                     })
                     .unwrap_or(lines.len());
-                lines.insert(at, format!("{leaf_indent}{leaf}: {value}"));
+                match value {
+                    LineValue::Scalar(value) => lines.insert(at, format!("{leaf_indent}{leaf}: {value}")),
+                    LineValue::List(items) => {
+                        let mut rendered = vec![format!("{leaf_indent}{leaf}:")];
+                        rendered.extend(items.iter().map(|item| format!("{leaf_indent}  - {}", yaml_item(item))));
+                        lines.splice(at..at, rendered);
+                    }
+                }
             }
             (None, None) => {}
         }
@@ -189,14 +202,24 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<String>) {
         .position(|line| line.trim_end() == prefix || line.starts_with(&format!("{prefix} ")))
     {
         Some(at) => match value {
-            Some(value) => lines[at] = format!("{key}: {value}"),
+            Some(LineValue::Scalar(value)) => lines[at] = format!("{key}: {value}"),
+            Some(LineValue::List(items)) => {
+                let mut rendered = vec![format!("{key}:")];
+                rendered.extend(items.iter().map(|item| format!("  - {}", yaml_item(item))));
+                lines.splice(at..=at, rendered);
+            }
             None => {
                 lines.remove(at);
             }
         },
         None => {
-            if let Some(value) = value {
-                lines.push(format!("{key}: {value}"));
+            match value {
+                Some(LineValue::Scalar(value)) => lines.push(format!("{key}: {value}")),
+                Some(LineValue::List(items)) => {
+                    lines.push(format!("{key}:"));
+                    lines.extend(items.iter().map(|item| format!("  - {}", yaml_item(item))));
+                }
+                None => {}
             }
         }
     }
@@ -598,10 +621,10 @@ pub fn write_patch(
                 set_path(
                     &mut lines,
                     key,
-                    Some(format!(
+                    Some(LineValue::Scalar(format!(
                         "\"{}\"",
                         trimmed.replace('\\', "\\\\").replace('"', "\\\"")
-                    )),
+                    ))),
                 );
             }
             continue;
@@ -620,19 +643,23 @@ pub fn write_patch(
         }
         match value {
             serde_json::Value::Array(items) => {
-                let Some(list) = yaml_list(items) else {
-                    return Err(SettingsError::schema(format!(
-                        "{name}: must be a list of strings"
-                    )));
-                };
-                set_path(&mut lines, key, Some(list));
+                let mut list = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(text) = item.as_str() else {
+                        return Err(SettingsError::schema(format!(
+                            "{name}: must be a list of strings"
+                        )));
+                    };
+                    list.push(text.to_string());
+                }
+                set_path(&mut lines, key, Some(LineValue::List(list)));
             }
             serde_json::Value::String(text) => {
                 if text.is_empty() {
                     set_path(&mut lines, key, None);
                 } else {
                     let rendered = yaml_scalar(value).unwrap_or_default();
-                    set_path(&mut lines, key, Some(rendered));
+                    set_path(&mut lines, key, Some(LineValue::Scalar(rendered)));
                 }
             }
             other => {
@@ -641,7 +668,7 @@ pub fn write_patch(
                         "{name}: must be a string, number, boolean, or list"
                     )));
                 };
-                set_path(&mut lines, key, Some(rendered));
+                set_path(&mut lines, key, Some(LineValue::Scalar(rendered)));
             }
         }
     }
@@ -847,7 +874,7 @@ mod tests {
     #[test]
     fn a_scalar_is_set_and_removed_in_place() {
         let mut lines = vec!["# comment".to_string(), "port: 4800".to_string()];
-        set_path(&mut lines, "text_scale", Some("1".to_string()));
+        set_path(&mut lines, "text_scale", Some(LineValue::Scalar("1".to_string())));
         assert!(lines.contains(&"text_scale: 1".to_string()));
         assert_eq!(lines[0], "# comment");
         set_path(&mut lines, "text_scale", None);
@@ -857,7 +884,7 @@ mod tests {
     #[test]
     fn a_section_key_is_written_below_its_section() {
         let mut lines = vec!["auth:".to_string(), "  username: \"me\"".to_string()];
-        set_path(&mut lines, "auth.password", Some("\"pw\"".to_string()));
+        set_path(&mut lines, "auth.password", Some(LineValue::Scalar("\"pw\"".to_string())));
         assert_eq!(
             lines,
             vec![
