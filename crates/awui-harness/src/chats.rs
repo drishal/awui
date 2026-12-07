@@ -867,6 +867,17 @@ impl Chat {
 
     /// A chat's items as they are now (a fork seeds a new session with them).
     /// The requests waiting on a person: what the snapshot's `pending` carries.
+    /// A waiting `form` request's HTML, when the harness asks by form.
+    pub fn pending_form(&self, request_id: &str) -> Option<String> {
+        let is_form = self.state.lock().ok().is_some_and(|state| {
+            state
+                .pending
+                .iter()
+                .any(|request| request.get("id").and_then(Value::as_str) == Some(request_id) && request.get("kind").and_then(Value::as_str) == Some("form"))
+        });
+        is_form.then(|| self.live.form_html(request_id)).flatten()
+    }
+
     pub fn pending_requests(&self) -> Vec<Value> {
         self.state.lock().map(|state| state.pending.clone()).unwrap_or_default()
     }

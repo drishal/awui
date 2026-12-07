@@ -63,7 +63,6 @@ pub fn routes() -> Router<AppState> {
         // What the notifier has said recently: no notifier, so nothing.
         .route("/api/notifications", get(notifications))
         // A held interaction form, and the tasks and runs a chat's calls produced.
-        .route("/api/chats/{id}/requests/{requestId}/form", get(chat_form))
         .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form))
         .route("/api/chats/{id}/tasks", get(chat_tasks))
         .route("/api/chats/{id}/tasks/{taskId}/review/diff", get(chat_task_review_diff))

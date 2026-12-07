@@ -611,6 +611,7 @@ pub fn build_app(
             post(handoff_chat).delete(cancel_handoff),
         )
         .route("/api/chats/{id}/requests/{requestId}", post(answer_request))
+        .route("/api/chats/{id}/requests/{requestId}/form", get(chat_form_document))
         .route("/api/chats/{id}/config", axum::routing::patch(patch_chat_config))
         .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
         .route("/api/chats/{id}/rename", post(rename_chat))
@@ -8694,4 +8695,99 @@ async fn answer_room_request(State(state): State<AppState>, axum::extract::Path(
         }
         Err((status, code, message)) => error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT), code, message, None),
     }
+}
+
+/// The document a `form` request is answered in (`src/shared/interaction-form.ts`): the
+/// harness's own markup in an opaque-origin frame, plus the one script its nonce permits. The
+/// script collects the controls as an HTML form submits them, adds the free-text Other row a
+/// choice group gets, and posts the data to the parent with the channel its URL carried.
+fn interaction_form_document(html: &str, nonce: &str) -> String {
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8">
+<style nonce="{nonce}">
+:root{{color-scheme:dark}}html,body{{margin:0;padding:0}}
+body{{background:#15171c;color:#e6e8ee;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:14px;line-height:1.45;padding:10px 12px 12px}}
+form{{display:flex;flex-direction:column;gap:8px}}p{{margin:0 0 6px}}
+fieldset{{margin:8px 0;padding:8px 10px;border:1px solid #343a46;border-radius:8px}}legend{{padding:0 4px;color:#b5bac7;font-weight:600}}
+label{{display:flex;align-items:flex-start;gap:7px;margin:3px 0;cursor:pointer}}
+input:not([type=radio]):not([type=checkbox]),select,textarea{{background:#1d2027;color:#e6e8ee;border:1px solid #343a46;border-radius:6px;padding:5px 8px;font:inherit;max-width:100%}}
+.awui-other{{display:flex;align-items:center;gap:8px;margin:2px 0 6px 22px;color:#b5bac7}}.awui-other input{{flex:1}}
+.awui-actions{{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid #343a46}}
+.awui-actions button{{border:1px solid #343a46;border-radius:6px;padding:6px 14px;font:inherit;font-weight:600;cursor:pointer;background:#242832;color:#e6e8ee}}
+.awui-actions button[type=submit]{{background:#5b8cff;border-color:#5b8cff;color:#fff}}
+code{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}
+</style></head><body>
+{html}
+<script nonce="{nonce}">
+(function(){{
+var CHANNEL=(function(){{var m=/[#&]awui-channel=([0-9a-f]{{32}})/.exec(location.hash);return m?m[1]:"";}})();
+var SUBMIT="awui-interaction-form/submit",CANCEL="awui-interaction-form/cancel",HEIGHT="awui-interaction-form/height";
+function post(m){{try{{m.channel=CHANNEL;parent.postMessage(m,"*");}}catch(e){{}}}}
+function report(){{var b=document.body,h=document.documentElement;var n=Math.ceil(Math.max(b?b.scrollHeight:0,h?h.scrollHeight:0));if(n>0)post({{method:HEIGHT,height:n}});}}
+if(typeof ResizeObserver!=="undefined")new ResizeObserver(report).observe(document.documentElement);
+window.addEventListener("load",report);report();
+function start(){{
+var form=document.querySelector("form");if(!form)return;
+var controls=[],byName=new Map(),others=new Map();
+function collect(){{controls=[];byName=new Map();for(var i=0;i<form.elements.length;i++){{var el=form.elements[i];if(!el.name||el.disabled)continue;var tag=el.tagName;if(tag!=="INPUT"&&tag!=="SELECT"&&tag!=="TEXTAREA")continue;if(tag==="INPUT"&&/^(button|submit|reset|image|file)$/i.test(el.type))continue;controls.push(el);var list=byName.get(el.name);if(!list){{list=[];byName.set(el.name,list);}}list.push(el);}}}}
+function labelText(el){{var l=el.closest&&el.closest("label");var t=l?l.textContent:(el.getAttribute("aria-label")||"");return (t||"").replace(/\s+/g," ").trim();}}
+function addOthers(){{
+byName.forEach(function(list,name){{var first=list[0];if(first.tagName!=="INPUT")return;var choice=first.type==="radio"||first.type==="checkbox";if(!choice||list.length<2)return;if(list.some(function(el){{return /^\s*other\b/i.test(labelText(el));}}))return;
+var wrap=document.createElement("div");wrap.className="awui-other";var label=document.createElement("label");var input=document.createElement("input");input.type="text";input.placeholder="Other (type your own)";input.setAttribute("aria-label","Other answer for "+name);
+label.appendChild(document.createTextNode("Other"));label.appendChild(input);wrap.appendChild(label);
+var last=list[list.length-1];var anchor=last.closest&&last.closest("label")||last;(anchor.parentNode||form).insertBefore(wrap,anchor.nextSibling);others.set(name,input);}});
+}}
+function numeric(el){{return el.tagName==="INPUT"&&(el.type==="number"||el.type==="range");}}
+function textValue(el){{var t=el.value==null?"":String(el.value);if(numeric(el)&&t.trim()!==""){{var n=Number(t);if(Number.isFinite(n))return n;}}return t;}}
+function buildData(){{
+var data=Object.create(null);controls.forEach(function(el){{if(el.type==="hidden")data[el.name]=el.value;}});
+byName.forEach(function(list,name){{var first=list[0];if(first.type==="hidden")return;
+if(first.tagName==="SELECT"){{var s=[];for(var i=0;i<first.selectedOptions.length;i++)s.push(first.selectedOptions[i].value);data[name]=first.multiple&&first.options.length>1?s:(s.length?s[0]:"");return;}}
+if(first.tagName==="TEXTAREA"||(first.tagName==="INPUT"&&first.type!=="radio"&&first.type!=="checkbox")){{data[name]=textValue(first);return;}}
+var other=others.get(name);var typed=other?other.value.trim():"";
+if(first.type==="radio"){{if(typed!==""){{data[name]=typed;return;}}var c=list.find(function(el){{return el.checked;}});if(c)data[name]=c.value;return;}}
+var values=list.filter(function(el){{return el.checked;}}).map(function(el){{return el.value;}});
+if(list.length>1){{data[name]=typed!==""?values.concat(typed):values;return;}}
+if(typed!==""){{data[name]=typed;return;}}if(values.length)data[name]=values[0];}});
+return data;}}
+collect();addOthers();
+var actions=document.createElement("div");actions.className="awui-actions";
+var cancel=document.createElement("button");cancel.type="button";cancel.textContent="Cancel";cancel.addEventListener("click",function(){{post({{method:CANCEL}});}});
+var submit=document.createElement("button");submit.type="submit";submit.textContent="Submit";actions.appendChild(cancel);actions.appendChild(submit);form.appendChild(actions);
+form.addEventListener("submit",function(event){{event.preventDefault();post({{method:SUBMIT,data:buildData()}});}});
+}}
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start);else start();
+}})();
+</script></body></html>"#
+    )
+}
+
+/// `GET /api/chats/{id}/requests/{requestId}/form`: the frame a whole-form request is answered in.
+async fn chat_form_document(State(state): State<AppState>, axum::extract::Path((id, request_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let Some(html) = chat.pending_form(&request_id) else {
+        return error_response(StatusCode::NOT_FOUND, "form_gone", "That form is no longer waiting for an answer", None);
+    };
+    let nonce: String = {
+        let bytes: [u8; 16] = rand::random();
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let document = interaction_form_document(&html, &nonce);
+    let mut response = document.into_response();
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "default-src 'none'; img-src 'self' data:; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
+    )) {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
+    }
+    response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response
 }

@@ -117,6 +117,7 @@ impl FakeAdapter {
                 native_id,
                 tx,
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                forms: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 answers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 priced: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -273,6 +274,8 @@ pub struct FakeChat {
     tx: mpsc::UnboundedSender<HarnessEvent>,
     /// The list a "todo" run writes, and the list a chat reads back.
     todos: std::sync::Arc<std::sync::Mutex<Vec<TodoItem>>>,
+    /// The HTML of a `form` request that is waiting: what its frame serves.
+    forms: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     /// Answers that arrived for this run's requests, by request id. The run waits for them
     /// where it raised them, as the reference fake awaits its own dialogs.
     answers: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
@@ -541,6 +544,9 @@ impl LiveChat for FakeChat {
         // A long scripted answer stops where it is; the chat's own abort settles the run.
         self.run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
+    fn form_html(&self, request_id: &str) -> Option<String> {
+        self.forms.lock().ok()?.get(request_id).cloned()
+    }
     fn respond(&self, request_id: &str, answer: serde_json::Value) {
         // The run is waiting where it asked; hand it the answer and let it carry on, as the
         // reference fake's own `await this.ask()` resolves.
@@ -640,6 +646,7 @@ impl FakeChat {
         let bloat = word(&text, "bloat");
         let bloat_turns = std::sync::Arc::clone(&self.turns);
         let answers = std::sync::Arc::clone(&self.answers);
+        let forms = std::sync::Arc::clone(&self.forms);
         let interactive = self.adapter.capabilities().supports_interactive_requests;
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -787,6 +794,48 @@ impl FakeChat {
                 let body = format!("<<<AWUI_BOARD_CONTROL\n{{\"version\":1,\"action\":\"consult\",\"requests\":[{{\"to\":\"{handle}\",\"question\":\"Is that the right approach?\"}}]}}\nAWUI_BOARD_CONTROL");
                 send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
                 for chunk in chunks(&body, 24) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                }
+                send(HarnessEvent::AssistantEnd { text: body, thinking: String::new(), error: None, usage: None });
+                send(HarnessEvent::Settled);
+                return;
+            }
+            if word(&text, "formquestion") {
+                // omp 19.1's whole-form ask: a checkbox group, text, and a bounded number.
+                let id = "fake-form-1";
+                let form = r#"<form>
+<p><b>Which models are safe to delete?</b> Ticked files are the evidence-backed tier.</p>
+<fieldset>
+<legend>Tier 1 — evidence says dead</legend>
+<label><input type="checkbox" name="t1" value="mirai" checked> <code>qwen3.8-s/</code> 11.3 GiB</label>
+<label><input type="checkbox" name="t1" value="lfm" checked> <code>LFM2.5-24B</code> 13.5 GiB</label>
+<label><input type="checkbox" name="t1" value="bonsai"> <code>bonsai/</code> 39.0 GiB</label>
+</fieldset>
+<label>Notes <input type="text" name="notes" placeholder="Optional"></label>
+<label>Count <input type="number" name="count" min="1" max="10" value="2"></label>
+</form>"#;
+                if let Ok(mut forms) = forms.lock() {
+                    forms.insert(id.to_string(), form.to_string());
+                }
+                send(HarnessEvent::Request(crate::types::InteractionRequest {
+                    id: id.to_string(),
+                    kind: "form".to_string(),
+                    title: "Answer the form".to_string(),
+                    message: None,
+                    options: None,
+                    option_details: None,
+                    secret: None,
+                    created_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
+                }));
+                let Some(answer) = wait_for_answer(&answers, id, generation, &run_gen).await else { return; };
+                if let Ok(mut forms) = forms.lock() {
+                    forms.remove(id);
+                }
+                let data = answer.get("data").cloned().unwrap_or(serde_json::Value::Null);
+                let body = format!("Submitted: {data}");
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks(&body, 8) {
                     tokio::time::sleep(chunk_delay()).await;
                     send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
                 }

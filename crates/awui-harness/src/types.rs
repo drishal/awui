@@ -434,6 +434,12 @@ pub trait LiveChat: Send + Sync {
     /// (`{kind:"select", value}`, `{kind:"confirm", confirmed}`). The adapter maps its own
     /// option words onto its own wire; the chat never learns a harness's dialect.
     fn respond(&self, _request_id: &str, _answer: serde_json::Value) {}
+
+    /// A waiting `form` request's own HTML, for the opaque-origin page the person fills in.
+    /// Only a harness that asks by form (omp's `ask`) implements it.
+    fn form_html(&self, _request_id: &str) -> Option<String> {
+        None
+    }
     /// The full model, reasoning and primary-agent choices this open chat exposes.
     fn config(&self) -> Option<serde_json::Value> { None }
     /// Apply one of model, thinkingLevel or agent. False means refusal, never a claimed
