@@ -114,7 +114,7 @@ impl FakeAdapter {
                 native_id,
                 tx,
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-                asks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                answers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 run_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 model: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 turns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -141,6 +141,37 @@ fn new_session_id() -> String {
         "fake-{}",
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
     )
+}
+
+/// Wait for one request's answer, or None when the run was stopped first. The reference's run
+/// awaits its own dialog; this run's task has no abort, so a stop (which moves the generation
+/// on) is what ends the wait.
+async fn wait_for_answer(
+    answers: &std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    id: &str,
+    generation: u64,
+    run_gen: &std::sync::atomic::AtomicU64,
+) -> Option<serde_json::Value> {
+    loop {
+        if let Ok(mut held) = answers.lock()
+            && let Some(at) = held.iter().position(|(request, _)| request == id)
+        {
+            return Some(held.remove(at).1);
+        }
+        if run_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// An answer's consent: a confirm's true, or a select naming Approve.
+fn approves(answer: &serde_json::Value) -> bool {
+    answer.get("confirmed").and_then(serde_json::Value::as_bool) == Some(true)
+        || answer
+            .get("value")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| value == "Approve")
 }
 
 
@@ -223,9 +254,9 @@ pub struct FakeChat {
     tx: mpsc::UnboundedSender<HarnessEvent>,
     /// The list a "todo" run writes, and the list a chat reads back.
     todos: std::sync::Arc<std::sync::Mutex<Vec<TodoItem>>>,
-    /// The approvals this run is waiting on, as (request id, tool name): two when the prompt
-    /// says "twice", so a client can stack them.
-    asks: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// Answers that arrived for this run's requests, by request id. The run waits for them
+    /// where it raised them, as the reference fake awaits its own dialogs.
+    answers: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
     /// A stop the script honours: each prompt takes a generation, and a stop moves it on so
     /// the streamed answer stops where it is, as a real harness's does.
     run_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -301,21 +332,6 @@ impl Adapter for FakeAdapter {
         // conversation back — the reference's fake keeps `this.sessions` the same way.
         chat.record_into = Some(std::sync::Arc::clone(&self.sessions));
         (Box::new(chat), rx)
-    }
-}
-
-/// What the run says after an answer. A chosen option is named; a typed value is *never* repeated —
-/// a secret's whole point is that it is not shown back, so an input's reply says only that it was
-/// taken (the reference fake's own "Password accepted").
-fn reply_to(answer: &serde_json::Value) -> Option<String> {
-    match answer.get("kind").and_then(|k| k.as_str())? {
-        "select" => answer.get("value").and_then(|v| v.as_str()).map(|value| format!("Chose: {value}")),
-        "input" => Some("Password accepted".to_string()),
-        "confirm" => answer
-            .get("confirmed")
-            .and_then(|c| c.as_bool())
-            .map(|yes| if yes { "Approved path.".to_string() } else { "Denied path.".to_string() }),
-        _ => None,
     }
 }
 
@@ -424,55 +440,11 @@ impl LiveChat for FakeChat {
         self.run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     fn respond(&self, request_id: &str, answer: serde_json::Value) {
-        // A request the run raised is answered: the run carries on and says what was chosen, as
-        // the reference fake's own reply does ("Approved path."). An approved tool leaves the
-        // row the turn records; a stacked pair waits for both before it answers.
-        let confirmed = answer.get("confirmed").and_then(serde_json::Value::as_bool) == Some(true);
-        let tool = self.asks.lock().ok().and_then(|mut held| {
-            let at = held.iter().position(|(id, _)| id == request_id)?;
-            Some(held.remove(at))
-        });
-        let remaining = self.asks.lock().map(|held| !held.is_empty()).unwrap_or(false);
-        let reply = reply_to(&answer);
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            if let Some((id, name)) = tool.as_ref()
-                && confirmed
-            {
-                let call = format!("fake-approved-{id}");
-                let _ = tx.send(HarnessEvent::ToolStart {
-                    tool_call_id: call.clone(),
-                    name: name.clone(),
-                    args: serde_json::json!({}),
-                });
-                tokio::time::sleep(chunk_delay()).await;
-                let _ = tx.send(HarnessEvent::ToolEnd {
-                    tool_call_id: call,
-                    output: "ok".to_string(),
-                    is_error: false,
-                    details: None,
-                });
-                tokio::time::sleep(chunk_delay()).await;
-            }
-            if remaining {
-                return;
-            }
-            let Some(text) = reply else { return };
-            let _ = tx.send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
-            for chunk in chunks(&text, 8) {
-                tokio::time::sleep(chunk_delay()).await;
-                let _ = tx.send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
-            }
-            let usage = crate::types::StepUsage {
-                input: 1200,
-                output: (text.len() as u64).div_ceil(4),
-                cache_read: 0,
-                cache_write: 0,
-                cost: Some((1200 + (text.len() as u64).div_ceil(4) * 5) as f64 / 1_000_000.0),
-            };
-            let _ = tx.send(HarnessEvent::AssistantEnd { text, thinking: String::new(), usage: Some(usage), error: None });
-            let _ = tx.send(HarnessEvent::Settled);
-        });
+        // The run is waiting where it asked; hand it the answer and let it carry on, as the
+        // reference fake's own `await this.ask()` resolves.
+        if let Ok(mut held) = self.answers.lock() {
+            held.push((request_id.to_string(), answer));
+        }
     }
 }
 
@@ -545,7 +517,8 @@ impl FakeChat {
         // `bloat` pads the session to about two thirds of the window, so the compact chip appears.
         let bloat = word(&text, "bloat");
         let bloat_turns = std::sync::Arc::clone(&self.turns);
-        let asks = std::sync::Arc::clone(&self.asks);
+        let answers = std::sync::Arc::clone(&self.answers);
+        let interactive = self.adapter.capabilities().supports_interactive_requests;
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let model_name = self.model_name();
@@ -876,6 +849,22 @@ impl FakeChat {
                     secret: Some(true),
                     created_at,
                 }));
+                // The typed value is never repeated back: only that it was taken.
+                let Some(answer) = wait_for_answer(&answers, "fake-sudo", generation, &run_gen).await else { return; };
+                let typed = answer.get("kind").and_then(serde_json::Value::as_str) == Some("input");
+                let reply = if typed { "Password accepted" } else { "Password skipped" };
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks(reply, 8) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: reply.to_string(),
+                    thinking: String::new(),
+                    error: None,
+                    usage: None,
+                });
+                send(HarnessEvent::Settled);
                 return;
             }
             if word(&text, "quiz") {
@@ -915,7 +904,27 @@ impl FakeChat {
                         created_at,
                     }
                 };
+                let id = request.id.clone();
                 send(HarnessEvent::Request(request));
+                let Some(answer) = wait_for_answer(&answers, &id, generation, &run_gen).await else { return; };
+                let chosen = answer
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?")
+                    .to_string();
+                let text_reply = format!("Chose: {chosen}");
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks(&text_reply, 8) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: text_reply,
+                    thinking: String::new(),
+                    error: None,
+                    usage: None,
+                });
+                send(HarnessEvent::Settled);
                 return;
             }
             if ask {
@@ -929,23 +938,60 @@ impl FakeChat {
                 } else {
                     vec![("fake-ask-1", "read")]
                 };
-                if let Ok(mut held) = asks.lock() {
-                    *held = tools.iter().map(|(id, tool)| (id.to_string(), tool.to_string())).collect();
+                // An incapable adapter asks nothing: a real harness that cannot take a request
+                // never blocks on its own ask either.
+                if interactive {
+                    // "ask twice" raises two at once; the run waits for both, as the reference does.
+                    for (id, tool) in &tools {
+                        send(HarnessEvent::Request(crate::types::InteractionRequest {
+                            id: id.to_string(),
+                            kind: "confirm".to_string(),
+                            title: format!("Allow tool: {tool}"),
+                            message: Some(format!("The fake agent wants to {tool} README.md")),
+                            options: None,
+                            option_details: None,
+                            secret: None,
+                            created_at,
+                        }));
+                    }
+                    for (id, _) in &tools {
+                        let Some(answer) = wait_for_answer(&answers, id, generation, &run_gen).await else { return; };
+                        if !approves(&answer) {
+                            send(HarnessEvent::Notice {
+                                level: NoticeLevel::Warning,
+                                text: "Fake tool denied".to_string(),
+                            });
+                            let text_reply = format!("Denied: {text}");
+                            send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                            for chunk in chunks(&text_reply, 8) {
+                                tokio::time::sleep(chunk_delay()).await;
+                                send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                            }
+                            send(HarnessEvent::AssistantEnd {
+                                text: text_reply,
+                                thinking: String::new(),
+                                error: None,
+                                usage: None,
+                            });
+                            send(HarnessEvent::Settled);
+                            return;
+                        }
+                    }
                 }
-                for (id, tool) in tools {
-                    send(HarnessEvent::Request(crate::types::InteractionRequest {
-                        id: id.to_string(),
-                        kind: "confirm".to_string(),
-                        title: format!("Allow tool: {tool}"),
-                        message: Some(format!("The fake agent wants to {tool} README.md")),
-                        options: None,
-                        option_details: None,
-                        secret: None,
-                        created_at,
-                    }));
-                }
-                // The answers arrive through the chat's own route; nothing follows until they do.
-                return;
+                // Approved: the reference's own read runs too (its read condition matches "ask").
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-ask-read".to_string(),
+                    name: "read".to_string(),
+                    args: serde_json::json!({ "path": "README.md" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-ask-read".to_string(),
+                    output: "# Fake README\nhello".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
             }
             if word(&text, "contended") {
                 // pi's refusal while a run is going, verbatim: the run is not recorded.
