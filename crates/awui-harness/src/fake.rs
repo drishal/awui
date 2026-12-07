@@ -1051,6 +1051,40 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+            // A ```mermaid fence in an answer, drawn by Pele in the page. The test suite's own
+            // fences, verbatim: `mermaidflow` grows in small chunks (a diagram mid-stream),
+            // `mermaidwide` is wider than its card, `mermaidtypes` loads several lazy families,
+            // and `mermaidbad` is text Pele rejects once it settles.
+            let mermaid = if word(&text, "mermaidflow") {
+                Some("Here is the flow:\n\n```mermaid\nflowchart LR\n  A[Start] --> B[Render]\n  B --> C[SVG]\n```\n")
+            } else if word(&text, "mermaidwide") {
+                Some("A wide flow:\n\n```mermaid\nflowchart LR\n  A[One] --> B[Two] --> C[Three] --> D[Four]\n  D --> E[Five] --> F[Six] --> G[Seven] --> H[Eight]\n  H --> I[Nine] --> J[Ten] --> K[Eleven] --> L[Twelve]\n```\n")
+            } else if word(&text, "mermaidtypes") {
+                Some("Four diagram kinds:\n\n```mermaid\nsequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Reply\n```\n\n```mermaid\nstateDiagram-v2\n  [*] --> Idle\n  Idle --> Done\n```\n\n```mermaid\nclassDiagram\n  class Agent\n  Agent : +run()\n```\n\n```mermaid\npie title Jobs\n  \"Done\": 8\n  \"Open\": 2\n```\n")
+            } else if word(&text, "mermaidbad") {
+                Some("A diagram that will not draw:\n\n```mermaid\nflowchart LR\n  A]broken[ --> B[Render]\n```\n")
+            } else {
+                None
+            };
+            if let Some(body) = mermaid {
+                send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
+                // Small pieces, so the fence is still growing when the page first draws it.
+                for chunk in chunks(body, 3) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta {
+                        field: DeltaField::Text,
+                        delta: chunk,
+                    });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: body.to_string(),
+                    thinking: String::new(),
+                    error: None,
+                    usage: None,
+                });
+                send(HarnessEvent::Settled);
+                return;
+            }
             if word(&text, "contended") {
                 // pi's refusal while a run is going, verbatim: the run is not recorded.
                 let message = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
