@@ -1093,7 +1093,8 @@ impl Chat {
                 output,
                 details,
             } => {
-                self.update_tool(&tool_call_id, |item| {
+                let folded = details.is_some();
+                let updated = self.update_tool(&tool_call_id, |item| {
                     let current = item
                         .get("output")
                         .and_then(|v| v.as_str())
@@ -1104,7 +1105,15 @@ impl Chat {
                         Self::fold_runs(item, details);
                     }
                 });
-                self.publish(json!({ "type": "delta", "itemId": tool_call_id, "field": "output", "append": output }));
+                // A details update changes the item's own subagent rows; an output delta cannot
+                // carry them, so the whole row is published. Text-only updates stay deltas.
+                if folded {
+                    if let Some(item) = updated {
+                        self.publish(json!({ "type": "item", "item": item }));
+                    }
+                } else {
+                    self.publish(json!({ "type": "delta", "itemId": tool_call_id, "field": "output", "append": output }));
+                }
             }
             HarnessEvent::ToolEnd {
                 tool_call_id,
@@ -1131,7 +1140,11 @@ impl Chat {
                         .and_then(|v| v.as_str())
                         .and_then(|text| serde_json::from_str::<Value>(text).ok())
                         .unwrap_or(Value::Null);
-                    if crate::subagents::is_agent_tool(&name) {
+                    // omp's eval spawns agents from inside code: its name is not a delegation
+                    // tool, but a call already carrying runs takes its own results too.
+                    if crate::subagents::is_agent_tool(&name)
+                        || item.get("subagents").is_some_and(|v| !v.is_null())
+                    {
                         if let Some(details) = details.as_ref() {
                             Self::fold_runs(item, details);
                         }

@@ -387,6 +387,8 @@ impl FakeChat {
         // A parallel delegation: two agents promised by the arguments, live progress while they
         // run, then results. The reference fake's own data, so a browser test can assert on it.
         let subagents = word(&text, "subagents");
+        // omp's eval: an agent spawned from inside a cell; the card is the call, the rows are the agents.
+        let eval_agents = word(&text, "evalagents");
         // An approval the run waits on, as the reference's `ask` raises: one confirm card, and the
         // answer decides which path the answer text names.
         let ask = text.split_whitespace().any(|w| w.eq_ignore_ascii_case("ask"));
@@ -756,7 +758,7 @@ impl FakeChat {
                     name: "subagent".to_string(),
                     args: args.clone(),
                 });
-                tokio::time::sleep(chunk_delay().max(Duration::from_millis(60))).await;
+                tokio::time::sleep(chunk_delay() * 2).await;
                 // Whichever agent is running shows an activity line; the other says nothing yet.
                 let progress = |first: &str, second: &str| {
                     serde_json::json!({
@@ -772,13 +774,13 @@ impl FakeChat {
                     output: "(running...)".to_string(),
                     details: Some(progress("running", "pending")),
                 });
-                tokio::time::sleep(chunk_delay().max(Duration::from_millis(60))).await;
+                tokio::time::sleep(chunk_delay() * 12).await;
                 send(HarnessEvent::ToolUpdate {
                     tool_call_id: "fake-subagents".to_string(),
                     output: "(running...)".to_string(),
                     details: Some(progress("completed", "running")),
                 });
-                tokio::time::sleep(chunk_delay().max(Duration::from_millis(60))).await;
+                tokio::time::sleep(chunk_delay() * 12).await;
                 let answers = [
                     "`src/server.ts:13` calls `listen(port, host)`.",
                     "The server reads its config, then listens on the configured host and port.",
@@ -810,7 +812,7 @@ impl FakeChat {
                             .to_string()
                         };
                         let lines = [
-                            record(serde_json::json!({ "role": "user", "content": [{ "type": "text", "text": format!("Task: {agent}") }] })),
+                            record(serde_json::json!({ "role": "user", "content": [{ "type": "text", "text": format!("Task: {}", if i == 0 { "Find where the server starts listening.\n\nReport the file and line." } else { "Summarize the startup path in two sentences." }) }] })),
                             record(serde_json::json!({ "role": "assistant", "content": [
                                 { "type": "thinking", "thinking": "Looking around first." },
                                 { "type": "toolCall", "id": format!("c{i}"), "name": "bash", "arguments": { "command": tool } }
@@ -843,6 +845,52 @@ impl FakeChat {
                 send(HarnessEvent::ToolEnd {
                     tool_call_id: "fake-subagents".to_string(),
                     output: output.clone(),
+                    is_error: false,
+                    details: Some(serde_json::json!({ "mode": "parallel", "results": results })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if eval_agents {
+                let args = serde_json::json!({
+                    "tasks": [
+                        { "name": "probe-one", "agent": "task", "task": "Complete assignment thoroughly:\n\nReply with exactly ONE." },
+                        { "name": "probe-two", "agent": "task", "task": "Complete assignment thoroughly:\n\nReply with exactly TWO." }
+                    ]
+                });
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-eval".to_string(),
+                    name: "eval".to_string(),
+                    args: args.clone(),
+                });
+                tokio::time::sleep(chunk_delay() * 2).await;
+                let progress = |first: &str, second: &str| {
+                    serde_json::json!({
+                        "mode": "parallel",
+                        "progress": [
+                            { "index": 0, "id": "probe-one", "agent": "task", "status": first, "task": "Complete assignment thoroughly:\n\nReply with exactly ONE.", "recentTools": [], "toolCount": 0, "tokens": 0, "durationMs": 0 },
+                            { "index": 1, "id": "probe-two", "agent": "task", "status": second, "task": "Complete assignment thoroughly:\n\nReply with exactly TWO.", "recentTools": [], "toolCount": 0, "tokens": 0, "durationMs": 0 }
+                        ]
+                    })
+                };
+                send(HarnessEvent::ToolUpdate {
+                    tool_call_id: "fake-eval".to_string(),
+                    output: "(running...)".to_string(),
+                    details: Some(progress("running", "running")),
+                });
+                tokio::time::sleep(chunk_delay() * 12).await;
+                send(HarnessEvent::ToolUpdate {
+                    tool_call_id: "fake-eval".to_string(),
+                    output: "(running...)".to_string(),
+                    details: Some(progress("completed", "running")),
+                });
+                tokio::time::sleep(chunk_delay() * 12).await;
+                let results = serde_json::json!([
+                    { "index": 0, "id": "probe-one", "agent": "task", "status": "completed", "task": "Complete assignment thoroughly:\n\nReply with exactly ONE.", "exitCode": 0, "model": FAKE_MODEL, "finalOutput": "\"ONE\"", "usage": { "input": 10, "output": 1, "cacheRead": 0, "cacheWrite": 0, "cost": 0.0, "turns": 1 }, "toolCalls": [] },
+                    { "index": 1, "id": "probe-two", "agent": "task", "status": "completed", "task": "Complete assignment thoroughly:\n\nReply with exactly TWO.", "exitCode": 0, "model": FAKE_MODEL, "finalOutput": "\"TWO\"", "usage": { "input": 10, "output": 1, "cacheRead": 0, "cacheWrite": 0, "cost": 0.0, "turns": 1 }, "toolCalls": [] }
+                ]);
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-eval".to_string(),
+                    output: "\"ONE\"\n\n\"TWO\"".to_string(),
                     is_error: false,
                     details: Some(serde_json::json!({ "mode": "parallel", "results": results })),
                 });
