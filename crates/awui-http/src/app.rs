@@ -506,6 +506,7 @@ pub fn build_app(
         .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
         .route("/api/chats/{id}/rename", post(rename_chat))
         .route("/api/chats/{id}/compact", post(compact_chat))
+        .route("/api/chats/{id}/rewind", post(rewind_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
         .route("/api/chats/{id}/restart", axum::routing::post(restart_chat))
         .route("/api/chats/{id}/models/refresh", axum::routing::post(chat_models_refresh))
@@ -6164,6 +6165,45 @@ async fn sessions_preview(State(state): State<AppState>, req: Request) -> Respon
 
 /// `PUT /api/chats/{id}/queue`: the whole next steering/follow-up queue.
 /// The harness publishes the accepted queue to every viewer, not just this caller.
+/// `POST /api/chats/{id}/rewind { turn, text, images? }`: replace a prompt and what follows it,
+/// then send the edited one. A harness without rewind branches instead; the page asks this only
+/// when the capability is declared.
+async fn rewind_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match read_json_body(req, MAX_MESSAGE_CHARS * 4 + 4096).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(text) = body.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: must be 1-100000 characters", None);
+    };
+    let Some(turn) = body.get("turn").and_then(Value::as_u64) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "turn: is required", None);
+    };
+    let images = body.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
+    match chat.rewind(turn, text, images) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response(),
+        Err((status, code)) => {
+            let message = match code {
+                "busy" => "Edit only while idle",
+                "no_turn" => "No such turn in this chat",
+                _ => "This harness cannot rewind",
+            };
+            error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None)
+        }
+    }
+}
+
 /// `POST /api/chats/{id}/compact { instructions? }`: compact the context, as the chip and
 /// `/compact` ask. The harness does the work; this answers 202 once it started.
 async fn compact_chat(

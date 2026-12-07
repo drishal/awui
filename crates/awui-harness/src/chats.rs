@@ -512,6 +512,38 @@ impl Chat {
         self.live.prompt(text.to_string(), source);
     }
 
+    /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it:
+    /// the reference's `/rewind-to`, as the fake can carry it — the item list is the session.
+    pub fn rewind(&self, turn: u64, text: &str, images: Vec<Value>) -> Result<(), (u16, &'static str)> {
+        if !self.capabilities.supports_rewind {
+            return Err((400, "unsupported"));
+        }
+        if !matches!(self.status(), Status::Idle | Status::Error) {
+            return Err((409, "busy"));
+        }
+        let Some(cut) = self.state.lock().ok().and_then(|state| {
+            let mut seen = 0u64;
+            state.items.iter().position(|item| {
+                if item.get("kind").and_then(Value::as_str) != Some("user") {
+                    return false;
+                }
+                seen += 1;
+                seen == turn
+            })
+        }) else {
+            return Err((404, "no_turn"));
+        };
+        if let Ok(mut state) = self.state.lock() {
+            state.items.truncate(cut);
+            state.next_item = state.items.len() as u64;
+            state.stream_item = None;
+            state.disposed_reason = None;
+        }
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.send_with_images(text, images);
+        Ok(())
+    }
+
     /// Compact the context: the harness does the work; `status` says compacting until its own
     /// end event. A refusal is the reference's `400 unsupported` / `409 busy`.
     pub fn compact(&self, instructions: Option<&str>) -> Result<(), (u16, &'static str)> {
@@ -539,12 +571,25 @@ impl Chat {
     /// off a continuation the user scheduled, as the reference's own stop does.
     pub fn abort(&self) {
         self.clear_continue(true);
+        let mut stopped = None;
         if let Ok(mut state) = self.state.lock()
             && state.status == Status::Running
         {
             state.status = Status::Idle;
             state.run_started_at = None;
-            state.stream_item = None;
+            // The reply that was streaming ends as stopped: the page marks that turn with its
+            // own pill, and the harness's later deltas are ignored by its generation.
+            if let Some(at) = state.stream_item.take()
+                && let Some(item) = state.items.get_mut(at)
+            {
+                item["streaming"] = json!(false);
+                item["error"] = json!("Stopped");
+                item["endedAt"] = json!(now_ms());
+                stopped = Some(item.clone());
+            }
+        }
+        if let Some(item) = stopped {
+            self.publish(json!({ "type": "item", "item": item }));
         }
         self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": null }));
     }
@@ -975,6 +1020,11 @@ impl Chat {
                 }
             }
             HarnessEvent::AssistantDelta { field, delta } => {
+                // After a stop the harness's in-flight chunks are not a new reply: without this
+                // the first late delta opened a second, still-streaming bubble beside the stopped one.
+                if self.status() == Status::Idle {
+                    return;
+                }
                 let Some(at) = self.ensure_assistant(&chat_id) else {
                     return;
                 };
