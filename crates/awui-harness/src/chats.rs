@@ -509,6 +509,9 @@ impl Chat {
         // `runStartedAt` decides the live turn belongs to a different run.
         self.publish(json!({ "type": "status", "status": "running", "runStartedAt": self.state.lock().ok().and_then(|state| state.run_started_at) }));
         self.publish(json!({ "type": "title", "title": title, "sessionId": session_id }));
+        // The ring and the context panel are drawn while the run goes, not only once it settles:
+        // a harness that knows the window reports it at the prompt, as the reference's does.
+        self.refresh_context();
         self.live.prompt(text.to_string(), source);
     }
 
