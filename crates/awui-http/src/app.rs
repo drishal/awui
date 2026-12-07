@@ -407,6 +407,11 @@ pub fn build_app(
                 for parent in refresher.side_chats().parent_sessions() {
                     refresh_side_chats(&refresher, &parent);
                 }
+                // A closed stream drops out of the count without an event: the header's
+                // device count is corrected on the same clock, so it can go back to one.
+                for chat in refresher.chats().list() {
+                    chat.note_viewers();
+                }
             }
         });
     }
