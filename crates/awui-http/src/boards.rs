@@ -3,6 +3,8 @@
 //! profiles, the rooms, and their reads; the turn engine is still to come.
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -102,11 +104,40 @@ fn invalid(message: &str) -> BoardError {
     }
 }
 
+/// One room's live turn state: its record log, the active turn, the queue, the requests a
+/// bot raised, and the one chat running now (what Stop aborts).
+#[derive(Default)]
+pub struct RoomRuntime {
+    pub records: Vec<Value>,
+    pub active: Option<Value>,
+    pub queued: Vec<Value>,
+    pub pending: Vec<Value>,
+    pub next_seq: i64,
+    pub last_event: u64,
+    pub stop: Option<Arc<AtomicBool>>,
+    pub active_chat: Option<Arc<awui_harness::chats::Chat>>,
+}
+
+impl std::fmt::Debug for RoomRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomRuntime")
+            .field("records", &self.records.len())
+            .field("active", &self.active)
+            .field("queued", &self.queued)
+            .field("pending", &self.pending)
+            .finish()
+    }
+}
+
 /// The profiles and rooms this server keeps.
 #[derive(Debug)]
 pub struct Board {
     bots: Mutex<Vec<BotRecord>>,
     rooms: Mutex<Vec<RoomRecord>>,
+    /// Each room's live turn state, kept in memory: the turn engine restarts with the process.
+    runtime: Mutex<std::collections::HashMap<String, RoomRuntime>>,
+    /// Each room's viewers, one broadcast per room: a frame is a RoomEvent.
+    events: Mutex<std::collections::HashMap<String, tokio::sync::broadcast::Sender<Value>>>,
     file: Option<PathBuf>,
 }
 
@@ -130,8 +161,149 @@ impl Board {
         Self {
             bots: Mutex::new(stored.bots),
             rooms: Mutex::new(stored.rooms),
+            runtime: Mutex::new(std::collections::HashMap::new()),
+            events: Mutex::new(std::collections::HashMap::new()),
             file,
         }
+    }
+
+    pub fn subscribe_room(&self, room_id: &str) -> tokio::sync::broadcast::Receiver<Value> {
+        let mut events = self.events.lock().expect("the room event map");
+        events
+            .entry(room_id.to_string())
+            .or_insert_with(|| tokio::sync::broadcast::channel(512).0)
+            .subscribe()
+    }
+
+    /// One frame to every viewer of a room; the log id rides the frame as `lastEventId`.
+    pub fn emit_room(&self, room_id: &str, mut event: Value) {
+        let id = {
+            let mut runtime = self.runtime.lock().expect("the room runtime map");
+            let state = runtime.entry(room_id.to_string()).or_default();
+            state.last_event += 1;
+            state.last_event
+        };
+        if let Some(object) = event.as_object_mut() {
+            object.insert("lastEventId".to_string(), json!(id));
+        }
+        let mut events = self.events.lock().expect("the room event map");
+        let sender = events
+            .entry(room_id.to_string())
+            .or_insert_with(|| tokio::sync::broadcast::channel(512).0);
+        let _ = sender.send(event);
+    }
+
+    /// Append records to a room's log: each takes its own seq, is emitted, and comes back.
+    pub fn append_records(&self, room_id: &str, drafts: Vec<Value>) -> Vec<Value> {
+        let at = now_ms();
+        let mut out = Vec::new();
+        let mut runtime = self.runtime.lock().expect("the room runtime map");
+        let state = runtime.entry(room_id.to_string()).or_default();
+        for mut record in drafts {
+            state.next_seq += 1;
+            if let Some(object) = record.as_object_mut() {
+                object.insert("seq".to_string(), json!(state.next_seq));
+                object.entry("at").or_insert(json!(at));
+            }
+            state.records.push(record.clone());
+            if state.records.len() > 2_000 {
+                state.records.remove(0);
+            }
+            out.push(record);
+        }
+        drop(runtime);
+        // The log is the room's live transcript: every viewer sees the record as it lands.
+        for record in &out {
+            self.emit_room(room_id, json!({ "type": "record", "record": record }));
+        }
+        out
+    }
+
+    /// `PATCH /api/rooms/{id}/members/{memberId}`: a seat's own settings (its consultants
+    /// today), answered with the room's fresh snapshot.
+    pub fn patch_member(&self, room_id: &str, member_id: &str, patch: &serde_json::Map<String, Value>) -> Result<Value, BoardError> {
+        let mut rooms = self.rooms.lock().map_err(|_| BoardError { status: 500, code: "internal", message: "The room list is unavailable".to_string() })?;
+        let room = rooms.iter_mut().find(|room| room.id == room_id).ok_or_else(|| BoardError { status: 404, code: "no_room", message: "No such room".to_string() })?;
+        let member = room.members.iter_mut().find(|member| member.id == member_id).ok_or_else(|| BoardError { status: 404, code: "no_member", message: "No such member".to_string() })?;
+        if let Some(list) = patch.get("consultants").and_then(Value::as_array) {
+            member.consultants = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        }
+        if let Some(can_lead) = patch.get("canLead").and_then(Value::as_bool) {
+            member.can_lead = can_lead;
+        }
+        if let Some(consultable) = patch.get("consultable").and_then(Value::as_bool) {
+            member.consultable = consultable;
+        }
+        let room_view = room.clone();
+        drop(rooms);
+        self.save();
+        Ok(self.snapshot(&room_view))
+    }
+
+    /// A room's live state as one reply.
+    pub fn runtime_of(&self, room_id: &str) -> (Vec<Value>, Option<Value>, Vec<Value>, Vec<Value>, i64) {
+        let runtime = self.runtime.lock().expect("the room runtime map");
+        let state = runtime.get(room_id);
+        (
+            state.map(|state| state.records.clone()).unwrap_or_default(),
+            state.and_then(|state| state.active.clone()),
+            state.map(|state| state.queued.clone()).unwrap_or_default(),
+            state.map(|state| state.pending.clone()).unwrap_or_default(),
+            state.map(|state| state.last_event as i64).unwrap_or(0),
+        )
+    }
+
+    pub fn set_active(&self, room_id: &str, turn: Option<Value>, stop: Option<Arc<AtomicBool>>) {
+        let mut runtime = self.runtime.lock().expect("the room runtime map");
+        let state = runtime.entry(room_id.to_string()).or_default();
+        state.active = turn;
+        state.stop = stop;
+        state.active_chat = None;
+    }
+
+    pub fn set_active_chat(&self, room_id: &str, chat: Option<Arc<awui_harness::chats::Chat>>) {
+        if let Some(state) = self.runtime.lock().expect("the room runtime map").get_mut(room_id) {
+            state.active_chat = chat;
+        }
+    }
+
+    pub fn stop_flag(&self, room_id: &str) -> Option<Arc<AtomicBool>> {
+        self.runtime.lock().ok()?.get(room_id)?.stop.clone()
+    }
+
+    pub fn set_queue(&self, room_id: &str, queued: Vec<Value>) -> Vec<Value> {
+        let mut runtime = self.runtime.lock().expect("the room runtime map");
+        let state = runtime.entry(room_id.to_string()).or_default();
+        state.queued = queued;
+        Vec::clone(&state.queued)
+    }
+
+    pub fn take_queued(&self, room_id: &str) -> Option<Value> {
+        let mut runtime = self.runtime.lock().expect("the room runtime map");
+        let state = runtime.entry(room_id.to_string()).or_default();
+        if state.queued.is_empty() {
+            None
+        } else {
+            Some(state.queued.remove(0))
+        }
+    }
+
+    pub fn queue_of(&self, room_id: &str) -> Vec<Value> {
+        self.runtime.lock().ok().and_then(|runtime| runtime.get(room_id).map(|state| state.queued.clone())).unwrap_or_default()
+    }
+
+    pub fn add_pending(&self, room_id: &str, request: Value) {
+        if let Some(state) = self.runtime.lock().expect("the room runtime map").get_mut(room_id) {
+            state.pending.push(request.clone());
+        }
+        self.emit_room(room_id, json!({ "type": "request", "request": request }));
+    }
+
+    pub fn remove_pending(&self, room_id: &str, request_id: &str, outcome: &str) {
+        if let Some(state) = self.runtime.lock().expect("the room runtime map").get_mut(room_id) {
+            state.pending.retain(|request| request.get("id").and_then(Value::as_str) != Some(request_id));
+        }
+        self.emit_room(room_id, json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome }));
     }
 
     pub fn bots(&self) -> Vec<BotRecord> {
@@ -499,10 +671,10 @@ impl Board {
                 "members": members,
                 "budgets": { "maxCost": null, "maxInvocations": null },
             },
-            "records": [],
-            "activeTurn": null,
-            "queued": [],
-            "pending": [],
+            "records": self.runtime_of(&room.id).0,
+            "activeTurn": self.runtime_of(&room.id).1,
+            "queued": self.queue_of(&room.id),
+            "pending": self.runtime_of(&room.id).3,
             "usage": {
                 "turns": 0,
                 "steps": 0,
@@ -570,7 +742,7 @@ impl Board {
     /// than inventing any.
     pub fn history(&self, room_id: &str) -> Result<Value, BoardError> {
         self.require_room(room_id)?;
-        Ok(json!({ "records": [] }))
+        Ok(json!({ "records": self.runtime_of(room_id).0 }))
     }
 
     /// `GET /api/rooms/{id}/export`: the room as Markdown. With no record log yet,
@@ -591,6 +763,29 @@ impl Board {
             lead.map(|member| member.handle.as_str()).unwrap_or("(none)")
         ));
         lines.push(String::new());
+        for record in self.runtime_of(room_id).0 {
+            match record.get("kind").and_then(Value::as_str) {
+                Some("user") => {
+                    lines.push(format!("**You:** {}", record.get("text").and_then(Value::as_str).unwrap_or("")));
+                    lines.push(String::new());
+                }
+                Some("bot_run") => {
+                    let member = record.get("memberId").and_then(Value::as_str).unwrap_or("");
+                    let name = room.members.iter().find(|m| m.id == member).map(|m| m.handle.clone()).unwrap_or_else(|| member.to_string());
+                    for item in record.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
+                        if item.get("kind").and_then(Value::as_str) == Some("assistant") {
+                            lines.push(format!("**{name}:** {}", item.get("text").and_then(Value::as_str).unwrap_or("")));
+                            lines.push(String::new());
+                        }
+                    }
+                }
+                Some("notice") => {
+                    lines.push(format!("> {}", record.get("text").and_then(Value::as_str).unwrap_or("")));
+                    lines.push(String::new());
+                }
+                _ => {}
+            }
+        }
         Ok(lines.join("\n"))
     }
 
@@ -599,18 +794,48 @@ impl Board {
     /// reference's own.
     pub fn stop(&self, room_id: &str) -> Result<(), BoardError> {
         self.require_room(room_id)?;
+        let mut runtime = self.runtime.lock().expect("the room runtime map");
+        let state = runtime.entry(room_id.to_string()).or_default();
+        if let Some(stop) = &state.stop {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(chat) = &state.active_chat {
+            chat.abort();
+        }
+        // A queued turn behind the one stopped would charge later: it is cancelled with it.
+        if !state.queued.is_empty() {
+            state.queued.clear();
+        }
+        if let Some(active) = state.active.as_mut()
+            && let Some(object) = active.as_object_mut()
+        {
+            object.insert("state".to_string(), json!("stopping"));
+        }
+        drop(runtime);
+        self.emit_room(room_id, json!({ "type": "queue", "queued": [] }));
+        let notice = self.append_records(
+            room_id,
+            vec![json!({ "kind": "notice", "id": format!("notice-{}", now_ms()), "turnId": Value::Null, "level": "info", "text": "The queued turn was cancelled; the room stopped." })],
+        );
+        let _ = notice;
         Ok(())
     }
 
     /// `DELETE /api/rooms/{id}/queue/{turnId}`: the room's queue is empty, so a
     /// named turn is never queued.
-    pub fn cancel_queued(&self, room_id: &str, _turn_id: &str) -> Result<Value, BoardError> {
+    pub fn cancel_queued(&self, room_id: &str, turn_id: &str) -> Result<Value, BoardError> {
         self.require_room(room_id)?;
-        Err(BoardError {
-            status: 404,
-            code: "no_turn",
-            message: "That turn is no longer queued".to_string(),
-        })
+        let mut runtime = self.runtime.lock().expect("the room runtime map");
+        let state = runtime.entry(room_id.to_string()).or_default();
+        let before = state.queued.len();
+        state.queued.retain(|turn| turn.get("id").and_then(Value::as_str) != Some(turn_id));
+        if state.queued.len() == before {
+            return Err(BoardError { status: 404, code: "no_turn", message: "That turn is no longer queued".to_string() });
+        }
+        let queued = state.queued.clone();
+        drop(runtime);
+        self.emit_room(room_id, json!({ "type": "queue", "queued": queued }));
+        Ok(json!({ "queued": queued }))
     }
 
     fn write_room(&self, room: RoomRecord) {

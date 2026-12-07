@@ -436,12 +436,15 @@ pub fn build_app(
         .route("/api/rooms", get(list_rooms).post(create_room))
         .route("/api/rooms/{id}", get(get_room).patch(patch_room))
         .route("/api/rooms/{id}/usage", get(room_usage))
+        .route("/api/rooms/{id}/messages", post(post_room_message))
+        .route("/api/rooms/{id}/requests/{requestId}", post(answer_room_request))
+        .route("/api/rooms/{id}/requests/{requestId}/answer", post(answer_room_request))
         .route("/api/rooms/{id}/events", get(room_events))
         .route("/api/rooms/{id}/history", get(room_history))
         .route("/api/rooms/{id}/export", get(room_export))
         .route("/api/rooms/{id}/stop", post(room_stop))
         .route("/api/rooms/{id}/queue/{turnId}", axum::routing::delete(room_cancel_queued))
-        .route("/api/rooms/{id}/members/{memberId}", axum::routing::delete(room_remove_member))
+        .route("/api/rooms/{id}/members/{memberId}", axum::routing::delete(room_remove_member).patch(patch_room_member))
         .route("/api/rooms/{id}/members/{memberId}/reset", post(room_reset_member))
         .route("/api/workspaces/{id}/files", get(workspace_files))
         .route("/api/workspaces/{id}/file", get(workspace_file))
@@ -4634,6 +4637,22 @@ async fn room_cancel_queued(
     }
 }
 
+/// `PATCH /api/rooms/{id}/members/{memberId}`: a seat's consultants and flags.
+async fn patch_room_member(State(state): State<AppState>, axum::extract::Path((id, member_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
+        return refusal;
+    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let patch = body.as_object().cloned().unwrap_or_default();
+    match state.boards().patch_member(&id, &member_id, &patch) {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => board_refusal(error),
+    }
+}
+
 /// `DELETE /api/rooms/{id}/members/{memberId}`: the seat leaves the room.
 async fn room_remove_member(
     State(state): State<AppState>,
@@ -4845,7 +4864,8 @@ async fn room_events(
         return error_response(StatusCode::NOT_FOUND, "no_room", "No such room", None);
     };
     let snapshot = state.boards().snapshot(&room);
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(8);
+    let mut live = state.boards().subscribe_room(&id);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
         let first = format!(
             "retry: 2000\n\nevent: room\ndata: {}\n\n",
@@ -4857,15 +4877,21 @@ async fn room_events(
         let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            heartbeat.tick().await;
-            if tx
-                .send(Ok(bytes::Bytes::from_static(
-                    b"event: heartbeat\ndata: {}\n\n",
-                )))
-                .await
-                .is_err()
-            {
-                return;
+            tokio::select! {
+                frame = live.recv() => match frame {
+                    Ok(event) => {
+                        let text = format!("event: room\ndata: {event}\n\n");
+                        if tx.send(Ok(bytes::Bytes::from(text))).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+                _ = heartbeat.tick() => {
+                    if tx.send(Ok(bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n"))).await.is_err() {
+                        return;
+                    }
+                }
             }
         }
     });
@@ -7998,4 +8024,253 @@ async fn discard_side_self(State(state): State<AppState>, axum::extract::Path(id
     };
     discard_record(&state, &record);
     Json(json!({ "discarded": true })).into_response()
+}
+
+// ---- board turns -------------------------------------------------------------------------
+
+fn room_turn_view(id: &str, text: &str, mentions: &[String], direct: &[String], state: &str) -> Value {
+    json!({
+        "id": id,
+        "state": state,
+        "text": text,
+        "mentions": mentions,
+        "directMemberIds": direct,
+        "queuedAt": now_ms(),
+        "startedAt": if state == "queued" { Value::Null } else { json!(now_ms()) },
+        "endedAt": Value::Null,
+        "invocationCount": 0,
+        "consultCount": 0,
+    })
+}
+
+fn emit_turn(state: &AppState, room_id: &str, turn: &Value) {
+    state.boards().emit_room(room_id, json!({ "type": "turn", "turn": turn }));
+}
+
+/// `POST /api/rooms/{id}/messages { text, mentions, clientId }`: the turn runs asynchronously.
+async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
+        return refusal;
+    }
+    let Some(room) = state.boards().room(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_room", "No such room", None);
+    };
+    let body = match object_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(text) = body.get("text").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: must not be empty", None);
+    };
+    if text.chars().count() > 100_000 {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: is too long", None);
+    }
+    let mentions: Vec<String> = body.get("mentions").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    if room.archived {
+        return error_response(StatusCode::CONFLICT, "room_archived", "This room is archived; its transcript stays readable", None);
+    }
+    // The addressed members, in room rank order; with no mention, the lead answers.
+    let mut direct: Vec<(i64, String)> = room
+        .members
+        .iter()
+        .filter(|member| mentions.contains(&member.id) || mentions.contains(&member.handle))
+        .map(|member| (member.rank, member.id.clone()))
+        .collect();
+    if direct.is_empty() {
+        let lead = room.members.iter().find(|member| member.can_lead).or_else(|| room.members.iter().min_by_key(|member| member.rank));
+        if let Some(lead) = lead {
+            direct.push((lead.rank, lead.id.clone()));
+        }
+    }
+    direct.sort_by_key(|(rank, _)| *rank);
+    let direct: Vec<String> = direct.into_iter().map(|(_, id)| id).collect();
+    if direct.is_empty() {
+        return error_response(StatusCode::CONFLICT, "no_lead", "This room has no lead: pick one in its members", None);
+    }
+    let turn_id = awui_harness::chats::uuid_v4();
+    let turn = room_turn_view(&turn_id, text, &mentions, &direct, "queued");
+    state.boards().append_records(&id, vec![json!({ "kind": "user", "id": format!("user-{turn_id}"), "turnId": turn_id, "text": text, "mentions": mentions })]);
+    let (_, active, _, _, _) = state.boards().runtime_of(&id);
+    if active.is_some() {
+        let mut queued = state.boards().queue_of(&id);
+        queued.push(turn.clone());
+        let queued = state.boards().set_queue(&id, queued);
+        state.boards().emit_room(&id, json!({ "type": "queue", "queued": queued }));
+        return (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": queued }))).into_response();
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.boards().set_active(&id, Some(turn.clone()), Some(stop));
+    emit_turn(&state, &id, &turn);
+    let runner = state.clone();
+    let room_id = id.clone();
+    let started_turn = turn.clone();
+    tokio::spawn(async move { run_room_turn(runner, room_id, started_turn).await });
+    (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": [] }))).into_response()
+}
+
+/// One turn: its direct responders in rank order, serially; then the next queued turn.
+async fn run_room_turn(state: AppState, room_id: String, mut turn: Value) {
+    loop {
+        turn["state"] = json!("running");
+        turn["startedAt"] = json!(now_ms());
+        emit_turn(&state, &room_id, &turn);
+        let turn_id = turn.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let direct: Vec<String> = turn.get("directMemberIds").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        // The stop flag belongs to this turn; a stop clears the queue and ends the loop.
+        let stop = state.boards().stop_flag(&room_id).unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        state.boards().set_active(&room_id, Some(turn.clone()), Some(stop.clone()));
+        let text = turn.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut invocations = 0;
+        for member_id in direct {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            if run_room_invocation(&state, &room_id, &turn_id, &member_id, &text, &stop).await {
+                invocations += 1;
+            }
+            turn["invocationCount"] = json!(invocations);
+            emit_turn(&state, &room_id, &turn);
+        }
+        let stopped = stop.load(std::sync::atomic::Ordering::SeqCst);
+        turn["state"] = json!(if stopped { "stopped" } else { "done" });
+        turn["endedAt"] = json!(now_ms());
+        state.boards().set_active(&room_id, None, None);
+        emit_turn(&state, &room_id, &turn);
+        if stopped {
+            state.boards().set_queue(&room_id, Vec::new());
+            state.boards().emit_room(&room_id, json!({ "type": "queue", "queued": [] }));
+            return;
+        }
+        let Some(next) = state.boards().take_queued(&room_id) else { return };
+        let queued = state.boards().queue_of(&room_id);
+        state.boards().emit_room(&room_id, json!({ "type": "queue", "queued": queued }));
+        turn = next;
+    }
+}
+
+/// One bot's run in a room; true when it started at all. The bot's own chat is hidden, and its
+/// items are namespaced under the invocation so two runs never collide.
+async fn run_room_invocation(state: &AppState, room_id: &str, turn_id: &str, member_id: &str, text: &str, stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> bool {
+    let Some(room) = state.boards().room(room_id) else { return false };
+    let Some(member) = room.members.iter().find(|member| member.id == member_id).cloned() else { return false };
+    let Some(bot) = state.boards().bot(&member.bot_id) else { return false };
+    let Some(adapter) = state.adapter_for(&bot.harness_id) else { return false };
+    let workspace = match state.workspaces().get(&room.workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(_) => return false,
+    };
+    let invocation = awui_harness::chats::uuid_v4();
+    let chat = state.chats().create_with(adapter.as_ref(), workspace, None, Vec::new());
+    chat.hide();
+    state.boards().set_active_chat(room_id, Some(chat.clone()));
+    chat.send(text);
+    let started = std::time::Instant::now();
+    let deadline = started + std::time::Duration::from_secs(300);
+    loop {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            chat.abort();
+        }
+        for request in chat.pending_requests() {
+            let Some(native) = request.get("id").and_then(Value::as_str) else { continue };
+            let room_request = format!("{invocation}:{native}");
+            let (_, _, _, pending, _) = state.boards().runtime_of(room_id);
+            if pending.iter().any(|row| row.get("id").and_then(Value::as_str) == Some(room_request.as_str())) {
+                continue;
+            }
+            state.boards().add_pending(
+                room_id,
+                json!({ "id": room_request, "turnId": turn_id, "memberId": member_id, "invocationId": invocation, "request": request }),
+            );
+        }
+        match chat.status() {
+            awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => {}
+            _ => break,
+        }
+        if std::time::Instant::now() > deadline {
+            chat.abort();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // A settled run takes its unanswered requests with it.
+    let (_, _, _, pending, _) = state.boards().runtime_of(room_id);
+    for row in pending {
+        if row.get("invocationId").and_then(Value::as_str) == Some(invocation.as_str()) {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                state.boards().remove_pending(room_id, id, "cancelled");
+            }
+        }
+    }
+    let stopped = stop.load(std::sync::atomic::Ordering::SeqCst);
+    let status = if stopped {
+        "stopped"
+    } else if chat.status() == awui_harness::chats::Status::Error {
+        "failed"
+    } else {
+        "done"
+    };
+    let items: Vec<Value> = chat
+        .items()
+        .into_iter()
+        .map(|mut item| {
+            if let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_string) {
+                item["id"] = json!(format!("{invocation}:{id}"));
+            }
+            item
+        })
+        .collect();
+    let config = chat.config_json();
+    let record = json!({
+        "kind": "bot_run",
+        "id": format!("run-{invocation}"),
+        "turnId": turn_id,
+        "memberId": member_id,
+        "invocationId": invocation,
+        "status": status,
+        "model": config.get("model").cloned().unwrap_or(Value::Null),
+        "thinkingLevel": config.get("thinkingLevel").cloned().unwrap_or(Value::Null),
+        "items": items,
+        "usage": Value::Null,
+        "latencyMs": started.elapsed().as_millis() as i64,
+    });
+    state.boards().append_records(room_id, vec![record]);
+    state.boards().set_active_chat(room_id, None);
+    true
+}
+
+/// `POST /api/rooms/{id}/requests/{requestId}`: the person answers a bot's approval in its room.
+async fn answer_room_request(State(state): State<AppState>, axum::extract::Path((id, request_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.approve") {
+        return refusal;
+    }
+    let body = match object_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(answer) = body.get("answer").filter(|answer| answer.is_object()).cloned() else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "An answer needs an \"answer\" object", None);
+    };
+    let denial = body.get("denialReason").and_then(Value::as_str).map(str::to_string);
+    let (invocation, native) = request_id.split_once(':').unwrap_or(("", request_id.as_str()));
+    let (_, _, _, pending, _) = state.boards().runtime_of(&id);
+    let Some(row) = pending.iter().find(|row| row.get("id").and_then(Value::as_str) == Some(request_id.as_str())) else {
+        return error_response(StatusCode::CONFLICT, "request_resolved", "This request was already answered or cancelled", None);
+    };
+    let row_invocation = row.get("invocationId").and_then(Value::as_str).unwrap_or("");
+    if row_invocation != invocation {
+        return error_response(StatusCode::CONFLICT, "request_resolved", "This request was already answered or cancelled", None);
+    }
+    // The room runs one invocation at a time: the active chat is the one that asked.
+    let chat = state.chats().list().into_iter().find(|chat| chat.is_hidden() && chat.pending_requests().iter().any(|request| request.get("id").and_then(Value::as_str) == Some(native)));
+    let Some(chat) = chat else {
+        return error_response(StatusCode::CONFLICT, "request_resolved", "This request was already answered or cancelled", None);
+    };
+    match chat.answer(native, answer, denial.as_deref()) {
+        Ok(outcome) => {
+            state.boards().remove_pending(&id, &request_id, &outcome);
+            Json(json!({ "ok": true, "outcome": outcome })).into_response()
+        }
+        Err((status, code, message)) => error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT), code, message, None),
+    }
 }
