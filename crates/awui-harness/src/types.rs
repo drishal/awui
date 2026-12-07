@@ -179,6 +179,11 @@ pub enum HarnessEvent {
         error: Option<String>,
         usage: Option<StepUsage>,
     },
+    /// A compaction the harness started (`active`) or finished. A finished one is followed by
+    /// the harness's own notice, which is the lasting boundary in the transcript.
+    Compacting {
+        active: bool,
+    },
     /// A harness's own status line: a provider wait, a retry counter, a compaction. Absent text
     /// clears the line, which is how a wait ends.
     ExtensionStatus {
@@ -361,6 +366,10 @@ pub trait LiveChat: Send + Sync {
         None
     }
     /// Put a prompt after the current run. False when the harness has no such queue.
+    /// Ask the harness to compact its context. True when it started.
+    fn compact(&self, _instructions: Option<&str>) -> bool {
+        false
+    }
     fn follow_up(&self, _text: String) -> bool {
         false
     }

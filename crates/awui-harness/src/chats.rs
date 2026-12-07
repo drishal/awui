@@ -41,6 +41,7 @@ impl Frame {
 pub enum Status {
     Idle,
     Running,
+    Compacting,
     Error,
     Disposed,
 }
@@ -50,6 +51,7 @@ impl Status {
         match self {
             Status::Idle => "idle",
             Status::Running => "running",
+            Status::Compacting => "compacting",
             Status::Error => "error",
             Status::Disposed => "disposed",
         }
@@ -94,6 +96,8 @@ struct State {
     /// The user's scheduled carry-on after a usage limit resets. The timer lives on
     /// the chat, so it fires with no viewer attached; null means none.
     continue_at: Option<i64>,
+    /// A compaction inside a run: the status returns to running when it ends, as pi's does.
+    ran_before_compact: bool,
     disposed_reason: Option<String>,
 }
 
@@ -506,6 +510,29 @@ impl Chat {
         self.publish(json!({ "type": "status", "status": "running", "runStartedAt": self.state.lock().ok().and_then(|state| state.run_started_at) }));
         self.publish(json!({ "type": "title", "title": title, "sessionId": session_id }));
         self.live.prompt(text.to_string(), source);
+    }
+
+    /// Compact the context: the harness does the work; `status` says compacting until its own
+    /// end event. A refusal is the reference's `400 unsupported` / `409 busy`.
+    pub fn compact(&self, instructions: Option<&str>) -> Result<(), (u16, &'static str)> {
+        if !self.capabilities.supports_compact {
+            return Err((400, "unsupported"));
+        }
+        if self.status() != Status::Idle {
+            return Err((409, "busy"));
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.status = Status::Compacting;
+        }
+        self.publish(json!({ "type": "status", "status": "compacting", "runStartedAt": Value::Null }));
+        if !self.live.compact(instructions) {
+            if let Ok(mut state) = self.state.lock() {
+                state.status = Status::Idle;
+            }
+            self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
+            return Err((500, "compact_failed"));
+        }
+        Ok(())
     }
 
     /// Abort the run: the scripted answer stops and the chat settles. A stop calls
@@ -1290,6 +1317,25 @@ impl Chat {
                     json!({ "type": "title", "title": self.title(), "sessionId": session_id }),
                 );
             }
+            HarnessEvent::Compacting { active } => {
+                let mut restored = None;
+                if let Ok(mut state) = self.state.lock() {
+                    if active {
+                        if state.status != Status::Compacting {
+                            state.ran_before_compact = state.status == Status::Running;
+                        }
+                        state.status = Status::Compacting;
+                    } else if state.status == Status::Compacting {
+                        state.status = if state.ran_before_compact { Status::Running } else { Status::Idle };
+                        state.ran_before_compact = false;
+                        restored = Some(state.status);
+                    }
+                }
+                self.publish(json!({ "type": "status", "status": self.status().as_str(), "runStartedAt": self.state.lock().ok().and_then(|s| s.run_started_at) }));
+                if restored.is_some() {
+                    self.refresh_context();
+                }
+            }
             HarnessEvent::Busy => {}
             HarnessEvent::Settled => {
                 if let Ok(mut state) = self.state.lock()
@@ -1753,6 +1799,7 @@ impl Chats {
                 published_prompts: std::collections::BTreeSet::new(),
                 usage: None,
                 continue_at: None,
+                ran_before_compact: false,
                 disposed_reason: None,
             }),
             log: Mutex::new(Log {

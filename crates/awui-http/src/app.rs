@@ -505,6 +505,7 @@ pub fn build_app(
         .route("/api/chats/{id}/config", axum::routing::patch(patch_chat_config))
         .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
         .route("/api/chats/{id}/rename", post(rename_chat))
+        .route("/api/chats/{id}/compact", post(compact_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
         .route("/api/chats/{id}/restart", axum::routing::post(restart_chat))
         .route("/api/chats/{id}/models/refresh", axum::routing::post(chat_models_refresh))
@@ -2133,6 +2134,17 @@ async fn send_message(
                 };
                 return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None);
             }
+        }
+    }
+    // The composer's "Compact" chip: compact before this prompt goes, and only then send it.
+    // Compaction reports its own failure as a notice; the message goes either way.
+    if body.get("compactFirst").and_then(Value::as_bool) == Some(true)
+        && matches!(chat.status(), awui_harness::chats::Status::Idle)
+        && chat.compact(None).is_ok()
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while chat.status() == awui_harness::chats::Status::Compacting && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     }
     // A run in progress refuses an ordinary prompt: the page offers steering, a follow-up, or a
@@ -6152,6 +6164,38 @@ async fn sessions_preview(State(state): State<AppState>, req: Request) -> Respon
 
 /// `PUT /api/chats/{id}/queue`: the whole next steering/follow-up queue.
 /// The harness publishes the accepted queue to every viewer, not just this caller.
+/// `POST /api/chats/{id}/compact { instructions? }`: compact the context, as the chip and
+/// `/compact` ask. The harness does the work; this answers 202 once it started.
+async fn compact_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let instructions = body.get("instructions").and_then(Value::as_str);
+    match chat.compact(instructions) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response(),
+        Err((status, code)) => {
+            let message = match code {
+                "busy" => "Compact only while idle",
+                "unsupported" => "Compact is not supported",
+                _ => "Compaction could not start",
+            };
+            error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None)
+        }
+    }
+}
+
 /// `POST /api/chats/{id}/rename { name }`: the title a person gives a chat. The harness's
 /// own session name is not touched; the reducer's title and the sidebar row are.
 async fn rename_chat(

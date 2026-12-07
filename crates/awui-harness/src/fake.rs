@@ -325,6 +325,21 @@ impl LiveChat for FakeChat {
     fn prompt(&self, text: String, source: Option<&'static str>) {
         FakeChat::prompt(self, text, source);
     }
+    /// A compaction is a status held long enough to see, then the reference's own notice.
+    fn compact(&self, instructions: Option<&str>) -> bool {
+        let tx = self.tx.clone();
+        let slow = instructions.map(|text| text.to_ascii_lowercase().contains("slow")).unwrap_or(false);
+        tokio::spawn(async move {
+            let _ = tx.send(HarnessEvent::Compacting { active: true });
+            tokio::time::sleep(if slow { Duration::from_millis(3000) } else { Duration::from_millis(250) }).await;
+            let _ = tx.send(HarnessEvent::Compacting { active: false });
+            let _ = tx.send(HarnessEvent::Notice {
+                level: NoticeLevel::Info,
+                text: "Compacted conversation".to_string(),
+            });
+        });
+        true
+    }
     fn stop(&self) {
         // The stand-in answers a script, not a run: there is nothing to interrupt.
     }
@@ -409,6 +424,9 @@ impl FakeChat {
         // A plan handed over for review, which the page draws as a card rather than a tool row.
         let planned = word(&text, "planned");
         let ratelimit = word(&text, "ratelimit");
+        // `bloat` pads the session to about two thirds of the window, so the compact chip appears.
+        let bloat = word(&text, "bloat");
+        let bloat_turns = std::sync::Arc::clone(&self.turns);
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
                 let _ = tx.send(event);
@@ -1174,6 +1192,21 @@ impl FakeChat {
                     details: None,
                 });
                 tokio::time::sleep(chunk_delay()).await;
+            }
+            if bloat {
+                bloat_turns.fetch_add(70, std::sync::atomic::Ordering::Relaxed);
+            }
+            if word(&text, "midcompact") {
+                // A compaction inside a run: live, then the run carries on. The status returns
+                // to running, as pi's does when it compacts and continues.
+                send(HarnessEvent::Compacting { active: true });
+                tokio::time::sleep(chunk_delay() * 60).await;
+                send(HarnessEvent::Compacting { active: false });
+                send(HarnessEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: "Compacted conversation automatically".to_string(),
+                });
+                tokio::time::sleep(chunk_delay() * 60).await;
             }
             send(HarnessEvent::AssistantStart {
                 model: Some(FAKE_MODEL.to_string()),
