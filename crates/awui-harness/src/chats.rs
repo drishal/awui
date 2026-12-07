@@ -1916,6 +1916,13 @@ impl Chats {
         parent.publish(json!({ "type": "task", "task": task }));
         child.send(brief);
         parent.publish_snapshot();
+        // The orchestrator watches the child, as the reference's task records do: its last
+        // answer line fills the parent's row, and the subscription is one of the child's viewers.
+        let watched = Arc::clone(&child);
+        tokio::spawn(async move {
+            let (_replay, mut rx, _head) = watched.subscribe(None);
+            while rx.recv().await.is_ok() {}
+        });
         Some(task)
     }
 
