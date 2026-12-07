@@ -1502,12 +1502,19 @@ impl FakeChat {
                     delta: chunk,
                 });
             }
-            let body = format!("{echo}\n\n- line 1 with **markdown**");
-            // "slow" streams many small chunks so a test can act while the run is live.
-            // A slow run streams one character at a time on a slower clock, so a test has a turn
-            // long enough to act inside: the reference's own `slow` sends forty chunks over 800 ms.
-            let chunk_size = if slow { 1 } else { 8 };
-            let delay = if slow { chunk_delay().max(Duration::from_millis(25)) } else { chunk_delay() };
+            // "slow" is the reference's long answer: sixty markdown lines, so the thread grows
+            // past the viewport and a test can act while the run goes (and scroll the prompt off).
+            let repeat = if slow { 60 } else { 1 };
+            let body = if repeat > 1 {
+                format!(
+                    "{echo}\n\n{}",
+                    (1..=repeat).map(|n| format!("- line {n} with **markdown**")).collect::<Vec<_>>().join("\n")
+                )
+            } else {
+                format!("{echo}\n\n- line 1 with **markdown**")
+            };
+            let chunk_size = if slow { 24 } else { 8 };
+            let delay = chunk_delay();
             for chunk in chunks(&body, chunk_size) {
                 if run_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
                     return;
@@ -1646,8 +1653,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_slow_run_streams_more_pieces_of_the_same_answer() {
-        // The prompt is the same in both runs, so only the pacing differs.
+    async fn a_slow_run_streams_the_reference_s_long_answer() {
+        // The reference's "slow" is a sixty-line answer: the thread grows past the viewport.
         let fast = run_script("hello there").await;
         let slow = run_script("hello there slow").await;
         let deltas = |events: &[HarnessEvent]| {
@@ -1666,11 +1673,10 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(
-            text(&slow),
-            text(&fast).replace("hello there", "hello there slow"),
-            "the same answer, in more pieces"
-        );
+        let slow_text = text(&slow);
+        assert!(slow_text.starts_with("Echo: hello there slow"));
+        assert!(slow_text.contains("- line 60 with **markdown**"), "sixty lines, as the reference writes");
+        assert!(!text(&fast).contains("- line 2 "), "a fast answer keeps one line");
     }
 
     #[test]
