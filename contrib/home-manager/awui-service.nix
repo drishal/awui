@@ -4,7 +4,9 @@ with lib;
 
 # Optional autostart for awui as a systemd user service, managed
 # declaratively by home-manager. Build the app first (`npm ci && npm run build`
-# in appDir); after pulling, rebuild and restart the unit.
+# in appDir); after pulling, rebuild and restart the unit. The Rust server is
+# one binary, so it needs no checkout: set `command` to its executable and the
+# unit runs that instead of Node.
 #            Status:     systemctl --user status awui
 #            Logs:       journalctl --user -u awui -n 20
 #            Restart:    systemctl --user restart awui
@@ -154,6 +156,17 @@ in
       description = "config.yml keys merged over the mesh block (recursively; extraConfig wins). Declaring it makes the file a home-manager symlink that the Settings dialog never writes, so user settings belong here. A key or token does not: the rendered file is world-readable in /nix/store, so give it to environmentFiles instead.";
     };
 
+    command = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "awui-serve";
+      description = ''
+        An executable to start instead of the checkout's Node entry point — the
+        Rust server's binary, for instance (`awui-serve`). When set, `appDir`
+        is only used for the config it renders.
+      '';
+    };
+
     environmentFiles = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -205,7 +218,10 @@ in
           ConditionPathExists = "${appDir}/dist/server/server/index.js";
         };
         Service = {
-          ExecStart = "${lib.getExe pkgs.nodejs} ${appDir}/dist/server/server/index.js";
+          ExecStart =
+            if cfg.command == null
+            then "${lib.getExe pkgs.nodejs} ${appDir}/dist/server/server/index.js"
+            else cfg.command;
           WorkingDirectory = appDir;
           # Port, host and the login come from ~/.config/awui/config.yml; anything set here
           # would override that file.

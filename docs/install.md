@@ -180,6 +180,15 @@ git pull && npm ci && npm run build && systemctl --user restart awui   # update
 
 `npm start` keeps working either way.
 
+## The modules and a package under another name
+
+Both modules start whatever `getExe package` finds, and the home-manager one
+runs a checkout's Node entry point. A package whose executable is named
+differently — the Rust server's `awui-serve` — needs no change to its insides:
+give the package `meta.mainProgram = "awui-serve"`, or name the binary with
+`services.awui.command`. The home-manager module takes the same option to
+start a single binary instead of Node.
+
 ## Secrets on NixOS and home-manager
 
 Neither Nix module takes a key as a Nix value. A rendered `config.yml` lands in

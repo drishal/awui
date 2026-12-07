@@ -174,6 +174,20 @@ in
       example = "pkgs.awui";
       # A checkout built with `npm ci && npm run build` also works: it must
       # provide bin/awui (meta.mainProgram "awui"), which runs the server.
+      # The Rust server is the same program under another name: its package
+      # provides bin/awui-serve, so either set `meta.mainProgram = "awui-serve"`
+      # in that package or name the executable with `services.awui.command`.
+    };
+
+    command = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "awui-serve";
+      description = ''
+        The executable to start, when it is not the one `getExe` finds in
+        `package`. The Rust server's binary is `awui-serve`; a package that
+        says `meta.mainProgram = "awui-serve"` needs nothing here.
+      '';
     };
 
     user = mkOption {
@@ -297,7 +311,10 @@ in
           User = cfg.user;
           Group = cfg.group;
           # Port, host, and the mesh come from the rendered config.yml.
-          ExecStart = "${getExe cfg.package}";
+          ExecStart =
+            if cfg.command == null
+            then "${getExe cfg.package}"
+            else "${cfg.package}/bin/${cfg.command}";
           Environment = [
             "AWUI_CONFIG_DIR=/etc/awui"
             "AWUI_STATE_DIR=${cfg.stateDir}"
