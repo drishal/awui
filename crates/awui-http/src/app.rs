@@ -2001,7 +2001,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
                 let workspace = WorkspaceInfo {
                     id: awui_core::workspaces::workspace_id(&real),
                     path: real.to_string_lossy().to_string(),
-                    name: real.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+                    name: real.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(), direnv: None,
                 };
                 if !projects.iter().any(|project| project.id == workspace.id) {
                     projects.push(workspace.clone());
@@ -5124,16 +5124,23 @@ async fn direnv_allow(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    // Approving writes the user's own direnv consent (~/.local/share/direnv/allow), the same
+    // file `direnv allow` asks for in a terminal, so it takes the grant that manages projects.
+    let path = std::path::Path::new(&workspace.path);
+    if !awui_core::direnv::state_of(path).blocked {
+        return error_response(StatusCode::CONFLICT, "not_blocked", "No blocked .envrc here", None);
     }
-    // A project's .envrc is not evaluated by this port yet: nothing is ever blocked.
-    error_response(
-        StatusCode::CONFLICT,
-        "not_blocked",
-        "No blocked .envrc here",
-        None,
-    )
+    if !awui_core::direnv::allow(path) {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "direnv_failed", "direnv allow did not run", None);
+    }
+    match workspace_of(&state, &id).await {
+        Ok(fresh) => Json(fresh).into_response(),
+        Err(response) => response,
+    }
 }
 
 /// `PUT /api/workspaces/{id}/icon`: a person's pick for a project's icon, the same on every
@@ -5477,16 +5484,23 @@ async fn chat_git(
         .ok_or(())
     {
         Ok(mut reading) => {
-            // The direnv state rides along in the same answer; it is not ported yet, and
-            // the client treats an absent one as "nothing to say".
+            // The direnv state rides along in the same answer (the composer's direnv row),
+            // so the page needs no second fetch for it.
+            let direnv = awui_core::direnv::state_of(std::path::Path::new(&chat.workspace.path));
             if let Some(object) = reading.as_object_mut() {
-                object.insert("direnv".to_string(), Value::Null);
+                object.insert(
+                    "direnv".to_string(),
+                    if direnv.is_empty() { Value::Null } else { serde_json::to_value(&direnv).unwrap_or(Value::Null) },
+                );
             }
             Json(reading).into_response()
         }
         // A folder that is not a repository is a reading, not a refusal: the reference
         // answers `status: null` with 200, and the composer draws "no changes" from it.
-        Err(_) => Json(json!({ "status": null, "direnv": null })).into_response(),
+        Err(_) => {
+            let direnv = awui_core::direnv::state_of(std::path::Path::new(&chat.workspace.path));
+            Json(json!({ "status": null, "direnv": if direnv.is_empty() { Value::Null } else { serde_json::to_value(&direnv).unwrap_or(Value::Null) } })).into_response()
+        }
     }
 }
 

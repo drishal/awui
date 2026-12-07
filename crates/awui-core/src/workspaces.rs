@@ -19,6 +19,11 @@ pub struct WorkspaceInfo {
     pub id: String,
     pub path: String,
     pub name: String,
+    /// The project's direnv state rides along so the composer and the start screen can
+    /// offer to allow a blocked `.envrc`; absent when there is none. Only the state is
+    /// read (direnvState): evaluating the `.envrc` is a spawn's business.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direnv: Option<crate::direnv::DirenvState>,
 }
 
 /// One directory row of the folder picker.
@@ -66,6 +71,12 @@ pub struct Workspaces {
     roots: Vec<PathBuf>,
     home: PathBuf,
     opened: Mutex<Vec<WorkspaceInfo>>,
+}
+
+/// A project as every client names it, with its `.envrc` state in the same answer.
+fn with_direnv(info: WorkspaceInfo) -> WorkspaceInfo {
+    let state = crate::direnv::state_of(Path::new(&info.path));
+    WorkspaceInfo { direnv: (!state.is_empty()).then_some(state), ..info }
 }
 
 impl Workspaces {
@@ -153,11 +164,12 @@ impl Workspaces {
             .map(|n| n.to_string_lossy().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| real.to_string_lossy().to_string());
-        Ok(self.remember(WorkspaceInfo {
+        Ok(self.remember(with_direnv(WorkspaceInfo {
             id,
             path: real.to_string_lossy().to_string(),
             name,
-        }))
+            direnv: None,
+        })))
     }
 
     fn remember(&self, info: WorkspaceInfo) -> WorkspaceInfo {
@@ -197,7 +209,7 @@ impl Workspaces {
                 "The project folder changed; open its new location again",
             ));
         }
-        Ok(self.remember(info))
+        Ok(self.remember(with_direnv(info)))
     }
 
     /// One folder's entries, or the configured roots when no folder is named.

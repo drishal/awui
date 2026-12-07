@@ -393,7 +393,7 @@ mod tests {
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
             id: "w".to_string(),
             path: scratch.path.to_string_lossy().to_string(),
-            name: "scratch".to_string(),
+            name: "scratch".to_string(), direnv: None,
         });
         chat.send("hello hermes");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);

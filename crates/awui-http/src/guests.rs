@@ -562,7 +562,7 @@ mod tests {
         WorkspaceInfo {
             id: "w".into(),
             path: "/tmp".into(),
-            name: "tmp".into(),
+            name: "tmp".into(), direnv: None,
         }
     }
 

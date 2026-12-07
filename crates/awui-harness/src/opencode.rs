@@ -615,7 +615,7 @@ mod tests {
         unsafe { std::env::set_var("OPENCODE_URL",&url); std::env::set_var("OPENCODE_SERVER_PASSWORD",password); }
         let adapter = OpenCodeAdapter::new();
         let chats = Chats::new();
-        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into() });
+        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(), direnv: None });
         chat.send("delegate");
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(3);
         while std::time::Instant::now()<deadline {
@@ -648,7 +648,7 @@ mod tests {
         unsafe { std::env::set_var("OPENCODE_URL",&url); std::env::set_var("OPENCODE_SERVER_PASSWORD","awui-test"); }
         let adapter = OpenCodeAdapter::new();
         let chats = crate::chats::Chats::new();
-        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into() });
+        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(), direnv: None });
         chat.send("hello opencode");
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
         while std::time::Instant::now()<deadline {

@@ -4,6 +4,7 @@
 pub mod chat_search;
 pub mod checkpoints;
 pub mod config;
+pub mod direnv;
 pub mod platform;
 pub mod pressure;
 pub mod git_status;

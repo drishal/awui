@@ -807,7 +807,7 @@ mod tests {
         awui_core::workspaces::WorkspaceInfo {
             id: "w".to_string(),
             path: dir.to_string_lossy().to_string(),
-            name: "scratch".to_string(),
+            name: "scratch".to_string(), direnv: None,
         }
     }
 
