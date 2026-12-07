@@ -11,6 +11,9 @@ export interface FakeHerdr {
 export async function startFakeHerdr(socket: string, agents: () => unknown[], onCall?: (call: FakeHerdr["calls"][number]) => void): Promise<FakeHerdr> {
   const calls: FakeHerdr["calls"] = [];
   const server = net.createServer((conn) => {
+    // A client that hangs up before this reply lands is normal (awui asks with a one-second bound):
+    // the write then fails on a closed pipe, which must not take the test runner with it.
+    conn.on("error", () => undefined);
     let buf = "";
     conn.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -26,7 +29,7 @@ export async function startFakeHerdr(socket: string, agents: () => unknown[], on
           : req.method.startsWith("pane.report") || (req.method === "agent.focus" && listed.some((a) => a.pane_id === req.params.target))
             ? { id: req.id, result: { type: "ok" } }
             : { id: req.id, error: { code: "pane_not_found", message: "no such pane" } };
-      conn.end(`${JSON.stringify(reply)}\n`);
+      if (!conn.destroyed) conn.end(`${JSON.stringify(reply)}\n`);
     });
   });
   await new Promise<void>((resolve) => server.listen(socket, resolve));
