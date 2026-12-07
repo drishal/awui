@@ -839,7 +839,9 @@ function SectionList({
       <Collapse open={open} unfurl>
         {/* The section's own class rides the rows' list too: the wash lives here, and a test (and a theme) can
             name the list a highlight travels in. */}
-        <ul className={`session-sublist ${className}`}>
+        {/* The section's own class rides the rows' list (the wash lives here), except a project's: its class
+            marks the group itself, and a second copy would count the folder twice. */}
+        <ul className={`session-sublist${className === "inbox-project" ? "" : ` ${className}`}`}>
           <ActiveWash />
           {sessions.map(row)}
         </ul>
