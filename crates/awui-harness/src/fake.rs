@@ -48,6 +48,9 @@ pub struct FakeAdapter {
     /// Each session's items as this adapter recorded them: a restart of the same session reads
     /// them back, which is the whole point of a restart.
     sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>,
+    /// Each session's folder and last activity, so a closed chat is still a session the list can
+    /// resume (the reference fake keeps its sessions the same way).
+    meta: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, i64)>>>,
 }
 
 impl Default for FakeAdapter {
@@ -56,6 +59,7 @@ impl Default for FakeAdapter {
             id: "fake".to_string(),
             display_name: "Fake".to_string(),
             sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -79,6 +83,7 @@ impl FakeAdapter {
             id: id.unwrap_or("fake").to_string(),
             display_name: display_name.unwrap_or("Fake").to_string(),
             sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -120,6 +125,14 @@ impl FakeAdapter {
             rx,
         )
     }
+}
+
+/// The epoch in milliseconds, for a session row's own last activity.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn new_session_id() -> String {
@@ -251,6 +264,29 @@ impl Adapter for FakeAdapter {
             .and_then(|sessions| sessions.get(native_id).cloned())
             .unwrap_or_default()
     }
+    fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
+        let meta = self.meta.lock().ok().map(|m| m.clone()).unwrap_or_default();
+        let sessions = self.sessions.lock().ok().map(|s| s.clone()).unwrap_or_default();
+        let mut rows: Vec<crate::types::SessionRow> = meta
+            .into_iter()
+            .filter(|(_, (cwd, _))| {
+                let path = std::path::Path::new(cwd);
+                roots.iter().any(|root| path.starts_with(root))
+            })
+            .map(|(native_id, (cwd, at))| {
+                let title = sessions
+                    .get(&native_id)
+                    .and_then(|items| items.iter().find(|item| item.get("kind").and_then(serde_json::Value::as_str) == Some("user")))
+                    .and_then(|item| item.get("text").and_then(serde_json::Value::as_str))
+                    .unwrap_or("New chat")
+                    .to_string();
+                crate::types::SessionRow { native_id, title, cwd: Some(cwd), updated_at: Some(at) }
+            })
+            .collect();
+        rows.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)));
+        rows.truncate(limit);
+        rows
+    }
     fn open(
         &self,
         resume: Option<&str>,
@@ -258,6 +294,9 @@ impl Adapter for FakeAdapter {
     ) -> (Box<dyn LiveChat>, mpsc::UnboundedReceiver<HarnessEvent>) {
         let (mut chat, rx) = FakeAdapter::open(self, resume);
         chat.cwd = cwd.to_string_lossy().to_string();
+        if let Ok(mut meta) = self.meta.lock() {
+            meta.insert(chat.native_id.clone(), (chat.cwd.clone(), now_millis()));
+        }
         // What this session says is kept on the adapter, so a restart of it reads the
         // conversation back — the reference's fake keeps `this.sessions` the same way.
         chat.record_into = Some(std::sync::Arc::clone(&self.sessions));
@@ -459,6 +498,11 @@ impl FakeChat {
             }
         }
         self.turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut meta) = self.adapter.meta.lock()
+            && let Some((_, at)) = meta.get_mut(&self.native_id)
+        {
+            *at = now_millis();
+        }
         let says_tool = word(&text, "tool") || word(&text, "big");
         // An edit of a project file, with the old and new text a diff is built from.
         let edits = word(&text, "edit");
@@ -505,6 +549,8 @@ impl FakeChat {
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let model_name = self.model_name();
+        let record_answer = record.clone();
+        let session_answer = session.clone();
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
                 let _ = tx.send(event);
@@ -1534,6 +1580,19 @@ impl FakeChat {
                 // The reference fake's own price, so a report has something real to add up.
                 cost: Some((1200 + output * 5) as f64 / 1_000_000.0),
             };
+            if let Some(into) = &record_answer
+                && let Ok(mut sessions) = into.lock()
+            {
+                let items = sessions.entry(session_answer.clone()).or_default();
+                items.push(serde_json::json!({
+                    "kind": "assistant",
+                    "id": format!("fake-assistant-{}", items.len()),
+                    "text": body,
+                    "thinking": thinking,
+                    "streaming": false,
+                    "at": now_millis(),
+                }));
+            }
             send(HarnessEvent::AssistantEnd {
                 text: body,
                 thinking,
