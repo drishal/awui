@@ -837,7 +837,9 @@ function SectionList({
         )}
       </div>
       <Collapse open={open} unfurl>
-        <ul className="session-sublist">
+        {/* The section's own class rides the rows' list too: the wash lives here, and a test (and a theme) can
+            name the list a highlight travels in. */}
+        <ul className={`session-sublist ${className}`}>
           <ActiveWash />
           {sessions.map(row)}
         </ul>
@@ -885,6 +887,9 @@ const WASH_FOLLOW_FRAMES = 120;
 // Where the highlight was last drawn, across section lists: a row that changes category is a new node under a
 // new head, and the effect order can land the arriving wash before the leaving one hands its box over.
 let lastWash: Box | null = null;
+// While the wash left behind by a category change is gliding to its row in another list, the arriving list's
+// wash waits its turn: two highlights travelling at once read as two highlights.
+let washTravellingUntil = 0;
 
 function ActiveWash() {
   const ref = useRef<HTMLLIElement>(null);
@@ -914,6 +919,9 @@ function ActiveWash() {
     }
     return null;
   };
+  // When this list's row left. The row that becomes open may be marked a render later (the chat it opens
+  // loads first); until then the wash keeps its box, ready to carry it across.
+  const leavingSince = useRef(0);
   const stopFollowing = () => {
     if (following.current !== null) cancelAnimationFrame(following.current);
     following.current = null;
@@ -927,11 +935,40 @@ function ActiveWash() {
     // and the wash must not keep painting the one it had.
     const laidOut = row ? row.getBoundingClientRect() : null;
     if (!row || !laidOut || laidOut.height < 1 || laidOut.width < 1) {
+      // The open row left this list: the highlight is one thing across the inbox's lists, so this wash carries
+      // itself to the row that is open now (it is still the same box on screen), then the arriving list's wash
+      // takes over. Without a new row (a fold, a close) it simply goes.
+      if (previous.current.row && leavingSince.current === 0) leavingSince.current = Date.now();
+      const waiting = previous.current.row && Date.now() - leavingSince.current < 800;
+      const target = waiting ? document.querySelector<HTMLElement>('.unified-session-list .session[aria-current="true"]') : null;
+      const targetBox = target && !list.contains(target) ? target.getBoundingClientRect() : null;
+      if (target && targetBox && targetBox.height >= 1) {
+        el.hidden = false;
+        const from = previous.current.box;
+        place(el, target);
+        el.dataset.moved = "true";
+        washTravellingUntil = Date.now() + 520;
+        const run = glide(from ?? targetBox, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
+        if (run) void run.finished.then(() => { el.hidden = true; }).catch(() => undefined);
+        else el.hidden = true;
+        previous.current = { row: null, box: null };
+        leavingSince.current = 0;
+        stopFollowing();
+        return;
+      }
+      if (waiting) {
+        // Not yet known where it goes: stay hidden, and keep the box for the render that says.
+        el.hidden = true;
+        stopFollowing();
+        return;
+      }
       el.hidden = true;
       // Its last visible box wanted the row where it was. A different list's wash, the one whose row the click
       // just carried, claims it in `land`: the highlight is one thing across this list's siblings, not one per
       // list, so it travels instead of two of them being on the page at once.
       handoff("session-active", previous.current.box);
+      previous.current = { row: null, box: null };
+      leavingSince.current = 0;
       stopFollowing();
       return;
     }
@@ -946,7 +983,8 @@ function ActiveWash() {
     // The list the open row left hands its last box over (`handoff`): this list's wash has no row of its own to
     // start from, and the carried box (or where the highlight was last drawn) is where it travels from.
     const carried = peekBox("session-active") ?? lastWash;
-    const fromBox = from.row && from.row !== row && from.box && onscreen(from.box) ? from.box : carried && onscreen(carried) ? carried : null;
+    const travelling = Date.now() < washTravellingUntil;
+    const fromBox = travelling ? null : from.row && from.row !== row && from.box && onscreen(from.box) ? from.box : carried && onscreen(carried) ? carried : null;
     if (fromBox) {
       el.dataset.moved = "true";
       // The wash was already somewhere visible, and it belongs to a different row now: glide from there. If that
@@ -1168,7 +1206,9 @@ function ProjectGroupView({
         </button>
       </div>
       <Collapse open={open} unfurl>
-        <ul className="session-sublist">
+        {/* The section's own class rides the rows' list too: the wash lives here, and a test (and a theme) can
+            name the list a highlight travels in. */}
+        <ul className={`session-sublist ${className}`}>
           <ActiveWash />
           {rows}
           {sessions.length === 0 ? <li className="sidebar-note">No sessions here yet</li> : null}
