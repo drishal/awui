@@ -9,7 +9,7 @@ use tokio::sync::{Notify, mpsc::UnboundedSender};
 use crate::http;
 use crate::opencode_messages as messages;
 use crate::opencode_updates as updates;
-use crate::types::{Adapter, Capabilities, HarnessEvent, LiveChat, NoticeLevel, SessionRow, TodoItem};
+use crate::types::{Adapter, Capabilities, HarnessEvent, HarnessStatus, LiveChat, NoticeLevel, SessionRow, TodoItem};
 
 #[derive(Clone)]
 struct Connection { child: Arc<Mutex<Option<Child>>>, base: http::Base, password: String }
@@ -160,6 +160,23 @@ impl Adapter for OpenCodeAdapter {
             supports_project_folders:true, web_only:false,
         }
     }
+    /// A registered adapter is available: the server would not have started a chat with it
+    /// otherwise, and a menu that hides it would offer no way to reach the running server.
+    fn status(&self) -> HarnessStatus {
+        HarnessStatus {
+            id: self.id.clone(),
+            display_name: self.display_name.clone(),
+            available: true,
+            version: Some("opencode".to_string()),
+            version_detail: None,
+            reason: None,
+            warnings: Vec::new(),
+            capabilities: self.capabilities(),
+            overrides: serde_json::Map::new(),
+            accent: "link".to_string(),
+        }
+    }
+
     fn default_model(&self, cwd: &std::path::Path) -> Option<Value> {
         let connection = self.connect(cwd)?;
         let catalog = wait_catalog(&connection, &cwd.to_string_lossy())?;

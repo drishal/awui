@@ -539,8 +539,11 @@ fn display_name_of(id: &str) -> &'static str {
 /// The harness rows in the person's configured order: the fake when selected, and
 /// every other harness as unavailable until its adapter is ported.
 fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessStatus> {
+    // The reference's accent palette, one per harness in order: two harnesses that share a
+    // colour are indistinguishable in the sidebar's marks and menu.
+    const ACCENTS: [&str; 7] = ["link", "thinking", "orange", "info", "rare", "brown", "ok"];
     let mut rows = Vec::new();
-    for id in ids {
+    for (index, id) in ids.iter().enumerate() {
         if let Some(adapter) = adapters.iter().find(|adapter| adapter.id() == id.as_str()) {
             let mut status = adapter.status();
             // The names the reference's stand-ins carry: the page shows them in the harness
@@ -550,6 +553,7 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
                 "fake-b" => "Fake B".to_string(),
                 _ => adapter.display_name().to_string(),
             };
+            status.accent = ACCENTS[index % ACCENTS.len()].to_string();
             rows.push(status);
             continue;
         }
@@ -563,7 +567,7 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
             warnings: Vec::new(),
             capabilities: Capabilities::default(),
             overrides: serde_json::Map::new(),
-            accent: "muted".to_string(),
+            accent: ACCENTS[index % ACCENTS.len()].to_string(),
         });
     }
     rows

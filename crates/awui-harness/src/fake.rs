@@ -60,6 +60,19 @@ impl Default for FakeAdapter {
     }
 }
 
+/// The stand-ins' capabilities: Fake B is the deliberately incapable one the suite switches to
+/// (no steering, no rewind, no permission picker, no resume command), as the reference's is.
+fn fake_capabilities(id: &str) -> Capabilities {
+    let mut caps = Capabilities::default();
+    if id == "fake-b" {
+        caps.supports_steer = false;
+        caps.supports_rewind = false;
+        caps.supports_permission_mode = false;
+        caps.supports_resume_command = false;
+    }
+    caps
+}
+
 impl FakeAdapter {
     pub fn new(id: Option<&str>, display_name: Option<&str>) -> Self {
         Self {
@@ -79,7 +92,7 @@ impl FakeAdapter {
             version_detail: None,
             reason: None,
             warnings: Vec::new(),
-            capabilities: Capabilities::default(),
+            capabilities: fake_capabilities(&self.id),
             overrides: serde_json::Map::new(),
             accent: "link".to_string(),
         }
@@ -97,6 +110,7 @@ impl FakeAdapter {
                 tx,
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 asks: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                run_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 turns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 cwd: String::new(),
                 queues: std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), Vec::new()))),
@@ -198,6 +212,9 @@ pub struct FakeChat {
     /// The approvals this run is waiting on, as (request id, tool name): two when the prompt
     /// says "twice", so a client can stack them.
     asks: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// A stop the script honours: each prompt takes a generation, and a stop moves it on so
+    /// the streamed answer stops where it is, as a real harness's does.
+    run_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// How many turns this chat has run, which its scripted context reading counts messages from.
     turns: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Where the chat works: a delegation's transcripts are files inside it.
@@ -218,7 +235,7 @@ impl Adapter for FakeAdapter {
         &self.display_name
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        fake_capabilities(&self.id)
     }
     fn status(&self) -> HarnessStatus {
         FakeAdapter::status(self)
@@ -356,7 +373,8 @@ impl LiveChat for FakeChat {
         true
     }
     fn stop(&self) {
-        // The stand-in answers a script, not a run: there is nothing to interrupt.
+        // A long scripted answer stops where it is; the chat's own abort settles the run.
+        self.run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     fn respond(&self, request_id: &str, answer: serde_json::Value) {
         // A request the run raised is answered: the run carries on and says what was chosen, as
@@ -471,6 +489,8 @@ impl FakeChat {
         let bloat = word(&text, "bloat");
         let bloat_turns = std::sync::Arc::clone(&self.turns);
         let asks = std::sync::Arc::clone(&self.asks);
+        let run_gen = std::sync::Arc::clone(&self.run_gen);
+        let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
                 let _ = tx.send(event);
@@ -1475,6 +1495,9 @@ impl FakeChat {
             let chunk_size = if slow { 1 } else { 8 };
             let delay = if slow { chunk_delay().max(Duration::from_millis(25)) } else { chunk_delay() };
             for chunk in chunks(&body, chunk_size) {
+                if run_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                    return;
+                }
                 tokio::time::sleep(delay).await;
                 send(HarnessEvent::AssistantDelta {
                     field: DeltaField::Text,
