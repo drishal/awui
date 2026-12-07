@@ -370,6 +370,11 @@ impl LiveChat for FakeChat {
     /// and prompts, with the reference's per-model figures and pricing.
     fn usage(&self) -> Option<serde_json::Value> {
         let steps = self.steps.load(std::sync::atomic::Ordering::Relaxed) as f64;
+        // A command answered without a model call has no usage to report: the panel stays
+        // empty rather than drawing zero-filled token sections.
+        if steps == 0.0 {
+            return None;
+        }
         let turns = self.turns.load(std::sync::atomic::Ordering::Relaxed) as f64;
         let model = self.model_name();
         let varied = self.usagevary.load(std::sync::atomic::Ordering::Relaxed);
@@ -522,7 +527,13 @@ impl FakeChat {
                 items.push(serde_json::json!({ "kind": "user", "id": format!("fake-user-{}", items.len()), "text": text, "at": 0 }));
             }
         }
-        let turn_index = self.turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // A harness command is no user turn: the session's own count follows the reference's
+        // user messages, which a `/command` answered by the harness never adds.
+        let turn_index = if text.trim_start().starts_with('/') {
+            self.turns.load(std::sync::atomic::Ordering::Relaxed)
+        } else {
+            self.turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        };
         let lower = text.to_ascii_lowercase();
         if lower.contains("priced") {
             self.priced.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -531,6 +542,9 @@ impl FakeChat {
             self.usagevary.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let steps = std::sync::Arc::clone(&self.steps);
+        // A harness command answered without a model call is no assistant record: the panel's
+        // token sections stay empty, as the reference's session reading leaves them.
+        let command_turn = text.trim_start().starts_with('/');
         if let Ok(mut meta) = self.adapter.meta.lock()
             && let Some((_, at)) = meta.get_mut(&self.native_id)
         {
@@ -589,7 +603,9 @@ impl FakeChat {
             let send = |event: HarnessEvent| {
                 // The reference's usage reading counts assistant messages; a tool call is one,
                 // and so is every answer (a thought's own closing frame included).
-                if matches!(event, HarnessEvent::ToolStart { .. } | HarnessEvent::AssistantEnd { .. }) {
+                if !command_turn
+                    && matches!(event, HarnessEvent::ToolStart { .. } | HarnessEvent::AssistantEnd { .. })
+                {
                     steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 let _ = tx.send(event);
