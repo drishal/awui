@@ -138,6 +138,14 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// A 96x64 gradient, base64: what a read of a picture returns, so a row can show one
+/// without a file on disk (the reference fake's own picture).
+const FAKE_PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABgElEQVR42u2axU4YYRRGZ+aJkOL2oS1awV36DoXiTgvF3d2lr8i9DU0Ii9mwm5zkZJJvezM5OYs/StEPI1X9RpoG0vQz3Rn84AxlaNjI1EiWM5qtMSNH40auJnI1medM5WuqQNMFmil0ZoucOemXUazfRonmS7RQqoUy/THKtViupQpn+aOz8kmrRqXWqpz1am0YNdo0arVVq+06Z+ezs/tFe1+d/W/OQb0OjQYdGY06btRJk06adWq06KxF563ORZtz2a4ro0PXRqduunRrdOvO6NF9jx56ncc+5+m7/kZBGARh+P8bMt/MiHPEz4hzxM+Ic8TPiHPETySNpN8r6SgIovAfwasv82UiaSSNpJE0JU1JI+kES5reiZ1IGkkjaSRNSVPSSDrBkqZ3YieSRtJIGklT0pQ0kk6wpOmd2ImkkTSSRtKUNCWNpBMsaXondiJpJI2kkTQlTUkjad5J806anwVJI2kkTUlT0kiad9K8k2YiaSSNpClpShpJJ2I+A0OQky/bHAHCAAAAAElFTkSuQmCC";
+
+/// Thinking with one labelled fence and one without: the code header names a language it
+/// has, and is absent when it has none.
+const FENCED_THOUGHT: &str = "Comparing the two definitions:\n\n```nix\nservices.udev.extraRules = ''\n  SUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_MODEL}==\"ACCENTUM_Plus\"\n'';\n```\n\nThe rule on its own says the same:\n\n```\nSUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_MODEL}==\"ACCENTUM_Plus\"\n```\n\nEither form works.";
+
 fn new_session_id() -> String {
     let bytes: [u8; 8] = rand::random();
     format!(
@@ -1085,6 +1093,190 @@ impl FakeChat {
                 send(HarnessEvent::Settled);
                 return;
             }
+            // The tool-card suite's own scripts: a run long enough to fold, a failed command,
+            // forty lines of output, a picture result, and two kinds of thought at the card's
+            // edges.
+            if word(&text, "manycalls") {
+                for n in 1..=12 {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: format!("fake-part-{n}"),
+                        name: "read".to_string(),
+                        args: serde_json::json!({ "path": format!("src/part-{n}.ts") }),
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: format!("fake-part-{n}"),
+                        output: format!("// part {n}"),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                }
+            }
+            if word(&text, "toolfail") {
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-fail-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm run e2e" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-fail-1".to_string(),
+                    output: "Error: port 4791 is already in use\n    at Server.setupListenHandle".to_string(),
+                    is_error: true,
+                    details: Some(serde_json::json!({ "exit": 1 })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if word(&text, "longlog") {
+                let output = (1..=40)
+                    .map(|n| format!("build step {n} done"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-long-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm run build" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-long-1".to_string(),
+                    output,
+                    is_error: false,
+                    details: Some(serde_json::json!({ "exit": 0 })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if word(&text, "imagecall") {
+                // A read of a picture: the text line a harness prints, and the image block itself.
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-image-1".to_string(),
+                    name: "read".to_string(),
+                    args: serde_json::json!({ "path": "docs/screenshots/usage.png" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolImages {
+                    tool_call_id: "fake-image-1".to_string(),
+                    images: vec![crate::types::InlineImage {
+                        mime_type: "image/png".to_string(),
+                        data: FAKE_PICTURE.to_string(),
+                    }],
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-image-1".to_string(),
+                    output: "Read image file [image/png]".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if word(&text, "tailthought") {
+                // A call, then a thought as the run's last word: the card's tail is a thought.
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-tail-thought".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "git push" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-tail-thought".to_string(),
+                    output: "To github.com:drishal/awui\n   a1b2c3..d4e5f6  test -> test".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                let thought = "Pushed successfully. Summarize briefly.";
+                send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
+                for chunk in chunks(thought, 3) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta {
+                        field: DeltaField::Thinking,
+                        delta: chunk,
+                    });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: String::new(),
+                    thinking: thought.to_string(),
+                    error: None,
+                    usage: None,
+                });
+                tokio::time::sleep(chunk_delay() * 4).await;
+            }
+            if word(&text, "labeledthought") {
+                // One labelled fence and one without: the header band names a language only
+                // when the fence has one.
+                let calls = [
+                    ("ls -l /sys/class/sound/card0", "card0 -> ../../devices/usb5/5-1.1/5-1.1:1.1/sound/card0"),
+                    ("udevadm info /sys/class/sound/card0", "E: ID_MODEL=ACCENTUM_Plus"),
+                ];
+                for (n, (command, output)) in calls.iter().enumerate() {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: format!("fake-labeled-{n}"),
+                        name: "bash".to_string(),
+                        args: serde_json::json!({ "command": command }),
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: format!("fake-labeled-{n}"),
+                        output: output.to_string(),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    if n == 0 {
+                        send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
+                        for chunk in chunks(FENCED_THOUGHT, 6) {
+                            tokio::time::sleep(chunk_delay()).await;
+                            send(HarnessEvent::AssistantDelta {
+                                field: DeltaField::Thinking,
+                                delta: chunk,
+                            });
+                        }
+                        send(HarnessEvent::AssistantEnd {
+                            text: String::new(),
+                            thinking: FENCED_THOUGHT.to_string(),
+                            error: None,
+                            usage: None,
+                        });
+                        tokio::time::sleep(chunk_delay()).await;
+                    }
+                }
+            }
+            if word(&text, "e2eprogress") {
+                // Playwright's line reporter: the total first, then each test as it starts,
+                // with the failure numbered as it lands.
+                let mut lines: Vec<String> = vec!["Running 8 tests using 1 worker".to_string(), String::new()];
+                let mut updates: Vec<String> = Vec::new();
+                for n in 1..=8 {
+                    lines.push(format!("[{n}/8] [chromium] › tests/e2e/tabs.spec.ts:{}:1 › case {n}", n * 10));
+                    if n == 4 {
+                        lines.push("  1) [chromium] › tests/e2e/tabs.spec.ts:30:1 › case 3 ─────".to_string());
+                    }
+                    updates.push(lines.join("\n"));
+                }
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-e2e-progress".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npx playwright test tests/e2e/tabs.spec.ts" }),
+                });
+                for update in &updates {
+                    tokio::time::sleep(chunk_delay() * 10).await;
+                    send(HarnessEvent::ToolUpdate {
+                        tool_call_id: "fake-e2e-progress".to_string(),
+                        output: update.clone(),
+                        details: None,
+                    });
+                }
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-e2e-progress".to_string(),
+                    output: format!("{}\n\n  1 failed\n  7 passed (12.0s)", lines.join("\n")),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
             if word(&text, "contended") {
                 // pi's refusal while a run is going, verbatim: the run is not recorded.
                 let message = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
@@ -1314,23 +1506,24 @@ impl FakeChat {
                     .collect();
                 let mut so_far = String::new();
                 send(HarnessEvent::ToolStart {
-                    tool_call_id: "fake-call-1".to_string(),
+                    tool_call_id: "fake-tick-1".to_string(),
                     name: "bash".to_string(),
                     args: serde_json::json!({ "command": "npm test" }),
                 });
+                tokio::time::sleep(chunk_delay() * 2).await;
                 for line in &lines {
-                    tokio::time::sleep(chunk_delay()).await;
                     so_far.push_str(line);
                     so_far.push('\n');
                     send(HarnessEvent::ToolUpdate {
-                        tool_call_id: "fake-call-1".to_string(),
+                        tool_call_id: "fake-tick-1".to_string(),
                         output: format!("{line}\n"),
                         details: None,
                     });
+                    tokio::time::sleep(chunk_delay() * 10).await;
                 }
                 let final_output = format!("{so_far}\n Tests  6 passed (6)");
                 send(HarnessEvent::ToolEnd {
-                    tool_call_id: "fake-call-1".to_string(),
+                    tool_call_id: "fake-tick-1".to_string(),
                     output: final_output,
                     is_error: false,
                     details: None,
@@ -1372,14 +1565,19 @@ impl FakeChat {
                     });
                     tokio::time::sleep(chunk_delay()).await;
                 }
+                // The reference's own three-second hold, so a test can measure the tail of a live card.
+                tokio::time::sleep(chunk_delay() * 100).await;
             }
             if word(&text, "slowthought") {
                 // A thought read out slowly, then a command: the row is open while it streams
                 // and folds once the call starts. The bold word stays in the summary preview.
                 let thought = "Looking for the card's **model**, then its driver, before running the command.";
                 send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
-                for chunk in chunks(thought, 3) {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                // Read out slowly (the reference's factor 8): six pieces, each a longer beat, so a
+                // test can watch the thought unfold before the call folds it away.
+                let size = thought.chars().count().div_ceil(6);
+                for chunk in chunks(thought, size) {
+                    tokio::time::sleep(chunk_delay() * 8).await;
                     send(HarnessEvent::AssistantDelta {
                         field: DeltaField::Thinking,
                         delta: chunk,
