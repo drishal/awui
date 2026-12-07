@@ -1216,9 +1216,7 @@ function ProjectGroupView({
         </button>
       </div>
       <Collapse open={open} unfurl>
-        {/* The section's own class rides the rows' list too: the wash lives here, and a test (and a theme) can
-            name the list a highlight travels in. */}
-        <ul className={`session-sublist ${className}`}>
+        <ul className="session-sublist">
           <ActiveWash />
           {rows}
           {sessions.length === 0 ? <li className="sidebar-note">No sessions here yet</li> : null}
