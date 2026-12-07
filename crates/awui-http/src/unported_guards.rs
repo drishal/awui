@@ -33,7 +33,7 @@ use crate::app::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         // Mesh: the interface exists, the daemon does not. A write says so.
-        .route("/api/mesh/", get(mesh_view))
+        .route("/api/mesh", get(mesh_view))
         .route("/api/mesh/tasks", get(mesh_tasks))
         .route("/api/mesh/terms", get(mesh_terms))
         .route("/api/mesh/peers/{name}", axum::routing::delete(mesh_remove_peer))
@@ -159,7 +159,7 @@ async fn mesh_tasks(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "settings.manage") {
         return refusal;
     }
-    Json(json!([])).into_response()
+    Json(json!({ "tasks": [] })).into_response()
 }
 
 /// `GET /api/mesh/terms`: terminals a peer is driving here. None.
@@ -167,7 +167,7 @@ async fn mesh_terms(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "settings.manage") {
         return refusal;
     }
-    Json(json!([])).into_response()
+    Json(json!({ "terms": [] })).into_response()
 }
 
 /// `DELETE /api/mesh/peers/{name}`: forgetting a saved peer needs the mesh on.

@@ -5986,8 +5986,32 @@ async fn mcp_inventory(State(state): State<AppState>, req: Request) -> Response 
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let harnesses: Vec<Value> = state.harnesses().iter().map(|harness| json!({ "id": harness.id, "displayName": harness.display_name, "installed": harness.available })).collect();
-    Json(json!({ "harnesses": harnesses, "servers": [] })).into_response()
+    // The reference reads each harness's user-level MCP config. This port does not yet, so
+    // every group says so and stays empty; the shape is the protocol's, because the Settings
+    // panel dereferences `awui` and a wrong shape took the whole dialog down with it.
+    let note = "This port does not read this harness's MCP config yet";
+    let group = |id: &str, name: &str, installed: bool| {
+        json!({
+            "harnessId": id,
+            "displayName": name,
+            "installed": installed,
+            "source": Value::Null,
+            "note": note,
+            "servers": [],
+        })
+    };
+    let groups: Vec<Value> = state
+        .harnesses()
+        .iter()
+        .filter(|harness| harness.id != "awui")
+        .map(|harness| group(&harness.id, &harness.display_name, harness.available))
+        .collect();
+    Json(json!({
+        "scope": "Read-only: harness MCP config is not ported yet, so every list below is empty.",
+        "groups": groups,
+        "awui": group("awui", "Awui harness", false),
+    }))
+    .into_response()
 }
 
 async fn devices(State(state): State<AppState>, req: Request) -> Response {
