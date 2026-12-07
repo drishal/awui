@@ -65,6 +65,47 @@ impl ToolDiff {
     }
 }
 
+/// A harness's own numbered diff (Pi's `details.diff`): ` 9 text`, `-11 old`, `+11 new`,
+/// and `...` for a folded stretch. The numbers are the file's own, so the card keeps them.
+pub fn details_diff(details: &Value) -> Option<ToolDiff> {
+    let text = details.get("diff").and_then(Value::as_str)?;
+    let mut lines = Vec::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for raw in text.lines() {
+        let trimmed = raw.trim_end();
+        if trimmed.trim() == "..." {
+            lines.push(DiffLine { kind: "gap", text: String::new(), line: None });
+            continue;
+        }
+        let (kind, rest) = if let Some(rest) = trimmed.strip_prefix('+') {
+            (("add"), rest)
+        } else if let Some(rest) = trimmed.strip_prefix('-') {
+            (("del"), rest)
+        } else {
+            (("ctx"), trimmed.trim_start())
+        };
+        let rest = rest.trim_start();
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            continue;
+        }
+        let line = digits.parse::<u32>().ok();
+        let tail = &rest[digits.len()..];
+        let content = tail.strip_prefix(' ').unwrap_or(tail).to_string();
+        match kind {
+            "add" => added += 1,
+            "del" => removed += 1,
+            _ => {}
+        }
+        lines.push(DiffLine { kind, text: content, line });
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some(ToolDiff { lines, added, removed })
+}
+
 /// A file's lines: a trailing newline ends the last line, it does not start an empty one.
 pub fn split_lines(text: &str) -> Vec<String> {
     if text.is_empty() {

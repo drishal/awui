@@ -119,7 +119,7 @@ fn new_session_id() -> String {
 /// One call of every kind a card can draw, as the reference's `showcase` does: an edit, a
 /// write, a command, a search, a read, a fetch, a todo list, and an MCP tool whose name
 /// carries its server.
-fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'static str)> {
+fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'static str, Option<serde_json::Value>)> {
     use serde_json::json;
     vec![
         (
@@ -130,48 +130,59 @@ fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'sta
                 "newText": "const port = Number(process.env.PORT ?? 3000);\nconst host = \"localhost\";\nlisten(port, host);\nlog(`listening on ${host}:${port}`);"
             }] }),
             "Edited src/server.ts",
+            Some(json!({
+                "diff": "  9 import { listen, log } from \"./net\";\n 10 \n-11 const port = 3000;\n+11 const port = Number(process.env.PORT ?? 3000);\n 12 const host = \"localhost\";\n-13 listen(port);\n+13 listen(port, host);\n+14 log(`listening on ${host}:${port}`);\n   ...\n 40 export {};",
+                "firstChangedLine": 11,
+            })),
         ),
         (
             "show-2",
             "write",
             json!({ "path": "notes/todo.md", "content": "# Todo\n\n- [ ] ship the diff view\n- [x] tidy tool cards\n" }),
             "Wrote 4 lines to notes/todo.md",
+            None,
         ),
         (
             "show-3",
             "bash",
             json!({ "command": "npm test -- --run tool-diff", "timeout": 120 }),
             " \u{2713} tests/unit/tool-diff.test.ts (5 tests) 12ms\n\n Test Files  1 passed (1)\n      Tests  5 passed (5)",
+            None,
         ),
         (
             "show-4",
             "grep",
             json!({ "pattern": "listen\\(", "path": "src" }),
             "src/server.ts:13:listen(port, host);\nsrc/net.ts:4:export function listen(port: number, host?: string) {",
+            None,
         ),
         (
             "show-5",
             "read",
             json!({ "path": "src/net.ts", "offset": 1, "limit": 20 }),
             "1\timport { createServer } from \"node:http\";\n2\n3\texport function listen(port: number, host?: string) {\n4\t  createServer().listen(port, host);\n5\t}",
+            None,
         ),
         (
             "show-6",
             "web_fetch",
             json!({ "url": "https://example.com/docs/listen" }),
             "Example Domain\nThis domain is for use in illustrative examples in documents.",
+            None,
         ),
         (
             "show-7",
             "todo_write",
             json!({ "_i": "Updating progress", "ops": [{ "op": "done", "task": "Normalize each harness's diff" }, { "op": "done", "task": "Ship the diff view" }] }),
             "Updated",
+            None,
         ),
         (
             "show-8",
             "mcp__tracker__triage_ticket",
             json!({ "query": "listen", "filter": { "state": "open", "labels": ["bug", "server"] }, "limit": 2 }),
             "2 tickets matched",
+            None,
         ),
     ]
 }
@@ -434,6 +445,8 @@ impl FakeChat {
         let subagents = word(&text, "subagents");
         // omp's eval: an agent spawned from inside a cell; the card is the call, the rows are the agents.
         let eval_agents = word(&text, "evalagents");
+        // A write outside the project: the row's path is absolute and cannot be opened.
+        let desktop = word(&text, "desktop");
         // An approval the run waits on, as the reference's `ask` raises: one confirm card, and the
         // answer decides which path the answer text names.
         let ask = text.split_whitespace().any(|w| w.eq_ignore_ascii_case("ask"));
@@ -668,7 +681,7 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay()).await;
             }
             if showcase {
-                for (id, name, args, output) in showcase_calls() {
+                for (id, name, args, output, details) in showcase_calls() {
                     send(HarnessEvent::ToolStart {
                         tool_call_id: id.to_string(),
                         name: name.to_string(),
@@ -679,7 +692,7 @@ impl FakeChat {
                         tool_call_id: id.to_string(),
                         output: output.to_string(),
                         is_error: false,
-                        details: None,
+                        details: details.clone(),
                     });
                     tokio::time::sleep(chunk_delay()).await;
                 }
@@ -1317,6 +1330,24 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay()).await;
                 send(HarnessEvent::Settled);
                 return;
+            }
+            if desktop {
+                let file = std::env::temp_dir().join("awui-fake-desktop").join("pi-report.md");
+                let _ = std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new(".")));
+                let _ = std::fs::write(&file, "# Report\n\n- a line\n");
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-desktop-1".to_string(),
+                    name: "write".to_string(),
+                    args: serde_json::json!({ "path": file.to_string_lossy(), "content": "# Report\n\n- a line\n" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-desktop-1".to_string(),
+                    output: format!("Wrote {}", file.to_string_lossy()),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
             }
             if word(&text, "codethought") {
                 // A thought whose first line carries inline code, so the folded preview's chips

@@ -1209,7 +1209,12 @@ impl Chat {
                     // read on the result path, which is not ported yet.
                     let category = item.get("category").and_then(|v| v.as_str()).unwrap_or("");
                     if matches!(category, "edit" | "write") && item.get("diff").is_none() {
-                        if let Some(diff) = crate::tool_diff::args_diff(&args) {
+                        // The harness's own numbered diff wins over the arguments' old/new text.
+                        if let Some(diff) = details
+                            .as_ref()
+                            .and_then(crate::tool_diff::details_diff)
+                            .or_else(|| crate::tool_diff::args_diff(&args))
+                        {
                             // `diffStat` beside the diff: the row draws its `+1 −1` badge from that
                             // field alone (Conversation.tsx), and falls back to plain text without it.
                             item["diffStat"] = serde_json::json!({
@@ -1664,17 +1669,11 @@ pub fn stringify_args(args: &Value) -> String {
     bound_text(&text, MAX_TOOL_ARGS_CHARS).0
 }
 
+/// The family a call row draws, from the reference's one ordered rule chain. This used to be
+/// a second, shorter table here, and it read `web_fetch` as "other" while the settle pass read
+/// it as a web call: one source now.
 fn tool_category(name: &str) -> &'static str {
-    match name.to_ascii_lowercase().as_str() {
-        "read" | "read_file" => "read",
-        "edit" | "apply_patch" => "edit",
-        "write" | "write_file" => "write",
-        "bash" | "shell" | "command" => "command",
-        "grep" | "search" | "glob" => "search",
-        "webfetch" | "web_search" => "web",
-        "task" | "agent" => "agent",
-        _ => "other",
-    }
+    crate::tool_kind::tool_category(name).as_str()
 }
 
 pub fn tool_summary(args: &Value) -> String {
