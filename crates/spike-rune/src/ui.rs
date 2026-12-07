@@ -11,6 +11,8 @@
 
 use std::sync::atomic::Ordering;
 
+use crate::live;
+
 use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Side, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
 
@@ -206,6 +208,15 @@ fn sidebar(s: &State) -> El {
         .child(text(format!("{}", s.rows.len())).font(theme::label()).color(t.faint()));
 
     // One virtual list holds the heads and the rows together, so a folded group keeps its head.
+    //
+    // It is also one roving focus group (`El::focus_group`), which is what keeps 300 rows from
+    // being 300 Tab stops: Tab lands on the group once, ↑/↓ walk its heads and rows with Home and
+    // End at either end, and no wrapping. Rune spends one Tab stop per focus group, so a stop per
+    // group of rows would need three separate lists; this list is deliberately one scroller, so
+    // the whole list is one stop and fewer than asked, never more. The group's role is `list`
+    // because that is what tells Rune to rove on ↑/↓ only and to stop at the ends, as awui's
+    // sidebar does. The items are still focusable and pressable, so the keyboard keeps the heads'
+    // disclosure: Enter or Space on a focused head runs its own `on_press`, which folds the group.
     let count = s.items.len();
     let list = col()
         .key("sessions-list")
@@ -214,20 +225,26 @@ fn sidebar(s: &State) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(
-            col().key("sessions-rows").w_full().growth(GrowthSpec::default()).virtual_rows(
-                count,
-                54.0,
-                |s: &State, i| match s.items.get(i) {
-                    Some(SidebarItem::GroupHead { group, .. }) => format!("head-{group}").into(),
-                    Some(SidebarItem::Session(row)) => format!("session-{row}").into(),
-                    None => format!("none-{i}").into(),
-                },
-                |s: &State, i| match s.items.get(i).copied() {
-                    Some(SidebarItem::GroupHead { group, count }) => group_head(s, i, group, count),
-                    Some(SidebarItem::Session(row)) => session_row(s, i, row),
-                    None => el(),
-                },
-            ),
+            col().key("sessions-rows")
+                .w_full()
+                .growth(GrowthSpec::default())
+                .role("list")
+                .label("Sessions")
+                .focus_group()
+                .virtual_rows(
+                    count,
+                    54.0,
+                    |s: &State, i| match s.items.get(i) {
+                        Some(SidebarItem::GroupHead { group, .. }) => format!("head-{group}").into(),
+                        Some(SidebarItem::Session(row)) => format!("session-{row}").into(),
+                        None => format!("none-{i}").into(),
+                    },
+                    |s: &State, i| match s.items.get(i).copied() {
+                        Some(SidebarItem::GroupHead { group, count }) => group_head(s, i, group, count),
+                        Some(SidebarItem::Session(row)) => session_row(s, i, row),
+                        None => el(),
+                    },
+                ),
         );
 
     let footer = row()
@@ -261,7 +278,8 @@ fn sidebar(s: &State) -> El {
         .child(footer)
 }
 
-/// A group's head: its chevron, its name and how many sessions it holds. Pressing it folds the group.
+/// A group's head: its chevron, its name and how many sessions it holds. Pressing it folds the
+/// group, by pointer or by Enter or Space while the list's roving group has the keyboard on it.
 fn group_head(s: &State, i: usize, group: usize, count: usize) -> El {
     let t = &s.theme;
     let name = GROUPS.get(group).copied().unwrap_or("Sessions");
@@ -277,6 +295,12 @@ fn group_head(s: &State, i: usize, group: usize, count: usize) -> El {
         .label(format!("{name} sessions, {count}"))
         .expanded(!folded)
         .focusable(true)
+        // An item of a list focus group draws no default ring (Rune reserves the ring for
+        // controls outside lists), so the head states its own keyboard focus with a fill. It is
+        // a fill, not a ring: a ring would sit outside this full-width head and be clipped to
+        // its top and bottom edges by the list's scroller.
+        .focus_fill(t.active())
+        .no_focus_ring()
         .child(
             el()
                 .size(12.0, 12.0)
@@ -291,6 +315,7 @@ fn group_head(s: &State, i: usize, group: usize, count: usize) -> El {
 }
 
 /// One session row: its title and time on the first line, its harness and subject on the second.
+/// It is an item of the list's roving focus group, not a Tab stop of its own.
 fn session_row(s: &State, i: usize, index: usize) -> El {
     let t = &s.theme;
     let Some(r) = s.rows.get(index) else {
@@ -317,6 +342,10 @@ fn session_row(s: &State, i: usize, index: usize) -> El {
         .role("button")
         .label(format!("{} — {}, {}", r.title, r.subtitle, status))
         .focusable(true)
+        // Same focus statement as a group head's: the list's focus group suppresses the default
+        // ring on its items, and a row shows keyboard focus as the active wash instead.
+        .focus_fill(t.active())
+        .no_focus_ring()
         .on_press(|_: &mut State| {})
         .child(mark)
         .child(
@@ -348,6 +377,7 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .h_full()
         .min_w(0.0)
+        .items_center()
         .child(tab_strip(s))
         .child(chat_header(s))
         .child(transcript(s))
@@ -357,11 +387,14 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
 /// The open chats as tabs: the shown one takes the page's colour and an accent underline.
 fn tab_strip(s: &State) -> El {
     let t = &s.theme;
-    let mut strip = row().key("tab-list").h(TAB_H).fill(t.surface).child(tab(s, 0, "Rewrite the sidebar filters", true));
-    for (i, title) in [(1, "Gate the composer blur"), (2, "Session search")] {
-        strip = strip
-            .child(el().w(1.0).h(TAB_H).fill(t.hairline()))
-            .child(tab(s, i, title, false));
+    // The tabs are the open chats: a live screen names the server's sessions, the demo names
+    // its own three. The first is the one on screen.
+    let mut strip = row().key("tab-list").h(TAB_H).fill(t.surface);
+    for (i, title) in s.tabs.iter().enumerate() {
+        if i > 0 {
+            strip = strip.child(el().w(1.0).h(TAB_H).fill(t.hairline()));
+        }
+        strip = strip.child(tab(s, i, title, i == 0));
     }
     col()
         .key("tab-strip-wrap")
@@ -414,9 +447,31 @@ fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
     body
 }
 
+/// The harness the screen's chat runs, as the chip beside its state names it: the row's own
+/// harness when a server is read, and the demo's `pi` otherwise.
+fn harness_label(s: &State) -> &str {
+    match (s.live.is_some(), s.rows.first()) {
+        (true, Some(row)) => crate::live::harness_name(row.harness),
+        _ => "pi",
+    }
+}
+
 /// The breadcrumb header: the project, the session's name, its state and the toolbar.
 fn chat_header(s: &State) -> El {
     let t = &s.theme;
+    // The header names the chat on screen: the active tab, which is the newest session when a
+    // server is read. Its state is that session's, so the dot and the word agree with its row.
+    let title = s.tabs.first().map(String::as_str).unwrap_or("");
+    let state = match (s.live.is_some(), s.rows.first()) {
+        (true, Some(row)) => row.state,
+        _ => RowState::Done,
+    };
+    let (dot, status) = match state {
+        RowState::Working => (t.accent, "Working"),
+        RowState::Asking => (t.warn, "Needs you"),
+        RowState::Done => (t.ok, "Done"),
+        RowState::Idle => (t.muted.alpha(0.55), "Idle"),
+    };
     let crumb = row()
         .key("breadcrumb")
         .gap(7.0)
@@ -424,8 +479,15 @@ fn chat_header(s: &State) -> El {
         .min_w(0.0)
         .child(text("awui").font(theme::small()).color(t.muted))
         .child(text("/").font(theme::small()).color(t.faint()))
-        .child(text("Rewrite the sidebar filters").font(theme::row_title()).color(t.text).truncate())
-        .child(row().key("state").gap(5.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.ok)).child(text("Done").font(theme::label()).color(t.muted)))
+        .child(text(title).font(theme::row_title()).color(t.text).truncate())
+        .child(
+            row()
+                .key("state")
+                .gap(5.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+                .child(text(status).font(theme::label()).color(t.muted)),
+        )
         .child(
             row()
                 .key("harness-chip")
@@ -434,7 +496,7 @@ fn chat_header(s: &State) -> El {
                 .radius(6.0)
                 .center_y()
                 .fill(t.accent.alpha(0.14))
-                .child(text("pi").font(theme::label()).color(t.accent)),
+                .child(text(harness_label(s)).font(theme::label()).color(t.accent)),
         );
 
     let review = row()
@@ -472,6 +534,128 @@ fn chat_header(s: &State) -> El {
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }
 
+/// Only a chat long enough for the rail earns one: the web client's own threshold.
+const RAIL_MIN_PROMPTS: usize = 3;
+
+/// One prompt's rail entry: the first line worth naming it, its markdown marks stripped because
+/// the label is drawn as plain text (`chapters.ts`'s `chapterLabel`).
+fn rail_label(prompt: &str) -> String {
+    let mut lines = prompt.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.find(|line| !line.starts_with('>')).or_else(|| lines.next()).unwrap_or("");
+    let mut flat = String::with_capacity(first.len());
+    let mut rest = first;
+    loop {
+        let next = rest.find("**").or_else(|| rest.find("__")).or_else(|| rest.find('`'));
+        let Some(at) = next else { break };
+        flat.push_str(&rest[..at]);
+        let skip = if rest[at..].starts_with('`') { 1 } else { 2 };
+        rest = &rest[at + skip..];
+    }
+    flat.push_str(rest);
+    let collapsed = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let label = if collapsed.is_empty() { "Untitled request".to_string() } else { collapsed };
+    if label.chars().count() > 80 {
+        format!("{}\u{2026}", label.chars().take(79).collect::<String>())
+    } else {
+        label
+    }
+}
+
+/// The turn rail: a thin column of ticks for a long chat, one per prompt, the newest lit.
+fn turn_rail(s: &State) -> El {
+    let t = &s.theme;
+    let prompts: Vec<&Message> = s.messages.iter().filter(|m| m.user).collect();
+    // The web rail is the chat column's right gutter, centred vertically with 4 px gaps
+    // (`conversation.css`: absolute, right 8px, top 50%, translateY(-50%), gap 4px).
+    // `.rail-mark` is a 26 px column ending at the tick's right edge; the marks stack on 12 px
+    // rows with a 4 px gap.
+    let mut rail = col().key("turn-rail").w(26.0).h_full().gap(4.0).items_start().justify_center().pr(4.0);
+    let last = prompts.len().saturating_sub(1);
+    for (at, message) in prompts.iter().enumerate() {
+        let label = rail_label(&user_text(message));
+        // A tick, not a dot: `.rail-tick` is 12x3 and grows to 18 wide when it is the active
+        // turn (`conversation.css`).
+        let active = at == last;
+        let width = if active { 18.0 } else { 12.0 };
+        rail = rail.child(
+            el()
+                .key(format!("rail-{at}"))
+                .w(width)
+                .h(3.0)
+                .radius(2.0)
+                .role("button")
+                .label(format!("Turn {}: {label}", at + 1))
+                .fill(if active { t.accent } else { t.hairline() }),
+        );
+    }
+    rail
+}
+
+/// The three things the start screen offers, as the web client words them (`start-screen.ts`).
+/// The awui harness has its own three; every other agent shares these.
+const START_EXAMPLES: [&str; 3] = [
+    "Explain this project's structure",
+    "Review the last change and list risks",
+    "Find a bug and write a failing test",
+];
+
+/// What the main pane shows while a chat has said nothing: the question, and three things to try.
+/// Pressing one fills the composer; nothing starts until the person sends it.
+fn start_screen(s: &State) -> El {
+    let t = &s.theme;
+    let name = harness_label(s);
+    let heading = if s.live.is_some() && name == "awui" {
+        "Ask anything".to_string()
+    } else {
+        format!("What should {name} work on?")
+    };
+    let mut col = col()
+        .key("start-screen")
+        .w_full()
+        .max_w(CHAT_COL)
+        .grow(1.0)
+        .px(20.0)
+        .gap(14.0)
+        .items_center()
+        .justify_center()
+        .child(
+            // The web's `.hero-title` is 40 px/600, tracked tight; the demo's window is 1280 pt
+            // wide with a 960 column, so it takes a smaller size and still wraps to one line.
+            text(heading)
+                .key("start-heading")
+                .font(TextStyle::new(30.0, 600.0).lh(38.0))
+                .color(t.text)
+                .wrap(),
+        );
+    // The web's `.hero-examples` is a wrapping row (flex-wrap, centred, 10 px gap), each chip
+    // 42 px tall with `--r-md` corners, not a stack.
+    let mut examples = row().key("start-examples").w_full().gap(10.0).items_center().justify_center().flex_wrap();
+    for (at, example) in START_EXAMPLES.iter().enumerate() {
+        let text_src = (*example).to_string();
+        let pressed = text_src.clone();
+        examples = examples.child(
+            el()
+                .key(format!("start-example-{at}"))
+                .h(42.0)
+                .px(14.0)
+                .radius(12.0)
+                .center_y()
+                .fill(t.surface)
+                .border(1.0, t.hairline())
+                .role("button")
+                .label(text_src.as_str())
+                .focusable(true)
+                .hover(t.hover())
+                .on_press(move |s: &mut State| {
+                    s.draft = TextEdit::new(pressed.as_str());
+                    s.draft.focused = true;
+                })
+                .child(text(text_src.as_str()).font(theme::label()).color(t.text_2)),
+        );
+    }
+    col.child(examples)
+}
+
 fn transcript(s: &State) -> El {
     let mut turns = col().key("turns").w_full().max_w(CHAT_COL).gap(26.0).growth(GrowthSpec::default());
     for (i, m) in s.messages.iter().enumerate() {
@@ -484,9 +668,16 @@ fn transcript(s: &State) -> El {
     // An empty tail row, so `stick_bottom` lands the last line clear of the composer's edge.
     turns = turns.child(el().key("transcript-tail").w_full().h(8.0));
 
+    if s.messages.is_empty() {
+        return el().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
+    }
+    let prompts = s.messages.iter().filter(|m| m.user).count();
+    let rail = prompts >= RAIL_MIN_PROMPTS;
+
     let scroll = col()
         .key("transcript")
         .w_full()
+        .max_w(CHAT_COL)
         .grow(1.0)
         .min_h(0.0)
         .px(20.0)
@@ -497,7 +688,20 @@ fn transcript(s: &State) -> El {
             SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
         })
         .child(turns);
-    el().w_full().grow(1.0).min_h(0.0).child(scroll)
+
+    if !rail {
+        return el().w_full().grow(1.0).min_h(0.0).items_center().child(scroll);
+    }
+    // The rail sits outside the scroller, so it does not scroll away — the closest Rune has to
+    // the web's absolutely placed rail in the conversation's right gutter. Centring the pair
+    // keeps the column where it was and puts the rail just beside it.
+    row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_center()
+        .child(scroll)
+        .child(turn_rail(s))
 }
 
 fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
@@ -933,14 +1137,20 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .child(field)
         .child(bar);
 
-    col()
+    let mut dock = col()
         .key("dock")
         .w_full()
         .px(20.0)
         .pb(14.0)
         .pt(6.0)
-        .items_center()
-        .child(card)
+        .items_center();
+    // A request waiting on a person sits over the composer, where the reference puts it: the
+    // answer is the next thing they do, so it is never a panel away. A chat that has said
+    // nothing has no requests, so the start screen keeps the composer alone.
+    if !s.approvals.is_empty() && !s.messages.is_empty() {
+        dock = dock.child(approvals_card(s));
+    }
+    dock.child(card)
 }
 
 fn ripple_dot(s: &State) -> El {
@@ -1019,6 +1229,19 @@ fn send(s: &mut State, tx: &mut rune::Tx) {
     if draft.is_empty() {
         return;
     }
+    // A live screen sends to the real chat: the server accepts it and streams the answer,
+    // which this demo does not subscribe to yet. The prompt is drawn either way, and a
+    // refusal is said out loud rather than swallowed.
+    if let Some((base, chat_id)) = s.live.clone() {
+        match live::send_prompt(&base, &chat_id, &draft) {
+            Ok(()) => {}
+            Err(error) => eprintln!("awui: send to {chat_id}: {error}"),
+        }
+        feed::push_capped(&mut s.messages, Message::prompt(&draft));
+        s.draft = TextEdit::new("");
+        s.draft.focused = true;
+        return;
+    }
     feed::push_capped(&mut s.messages, Message::prompt(&draft));
     s.draft = TextEdit::new("");
     s.draft.focused = true;
@@ -1053,7 +1276,6 @@ fn spike_panel(s: &State) -> El {
         .child(tool_card(s))
         .child(liquid_card(s))
         .child(effort_card(s))
-        .child(approvals_card(s))
         .child(morph_card(s));
 
     row()
@@ -1396,6 +1618,7 @@ fn approvals_card(s: &State) -> El {
     let mut card = col()
         .key("approvals")
         .w_full()
+        .max_w(CHAT_COL)
         .radius(10.0)
         .padding(12.0)
         .gap(8.0)
@@ -1420,6 +1643,26 @@ fn approvals_card(s: &State) -> El {
         card = card.child(approval_row(s, a));
     }
     card
+}
+
+/// Approve or deny one request. A live request is answered on the server, and the row stays
+/// until the stream says the request is settled; the demo's own rows just leave.
+fn answer(s: &mut State, id: u32, approve: bool) {
+    let live = s
+        .approvals
+        .iter()
+        .find(|a| a.id == id)
+        .and_then(|a| a.live.clone());
+    if let Some((request_id, approved, denied)) = live {
+        if let Some((base, chat_id)) = s.live.clone() {
+            let body = if approve { approved } else { denied };
+            match live::answer(&base, &chat_id, &request_id, &body) {
+                Ok(()) => {}
+                Err(error) => eprintln!("awui: answer {request_id}: {error}"),
+            }
+        }
+    }
+    s.approvals.retain(|x| x.id != id);
 }
 
 fn approval_row(s: &State, a: &Approval) -> El {
@@ -1450,14 +1693,14 @@ fn approval_row(s: &State, a: &Approval) -> El {
             Button::new("Deny")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut State| s.approvals.retain(|x| x.id != id))
+                .on_press(move |s: &mut State| answer(s, id, false))
                 .build(&s.kit),
         )
         .child(
             Button::new("Approve")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut State| s.approvals.retain(|x| x.id != id))
+                .on_press(move |s: &mut State| answer(s, id, true))
                 .build(&s.kit),
         )
 }
@@ -1535,4 +1778,31 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
         );
     }
     panel
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::rail_label;
+
+    #[test]
+    fn a_label_strips_markdown_marks_and_collapses_space() {
+        assert_eq!(rail_label("**Fix** the `loop`  now"), "Fix the loop now");
+        assert_eq!(rail_label("__bold__ and _plain_"), "bold and _plain_");
+    }
+
+    #[test]
+    fn a_label_skips_a_quoted_first_line_and_names_what_is_left() {
+        assert_eq!(rail_label("> quoted only"), "Untitled request");
+        assert_eq!(rail_label("> quoted\nReal request"), "Real request");
+    }
+
+    #[test]
+    fn a_label_is_cut_at_eighty_characters_with_an_ellipsis() {
+        let long = "x".repeat(120);
+        let label = rail_label(&long);
+        assert_eq!(label.chars().count(), 80, "79 characters and the ellipsis");
+        assert!(label.ends_with('\u{2026}'));
+        // A blank prompt still reads as a request rather than as an empty rail entry.
+        assert_eq!(rail_label("   \n\n"), "Untitled request");
+    }
 }

@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 mod effort;
+mod find;
+mod live;
 mod feed;
 mod frames;
 mod theme;
@@ -38,6 +40,8 @@ struct Approval {
     id: u32,
     title: String,
     detail: String,
+    /// Set when the request came from a server: its id and the two bodies the buttons post.
+    live: Option<(String, String, String)>,
 }
 
 /// A press ripple: where it started and when, in seconds on the frame clock.
@@ -53,6 +57,15 @@ struct State {
     kit: Kit,
     rows: Vec<Row>,
     messages: Vec<Message>,
+    /// Set by `--live`: the server this screen reads and the one chat it draws, so a send
+    /// goes to the real chat instead of the demo's own stream.
+    live: Option<(String, String)>,
+    /// The open chats the tab strip names: the server's sessions when live, the demo's own
+    /// three otherwise.
+    tabs: Vec<String>,
+    /// The live chat's event stream, when `--live` opened one: the transcript follows the
+    /// server instead of the demo's own clock.
+    stream: Option<live::Stream>,
     draft: TextEdit,
     /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
     player: feed::Player,
@@ -124,6 +137,13 @@ impl State {
             kit,
             items: feed::sidebar_items(&rows, folded),
             rows,
+            live: None,
+            stream: None,
+            tabs: vec![
+                "Rewrite the sidebar filters".to_string(),
+                "Gate the composer blur".to_string(),
+                "Session search".to_string(),
+            ],
             messages: feed::seed_transcript(),
             draft,
             player: feed::Player::new(),
@@ -203,6 +223,33 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    // A live stream: what the server sent since the last frame, drawn once per frame.
+    let mut streaming = false;
+    if let Some(stream) = &s.stream {
+        if let Some(items) = stream.drain() {
+            s.messages = live::messages_from_items(&items);
+            // The open requests the record holds: the card is the server's, not the demo's.
+            s.approvals = live::approvals(&items)
+                .into_iter()
+                .enumerate()
+                .map(|(at, request)| Approval {
+                    id: at as u32 + 1,
+                    title: request.title,
+                    detail: request.detail,
+                    live: Some((request.request_id, request.approve, request.deny)),
+                })
+                .collect();
+            changed = true;
+        }
+        if let Some(reason) = stream.ended() {
+            eprintln!("awui: stream: {reason}");
+            s.stream = None;
+            changed = true;
+        } else {
+            streaming = true;
+        }
+    }
+
     // The liquid bar steps 0 -> 100 % and back every 2.4 s; the fill springs to each step.
     if t - s.progress_at > 2.4 {
         s.progress_at = t;
@@ -212,6 +259,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.player.no_stream {
             tx.wake_after(Duration::from_secs_f64(2.4));
         }
+    }
+    // A watcher this process cannot wake: poll instead, one frame at a time, so an answer
+    // arrives as it streams rather than at the bar's next step.
+    if streaming {
+        tx.wake_after(Duration::from_millis(16));
     }
     // The context ring drifts between 52 % and 78 %.
     if t - s.context_at > 1.8 {
@@ -287,6 +339,20 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
 fn setup(_s: &mut State, _waker: Waker) {}
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // `AWUI_SPIKE_DEBUG=1` prints what the view was handed, once: the only way to tell a
+    // live row from a seeded one in a headless tree, and how the `--live` transcript was
+    // shown to render what the server sent rather than the demo's own seed.
+    if std::env::var("AWUI_SPIKE_DEBUG").is_ok() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            eprintln!(
+                "spike: rows={} messages={} first={:?}",
+                s.rows.len(),
+                s.messages.len(),
+                s.messages.first().map(|m| m.parts.len())
+            );
+        });
+    }
     // The system preference and F11 both turn motion off.
     cx.reduced_motion(s.reduced || cx.system_reduced_motion());
     ui::view(s, cx)
@@ -295,6 +361,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let no_stream = args.iter().any(|a| a == "--no-stream");
+    // `--live <url>` reads the sidebar from a running server instead of the invented inbox.
+    let live_base = args
+        .iter()
+        .position(|a| a == "--live")
+        .and_then(|at| args.get(at + 1).cloned());
+    let _ = LIVE.set(live_base);
     let reduced = args.iter().any(|a| a == "--reduced-motion");
     SPIKE_OPEN.store(args.iter().any(|a| a == "--spike-panel"), Ordering::Relaxed);
     NO_STREAM.store(no_stream, Ordering::Relaxed);
@@ -380,10 +452,50 @@ static NO_STREAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 static REDUCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SPIKE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The server a `--live <url>` run reads, if one was named.
+static LIVE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 fn start_state() -> State {
     let mut s = State::new();
     s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
     s.reduced = REDUCED.load(Ordering::Relaxed);
+    // The first view backed by a real server: the sidebar's rows come from `--live`, and a
+    // failure leaves the invented inbox in place with the reason on stderr, never a blank list.
+    if let Some(Some(base)) = LIVE.get() {
+        match live::sessions(base) {
+            Ok((rows, live_chat)) => {
+                eprintln!("awui: --live {base}: {} sessions", rows.len());
+                s.live = live_chat.clone().map(|chat| (base.clone(), chat));
+                let titles: Vec<String> = rows.iter().take(3).map(|row| row.title.clone()).collect();
+                if !titles.is_empty() {
+                    s.tabs = titles;
+                }
+                s.items = feed::sidebar_items(&rows, s.folded);
+                s.rows = rows;
+                // The transcript reads the newest live chat: a session on disk has no chat to
+                // open here, and the synthetic transcript stays if there is none.
+                if let Some(chat_id) = live_chat.clone() {
+                    let mut record = Vec::new();
+                    match live::transcript(base, &chat_id) {
+                        Ok((items, messages)) => {
+                            eprintln!("awui: --live {base} {chat_id}: {} messages", messages.len());
+                            record = items;
+                            s.messages = messages;
+                        }
+                        Err(error) => eprintln!("awui: --live {base} {chat_id}: {error}"),
+                    }
+                    // Follow the chat: an accepted prompt, a streamed answer and a status
+                    // change all arrive here, and the frame loop drains them.
+                    match live::Stream::open(base, &chat_id, record) {
+                        Ok(stream) => s.stream = Some(stream),
+                        Err(error) => eprintln!("awui: --live {base} {chat_id}: {error}"),
+                    }
+                }
+                s.player.no_stream = true;
+            }
+            Err(error) => eprintln!("awui: --live {base}: {error}"),
+        }
+    }
     s
 }
 
@@ -454,9 +566,9 @@ fn bench_request(args: &[String]) -> Option<f64> {
 /// The approval stack's three cards, used at start and by the reset button.
 fn demo_approvals() -> Vec<Approval> {
     vec![
-        Approval { id: 1, title: "Run the test suite".into(), detail: "npm test · 1 212 tests, 4 workers".into() },
-        Approval { id: 2, title: "Write thread.ts".into(), detail: "outside the project root: /tmp/scratch".into() },
-        Approval { id: 3, title: "Push the branch".into(), detail: "git push origin rust-spike-rune".into() },
+        Approval { id: 1, title: "Run the test suite".into(), detail: "npm test · 1 212 tests, 4 workers".into(), live: None },
+        Approval { id: 2, title: "Write thread.ts".into(), detail: "outside the project root: /tmp/scratch".into(), live: None },
+        Approval { id: 3, title: "Push the branch".into(), detail: "git push origin rust-spike-rune".into(), live: None },
     ]
 }
 
