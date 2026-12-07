@@ -14,8 +14,13 @@ use awui_core::state::write_json;
 use awui_core::user_config::{UserConfigError, read_user_config};
 use awui_core::workspaces::Workspaces;
 use awui_harness::chats::Chats;
+use awui_harness::acp::AcpAdapter;
+use awui_harness::claude::ClaudeAdapter;
+use awui_harness::codex::CodexAdapter;
+use awui_harness::hermes::HermesAdapter;
+use awui_harness::pi::PiAdapter;
 use awui_harness::fake::FakeAdapter;
-use awui_harness::types::{Capabilities, HarnessStatus};
+use awui_harness::types::{Adapter, Capabilities, HarnessStatus};
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
 use awui_http::boards::Board;
@@ -138,6 +143,9 @@ async fn run() -> u8 {
             return 1;
         }
     };
+    // The variables this server started with, kept before AUTH_PASSWORD leaves the process:
+    // Settings names the ones that beat config.yml, and the password is one of them.
+    let startup_env = Env::from_process();
     // The agents' shells inherit this environment; the password must not reach them.
     // SAFETY: this runs before any thread reads the environment again for the password.
     unsafe { std::env::remove_var("AUTH_PASSWORD") };
@@ -173,13 +181,90 @@ async fn run() -> u8 {
     }
     // The harnesses this binary can run today: the deterministic fake, and a row
     // for every other configured harness that says it is not ported yet.
-    let adapter = config
+    // One stand-in per configured id the fake family names (`fake`, `fake-b`): the suite
+    // drives two so a cross-harness flow has somewhere to go, and the page offers a handoff
+    // only when a second harness exists.
+    // The harnesses this binary can run today: the stand-in family, and Claude Code, whose
+    // dialect is ported. Every other configured id still gets a row that says it is not ported
+    // — a harness that quietly does nothing is worse than one that says so.
+    let mut adapters: Vec<Arc<dyn Adapter>> = config
         .harnesses
         .iter()
-        .any(|id| id == "fake")
-        .then(|| FakeAdapter::new(None, None));
-    let harnesses = harness_rows(&config.harnesses, adapter.as_ref());
-    let chats = Arc::new(Chats::new());
+        .filter_map(|id| -> Option<Arc<dyn Adapter>> {
+            if id.starts_with("fake") {
+                return Some(Arc::new(FakeAdapter::new(Some(id), Some(id))));
+            }
+            if id == "claude" {
+                return Some(Arc::new(ClaudeAdapter::new()));
+            }
+            if id == "codex" {
+                return Some(Arc::new(CodexAdapter::new()));
+            }
+            if id == "pi" || id == "omp" {
+                // `omp` speaks Pi's own RPC (it is the same family), so one adapter serves both;
+                // the id is what a chat and its session are filed under.
+                let program = std::env::var("PI_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| id.to_string());
+                let mut adapter = PiAdapter::new();
+                adapter.id = id.to_string();
+                adapter.display_name = if id == "pi" { "Pi".to_string() } else { "omp".to_string() };
+                adapter.program = program;
+                return Some(Arc::new(adapter));
+            }
+            // Hermes: its stdio gateway (`python -m tui_gateway.entry`), which reports a turn
+            // through one `event` notification. `HERMES_PYTHON` names the interpreter that can
+            // import it.
+            if id == "hermes" {
+                return Some(Arc::new(HermesAdapter::new()));
+            }
+            // DeepSeek Harness speaks ACP too: `dsh --profile acp`, the supported automation
+            // path. Its `--patch` overlay (awui's assistant_stream plugin) is not ported, so the
+            // answer arrives committed rather than live, and its session logs are not read.
+            if id == "dsh" {
+                let program = std::env::var("DSH_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "dsh".to_string());
+                return Some(Arc::new(AcpAdapter {
+                    id: "dsh".to_string(),
+                    display_name: "DeepSeek Harness".to_string(),
+                    program,
+                    args: vec!["--profile".to_string(), "acp".to_string()],
+                    env: Vec::new(),
+                }));
+            }
+            // Grok speaks ACP: `grok agent --no-leader stdio`, with its self-updater off so a
+            // chat child never replaces the binary under its own turn.
+            if id == "grok" {
+                let program = std::env::var("GROK_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "grok".to_string());
+                return Some(Arc::new(AcpAdapter {
+                    id: "grok".to_string(),
+                    display_name: "Grok".to_string(),
+                    program,
+                    args: vec!["agent".to_string(), "--no-leader".to_string(), "stdio".to_string()],
+                    env: vec![("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())],
+                }));
+            }
+            None
+        })
+        .collect();
+    // The ACP agents `config.yml` defines: each is a harness this server starts itself, so a
+    // configured id is available even when AWUI_HARNESSES does not name it.
+    let mut harness_ids = config.harnesses.clone();
+    for agent in &config.acp_agents {
+        adapters.push(Arc::new(AcpAdapter {
+            id: agent.id.clone(),
+            display_name: agent.id.clone(),
+            program: agent.command.clone(),
+            args: agent.args.clone(),
+            env: Vec::new(),
+        }));
+        if !harness_ids.contains(&agent.id) {
+            harness_ids.push(agent.id.clone());
+        }
+    }
+    let harnesses = harness_rows(&harness_ids, &adapters);
+    // File checkpoints live in the state folder, as the reference's do; a server started without
+    // one keeps none, and a chat then answers `404 no_checkpoints`.
+    let mut chats = Chats::new();
+    chats.checkpoint_service = Some(Arc::new(awui_harness::checkpoints::CheckpointRoot::new(config.state_dir.join("checkpoints"))));
+    let chats = Arc::new(chats);
     let terminals = Arc::new(Terminals::new());
     let invites = InviteStore::open(Some(invites_file_of(&config.state_dir)));
     let boards = Board::open(Some(config.state_dir.join("boards.json")));
@@ -193,12 +278,13 @@ async fn run() -> u8 {
         secret,
         password,
         user_config: settings,
+        env: startup_env,
         version: VERSION.to_string(),
         terminals,
         workspaces: Arc::new(workspaces),
         chats,
         harnesses,
-        adapter,
+        adapters,
         log,
     };
     let (router, app_state) = build_app(options, invites, boards, prompts);
@@ -451,11 +537,19 @@ fn display_name_of(id: &str) -> &'static str {
 
 /// The harness rows in the person's configured order: the fake when selected, and
 /// every other harness as unavailable until its adapter is ported.
-fn harness_rows(ids: &[String], fake: Option<&FakeAdapter>) -> Vec<HarnessStatus> {
+fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessStatus> {
     let mut rows = Vec::new();
     for id in ids {
-        if let Some(fake) = fake.filter(|fake| fake.id == *id) {
-            rows.push(fake.status());
+        if let Some(adapter) = adapters.iter().find(|adapter| adapter.id() == id.as_str()) {
+            let mut status = adapter.status();
+            // The names the reference's stand-ins carry: the page shows them in the harness
+            // chip, in a handoff's own dialog, and in the option a person picks.
+            status.display_name = match adapter.id() {
+                "fake" => "Fake".to_string(),
+                "fake-b" => "Fake B".to_string(),
+                _ => adapter.display_name().to_string(),
+            };
+            rows.push(status);
             continue;
         }
         rows.push(HarnessStatus {
