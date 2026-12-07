@@ -255,7 +255,7 @@ fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'sta
             "show-8",
             "mcp__tracker__triage_ticket",
             json!({ "query": "listen", "filter": { "state": "open", "labels": ["bug", "server"] }, "limit": 2 }),
-            "2 tickets matched",
+            r#"{"total":2,"items":[{"id":41,"title":"Listen ignores the host","labels":["bug"],"assignee":null},{"id":57,"title":"Log the port","labels":["server"],"assignee":{"login":"sam","site_admin":false}}]}"#,
             None,
         ),
     ]
@@ -1998,7 +1998,17 @@ impl FakeChat {
             // "slow" is the reference's long answer: sixty markdown lines, so the thread grows
             // past the viewport and a test can act while the run goes (and scroll the prompt off).
             let repeat = if slow { 60 } else { 1 };
-            let body = if repeat > 1 {
+            // "longcode": a genuine long answer (72 code lines, 34 paragraphs), so the reading
+            // controls can prove they draw all of it rather than folding it away.
+            let long_code = word(&text, "longcode");
+            let body = if long_code {
+                let source = (1..=72).map(|n| format!("const fact{n:02} = {n};")).collect::<Vec<_>>().join("\n");
+                let explanations = (1..=34)
+                    .map(|n| format!("Explanation {n}: this paragraph is deliberately long enough to need a reader-directed fold."))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                format!("Here is a complete implementation, not a truncated fixture.\n\n```ts\n{source}\n```\n\n**Conclusion:** all seventy-two code lines remain available for copying.\n\n{explanations}")
+            } else if repeat > 1 {
                 format!(
                     "{echo}\n\n{}",
                     (1..=repeat).map(|n| format!("- line {n} with **markdown**")).collect::<Vec<_>>().join("\n")
