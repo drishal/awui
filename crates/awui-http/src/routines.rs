@@ -421,27 +421,28 @@ impl Routines {
         routine.last_run_at = previous.as_ref().and_then(|record| record.last_run_at);
         routine.last_run_outcome = previous.as_ref().and_then(|record| record.last_run_outcome);
         routine.last_run_detail = previous.as_ref().and_then(|record| record.last_run_detail.clone());
+        if let Some(problem) = cadence_problem(&routine.cadence, now) {
+            return Err(problem);
+        }
+        // An empty secret asks the server to mint one: 24 random bytes, hex.
+        if let Some(hook) = &mut routine.hook
+            && hook.get("secret").and_then(Value::as_str) == Some("")
+        {
+            let bytes: [u8; 24] = rand::random();
+            hook["secret"] = json!(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        }
         if routine.max_runs.is_some_and(|cap| routine.runs >= cap) {
             routine.next_run_at = None;
             routine.halted = Some(format!("stopped after {} run{} (its maxRuns)", routine.runs, if routine.runs == 1 { "" } else { "s" }));
-        } else if let Cadence::Once { at } = routine.cadence {
-            if at <= now {
-                return Err("a one-time run has to be in the future".to_string());
-            }
-            if let Some(hook) = &mut routine.hook
-                && hook.get("secret").and_then(Value::as_str) == Some("")
-            {
-                let bytes: [u8; 24] = rand::random();
-                hook["secret"] = json!(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
-            }
-            routine.next_run_at = Some(at);
-            routine.halted = if routine.until.is_some_and(|until| at > until) {
+        } else if let Some(next) = next_run_at(&routine.cadence, now) {
+            routine.next_run_at = Some(next);
+            routine.halted = if routine.until.is_some_and(|until| next > until) {
                 return Err("that schedule has no run before its expiry".to_string());
             } else {
                 None
             };
         } else {
-            return Err("Timezone and repeating-cadence calculation is not ported yet".to_string());
+            return Err("that schedule has no run within a year".to_string());
         }
         if routine.id.is_empty() {
             routine.id = unique_id(&self.records.iter().map(|record| record.id.clone()).collect());
@@ -456,6 +457,17 @@ impl Routines {
         }
         awui_core::state::write_json(&self.file, &self.stored()).await.map_err(|error| error.to_string())?;
         Ok(routine)
+    }
+
+    /// Note what the routine's newest run came to, so its row says it before a reload.
+    pub async fn mark_outcome(&mut self, id: &str, outcome: Outcome, detail: Option<&str>, at: i64) {
+        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+            record.last_run_at = Some(at);
+            record.last_run_outcome = Some(outcome);
+            record.last_run_detail = detail.map(str::to_string);
+            record.runs += 1;
+        }
+        let _ = awui_core::state::write_json(&self.file, &self.stored()).await;
     }
 
     /// Remove a known record. A persistence failure follows the reference's swallowed write error.
@@ -585,6 +597,25 @@ impl RoutineRuns {
         self.trim(&run.routine_id);
         self.persist().await.map_err(|error| error.to_string())?;
         Ok(run)
+    }
+
+    /// Name the chat a started run opened, once it exists.
+    pub async fn attach(&mut self, run_id: &str, chat_id: &str, session_id: Option<&str>) {
+        if let Some(run) = self.runs.iter_mut().find(|run| run.id == run_id) {
+            run.chat_id = Some(chat_id.to_string());
+            run.session_id = session_id.map(str::to_string);
+        }
+        let _ = self.persist().await;
+    }
+
+    /// What a started run came to, when its chat settled.
+    pub async fn finish(&mut self, run_id: &str, outcome: Outcome, detail: Option<&str>, at: i64) {
+        if let Some(run) = self.runs.iter_mut().find(|run| run.id == run_id) {
+            run.outcome = outcome;
+            run.detail = detail.map(str::to_string);
+            run.ended_at = Some(at);
+        }
+        let _ = self.persist().await;
     }
 
     /// Newest first, optionally only one routine, with the bounded page size checked at the route.
@@ -845,9 +876,10 @@ impl Heartbeats {
 /// Every route this module owns; PUT, hooks, and the timer's runner remain outside this slice.
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/routines", get(list_routines))
+        .route("/api/routines", get(list_routines).put(save_routine))
         .route("/api/routines/runs", get(list_runs))
         .route("/api/routines/{id}/run", post(run_routine))
+        .route("/api/hooks/{id}", post(routine_hook))
         .route("/api/routines/{id}", delete(remove_routine))
         .route("/api/heartbeats", get(list_heartbeats))
         .route("/api/heartbeats/{id}", delete(cancel_heartbeat))
@@ -892,22 +924,6 @@ async fn list_runs(State(state): State<AppState>, req: Request<axum::body::Body>
         })
         .collect();
     Json(json!({ "runs": runs })).into_response()
-}
-
-/// `POST /api/routines/:id/run`: an unknown id is a 404; no run is faked for a known one.
-async fn run_routine(State(state): State<AppState>, AxumPath(id): AxumPath<String>, req: Request<axum::body::Body>) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "routines.manage") {
-        return refusal;
-    }
-    if Routines::open(&state.config().state_dir).get(&id).is_none() {
-        return crate::app::error_response(StatusCode::NOT_FOUND, "no_routine", "No such routine", None);
-    }
-    crate::app::error_response(
-        StatusCode::NOT_IMPLEMENTED,
-        "routine_no_runner",
-        "The timer that runs routines is not ported to the Rust server yet; no run was started",
-        None,
-    )
 }
 
 /// `DELETE /api/routines/:id`: remove its records but retain its hidden-session ownership.
@@ -1151,5 +1167,386 @@ mod tests {
         let store = Routines::open(dir.path());
         assert!(store.all().is_empty());
         assert_eq!(store.len(), 0);
+    }
+}
+
+// ---- schedule ---------------------------------------------------------------------------
+
+/// Local wall-clock parts, as the machine reads them (libc's localtime; the reference's Intl
+/// default). `tm_wday` follows 0 = Sunday.
+fn local_parts(epoch: i64) -> libc::tm {
+    let at = epoch as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&at, &mut tm);
+    }
+    tm
+}
+
+/// The epoch of one wall-clock reading on the machine's own clock; out-of-range fields roll
+/// over the way a calendar does (day 32 is the first of the next month).
+fn wall_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> i64 {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_isdst = -1;
+    (unsafe { libc::mktime(&mut tm) }) as i64
+}
+
+/// Why a cron expression cannot run, or None. Five fields (`*`, `n`, `a-b`, `*/n`, `a-b/n`,
+/// comma lists), as the shared schedule states them.
+fn cron_problem(expr: &str) -> Option<String> {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return Some("a cron expression has five fields: minute hour day-of-month month day-of-week".to_string());
+    }
+    let bounds = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)];
+    for (index, field) in fields.iter().enumerate() {
+        if cron_field(field, bounds[index].0, bounds[index].1).is_none() {
+            return Some(format!("cron field {} is not one of *, n, a-b, */n, a-b/n, or a comma list", index + 1));
+        }
+    }
+    None
+}
+
+/// One cron field as the set of values it allows.
+fn cron_field(field: &str, min: i64, max: i64) -> Option<Vec<bool>> {
+    let mut allowed = vec![false; (max + 1) as usize];
+    for part in field.split(',') {
+        let (range, step) = match part.split_once('/') {
+            Some((range, step)) => (range, Some(step.parse::<i64>().ok().filter(|s| *s > 0)?)),
+            None => (part, None),
+        };
+        let (from, to) = if range == "*" {
+            (min, max)
+        } else if let Some((from, to)) = range.split_once('-') {
+            (from.parse::<i64>().ok()?, to.parse::<i64>().ok()?)
+        } else {
+            let value = range.parse::<i64>().ok()?;
+            (value, value)
+        };
+        if from < min || to > max || from > to {
+            return None;
+        }
+        let step = step.unwrap_or(1);
+        let mut value = from;
+        while value <= to {
+            allowed[value as usize] = true;
+            value += step;
+        }
+    }
+    allowed.iter().any(|set| *set).then_some(allowed)
+}
+
+/// Whether this minute's wall clock matches a parsed expression; when both day fields are
+/// restricted, either matching runs (Vixie cron's rule).
+fn cron_matches(tm: &libc::tm, fields: &[Vec<bool>]) -> bool {
+    if !fields[0][tm.tm_min as usize] || !fields[1][tm.tm_hour as usize] || !fields[3][(tm.tm_mon + 1) as usize] {
+        return false;
+    }
+    let dom = fields[2][tm.tm_mday as usize];
+    let dow = fields[4][tm.tm_wday as usize];
+    let dom_any = fields[2].iter().skip(1).all(|set| *set);
+    let dow_any = fields[4].iter().all(|set| *set);
+    if dom_any && dow_any {
+        return true;
+    }
+    if dom_any {
+        return dow;
+    }
+    if dow_any {
+        return dom;
+    }
+    dom || dow
+}
+
+/// The next epoch this cadence runs at, strictly after `now`. A named timezone is accepted and
+/// kept for display; the wall clock is this machine's (the reference reads the named zone).
+pub fn next_run_at(cadence: &Cadence, now: i64) -> Option<i64> {
+    match cadence {
+        Cadence::Once { at } => (*at > now).then_some(*at),
+        Cadence::Hourly { minute } => {
+            let now_minute = now.div_euclid(60) + 1;
+            let mut candidate = now_minute;
+            loop {
+                let tm = local_parts(candidate * 60);
+                if tm.tm_min as i64 == *minute {
+                    return Some(candidate * 60);
+                }
+                if candidate > now_minute + 120 {
+                    return None;
+                }
+                candidate += 1;
+            }
+        }
+        Cadence::Daily { hour, minute } | Cadence::Weekdays { hour, minute } => {
+            let weekly = matches!(cadence, Cadence::Weekdays { .. });
+            let start = local_parts(now);
+            for offset in 0..=8 {
+                let epoch = wall_epoch(start.tm_year + 1900, start.tm_mon + 1, start.tm_mday + offset, *hour as i32, *minute as i32);
+                if epoch <= now {
+                    continue;
+                }
+                if weekly && !(1..=5).contains(&local_parts(epoch).tm_wday) {
+                    continue;
+                }
+                return Some(epoch);
+            }
+            None
+        }
+        Cadence::Weekly { weekday, hour, minute } => {
+            let start = local_parts(now);
+            for offset in 0..=14 {
+                let epoch = wall_epoch(start.tm_year + 1900, start.tm_mon + 1, start.tm_mday + offset, *hour as i32, *minute as i32);
+                if epoch > now && local_parts(epoch).tm_wday as i64 == *weekday {
+                    return Some(epoch);
+                }
+            }
+            None
+        }
+        Cadence::Cron { expr } => {
+            let fields: Vec<Vec<bool>> = {
+                let mut sets = Vec::new();
+                let bounds = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)];
+                for (index, part) in expr.split_whitespace().enumerate() {
+                    sets.push(cron_field(part, bounds[index].0, bounds[index].1)?);
+                }
+                sets
+            };
+            if fields.len() != 5 {
+                return None;
+            }
+            let mut candidate = (now.div_euclid(60) + 1) * 60;
+            let horizon = candidate + 366 * 86_400;
+            while candidate <= horizon {
+                if cron_matches(&local_parts(candidate), &fields) {
+                    return Some(candidate);
+                }
+                candidate += 60;
+            }
+            None
+        }
+    }
+}
+
+/// The cadence's problem in words, or None: a shape and a next run that exist.
+pub fn cadence_problem(cadence: &Cadence, now: i64) -> Option<String> {
+    if !cadence.valid() {
+        return Some("that schedule's values are outside their ranges".to_string());
+    }
+    if let Cadence::Cron { expr } = cadence
+        && let Some(problem) = cron_problem(expr)
+    {
+        return Some(problem);
+    }
+    if matches!(cadence, Cadence::Once { .. }) && next_run_at(cadence, now).is_none() {
+        return Some("a one-time run has to be in the future".to_string());
+    }
+    None
+}
+
+// ---- running ----------------------------------------------------------------------------
+
+fn epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// `PUT /api/routines`: one routine saved through the dialog's own checks.
+async fn save_routine(State(state): State<AppState>, req: Request<axum::body::Body>) -> Response {
+    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "routines.manage") {
+        return refusal;
+    }
+    let value = match read_body(req, 256 * 1024).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let input: RoutineInput = match serde_json::from_value(value) {
+        Ok(input) => input,
+        Err(error) => return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_routine", &error.to_string(), None),
+    };
+    if input.name.trim().is_empty() || input.name.chars().count() > 80 {
+        return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_routine", "name: must be 1-80 characters", None);
+    }
+    if input.prompt.trim().is_empty() {
+        return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_routine", "prompt: must not be empty", None);
+    }
+    if input.timezone.chars().count() > 64 {
+        return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_cadence", "a timezone name is at most 64 characters", None);
+    }
+    let now = epoch_ms();
+    if let Some(problem) = cadence_problem(&input.cadence, now) {
+        return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_cadence", &problem, None);
+    }
+    if input.until.is_some_and(|until| until <= now) {
+        return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_expiry", "The expiry has already passed", None);
+    }
+    if state.workspaces().get(&input.workspace_id).await.is_err() {
+        return crate::app::error_response(StatusCode::NOT_FOUND, "unknown_workspace", "Open the workspace again", None);
+    }
+    if state.adapter_for(&input.harness_id).is_none() {
+        return crate::app::error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
+    }
+    let mut routines = Routines::open(&state.config().state_dir);
+    match routines.save(input, now).await {
+        Ok(routine) => Json(routine).into_response(),
+        Err(message) if message.starts_with("At most ") => crate::app::error_response(StatusCode::CONFLICT, "too_many_routines", &message, None),
+        Err(message) => crate::app::error_response(StatusCode::BAD_REQUEST, "bad_routine", &message, None),
+    }
+}
+
+async fn read_body(req: Request<axum::body::Body>, limit: usize) -> Result<Value, Response> {
+    let bytes = axum::body::to_bytes(req.into_body(), limit)
+        .await
+        .map_err(|_| crate::app::error_response(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "The request body is too large", None))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| crate::app::error_response(StatusCode::BAD_REQUEST, "invalid_request", "Expected a JSON body", None))
+}
+
+/// Open the routine's chat and send its prompt; record the run and mark it when the chat settles.
+async fn launch_routine(state: &AppState, routine: &Routine, prompt: &str) -> Result<(String, String), Response> {
+    let Some(adapter) = state.adapter_for(&routine.harness_id) else {
+        return Err(crate::app::error_response(StatusCode::NOT_FOUND, "unknown_harness", "The routine's harness is not available", None));
+    };
+    let workspace = state
+        .workspaces()
+        .get(&routine.workspace_id)
+        .await
+        .map_err(crate::app::workspace_refusal)?;
+    let chats = state.chats().clone();
+    let chat = chats.create_with(adapter.as_ref(), workspace, None, Vec::new());
+    chat.hide();
+    let now = epoch_ms();
+    let mut runs = RoutineRuns::open(&state.config().state_dir).await;
+    let run = runs.start(routine, now).await.map_err(|message| {
+        crate::app::error_response(StatusCode::CONFLICT, "routine_failed", &message, None)
+    })?;
+    chat.send(prompt);
+    let chat_id = chat.chat_id.clone();
+    let session = chat.session_id();
+    runs.attach(&run.id, &chat_id, session.as_deref()).await;
+    // The run's verdict is posted when its chat settles, as the reference's run posts it.
+    let state = state.clone();
+    let routine_id = routine.id.clone();
+    let run_id = run.id.clone();
+    tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            if std::time::Instant::now() > deadline {
+                break;
+            }
+            match chat.status() {
+                awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error | awui_harness::chats::Status::Disposed => break,
+                _ => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            }
+        }
+        let ok = chat.status() == awui_harness::chats::Status::Idle;
+        let outcome = if ok { Outcome::Posted } else { Outcome::Failed };
+        let at = epoch_ms();
+        let mut runs = RoutineRuns::open(&state.config().state_dir).await;
+        runs.finish(&run_id, outcome, None, at).await;
+        let mut routines = Routines::open(&state.config().state_dir);
+        routines.mark_outcome(&routine_id, outcome, None, at).await;
+    });
+    Ok((chat_id, run.id))
+}
+
+/// `POST /api/routines/:id/run`: the same run the next slot would make, outside its cadence.
+async fn run_routine(State(state): State<AppState>, AxumPath(id): AxumPath<String>, req: Request<axum::body::Body>) -> Response {
+    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "routines.manage") {
+        return refusal;
+    }
+    let Some(routine) = Routines::open(&state.config().state_dir).get(&id) else {
+        return crate::app::error_response(StatusCode::NOT_FOUND, "no_routine", "No such routine", None);
+    };
+    match launch_routine(&state, &routine, &routine.prompt).await {
+        Ok((chat_id, run_id)) => (StatusCode::ACCEPTED, Json(json!({ "chatId": chat_id, "routineId": routine.id, "runId": run_id }))).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Deliveries already seen, per routine: one key, one run (the reference's HookGate).
+fn seen_deliveries() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>> = std::sync::OnceLock::new();
+    SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn first_delivery(routine_id: &str, key: &str) -> bool {
+    let Ok(mut seen) = seen_deliveries().lock() else { return true };
+    let list = seen.entry(routine_id.to_string()).or_default();
+    if list.iter().any(|seen| seen == key) {
+        return false;
+    }
+    list.push_back(key.to_string());
+    while list.len() > 200 {
+        list.pop_front();
+    }
+    true
+}
+
+fn dotted<'a>(body: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut value = body;
+    for part in path.split('.').filter(|part| !part.is_empty()) {
+        value = value.get(part)?;
+    }
+    Some(value)
+}
+
+fn signature_hex(secret: &str, body: &[u8]) -> String {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key length");
+    mac.update(body);
+    mac.finalize().into_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `POST /api/hooks/:id`: a signed delivery runs the routine whose hook it matches.
+async fn routine_hook(State(state): State<AppState>, AxumPath(id): AxumPath<String>, req: Request<axum::body::Body>) -> Response {
+    let headers = req.headers().clone();
+    let bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => return crate::app::error_response(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "The delivery is too large", None),
+    };
+    let Some(routine) = Routines::open(&state.config().state_dir).get(&id) else {
+        return crate::app::error_response(StatusCode::NOT_FOUND, "no_hook", "No such webhook", None);
+    };
+    let Some(hook) = routine.hook.as_ref().and_then(Value::as_object) else {
+        return crate::app::error_response(StatusCode::NOT_FOUND, "no_hook", "No such webhook", None);
+    };
+    let hook_text = |key: &str| hook.get(key).and_then(Value::as_str).unwrap_or("");
+    let secret = hook_text("secret");
+    let signature = headers
+        .get("x-awui-signature")
+        .or_else(|| headers.get("x-github-signature"))
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.strip_prefix("sha256=").unwrap_or(value));
+    if signature != Some(signature_hex(secret, &bytes).as_str()) {
+        return crate::app::error_response(StatusCode::UNAUTHORIZED, "bad_signature", "The signature does not match this body and secret", None);
+    }
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_string);
+    let wanted_header = hook_text("header");
+    if !wanted_header.is_empty() && header(wanted_header).as_deref() != Some(hook_text("headerValue")) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let path = hook_text("path");
+    if !path.is_empty() && dotted(&body, path).map(Value::to_string).as_deref().map(|text| text.trim_matches('"')) != Some(hook_text("pathValue")) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let delivery = header("x-github-delivery")
+        .filter(|value| !value.is_empty())
+        .or_else(|| dotted(&body, hook_text("dedupePath")).map(|value| value.to_string().trim_matches('"').to_string()))
+        .unwrap_or_else(|| format!("{}-{}", epoch_ms(), rand::random::<u32>()));
+    if !first_delivery(&routine.id, &delivery) {
+        return Json(json!({ "ok": true, "duplicate": true })).into_response();
+    }
+    let prompt = routine.prompt.replace("{{webhook}}", &serde_json::to_string(&body).unwrap_or_default());
+    match launch_routine(&state, &routine, &prompt).await {
+        Ok((chat_id, run_id)) => (StatusCode::ACCEPTED, Json(json!({ "ok": true, "chatId": chat_id, "runId": run_id }))).into_response(),
+        Err(response) => response,
     }
 }

@@ -1660,7 +1660,7 @@ const DEFAULT_GENERATED: [&str; 15] = [
     "**/go.sum",
 ];
 
-fn workspace_refusal(error: awui_core::workspaces::WorkspaceError) -> Response {
+pub(crate) fn workspace_refusal(error: awui_core::workspaces::WorkspaceError) -> Response {
     error_response(
         StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST),
         error.code,
