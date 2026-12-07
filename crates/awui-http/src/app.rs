@@ -686,6 +686,10 @@ fn is_own_csp_document(path: &str) -> bool {
         || path == "/terminal-shell.html"
         || (path.starts_with("/api/chats/") && path.ends_with("/form"))
         || (path.starts_with("/api/rooms/") && path.ends_with("/form"))
+        // A proxied registry icon is a document with no script or network of its own; its
+        // `default-src 'none'; sandbox` is the point of the proxy, so the global policy must
+        // not replace it.
+        || path.starts_with("/api/settings/acp/registry/icons/")
 }
 
 /// The headers helmet sets, plus the Date express always sends.
@@ -3005,14 +3009,17 @@ async fn acp_registry(State(state): State<AppState>, req: Request) -> Response {
     ) {
         return refusal;
     }
-    // The registry is a remote catalogue (8 s, 1 MiB, cached a day) and is not fetched yet:
-    // the dialog draws its static presets from `offline` rather than a refusal. The shape is
-    // the protocol's, so the client need not special-case this port.
-    Json(json!({ "source": "offline", "agents": [] })).into_response()
+    // The remote catalogue, bounded and cached a day; a failed fetch falls back to a stale
+    // cache, then to `offline` with the dialog's static presets.
+    Json(crate::acp_registry::load(&state.config().state_dir).await).into_response()
 }
 
 /// `GET /api/settings/acp/registry/icons/{id}.svg`: a proxied icon (not ported yet).
-async fn acp_registry_icon(State(state): State<AppState>, req: Request) -> Response {
+async fn acp_registry_icon(
+    State(state): State<AppState>,
+    axum::extract::Path(file): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
         return refusal;
     }
@@ -3022,8 +3029,18 @@ async fn acp_registry_icon(State(state): State<AppState>, req: Request) -> Respo
     ) {
         return refusal;
     }
-    // No entry exists, so no icon was fetched: a stated 404, never an invented image.
-    error_response(StatusCode::NOT_FOUND, "no_icon", "No such registry icon", None)
+    let Some(id) = file.strip_suffix(".svg").filter(|id| !id.is_empty() && id.len() <= 64) else {
+        return error_response(StatusCode::NOT_FOUND, "no_icon", "No such registry icon", None);
+    };
+    match crate::acp_registry::icon(&state.config().state_dir, id).await {
+        Some((bytes, content_type, csp)) => {
+            let mut response = Response::new(axum::body::Body::from(bytes));
+            response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+            response
+        }
+        None => error_response(StatusCode::NOT_FOUND, "no_icon", "No such registry icon", None),
+    }
 }
 
 /// `POST /api/herdr/focus`: switch herdr's pane, on the machine looking at it.
