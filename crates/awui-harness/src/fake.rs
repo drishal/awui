@@ -307,6 +307,11 @@ impl LiveChat for FakeChat {
         let _ = self.tx.send(HarnessEvent::Queue { steering, follow_up });
         true
     }
+    /// The stand-in takes any model, thinking level or role its catalogue offers: the
+    /// chat holds the chosen value, so a picker change must not be refused.
+    fn set_config(&self, _patch: &serde_json::Value) -> bool {
+        true
+    }
     fn set_permission_mode(&self, mode: &str) -> bool {
         // The stand-in offers the three modes and takes any of them, as the reference's fake does.
         matches!(mode, "default" | "acceptEdits" | "bypass")
