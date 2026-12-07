@@ -766,6 +766,17 @@ impl FakeChat {
                 send(HarnessEvent::Settled);
                 return;
             }
+            if word(&text, "stopstuck") {
+                // A stop the harness takes without ever saying the run is over, with a question
+                // open (pi did this once): the run stays running until the chat is disposed.
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "stuck-1".to_string(),
+                    name: "ask_user".to_string(),
+                    args: serde_json::json!({ "questions": [{ "id": "q1", "prompt": "Coffee?" }] }),
+                });
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                return;
+            }
             if word(&text, "wait") {
                 send(HarnessEvent::ExtensionStatus {
                     key: "fake:status".to_string(),
@@ -934,6 +945,18 @@ impl FakeChat {
                         args,
                     });
                     tokio::time::sleep(chunk_delay()).await;
+                    // Five streamed updates make the test command the turn's slowest call, so
+                    // Timing has a step to paint in the warn ink.
+                    if id == "show-3" {
+                        for line in ["RUN  v1", "RUN  v1 · tool-diff", "RUN  v1 · tool-diff · 2/5", "RUN  v1 · tool-diff · 4/5", "RUN  v1 · tool-diff · 5/5"] {
+                            send(HarnessEvent::ToolUpdate {
+                                tool_call_id: id.to_string(),
+                                output: line.to_string(),
+                                details: None,
+                            });
+                            tokio::time::sleep(chunk_delay() * 10).await;
+                        }
+                    }
                     send(HarnessEvent::ToolEnd {
                         tool_call_id: id.to_string(),
                         output: output.to_string(),
