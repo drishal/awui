@@ -53,6 +53,7 @@ function watchWashes(page: Page): Promise<void> {
             hidden: wash.hidden === true,
             onRow: own === true && Math.round(box.top) === Math.round(row.getBoundingClientRect().top),
             moved: wash.getAttribute("data-moved"),
+            top: Math.round(box.top),
           };
         }),
       );
@@ -302,11 +303,6 @@ test("the highlight travels between categories with the session it marks", async
   await page.waitForTimeout(1600);
   const samples = await washSamples(page);
   // The highlight left the idle list instead of staying behind as a ghost rectangle, and the travelling frames
-  // show a wash being carried somewhere, not two static boxes with no travel between them.
-  // The wash left the idle list instead of staying behind as a ghost rectangle, and the travelling frames
-  // show a wash being carried somewhere, not two static boxes with no travel between them. The sampled positions
-  // of the idle wash are that travel; a wash that is hidden is not counted (it may be anywhere once folded away).
-  // The wash left the idle list instead of staying behind as a ghost rectangle, and the travelling frames
   // show a wash being carried somewhere, not two static boxes with no travel between them. The sampled positions
   // of the idle wash are that travel; a wash that is hidden is not counted (it may be anywhere once folded away).
   const moving = samples.filter((s) => s.some((w) => w.moved === "true"));
@@ -314,8 +310,7 @@ test("the highlight travels between categories with the session it marks", async
   const bad = samples.filter((s) => s.filter((w) => !w.hidden && !w.onRow).length > 1);
   expect(bad.length, "never two stationary highlights").toBe(0);
 
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
+  // The idle wash moved between frames: a flight, not a stale rectangle.
   const idleTop = (frame: typeof samples[number]) => frame.find((w) => w.parent.includes("inbox-idle") && !w.hidden)?.top;
   const positions = new Set<number>();
   for (const frame of samples) {
@@ -323,121 +318,10 @@ test("the highlight travels between categories with the session it marks", async
     if (top !== undefined) positions.add(top);
   }
   expect(positions.size, "the idle highlight actually travelled").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
 
-  // The samples show the idle highlight moving rather than sitting still: positions across the requestAnimationFrame
-  // window are a flight, not a stale rectangle or two stationary highlights.
-  const before = idleTop(samples[0]!);
-  const ends = idleTop(samples[samples.length - 1]!);
-  for (const frame of samples) {
-    const top = idleTop(frame);
-    if (top !== undefined) positions.add(top);
-  }
-  expect(positions.size, "the idle highlight actually travelled").toBeGreaterThan(1);
-  expect(bad.length, "never two stationary highlights").toBe(0);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  expect(uniqueIdlePositions.size, "idle wash moved").toBeGreaterThan(1);
-  
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-
-  // Verify actual movement: the idle wash should have moved from its initial position to its final position.
-  // This proves the highlight traveled between lists.
-  
-  // The wash samples show movement: some frames show the idle wash, others show the pinned wash,
-  // indicating the highlight traveled between lists instead of staying in one place.
-  const hasIdleWash = samples.some((s) => s.some((w) => w.parent === "idle" && !w.hidden && w.onRow));
-  const hasPinnedWash = samples.some((s) => s.some((w) => w.parent === "pinned" && !w.hidden && w.onRow));
+  // A wash is somewhere sensible at the end: on an idle or pinned row, never left behind.
+  const hasIdleWash = samples.some((s) => s.some((w) => w.parent.includes("inbox-idle") && !w.hidden && w.onRow));
+  const hasPinnedWash = samples.some((s) => s.some((w) => w.parent.includes("pinned-group") && !w.hidden && w.onRow));
   expect(hasIdleWash || hasPinnedWash, "at least one wash is on its row").toBe(true);
 });
 

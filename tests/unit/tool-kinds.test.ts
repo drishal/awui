@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatItem, ToolCategory, ToolItem } from "../../src/shared/protocol.js";
+import type { ChatItem, ScriptCall, ToolCategory, ToolItem } from "../../src/shared/protocol.js";
 import { toolCategory, toolKindOf } from "../../src/server/harness/agent-events.js";
 import { iconStack, monogram, rowMark, scriptCallChips, scriptLeadChip, serverHue, toolKind, toolKinds, usedLabel } from "../../src/web/tool-kinds.js";
 
@@ -88,7 +88,7 @@ describe("usedLabel", () => {
 
 
 describe("script row chips", () => {
-  const scriptItem = (calls: Array<{ id: string; name: string; args: string; status: "ok" | "error" | "running"; category: ToolCategory }>): ToolItem =>
+  const scriptItem = (calls: ScriptCall[]): ToolItem =>
     ({
       kind: "tool",
       id: "s1",
@@ -103,7 +103,7 @@ describe("script row chips", () => {
       toolKind: "script",
       script: { calls },
     }) as ToolItem;
-  const call = (name: string, category: ToolCategory, args = "{}") => ({ id: name, name, args, status: "ok" as const, category });
+  const call = (name: string, category: ToolCategory, args = "{}"): ScriptCall => ({ id: name, name, args, status: "done", category, summary: "", paths: [] });
 
   it("gives no chips when the script recorded no inner calls", () => {
     expect(scriptCallChips(scriptItem([]))).toEqual([]);
