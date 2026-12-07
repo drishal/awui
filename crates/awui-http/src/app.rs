@@ -1915,7 +1915,8 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         Ok(workspace) => workspace,
         Err(error) => return workspace_refusal(error),
     };
-    let history = adapter.history(std::path::Path::new(&workspace.path), session_id);
+    let native = session_id.strip_prefix(&format!("{harness_id}:")).unwrap_or(session_id);
+    let history = adapter.history(std::path::Path::new(&workspace.path), native);
     // A harness that replays a loaded session over the wire needs no file read here: its record
     // arrives as events, so an empty history is not a missing session.
     if history.is_empty() && !adapter.replays_on_open() {
@@ -1926,7 +1927,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     }
-    let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(session_id), history);
+    let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
     (StatusCode::CREATED, Json(chat.snapshot())).into_response()
 }
 
@@ -5579,14 +5580,25 @@ async fn harness_models(
             None,
         );
     };
-    if let Err(response) = workspace_of(&state, &workspace_id).await {
-        return response;
+    let workspace = match workspace_of(&state, &workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    if let Some(adapter) = state.adapter_for(&id)
+        && let Some(mut catalog) = adapter.project_catalog(std::path::Path::new(&workspace.path))
+    {
+        if let Some(fields) = catalog.as_object_mut() {
+            let fallback = adapter.default_model(std::path::Path::new(&workspace.path));
+            fields.insert("defaultModel".to_string(), fallback.unwrap_or(Value::Null));
+            fields.insert("defaultPermissionMode".to_string(), Value::Null);
+        }
+        return Json(catalog).into_response();
     }
     // The start screen needs the same catalog a fresh chat reads: models, levels, the harness's own
     // default, and the modes a fresh chat may start in. Omitting the last two hides the model name
     // and the permission chip before any child exists, and Create then cannot apply the pick.
     match state.adapter_for(&id) {
-        Some(_) => Json(json!({
+        Some(adapter) if adapter.id().starts_with("fake") => Json(json!({
             "models": awui_harness::fake::fake_models(),
             "thinkingLevels": awui_harness::fake::fake_thinking_levels(),
             // The reference fake names its first model and lowest level. The client shows this
@@ -5600,7 +5612,7 @@ async fn harness_models(
             "defaultPermissionMode": "default",
         }))
         .into_response(),
-        None => Json(json!({ "models": [], "thinkingLevels": [] })).into_response(),
+        None | Some(_) => Json(json!({ "models": [], "thinkingLevels": [] })).into_response(),
     }
 }
 

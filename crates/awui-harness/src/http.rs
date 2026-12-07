@@ -128,7 +128,6 @@ pub fn stream(base: &Base, path: &str, request: &Request) -> Result<Receiver<Str
             }
         }
         let mut data = String::new();
-        let mut total = 0usize;
         loop {
             let mut line = String::new();
             match reader.read_line(&mut line) {
@@ -136,9 +135,10 @@ pub fn stream(base: &Base, path: &str, request: &Request) -> Result<Receiver<Str
                 Ok(_) => {}
                 Err(_) => return,
             }
-            total += line.len();
-            if total > MAX_BODY {
-                return;
+            if data.len() > 4 * 1024 * 1024 {
+                // One extraordinarily large event is discarded, as the reference drops it
+                // and keeps going. Bounds apply to this event, not the whole connection.
+                data = String::new();
             }
             let trimmed = line.trim_end_matches(['\r', '\n']);
             if let Some(rest) = trimmed.strip_prefix("data:") {
@@ -348,6 +348,7 @@ mod tests {
         let events = stream(&base, "/api/event", &Request::default()).expect("a stream");
         let first = events.recv().expect("an event");
         assert_eq!(first, r#"{"type":"server.connected"}"#);
+
         let second = events.recv().expect("a second event");
         assert_eq!(second, r#"{"type":"message.part.updated"}"#);
 
@@ -356,5 +357,36 @@ mod tests {
         assert!(seen[0].contains("Authorization: Basic YXd1aTpzZWNyZXQ="), "auth header missing: {:?}", seen[0]);
         assert!(seen[1].starts_with("POST /api/session/x/message HTTP/1.1"), "was {:?}", seen[1]);
         assert!(seen[1].contains(r#"{"text":"hi"}"#), "body missing: {:?}", seen[1]);
+    }
+
+    #[test]
+    fn a_long_event_stream_is_bounded_by_pending_frame_not_total_bytes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = [0u8; 512];
+            let _ = socket.read(&mut head);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").unwrap();
+            for _ in 0..300 {
+                let delta = "x".repeat(32 * 1024);
+                let body = format!("data: {{\"type\":\"session.text.delta\",\"data\":{{\"sessionID\":\"ses_stream\",\"delta\":\"{delta}\"}}}}\n\n");
+                socket.write_all(body.as_bytes()).unwrap();
+            }
+        });
+        let base = Base { host: "127.0.0.1".to_string(), port, prefix: String::new() };
+        let recv = stream(&base, "/api/event", &Request::default()).unwrap();
+        let mut seen = 0;
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(30) {
+            match recv.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(_) => seen += 1,
+                Err(_) => break,
+            }
+            if seen == 300 { break; }
+        }
+        // Correct fixture frames total over 9 MiB. Only its pending frame is bounded,
+        // not all bytes the connection will ever read.
+        assert_eq!(seen, 300);
     }
 }

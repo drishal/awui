@@ -1,499 +1,647 @@
-//! The OpenCode adapter (`opencode.ts`), as far as a chat needs it.
-//!
-//! OpenCode is the one harness that is a server rather than a child: `opencode serve` answers
-//! HTTP, and a turn arrives on its SSE event stream. This port starts one server per chat (the
-//! reference shares one across chats; that is a resource decision, not a protocol one, and one
-//! server per chat keeps a crash inside a chat), creates a session for the chat's folder, sends
-//! the prompt, and folds the events.
-//!
-//! **Ported:** the server's start and its basic-auth password, `POST /api/session`,
-//! `POST /api/session/<id>/prompt`, and the event vocabulary a transcript draws —
-//! `session.text.started`/`_delta`/`_ended` for the answer and
-//! `session.execution.succeeded`/`_interrupted`/`_failed` as the settle.
-//! **Not ported, named rather than guessed:** permissions and forms (`permission.asked` and
-//! `form.asked` are not answered, so a turn that needs one stalls until its own timeout), tool
-//! events as items, models and agents, commands, MCP registration, session listing and history,
-//! reconcile, fork and share. Every capability is declared false.
-
-use std::io::{BufRead, BufReader};
+//! OpenCode 2's HTTP API, as a server shared by one adapter (`opencode.ts`).
+//! Sessions are created on the first prompt, not on opening a chat. All model
+//! catalogs, roles, events and transcripts come from OpenCode itself.
+use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-
-use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::Notify;
-
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc::UnboundedSender};
 use crate::http;
-use crate::types::{
-    Adapter, Capabilities, DeltaField, HarnessEvent, LiveChat, NoticeLevel, SessionRow,
-};
+use crate::opencode_messages as messages;
+use crate::opencode_updates as updates;
+use crate::types::{Adapter, Capabilities, HarnessEvent, LiveChat, NoticeLevel, SessionRow, TodoItem};
 
-/// A free port for one chat's server: the kernel picks it, so two chats never collide.
-fn free_port() -> std::io::Result<u16> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    Ok(port)
+#[derive(Clone)]
+struct Connection { child: Arc<Mutex<Option<Child>>>, base: http::Base, password: String }
+impl Connection {
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        let request = match body { Some(body) => http::Request::json(body.to_string()), None => http::Request::default() }.basic("opencode", &self.password);
+        let bytes = http::call(&self.base, method, path, &request)?;
+        if bytes.is_empty() { Ok(Value::Null) } else { serde_json::from_slice(&bytes).map_err(|error| error.to_string()) }
+    }
+    fn catalog(&self, cwd: &str) -> Result<Value, String> {
+        let location = location_query(cwd);
+        let raw_models = self.call("GET", &format!("/api/model?{location}"), None)?.get("data").cloned().unwrap_or_else(|| json!([]));
+        let raw_agents = self.call("GET", &format!("/api/agent?{location}"), None)?.get("data").cloned().unwrap_or_else(|| json!([]));
+        let fallback = self.call("GET", &format!("/api/model/default?{location}"), None)?.get("data").cloned().unwrap_or(Value::Null);
+        let (models, windows) = messages::models(&raw_models);
+        let agents = messages::primary_agents(&raw_agents);
+        let model = messages::model_key(&fallback);
+        let thinking_level = messages::level_of(&fallback);
+        let thinking_levels = model.as_ref().and_then(|key| models.iter().find(|entry| entry["key"] == *key))
+            .and_then(|model| model.get("levels").cloned()).unwrap_or_else(|| json!([]));
+        let window = model.as_ref().and_then(|key| windows.get(key)).copied().unwrap_or(0);
+        Ok(json!({"models":models,"agents":agents,"thinkingLevels":thinking_levels,
+            "defaultModel":{"model":model,"thinkingLevel":thinking_level},"_rawModels":raw_models,"_rawAgents":raw_agents,"_window":window}))
+    }
 }
 
-/// One OpenCode chat: its server, its session, and the events it raised.
-pub struct OpenCodeChat {
-    child: Mutex<Option<Child>>,
-    base: http::Base,
-    password: String,
-    session: Arc<Mutex<String>>,
-    ready: Arc<Notify>,
+/// Mutable native state is behind Arcs so prompt/config tasks can synchronize
+/// without duplicating server connections or accidentally mixing session ids.
+struct ChatState {
+    conn: Connection,
+    cwd: String,
+    record: Mutex<Value>,
+    catalog: Mutex<Value>,
+    session: Mutex<String>,
+    creating: Mutex<bool>,
+    ready: Notify,
     events: UnboundedSender<HarnessEvent>,
-    streamed: Arc<Mutex<String>>,
-    next_id: AtomicU64,
-}
+    tools: Mutex<std::collections::HashMap<String, String>>,
+    delegations: Mutex<std::collections::HashMap<String, String>>,
+    forms: Arc<Mutex<std::collections::HashMap<String, Value>>>,
+    todos: Mutex<Vec<TodoItem>>,
+    inbox: Mutex<std::collections::HashMap<String,(String,String)>>,
 
-impl OpenCodeChat {
-    fn request(&self, body: Option<String>) -> http::Request {
-        let request = match body {
-            Some(body) => http::Request::json(body),
-            None => http::Request::default(),
-        };
-        // The server's basic-auth user is its own name, as OpenCode's is: only the password is
-        // ours to choose.
-        request.basic("opencode", &self.password)
-    }
-    fn next(&self) -> String {
-        format!("oc{}", self.next_id.fetch_add(1, Ordering::Relaxed))
-    }
+    tokens: Mutex<u64>,
+    streamed: Mutex<String>,
+    starting_stream: Mutex<bool>,
 }
+pub struct OpenCodeChat { shared: Arc<ChatState> }
 
-impl LiveChat for OpenCodeChat {
-    fn native_id(&self) -> String {
-        self.session.lock().map(|id| id.clone()).unwrap_or_default()
-    }
-    fn prompt(&self, text: String, _source: Option<&'static str>) {
-        let base = self.base.clone();
-        let request = self.request(Some(serde_json::json!({ "text": text }).to_string()));
-        let ready = Arc::clone(&self.ready);
-        let session = Arc::clone(&self.session);
-        let events = self.events.clone();
-        let _ = self.next();
-        tokio::spawn(async move {
-            if session.lock().map(|id| id.is_empty()).unwrap_or(true) {
-                ready.notified().await;
-            }
-            let session_id = session.lock().map(|id| id.clone()).unwrap_or_default();
-            if session_id.is_empty() {
-                return;
-            }
-            let path = format!("/api/session/{session_id}/prompt");
-            let answer = tokio::task::spawn_blocking(move || http::call(&base, "POST", &path, &request)).await;
-            // A refusal is the only thing to say here; the turn's own events follow otherwise.
-            match answer {
-                Ok(Err(error)) => {
-                    let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
-                    let _ = events.send(HarnessEvent::Settled);
-                }
-                Err(error) => {
-                    let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error.to_string() });
-                    let _ = events.send(HarnessEvent::Settled);
-                }
-                Ok(Ok(_)) => {}
-            }
-        });
-    }
-    fn stop(&self) {
-        let base = self.base.clone();
-        let request = self.request(Some("{}".to_string()));
-        let session_id = self.native_id();
-        tokio::task::spawn_blocking(move || {
-            let _ = http::call(&base, "POST", &format!("/api/session/{session_id}/interrupt"), &request);
-        });
-    }
-}
-
-impl Drop for OpenCodeChat {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(child) = guard.as_mut() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-}
-
-/// The OpenCode harness: `opencode serve`, one child per chat.
 pub struct OpenCodeAdapter {
     pub id: String,
     pub display_name: String,
     pub program: String,
+    connection: Arc<Mutex<Option<Connection>>>,
 }
-
 impl OpenCodeAdapter {
-    pub fn new() -> OpenCodeAdapter {
+    pub fn new() -> Self {
         let program = std::env::var("OPENCODE_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "opencode".to_string());
-        OpenCodeAdapter { id: "opencode".to_string(), display_name: "OpenCode".to_string(), program }
+        Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, connection: Arc::new(Mutex::new(None)) }
+    }
+    /// The one OpenCode server, attached or started once. A blank server never
+    /// hides the error: it refuses catalogs and no chat pretends to be working.
+    fn connect(&self, cwd: &std::path::Path) -> Option<Connection> {
+        let mut slot = self.connection.lock().ok()?;
+        if let Some(connection) = slot.clone() { return Some(connection); }
+        if let Ok(url) = std::env::var("OPENCODE_URL") {
+            let base = http::parse_base(&url).ok()?;
+            let connection = Connection { child: Arc::new(Mutex::new(None)), base,
+                password: std::env::var("OPENCODE_SERVER_PASSWORD").unwrap_or_default() };
+            *slot = Some(connection.clone());
+            return Some(connection);
+        }
+        // OpenCode reports its bound address on stdout. `--port 0` lets the OS
+        // choose it; the fixture also ignores arbitrary numeric port arguments.
+        let password = format!("awui-{}",std::process::id());
+        let mut child = Command::new(&self.program)
+            .args(["serve","--hostname","127.0.0.1","--port","0"])
+            .current_dir(cwd).env("OPENCODE_SERVER_PASSWORD",&password)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut stdout = child.stdout.take()?;
+        let (reported, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(&mut stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(url) = reported_url(&line) {
+                    if reported.send(url).is_err() { return; }
+                }
+            }
+        });
+        let url = match receiver.recv_timeout(std::time::Duration::from_secs(20)).ok() {
+            Some(url) => url,
+            None => {
+                let mut child = child;
+                let _ = child.kill(); let _ = child.wait();
+                return None;
+            }
+        };
+        let Some(base) = http::parse_base(&url).ok() else {
+            let mut child = child;
+            let _ = child.kill(); let _ = child.wait();
+            return None;
+        };
+        let connection = Connection { child: Arc::new(Mutex::new(Some(child))), base, password };
+        *slot = Some(connection.clone());
+        Some(connection)
+    }
+}
+/// The server says which OS-assigned port it got. Nothing else in stdout is
+/// interpreted as a URL or reproduced in a log.
+fn reported_url(line: &str) -> Option<String> {
+    let at = line.find("http://127.0.0.1:")?;
+    let found: String = line[at..].chars().take_while(|c|c.is_ascii_alphanumeric()||matches!(c,':'|'/'|'.'|'-'|'_')).collect();
+    if found == "http://127.0.0.1:" { None } else { Some(found) }
+}
+impl Drop for OpenCodeAdapter {
+    fn drop(&mut self) {
+        if let Ok(connection) = self.connection.lock()
+            && let Some(connection) = connection.as_ref()
+            && let Ok(mut child) = connection.child.lock()
+            && let Some(child) = child.as_mut()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+fn wait_catalog(connection:&Connection, cwd:&str)->Option<Value> {
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(25);
+    loop {
+        if let Ok(catalog)=connection.catalog(cwd) { return Some(catalog); }
+        if std::time::Instant::now()>=until { return None; }
+        std::thread::sleep(std::time::Duration::from_millis(120));
     }
 }
 
 impl Adapter for OpenCodeAdapter {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn display_name(&self) -> &str {
-        &self.display_name
-    }
+    fn id(&self) -> &str { &self.id }
+    fn display_name(&self) -> &str { &self.display_name }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            supports_steer: false,
-            supports_follow_up: false,
-            supports_thinking_level: false,
-            supports_compact: false,
-            supports_extensions: false,
-            supports_interactive_requests: false,
-            supports_rename: false,
-            supports_model_selection: false,
-            supports_fork: false,
-            supports_branches: false,
-            supports_read_only_open: false,
-            read_only_harness: false,
-            supports_account_selection: false,
-            supports_handoff: false,
-            supports_rewind: false,
-            supports_html_render: false,
-            supports_queue_edit: false,
-            supports_permission_mode: false,
-            supports_thinking_default: false,
-            supports_agent_selection: false,
-            supports_resume_command: false,
-            supports_project_folders: false,
-            web_only: false,
-            jobs_survive_restart: false,
+            supports_steer:true, supports_follow_up:true, supports_thinking_level:true,
+            supports_thinking_default:true, supports_compact:false, supports_extensions:false,
+            supports_interactive_requests:true, supports_rename:false, supports_model_selection:true,
+            supports_fork:false, supports_branches:false, supports_read_only_open:false, read_only_harness:false,
+            supports_account_selection:false, supports_handoff:false, supports_rewind:false,
+            supports_html_render:false, supports_queue_edit:false, supports_permission_mode:false,
+            supports_agent_selection:true, supports_resume_command:false, jobs_survive_restart:false,
+            supports_project_folders:true, web_only:false,
         }
     }
-    fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
-        Vec::new()
+    fn default_model(&self, cwd: &std::path::Path) -> Option<Value> {
+        let connection = self.connect(cwd)?;
+        let catalog = wait_catalog(&connection, &cwd.to_string_lossy())?;
+        catalog.get("defaultModel").cloned()
     }
-    fn open(&self, _resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
-        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
-        let cwd_owned = cwd.to_string_lossy().to_string();
-        // A server this process did not start (a person's own `opencode serve`, or a test's stand-in
-        // that prints the port it bound) is attached to rather than spawned.
-        if let Ok(url) = std::env::var("OPENCODE_URL") {
-            if let Ok(base) = http::parse_base(&url) {
-                let password = std::env::var("OPENCODE_SERVER_PASSWORD").unwrap_or_default();
-                let chat = OpenCodeChat {
-                    child: Mutex::new(None),
-                    base: base.clone(),
-                    password: password.clone(),
-                    session: Arc::new(Mutex::new(String::new())),
-                    ready: Arc::new(Notify::new()),
-                    events: events.clone(),
-                    streamed: Arc::new(Mutex::new(String::new())),
-                    next_id: AtomicU64::new(1),
-                };
-                start_session(&chat, &base, &password, cwd_owned, events);
-                return (Box::new(chat), rx);
-            }
+    fn project_catalog(&self, cwd: &std::path::Path) -> Option<Value> {
+        let connection = self.connect(cwd)?;
+        let mut catalog = wait_catalog(&connection, &cwd.to_string_lossy())?;
+        let fields = catalog.as_object_mut()?;
+        fields.retain(|key, _| !key.starts_with('_'));
+        Some(Value::Object(fields.clone()))
+    }
+    fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
+        let Some(cwd) = roots.first() else { return Vec::new() };
+        let Some(connection) = self.connect(cwd) else { return Vec::new() };
+        let response = connection.call("GET","/api/session?parentID=null&limit=200",None);
+        let records = response.ok().and_then(|response| response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default();
+        records.into_iter().filter(|session| session.get("location").and_then(|location| location.get("directory")).and_then(Value::as_str).is_some_and(|cwd| roots.iter().any(|root| cwd.starts_with(root.to_string_lossy().as_ref()))))
+            .take(limit).map(|session| SessionRow {
+                native_id:session.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                title:session.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_string(),
+                cwd:session.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str).map(str::to_string),
+                updated_at:session.get("time").and_then(|time|time.get("updated")).and_then(Value::as_i64),
+            }).collect()
+    }
+    fn history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
+        let Some(connection) = self.connect(cwd) else { return Vec::new() };
+        let Some(record) = connection.call("GET",&format!("/api/session/{native_id}"),None).ok().and_then(|response| response.get("data").cloned()) else { return Vec::new() };
+        let Some(location) = record.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str) else { return Vec::new() };
+        let matches = std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session,project)|session==project);
+        if !matches { return Vec::new(); }
+        messages::transcript_of(&read_messages(&connection,native_id))
+    }
+    fn open(&self, resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+        let (events,rx) = tokio::sync::mpsc::unbounded_channel();
+        let Some(conn) = self.connect(cwd) else {
+            let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "OpenCode could not start. Check the CLI and workspace, then reopen this chat.".to_string() });
+            let _ = events.send(HarnessEvent::Settled);
+            return (Box::new(BrokenChat { session:String::new() }),rx);
+        };
+        let directory = cwd.to_string_lossy().to_string();
+        let catalog = retry_catalog(&conn,&directory,events.clone());
+        let record = resume.and_then(|id| conn.call("GET",&format!("/api/session/{id}"),None).ok()?.get("data").cloned()).unwrap_or_else(|| {
+            let fallback = catalog.get("defaultModel").unwrap_or(&Value::Null).clone();
+            json!({"agent":Value::Null,"model":{"providerID":fallback.get("model").and_then(Value::as_str).map(|key|key.split_once('/').map(|pair|pair.0).unwrap_or("")),"id":fallback.get("model").and_then(Value::as_str).map(|key|key.split_once('/').map(|pair|pair.1).unwrap_or("")) ,"variant":fallback.get("thinkingLevel")}})
+        });
+        let prior = resume.map(|id| read_messages(&conn,id)).unwrap_or_default();
+        let usage = messages::usage_totals(&prior);
+        let session_id = resume.unwrap_or("").to_string();
+        let state = Arc::new(ChatState {
+            conn,cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
+            creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),
+            todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(std::collections::HashMap::new()),
+            tokens:Mutex::new(usage.input+usage.cache_read+usage.cache_write+usage.output),
+            streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),
+        });
+        if resume.is_some() {
+            let _ = state.events.send(HarnessEvent::Session { native_id:state.session.lock().map(|id|id.clone()).unwrap_or_default() });
         }
-        let port = match free_port() {
-            Ok(port) => port,
-            Err(error) => {
-                let _ = events.send(HarnessEvent::Notice {
-                    level: NoticeLevel::Error,
-                    text: format!("opencode found no port: {error}"),
-                });
-                return (
-                    Box::new(OpenCodeChat {
-                        child: Mutex::new(None),
-                        base: http::Base { host: "127.0.0.1".to_string(), port: 0, prefix: String::new() },
-                        password: String::new(),
-                        session: Arc::new(Mutex::new(String::new())),
-                        ready: Arc::new(Notify::new()),
-                        events,
-                        streamed: Arc::new(Mutex::new(String::new())),
-                        next_id: AtomicU64::new(1),
-                    }),
-                    rx,
-                );
-            }
-        };
-        // A password per server: the API refuses to serve without one when it is not loopback-only,
-        // and a fixed one would be a shared secret between chats.
-        let password = format!("awui-{}-{}", std::process::id(), port);
-        let child = Command::new(&self.program)
-            .args(["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()])
-            .current_dir(cwd)
-            .env("OPENCODE_SERVER_PASSWORD", &password)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let child = match child {
-            Ok(child) => child,
-            Err(error) => {
-                let _ = events.send(HarnessEvent::Notice {
-                    level: NoticeLevel::Error,
-                    text: format!("opencode could not start: {error}"),
-                });
-                return (
-                    Box::new(OpenCodeChat {
-                        child: Mutex::new(None),
-                        base: http::Base { host: "127.0.0.1".to_string(), port, prefix: String::new() },
-                        password,
-                        session: Arc::new(Mutex::new(String::new())),
-                        ready: Arc::new(Notify::new()),
-                        events,
-                        streamed: Arc::new(Mutex::new(String::new())),
-                        next_id: AtomicU64::new(1),
-                    }),
-                    rx,
-                );
-            }
-        };
-        let chat = OpenCodeChat {
-            child: Mutex::new(Some(child)),
-            base: http::Base { host: "127.0.0.1".to_string(), port, prefix: String::new() },
-            password: password.clone(),
-            session: Arc::new(Mutex::new(String::new())),
-            ready: Arc::new(Notify::new()),
-            events: events.clone(),
-            streamed: Arc::new(Mutex::new(String::new())),
-            next_id: AtomicU64::new(1),
-        };
-        let base = chat.base.clone();
-        let session = Arc::clone(&chat.session);
-        let ready = Arc::clone(&chat.ready);
-        let streamed = Arc::clone(&chat.streamed);
-        let events_for_task = events.clone();
-        let _ = (&session, &ready, &streamed, &events_for_task);
-        start_session(&chat, &chat.base.clone(), &password.clone(), cwd_owned, events.clone());
-        (Box::new(chat), rx)
+        start_events(state.clone());
+        (Box::new(OpenCodeChat { shared:state }),rx)
     }
 }
 
-/// Create the chat's session and start reading the event stream. Shared by the spawn and attach
-/// paths, because the handshake is the same whichever started the server.
-fn start_session(
-    chat: &OpenCodeChat,
-    base: &http::Base,
-    password: &str,
-    cwd: String,
-    events: UnboundedSender<HarnessEvent>,
-) {
-    let (base, session, ready) = (base.clone(), Arc::clone(&chat.session), Arc::clone(&chat.ready));
-    let base_for_stream = base.clone();
-    let streamed = Arc::clone(&chat.streamed);
-    let events_for_task = events.clone();
-    let base_for_stream = base.clone();
-    let password = password.to_string();
-    let password_for_session = password.clone();
-    tokio::spawn(async move {
-        // The server may still be starting: a refused connection is a retry for twenty seconds,
-        // and anything longer than that is a failure worth reporting.
-        let start = std::time::Instant::now();
-        let body = serde_json::json!({ "location": { "directory": cwd } }).to_string();
-        loop {
-            let (base_ref, body_ref, secret) = (base.clone(), body.clone(), password_for_session.clone());
-            let request = http::Request::json(body_ref).basic("opencode", &secret);
-            let answer = tokio::task::spawn_blocking(move || {
-                http::call(&base_ref, "POST", "/api/session", &request)
-            })
-            .await;
-            match answer {
-                Ok(Ok(bytes)) => {
-                    let created: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                    let id = created
-                        .get("data")
-                        .and_then(|data| data.get("id"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    if id.is_empty() {
-                        let _ = events_for_task.send(HarnessEvent::Notice {
-                            level: NoticeLevel::Error,
-                            text: "opencode started no session".to_string(),
-                        });
-                        return;
-                    }
-                    if let Ok(mut held) = session.lock() {
-                        *held = id.clone();
-                    }
-                    let _ = events_for_task.send(HarnessEvent::Session { native_id: id });
-                    ready.notify_one();
-                    return;
+// This is never constructed with state; it only keeps the broken-server opening notice honest.
+struct BrokenChat { session: String }
+impl LiveChat for BrokenChat { fn native_id(&self) -> String { self.session.clone() } fn prompt(&self,_:String,_:Option<&'static str>) {} fn stop(&self) {} }
+
+
+impl OpenCodeChat {
+    fn config(&self) -> Value {
+        let shared = &self.shared;
+        let mut catalog = shared.catalog.lock().map(|catalog|catalog.clone()).unwrap_or_else(|_|json!({"models":[],"agents":[]}));
+        let record = shared.record.lock().map(|record|record.clone()).unwrap_or(Value::Null);
+        let model = record.get("model").unwrap_or(&Value::Null);
+        catalog["model"] = messages::model_key(model).map(Value::String).unwrap_or(Value::Null);
+        catalog["thinkingLevel"] = messages::level_of(model).map(Value::String).unwrap_or(Value::Null);
+        catalog["agent"] = record.get("agent").cloned().unwrap_or(Value::Null);
+        catalog.as_object_mut().map(|fields|fields.retain(|key,_|!key.starts_with('_')));
+        catalog
+    }
+    fn publish_config(&self) {
+        let config = self.config();
+        let _ = self.shared.events.send(HarnessEvent::Config { config });
+    }
+    fn wait_identity(&self) -> String { self.shared.session.lock().map(|id|id.clone()).unwrap_or_default() }
+    fn send(&self, text: String, delivery: Option<&str>) {
+        let shared = Arc::clone(&self.shared);
+        let delivery = delivery.map(str::to_string);
+        tokio::spawn(async move {
+            let id = ensure_session(Arc::clone(&shared)).await;
+            if id.is_none() { let _ = shared.events.send(HarnessEvent::Settled); return; }
+            let id = id.unwrap_or_default();
+            let conn = shared.conn.clone();
+            let mut body = json!({"text":text});
+            if let Some(delivery) = delivery { body["delivery"] = json!(delivery); }
+            let answer = tokio::task::spawn_blocking(move || conn.call("POST",&format!("/api/session/{id}/prompt"),Some(body))).await;
+            if let Err(error) = answer.unwrap_or_else(|join|Err(join.to_string())) {
+                let _ = shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error });
+                let _ = shared.events.send(HarnessEvent::Settled);
+            }
+        });
+    }
+    fn set_agent(&self, role: &str) -> bool {
+        let allowed = self.shared.catalog.lock().ok().and_then(|catalog|catalog.get("agents").and_then(Value::as_array).cloned())
+            .map(|agents|agents.iter().any(|agent|agent.get("id").and_then(Value::as_str)==Some(role))).unwrap_or(false);
+        if !allowed { return false; }
+        let id = self.wait_identity();
+        // A choice before the first prompt is applied by ensure_session's single
+        // create request. Do not manufacture a native session by changing a chip.
+        if !id.is_empty() {
+            let response = self.shared.conn.call("POST",&format!("/api/session/{id}/agent"),Some(json!({"agent":role})));
+            if response.is_err() { return false; }
+        }
+        if let Ok(mut record) = self.shared.record.lock() { record["agent"] = json!(role); }
+        return true;
+    }
+    fn set_model(&self, patch: &Value) -> bool {
+        if patch.get("model").is_none() && patch.get("thinkingLevel").is_none() { return self.current_model_is_valid(patch); }
+        // Handle an ordinary model/effort request only when the model string is valid.
+        if let Some(reference) = model_patch(self,patch) {
+            let id = self.wait_identity();
+            if !id.is_empty() && self.shared.conn.call("POST",&format!("/api/session/{id}/model"),Some(json!({"model":reference}))).is_err() { return false; }
+            if let Ok(mut record) = self.shared.record.lock() { record["model"] = reference; }
+            return true;
+        }
+        false
+    }
+    fn current_model_is_valid(&self,_patch:&Value)->bool { true }
+}
+
+impl LiveChat for OpenCodeChat {
+    fn native_id(&self) -> String { self.wait_identity() }
+    fn subagent_transcript(&self, parent: &str, child: &str) -> Option<Vec<Value>> {
+        if !child.starts_with("ses_") || !child.chars().skip(4).all(|ch| ch.is_ascii_alphanumeric()) { return None; }
+        let info = self.shared.conn.call("GET", &format!("/api/session/{child}"), None).ok()?;
+        if info.get("data").and_then(|s| s.get("parentID")).and_then(Value::as_str) != Some(parent) { return None; }
+        Some(messages::transcript_of(&read_messages(&self.shared.conn, child)))
+    }
+    fn prompt(&self, text:String,_source:Option<&'static str>) { self.send(text,None); }
+    fn steer(&self,text:String)->bool { self.send(text,Some("steer"));true }
+    fn follow_up(&self,text:String)->bool { self.send(text,Some("queue"));true }
+    fn stop(&self) {
+        let id = self.wait_identity();
+        let connection = self.shared.conn.clone();
+        let _ = tokio::task::spawn_blocking(move || { let _=connection.call("POST",&format!("/api/session/{id}/interrupt"),Some(json!({}))); });
+    }
+    fn models(&self)->Option<Value> { self.shared.catalog.lock().ok().and_then(|catalog|catalog.get("models").cloned()) }
+    fn raw_tool_names(&self) -> bool { true }
+    fn config(&self)->Option<Value> { Some(OpenCodeChat::config(self)) }
+    fn set_config(&self,_dirty:&Value)->bool {
+        if let Some(role)=_dirty.get("agent").and_then(Value::as_str) { if !self.set_agent(role) { return false; } }
+        let changed = self.set_model(_dirty);
+        if changed { self.publish_config(); }
+        changed
+    }
+    fn todos(&self)->Vec<TodoItem> { self.shared.todos.lock().map(|todos|todos.clone()).unwrap_or_default() }
+    fn commands(&self)->Vec<Value> {
+        self.shared.conn.call("GET",&format!("/api/command?{}",location_query(&self.shared.cwd)),None).ok()
+            .and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
+    }
+    fn respond(&self,request:&str,answer:Value) {
+        let connection = self.shared.conn.clone();
+        let sid = self.wait_identity();
+        let forms = Arc::clone(&self.shared.forms);
+        let request_id = request.to_string();
+        tokio::task::spawn_blocking(move || {
+            let Some((id,field_key)) = request_id.split_once(':') else {
+                let decision = updates::permission_reply(&answer);
+                let message = (decision=="reject").then(||"Denied in awui");
+                let _=connection.call("POST",&format!("/api/session/{sid}/permission/{request_id}/reply"),Some(json!({"decision":decision,"message":message})));
+                return;
+            };
+            let Some(form)=forms.lock().ok().and_then(|forms|forms.get(id).cloned()) else { return };
+            let Some(field) = form.get("fields").and_then(Value::as_array).into_iter().flatten().find(|field|field.get("key").and_then(Value::as_str)==Some(field_key)) else { return };
+            let value = if answer.get("kind").and_then(Value::as_str)==Some("confirm") { Value::Bool(answer.get("confirmed").and_then(Value::as_bool).unwrap_or(false)) }
+            else {
+                let selected = answer.get("value").and_then(Value::as_str).unwrap_or("");
+                match field.get("options").and_then(Value::as_array).into_iter().flatten().find(|option|option.get("label").or_else(||option.get("value")).and_then(Value::as_str)==Some(selected)) {
+                    Some(option)=>option.get("value").cloned().unwrap_or_else(||json!(selected)),None=>json!(selected)
                 }
-                Ok(Err(error)) => {
-                    if start.elapsed() > std::time::Duration::from_secs(20) {
-                        let _ = events_for_task.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
-                        return;
-                    }
-                }
-                Err(error) => {
-                    let _ = events_for_task.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error.to_string() });
-                    return;
+            };
+            if let Ok(mut answers)=forms.lock() {
+                let stored = answers.entry(id.to_string()).or_insert_with(||json!({"form":form.clone(),"answers":{}}));
+                if let Some(values)=stored.get_mut("answers").and_then(Value::as_object_mut) { values.insert(field_key.to_string(),value.clone()); }
+                let complete = form.get("fields").and_then(Value::as_array).into_iter().flatten().all(|field| stored["answers"].as_object().is_some_and(|values|values.contains_key(field.get("key").and_then(Value::as_str).unwrap_or(""))));
+                let values = stored.get("answers").cloned().unwrap_or_else(||json!({}));
+                if complete {
+                    let _=connection.call("POST",&format!("/api/session/{sid}/form/{id}/reply"),Some(json!({"answer":values})));
+                    answers.remove(id);
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        }
-    });
+        });
+    }
+    fn context(&self)->Option<Value> {
+        let current = self.shared.record.lock().ok().and_then(|record|record.get("model").cloned());
+        let window = self.shared.catalog.lock().ok().and_then(|catalog| {
+            let key = current.as_ref().and_then(messages::model_key)?;
+            catalog.get("_rawModels").and_then(Value::as_array).into_iter().flatten().find(|model|messages::model_key(model).as_deref()==Some(key.as_str()))?
+                .get("limit")?.get("context")?.as_u64()
+        }).unwrap_or(0);
+        let tokens = self.shared.tokens.lock().ok().map(|tokens| *tokens).unwrap_or(0);
+        if window==0 { None } else { Some(json!({"tokens":tokens,"window":window,"percent":tokens as f64/window as f64*100.0})) }
+    }
+}
 
-    // The stream is read and folded on one plain thread: a blocking `recv` inside an async task
-    // would pin a runtime worker, and a chat that closes would then keep the runtime from
-    // shutting down (measured: a test run took 122 s instead of 2).
-    let events = events.clone();
+/// Keep the actual step's role and model distinct; no catalog order controls a role.
+fn publish_config_from(shared: Arc<ChatState>) {
+    let catalog = shared.catalog.lock().map(|catalog|catalog.clone()).unwrap_or(Value::Null);
+    let record = shared.record.lock().map(|record|record.clone()).unwrap_or(Value::Null);
+    let raw_models = catalog.get("_rawModels").cloned().unwrap_or_else(||json!([]));
+    let raw_agents = catalog.get("_rawAgents").cloned().unwrap_or_else(||json!([]));
+    let config = messages::config_of(&record,&raw_models,&raw_agents,&Value::Null);
+    let _ = shared.events.send(HarnessEvent::Config { config });
+}
+fn retry_catalog(connection:&Connection,cwd:&str,events:UnboundedSender<HarnessEvent>)->Value {
+    let started = std::time::Instant::now();
+    let mut error: String = "OpenCode's server did not become ready".to_string();
+    while started.elapsed() <= std::time::Duration::from_secs(20) {
+        match connection.catalog(cwd) {
+            Ok(catalog) => return catalog,
+            Err(e) => error = e,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    let _=events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:format!("OpenCode's server did not become ready: {error}") });
+    json!({"models":[],"agents":[],"thinkingLevels":[],"defaultModel":null})
+}
+
+fn read_messages(connection:&Connection,native_id:&str)->Vec<Value> {
+    let response = connection.call("GET",&format!("/api/session/{native_id}/message?order=asc&limit=200"),None);
+    response.ok().and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
+}
+
+async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
+    loop {
+        let waiting = shared.ready.notified();
+        let id = shared.session.lock().map(|id|id.clone()).unwrap_or_default();
+        if !id.is_empty() { return Some(id); }
+        let busy = shared.creating.lock().map(|creating|*creating).unwrap_or(true);
+        if busy { waiting.await; continue; }
+        if let Ok(mut creating)=shared.creating.lock() {
+            *creating=true;
+            break;
+        }
+        return None;
+    }
+    let mut body=json!({"location":{"directory":shared.cwd}});
+    if let Ok(record)=shared.record.lock() {
+        if let Some(model)=record.get("model").filter(|model|!model.is_null()) { body["model"]=model.clone(); }
+        if let Some(agent)=record.get("agent").and_then(Value::as_str).filter(|agent|!agent.is_empty()) { body["agent"]=json!(agent); }
+    }
+    let conn=shared.conn.clone();
+    let result=tokio::task::spawn_blocking(move || conn.call("POST","/api/session",Some(body))).await;
+    match result {
+        Ok(Ok(response))=>{
+            let record=response.get("data").cloned().unwrap_or(Value::Null);
+            let id=record.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            if !id.is_empty() {
+                if let Ok(mut session)=shared.session.lock() { *session=id.clone(); }
+                if let Ok(mut state)=shared.record.lock() { *state=record; }
+                let _=shared.events.send(HarnessEvent::Session { native_id:id.clone() });
+            } else { let _=shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"OpenCode started no session".to_string() }); }
+        }
+        Ok(Err(error))=>{let _=shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error });},
+        Err(error)=>{let _=shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error.to_string() });},
+    }
+    if let Ok(mut creating)=shared.creating.lock() {*creating=false;}
+    shared.ready.notify_waiters();
+    let identifier=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
+    (!identifier.is_empty()).then_some(identifier)
+}
+
+/// Start the stream before the first prompt. Event ownership is by native session,
+/// so a child delegate can't publish its answer on the parent's conversation.
+fn start_events(shared:Arc<ChatState>) {
+    if let Ok(mut starting)=shared.starting_stream.lock() {
+        if *starting {return;}
+        *starting=true;
+    }
     std::thread::spawn(move || {
-        let request = http::Request::default().basic("opencode", &password);
-        let Ok(lines) = http::stream(&base_for_stream, "/api/event", &request) else { return };
-        for line in lines {
-            let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
-            if std::env::var("AWUI_DEBUG_OC").is_ok() {
-                eprintln!("debug: event {}", event.get("type").and_then(Value::as_str).unwrap_or("?"));
-            }
-            for event in fold_event(&event, &streamed) {
-                if events.send(event).is_err() {
-                    return;
+        loop {
+            let request=http::Request::default().basic("opencode",&shared.conn.password);
+            let Ok(lines)=http::stream(&shared.conn.base,"/api/event",&request) else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
+            for line in lines {
+                let Ok(mut event)=serde_json::from_str::<Value>(&line) else {continue};
+                if !belongs(&shared,&event) {continue;}
+                let kind=event.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+                let data=event.get("data").cloned().unwrap_or(Value::Null);
+                let now=chrono_now();
+                if kind=="session.inbox.enqueued" || kind=="session.inbox.delivered" {
+                    let mut inbox = shared.inbox.lock().unwrap_or_else(|error|error.into_inner());
+                    if kind=="session.inbox.delivered" {
+                        inbox.remove(data.get("inboxID").and_then(Value::as_str).unwrap_or(""));
+                    } else if let Some(id)=data.get("inboxID").and_then(Value::as_str) {
+                        let text=data.get("item").and_then(|item|item.get("payload")).and_then(|payload|payload.get("text")).and_then(Value::as_str).unwrap_or("");
+                        let delivery=data.get("item").and_then(|item|item.get("delivery")).and_then(Value::as_str).unwrap_or("steer").to_string();
+                        inbox.insert(id.to_string(),(text.to_string(),delivery));
+                    }
+                    let mut steering = inbox.values().filter(|(_,delivery)|delivery=="steer").map(|(text,_)|text.clone()).collect::<Vec<_>>();
+                    steering.sort();
+                    let mut follow_up=inbox.values().filter(|(_,delivery)|delivery=="queue").map(|(text,_)|text.clone()).collect::<Vec<_>>();
+                    follow_up.sort();
+                    let _=shared.events.send(HarnessEvent::Queue { steering,follow_up });
+                    if kind=="session.inbox.delivered" {let _=shared.events.send(HarnessEvent::Busy);}
+                    continue;
+                }
+                if kind=="session.model.selected" || kind=="session.agent.selected" {
+                    if let Ok(mut record) = shared.record.lock() {
+                        if kind=="session.agent.selected" { record["agent"]=data.get("agent").cloned().unwrap_or(Value::Null); }
+                        if kind=="session.model.selected" { record["model"]=data.get("model").cloned().unwrap_or(Value::Null); }
+                    }
+                    publish_config_from(shared.clone());
+                }
+                if kind=="session.step.started" {
+                    if let Ok(mut record) = shared.record.lock() {
+                        if data.get("agent").is_some() { record["agent"]=data.get("agent").cloned().unwrap_or(Value::Null); }
+                        if data.get("model").is_some() { record["model"]=data.get("model").cloned().unwrap_or(Value::Null); }
+                    }
+                    publish_config_from(shared.clone());
+                }
+                if kind=="session.usage.updated" {
+                    let total=number(data.get("tokens").and_then(|t|t.get("input")))+number(data.get("tokens").and_then(|t|t.get("cache").and_then(|c|c.get("read"))))+number(data.get("tokens").and_then(|t|t.get("cache").and_then(|c|c.get("write"))))+number(data.get("tokens").and_then(|t|t.get("output")))+number(data.get("tokens").and_then(|t|t.get("reasoning")));
+                    if let Ok(mut tokens)=shared.tokens.lock() {*tokens=total as u64;}
+                }
+                if kind=="session.tool.input.started" {
+                    if let (Some(id),Some(name))=(data.get("id").and_then(Value::as_str),data.get("name").and_then(Value::as_str)) {
+                        if let Ok(mut tools)=shared.tools.lock() {tools.insert(id.to_string(),name.to_string());}
+                    }
+                    continue;
+                }
+                if kind=="session.tool.called" {
+                    let id = data.get("id").and_then(Value::as_str).unwrap_or("");
+                    let name=shared.tools.lock().ok().and_then(|tools|tools.get(data.get("id").and_then(Value::as_str).unwrap_or("")).cloned()).unwrap_or_else(||"tool".to_string());
+                    if let Some(args)=event["data"]["input"].as_object_mut() {
+                        if name.to_ascii_lowercase().contains("todo")&&args.get("todos").is_some() {if let Ok(mut todos)=shared.todos.lock() {*todos=updates::todos_of(&args["todos"]);}}
+                    }
+                    if crate::subagents::is_agent_tool(&name.to_ascii_lowercase()) {
+                        let agent = event.get("data").and_then(|data|data.get("input")).and_then(|input|input.get("agent").or_else(||input.get("subagent_type"))).and_then(Value::as_str)
+                            .map(str::to_string);
+                        if let Some(agent) = agent {
+                            let _ = shared.delegations.lock().ok().and_then(|mut calls| Some(calls.insert(id.to_string(),agent)));
+                        }
+                    }
+                    event["data"]["_openCodeName"]=json!(name.clone());
+                    event["data"]["name"]=json!(name);
+                }
+                if kind=="permission.asked" {let _=shared.events.send(HarnessEvent::Request(updates::permission(&data,now)));continue;}
+                if kind=="permission.replied" {continue;}
+                if kind=="form.created" {
+                    let form=data.get("form").cloned().unwrap_or(Value::Null);
+                    if let Some(id)=form.get("id").and_then(Value::as_str) {if let Ok(mut forms)=shared.forms.lock() {forms.insert(id.to_string(),form.clone());}}
+                    for (request,_) in updates::form_questions(&form,now) {let _=shared.events.send(HarnessEvent::Request(request));}
+                    continue;
+                }
+                if kind=="permission.replied"||kind=="form.replied"||kind=="form.cancelled" {continue;}
+                let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
+                let mut streamed=shared.streamed.lock().unwrap_or_else(|error|error.into_inner());
+                if kind=="session.tool.progress" {
+                    let id = data.get("id").and_then(Value::as_str).unwrap_or("");
+                    if let Some(child) = updates::child(data.get("metadata")) {
+                        let agent = shared.delegations.lock().ok().and_then(|calls|calls.get(id).cloned()).unwrap_or_else(||"agent".to_string());
+                        let _=shared.events.send(HarnessEvent::ToolUpdate {
+                            tool_call_id:id.to_string(),output:String::new(),
+                            details:Some(serde_json::json!({ "progress": [{"id":child,"agent":agent,"status":"running"}] })),
+                        });
+                    }
+                    continue;
+                }
+                for folded in updates::fold_event(&event,&id,&mut streamed) {let _=shared.events.send(folded);}
+                if kind == "session.tool.success" || kind == "session.tool.failed" {
+                    let call_id = data.get("id").and_then(Value::as_str).unwrap_or("");
+                    if let Ok(mut tools) = shared.tools.lock() { tools.remove(call_id); }
+                    if let Ok(mut delegations) = shared.delegations.lock() { delegations.remove(call_id); }
                 }
             }
         }
     });
 }
 
-/// One event from `/api/event`, in awui's words.
-fn fold_event(event: &Value, streamed: &Arc<Mutex<String>>) -> Vec<HarnessEvent> {
-    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-    let data = event.get("data").cloned().unwrap_or(Value::Null);
-    match kind {
-        "session.text.started" => vec![HarnessEvent::AssistantStart { model: None }],
-        "session.text.delta" => {
-            let delta = data.get("delta").and_then(Value::as_str).unwrap_or("");
-            if delta.is_empty() {
-                return Vec::new();
-            }
-            if let Ok(mut held) = streamed.lock() {
-                held.push_str(delta);
-            }
-            vec![HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: delta.to_string() }]
-        }
-        // A short reply arrives whole in `ended`, with no deltas: its text is authoritative.
-        "session.text.ended" => {
-            let text = data.get("text").and_then(Value::as_str).map(str::to_string).unwrap_or_default();
-            if let Ok(mut held) = streamed.lock() {
-                held.clear();
-            }
-            if text.is_empty() {
-                return Vec::new();
-            }
-            vec![HarnessEvent::AssistantEnd { text, thinking: String::new(), error: None, usage: None }]
-        }
-        // The run's own end: OpenCode says succeeded, interrupted or failed.
-        "session.execution.succeeded" => vec![HarnessEvent::Settled],
-        "session.execution.interrupted" => vec![
-            HarnessEvent::Notice { level: NoticeLevel::Warning, text: "Stopped".to_string() },
-            HarnessEvent::Settled,
-        ],
-        "session.execution.failed" => {
-            let reason = data.get("message").and_then(Value::as_str).unwrap_or("opencode failed").to_string();
-            vec![HarnessEvent::Notice { level: NoticeLevel::Error, text: reason }, HarnessEvent::Settled]
-        }
-        _ => Vec::new(),
-    }
+fn belongs(shared:&Arc<ChatState>,event:&Value)->bool {
+    let kind=event.get("type").and_then(Value::as_str).unwrap_or("");
+    if !["session.execution.succeeded","session.execution.failed","session.execution.interrupted","session.usage.updated","session.step.started","session.step.ended","session.step.failed","session.text.delta","session.text.ended","session.reasoning.delta","session.reasoning.ended","session.tool.progress","session.tool.called","session.tool.success","session.tool.failed","permission.asked","form.created","session.inbox.enqueued","session.inbox.delivered","session.tool.input.started","session.renamed","session.model.selected","session.agent.selected"].contains(&kind) {return false;}
+    let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
+    if id.is_empty() {return false;}
+    let data=event.get("data").unwrap_or(&Value::Null);
+    let actual=data.get("sessionID").and_then(Value::as_str).or_else(||data.get("form").and_then(|form|form.get("sessionID")).and_then(Value::as_str)).unwrap_or("");
+    actual==id
+}
+
+fn number(value:Option<&Value>)->f64 {value.and_then(Value::as_f64).unwrap_or(0.0)}
+fn chrono_now()->i64 {std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|a|a.as_millis()as i64).unwrap_or(0)}
+fn location_query(cwd:&str)->String {
+    let mut query=String::new();
+    for byte in cwd.bytes() { if byte.is_ascii_alphanumeric()||matches!(byte,b'/'|b'.'|b'_'|b'-') {query.push(byte as char)} else {query.push_str(&format!("%{byte:02x}"));}}
+    format!("location%5Bdirectory%5D={query}")
+}
+
+/// Model choice without turning an agent profile into a silent model rewrite.
+fn model_patch(chat:&OpenCodeChat,patch:&Value)->Option<Value> {
+    let old=chat.shared.record.lock().ok().and_then(|record|record.get("model").cloned());
+    let key=patch.get("model").and_then(Value::as_str).map(str::to_string).or_else(||old.as_ref().and_then(messages::model_key));
+    let empty=patch.get("thinkingLevel").and_then(Value::as_str);
+    let level=if let Some(level)=empty { if level.is_empty() { Some("default".to_string()) } else { Some(level.to_string()) } } else if patch.get("model").is_some() { None } else { old.as_ref().and_then(messages::level_of) };
+    let model=key.and_then(|key|messages::reference_of(&key,level.as_deref()));
+    model
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_event_vocabulary_folds_to_awui_s_events() {
-        let streamed = Arc::new(Mutex::new(String::new()));
-        assert_eq!(
-            fold_event(&serde_json::json!({ "type": "session.text.started", "data": {} }), &streamed),
-            vec![HarnessEvent::AssistantStart { model: None }]
-        );
-        let delta = fold_event(
-            &serde_json::json!({ "type": "session.text.delta", "data": { "delta": "Hi" } }),
-            &streamed,
-        );
-        assert_eq!(delta, vec![HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: "Hi".to_string() }]);
-        let ended = fold_event(
-            &serde_json::json!({ "type": "session.text.ended", "data": { "text": "Hi there" } }),
-            &streamed,
-        );
-        assert_eq!(
-            ended,
-            vec![HarnessEvent::AssistantEnd { text: "Hi there".to_string(), thinking: String::new(), error: None, usage: None }]
-        );
-        assert_eq!(
-            fold_event(&serde_json::json!({ "type": "session.execution.succeeded", "data": {} }), &streamed),
-            vec![HarnessEvent::Settled]
-        );
-        let interrupted = fold_event(&serde_json::json!({ "type": "session.execution.interrupted", "data": {} }), &streamed);
-        assert_eq!(interrupted.len(), 2, "a stop says so and then settles");
-        // A kind this build does not read says nothing.
-        assert!(fold_event(&serde_json::json!({ "type": "session.tool.called", "data": {} }), &streamed).is_empty());
+    #[test] fn parent_and_child_sessions_have_distinct_events() {
+        let source=Arc::new(ChatState {
+            conn:Connection { child:Arc::new(Mutex::new(None)),base:http::Base{host:"127.0.0.1".into(),port:0,prefix:String::new()},password:String::new() },
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),
+        });
+        assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
+        assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
     }
+    #[test] fn location_encoding_never_leaves_spaces() { assert!(!location_query("/tmp/space dir").contains(' ')); }
 
-    /// The stand-in the reference's own tests use: its own server on an ephemeral port, attached
-    /// to by `OPENCODE_URL` — the same path a person's own `opencode serve` takes.
+    #[tokio::test]
+    async fn the_scripted_server_reports_a_child_and_reads_its_transcript() {
+        use crate::chats::Chats;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
+        if !fixture.exists() { return; }
+        let scratch = crate::testing::Scratch::new("opencode-live");
+        let password = "awui-test";
+        let mut child = std::process::Command::new("node").arg(fixture).args(["serve"])
+            .env("OPENCODE_SERVER_PASSWORD",password).env("FAKE_OPENCODE_STATE",scratch.path.join("state.json"))
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
+        let mut first = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
+        let at = first.find("http://").expect("the stand-in announces a URL");
+        let url = first[at..].trim().to_string();
+        unsafe { std::env::set_var("OPENCODE_URL",&url); std::env::set_var("OPENCODE_SERVER_PASSWORD",password); }
+        let adapter = OpenCodeAdapter::new();
+        let chats = Chats::new();
+        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into() });
+        chat.send("delegate");
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(3);
+        while std::time::Instant::now()<deadline {
+            if chat.status()==crate::chats::Status::Idle {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let item = chat.items().into_iter().find(|item| item.get("subagents").and_then(|info|info.get("runs")).and_then(Value::as_array).is_some_and(|runs|!runs.is_empty())).expect("a finished delegation");
+        let call_id = item["id"].as_str().unwrap().to_string();
+        let run = item["subagents"]["runs"][0].clone();
+        let child_id = run["id"].as_str().unwrap().to_string();
+        assert_eq!(run["agent"],"explorer");
+        assert_eq!(run["status"],"done");
+        assert_eq!(run["output"],"Found README.md, a fake project.");
+        let (_, items) = chat.subagent_transcript(&call_id, &child_id).expect("a native child session");
+        assert!(items.iter().any(|item|item.get("text").and_then(Value::as_str)==Some("Found README.md, a fake project.")));
+        assert!(chat.subagent_transcript(&call_id,"ses_other").is_none());
+        let _ = child.kill(); let _=child.wait();
+    }
     #[tokio::test]
     async fn the_scripted_server_answers_a_turn_through_the_chat() {
-        use crate::chats::Chats;
-        use std::io::BufRead;
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
-        if !fixture.exists() {
-            eprintln!("skipping: the OpenCode stand-in is not in this checkout");
-            return;
-        }
-        let scratch = crate::testing::Scratch::new("opencode");
-        let password = "awui-test";
-        let mut child = std::process::Command::new("node")
-            .arg(fixture.to_string_lossy().to_string())
-            .arg("serve")
-            .env("OPENCODE_SERVER_PASSWORD", password)
-            .env("FAKE_OPENCODE_STATE", scratch.path.join("state.json"))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("the stand-in starts");
-        let url = {
-            let stdout = child.stdout.take().expect("a stdout pipe");
-            let mut line = String::new();
-            std::io::BufReader::new(stdout).read_line(&mut line).expect("its url");
-            let at = line.find("http://").expect("a url on the first line");
-            line[at..].trim().to_string()
-        };
-        // One environment for one test: cleared below so a later test starts its own server.
-        unsafe { std::env::set_var("OPENCODE_URL", &url) };
-        unsafe { std::env::set_var("OPENCODE_SERVER_PASSWORD", password) };
-
-        let adapter = OpenCodeAdapter { id: "opencode".to_string(), display_name: "OpenCode".to_string(), program: "opencode".to_string() };
-        let chats = Chats::new();
-        let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
-            id: "w".to_string(),
-            path: scratch.path.to_string_lossy().to_string(),
-            name: "scratch".to_string(),
-        });
+        let scratch = crate::testing::Scratch::new("opencode-turn");
+        let mut child = std::process::Command::new("node").arg(fixture).args(["serve"])
+            .env("OPENCODE_SERVER_PASSWORD","awui-test").env("FAKE_OPENCODE_STATE",scratch.path.join("state.json"))
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
+        let mut first = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
+        let at = first.find("http://").expect("the stand-in announces a URL");
+        let url = first[at..].trim().to_string();
+        unsafe { std::env::set_var("OPENCODE_URL",&url); std::env::set_var("OPENCODE_SERVER_PASSWORD","awui-test"); }
+        let adapter = OpenCodeAdapter::new();
+        let chats = crate::chats::Chats::new();
+        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into() });
         chat.send("hello opencode");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut answer = String::new();
-        while std::time::Instant::now() < deadline {
-            answer = chat
-                .items()
-                .into_iter()
-                .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("assistant"))
-                .and_then(|item| item.get("text").and_then(|t| t.as_str()).map(str::to_string))
-                .unwrap_or_default();
-            if !answer.is_empty() && chat.status() == crate::chats::Status::Idle {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while std::time::Instant::now()<deadline {
+            if chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some("Echo: hello opencode")) && chat.status()==crate::chats::Status::Idle {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        let session = chat.session_id().unwrap_or_default();
-        let status = chat.status();
-        unsafe { std::env::remove_var("OPENCODE_URL") };
-        unsafe { std::env::remove_var("OPENCODE_SERVER_PASSWORD") };
-        let _ = child.kill();
-        assert!(session.starts_with("opencode:ses_"), "the server named the session: {session:?}");
-        assert!(!answer.is_empty(), "the answer reached the chat");
-        assert_eq!(status, crate::chats::Status::Idle, "the run settled");
+        unsafe {std::env::remove_var("OPENCODE_URL");std::env::remove_var("OPENCODE_SERVER_PASSWORD");}
+        let _ = child.kill(); let _=child.wait();
+        assert_eq!(chat.status(),crate::chats::Status::Idle);
+        assert!(chat.session_id().unwrap_or_default().starts_with("opencode:ses_"));
+        assert!(chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some("Echo: hello opencode")));
     }
 }

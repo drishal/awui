@@ -605,6 +605,9 @@ impl Chat {
         if changed_mode && !self.live.set_permission_mode(patch.get("permissionMode").and_then(Value::as_str).unwrap_or("")) {
             return Err((422, "config_rejected"));
         }
+        if (wants_model || wants_thinking || wants_agent) && !self.live.set_config(patch) {
+            return Err((422, "config_rejected"));
+        }
         let config = self.config_json();
         self.publish(json!({ "type": "config", "config": config }));
         Ok(config)
@@ -874,8 +877,13 @@ impl Chat {
                 let at = match open {
                     Some(at) => at,
                     None if text.is_empty() && thinking.is_empty() && error.is_none() => {
-                        if let Ok(mut state) = self.state.lock() {
-                            state.current_model = None;
+                        if let Some(usage) = usage {
+                            let value = usage_json(usage);
+                            if let Ok(mut state) = self.state.lock() {
+                                state.usage = Some(value.clone());
+                                state.current_model = None;
+                            }
+                            self.publish(json!({ "type": "usage", "usage": value }));
                         }
                         return;
                     }
@@ -906,6 +914,24 @@ impl Chat {
                 if let Some(usage) = usage {
                     self.publish(json!({ "type": "usage", "usage": usage_json(usage) }));
                 }
+            }
+            HarnessEvent::Config { config } => {
+                let mut current = self.config_json();
+                // Config is a whole object, but adapters may report an update at a
+                // time. Merge onto the latest view instead of dropping required
+                // fields such as config.models and agents when a role changes.
+                if let (Some(current), Some(update)) = (current.as_object_mut(),config.as_object()) {
+                    for (name,value) in update { current.insert(name.clone(),value.clone()); }
+                }
+                if let Ok(mut state) = self.state.lock() {
+                    if let Some(model) = current.get("model").and_then(Value::as_str) {
+                        state.current_model = Some(model.to_string());
+                    }
+                    if let Some(level) = current.get("thinkingLevel").and_then(Value::as_str) {
+                        state.thinking_level = level.to_string();
+                    }
+                }
+                self.publish(json!({ "type": "config", "config": current }));
             }
             HarnessEvent::ExtensionStatus { key, text } => {
                 if let Ok(mut state) = self.state.lock() {
@@ -950,6 +976,10 @@ impl Chat {
                     "paths": tool_paths(&args),
                     "at": now_ms(),
                 });
+                let mut item = item;
+                if self.live.raw_tool_names() && crate::subagents::is_agent_tool(&name) {
+                    Self::fold_runs(&mut item, &args);
+                }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
@@ -1221,6 +1251,11 @@ impl Chat {
             .iter()
             .find(|run| run.get("id").and_then(|v| v.as_str()) == Some(run_id))?
             .clone();
+        if run_id.starts_with("ses_") {
+            if let Some(items) = self.live.subagent_transcript(&self.live.native_id(), run_id) {
+                return Some((run, items));
+            }
+        }
         let Some(file) = crate::subagents::transcript_file(tool_id, run_id) else {
             return Some((run, Vec::new()));
         };
@@ -1257,7 +1292,7 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
     /// The models this chat offers: the harness's list, plus the one a refresh added. A getter
     /// never asks the harness anything — it reads what a refresh already recorded.
     fn models_json(&self) -> Value {
-        let mut models = self.live.models().unwrap_or_else(|| json!(crate::fake::fake_models()));
+        let mut models = self.live.models().unwrap_or_else(|| if self.harness_id.starts_with("fake-") { json!(crate::fake::fake_models()) } else { json!([]) });
         if self.refreshed.load(std::sync::atomic::Ordering::Relaxed) {
             if let Some(list) = models.as_array_mut() {
                 if !list.iter().any(|model| model.get("key").and_then(|k| k.as_str()) == Some("fake/fresh")) {
@@ -1269,6 +1304,7 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
     }
 
     pub fn config_json(&self) -> Value {
+        if let Some(config) = self.live.config() { return config; }
         let (model, thinking_level, permission_mode) = {
             let Ok(state) = self.state.lock() else {
                 return json!({});
@@ -1614,7 +1650,9 @@ impl Chats {
         // The session id the adapter assigned at open, announced before the first prompt.
         let native = chat.live.native_id();
         if let Ok(mut state) = chat.state.lock() {
-            state.session_id = Some(format!("{}:{native}", adapter.id()));
+            // A lazy adapter has no id until the first prompt. Never present a bare
+            // "harness:" prefix as a session; the real Session event supplies it.
+            state.session_id = (!native.is_empty()).then(|| format!("{}:{native}", adapter.id()));
         }
         let pump = Arc::clone(&chat);
         tokio::spawn(async move {
@@ -1965,6 +2003,25 @@ mod tests {
         assert_eq!(marker, 0, "one before the oldest kept id has seen every dropped frame");
         let (_, _, marker) = chats.subscribe_overview(Some(1_000));
         assert_eq!(marker, 1, "a future id needs a fresh list snapshot");
+    }
+
+    #[tokio::test]
+    async fn a_named_native_session_is_stored_when_the_chat_is_created() {
+        let chats = Chats::new();
+        let chat = chats.create_with(&FakeAdapter::default(),workspace(),Some("native-origin"),Vec::new());
+        assert_eq!(chat.session_id().as_deref(),Some("fake:native-origin"));
+    }
+
+    #[tokio::test]
+    async fn an_adapter_config_patch_cannot_drop_the_rest_of_the_catalog() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        chat.apply(HarnessEvent::Config { config: json!({"model":"fake/another"}) });
+        let config = chat.config_json();
+        assert_eq!(config["model"],json!("fake/another"));
+        assert!(!config["models"].as_array().unwrap().is_empty());
+        assert_eq!(config["thinkingLevels"],json!(crate::fake::fake_thinking_levels()));
+        assert_eq!(config["permissionMode"],json!("default"));
     }
 
     #[test]

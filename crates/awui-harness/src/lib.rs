@@ -9,6 +9,8 @@ pub mod hermes;
 pub mod http;
 pub mod jobs;
 pub mod opencode;
+pub mod opencode_messages;
+pub mod opencode_updates;
 pub mod output_facts;
 pub mod subagents;
 pub mod pi;

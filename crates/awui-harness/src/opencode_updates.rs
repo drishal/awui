@@ -1,0 +1,178 @@
+//! OpenCode's live event vocabulary as normalized chat events.
+//! All session filters happen here: a specialist's step is not its parent's turn.
+use serde_json::{Value, json};
+use crate::types::{DeltaField, HarnessEvent, NoticeLevel, TodoItem};
+use crate::opencode_messages::{usage_event, model_key, level_of};
+
+/// Fold one event into the answer/tool/status/config items the chat reducer understands.
+pub fn fold_event(event: &Value, session: &str, streamed: &mut String) -> Vec<HarnessEvent> {
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let data = event.get("data").cloned().unwrap_or(Value::Null);
+    let id_of = || data.get("sessionID").and_then(Value::as_str).unwrap_or("");
+    if !session.is_empty() && !id_of().is_empty() && session != id_of() { return Vec::new(); }
+    if !session.is_empty() && data.get("location").and_then(Value::as_str) == Some("") { return Vec::new(); }
+    match kind {
+        "session.step.started" => vec![HarnessEvent::AssistantStart { model: data.get("model").and_then(model_key) }],
+        "session.text.delta" => {
+            let delta = data.get("delta").and_then(Value::as_str).unwrap_or("");
+            if delta.is_empty() { Vec::new() } else { streamed.push_str(delta); vec![HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: delta.to_string() }] }
+        }
+        "session.reasoning.delta" => {
+            let delta = data.get("delta").and_then(Value::as_str).unwrap_or("");
+            if delta.is_empty() { Vec::new() } else { vec![HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: delta.to_string() }] }
+        }
+        "session.text.ended" => {
+            let text = data.get("text").and_then(Value::as_str).unwrap_or("");
+            streamed.clear();
+            if text.is_empty() { Vec::new() } else { vec![HarnessEvent::AssistantEnd { text: text.to_string(), thinking: String::new(), error: None, usage: None }] }
+        }
+        "session.tool.input.started" | "session.tool.input.ended" => Vec::new(),
+        "session.tool.called" => vec![HarnessEvent::ToolStart {
+            tool_call_id: data.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+            name: data.get("name").and_then(Value::as_str).unwrap_or("tool").to_string(),
+            args: data.get("input").cloned().unwrap_or_else(|| json!({})),
+        }],
+        // Progress is emitted by the connection, where the call's agent label is known.
+        "session.tool.progress" => Vec::new(),
+        "session.tool.success" | "session.tool.failed" => {
+            let failed = kind == "session.tool.failed";
+            let output = if failed {
+                data.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("Tool failed").to_string()
+            } else {
+                data.get("content").and_then(Value::as_array).into_iter().flatten()
+                    .filter_map(|part| (part.get("type").and_then(Value::as_str) == Some("text")).then(|| part.get("text").and_then(Value::as_str).unwrap_or("")))
+                    .filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+            };
+            let details = delegation_details(&data, failed, &output).or_else(|| crate::opencode_messages::tool_details(data.get("metadata").unwrap_or(&Value::Null)));
+            vec![HarnessEvent::ToolEnd {
+                tool_call_id: data.get("id").and_then(Value::as_str).unwrap_or("").to_string(), output,
+                is_error: failed || data.get("metadata").and_then(|metadata| metadata.get("exit")).and_then(Value::as_i64).is_some_and(|exit| exit != 0), details,
+            }]
+        }
+        "session.step.ended" => vec![HarnessEvent::AssistantEnd { text: String::new(), thinking: String::new(), error: None, usage: Some(usage_event(&data)) }],
+        "session.step.failed" => vec![HarnessEvent::Notice { level: NoticeLevel::Error, text: data.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("Request failed").to_string() }],
+        "session.execution.succeeded" => vec![HarnessEvent::Settled],
+        "session.execution.interrupted" => vec![HarnessEvent::Notice { level: NoticeLevel::Warning, text: "Stopped".to_string() }, HarnessEvent::Settled],
+        "session.execution.failed" => vec![HarnessEvent::Notice { level: NoticeLevel::Error, text: data.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("OpenCode's run failed").to_string() }, HarnessEvent::Settled],
+        "session.renamed" => data.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).map(|title| HarnessEvent::Title { title: title.to_string() }).into_iter().collect(),
+        "session.model.selected" => data.get("model").map(|model| HarnessEvent::Config { config: json!({ "model":model_key(model), "thinkingLevel":level_of(model) }) }).into_iter().collect(),
+        "session.agent.selected" => data.get("agent").and_then(Value::as_str).filter(|agent| !agent.is_empty()).map(|agent| HarnessEvent::Config { config: json!({ "agent":agent }) }).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A child session is one run. Keep its output and any reported file patches;
+/// model and token figures are left to real usage events.
+fn delegation_details(data: &Value, failed: bool, output: &str) -> Option<Value> {
+    let name = data.get("_openCodeName").or_else(|| data.get("name")).and_then(Value::as_str).unwrap_or_default();
+    if !crate::subagents::is_agent_tool(&name.to_ascii_lowercase()) {
+        return None;
+    }
+    let child = child(data.get("metadata"))?;
+    let status = if failed {
+        "failed"
+    } else if data.get("metadata").and_then(|m| m.get("status")).and_then(Value::as_str).is_some_and(|s| s.contains("running")) {
+        "running"
+    } else {
+        "done"
+    };
+    let mut details = crate::opencode_messages::tool_details(data.get("metadata").unwrap_or(&Value::Null))?;
+    if let Some(fields) = details.as_object_mut() {
+        fields.insert("results".to_string(), json!([{
+            "id": child,
+            "index": 0,
+            "agent": data.get("input").and_then(|input| input.get("agent").or_else(|| input.get("subagent_type"))).and_then(Value::as_str).unwrap_or("agent"),
+            "status": status,
+            "output": output,
+        }]));
+    }
+    Some(details)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subagent_result_carries_its_real_child_and_text() {
+        let mut streamed = String::new();
+        let event = json!({
+            "type":"session.tool.success",
+            "data":{"sessionID":"ses_parent","id":"call_1","name":"subagent",
+                "input":{"agent":"explorer","prompt":"Read README"},
+                "content":[{"type":"text","text":"Found README.md, a fake project."}],
+                "metadata":{"sessionID":"ses_child","truncated":false}}
+        });
+        let folded = fold_event(&event, "ses_parent", &mut streamed);
+        let [HarnessEvent::ToolEnd { details: Some(details),.. }] = folded.as_slice() else { panic!("one completed tool end"); };
+        let run = &details["results"][0];
+        assert_eq!(run["id"], "ses_child");
+        assert_eq!(run["agent"], "explorer");
+        assert_eq!(run["status"], "done");
+        assert_eq!(run["output"], "Found README.md, a fake project.");
+    }
+    #[test]
+    fn an_other_tool_cannot_become_a_delegation_through_its_display_name() {
+        let mut streamed = String::new();
+        let event = json!({
+            "type":"session.tool.success",
+            "data":{"sessionID":"ses_parent","id":"call_2","name":"session/read","_openCodeName":"read","input":{},
+                "content":[{"type":"text","text":"file body"}],"metadata":{"sessionID":"ses_child","truncated":false}}
+        });
+        let folded = fold_event(&event, "ses_parent", &mut streamed);
+        let [HarnessEvent::ToolEnd {details, ..}] = folded.as_slice() else { panic!("one completed tool end"); };
+        assert_eq!(details, &Some(json!({"sessionID":"ses_child","truncated":false})));
+    }
+}
+
+/// Session IDs only: metadata.sessionId exists in older API responses.
+pub fn child(metadata: Option<&Value>) -> Option<String> {
+    metadata.and_then(|metadata| metadata.get("sessionID").or_else(|| metadata.get("sessionId"))).and_then(Value::as_str)
+        .filter(|id| id.starts_with("ses_") && id.chars().skip(4).all(|ch| ch.is_ascii_alphanumeric())).map(str::to_string)
+}
+
+/// A permission card maps to OpenCode's once/always/reject decision at answer time.
+pub fn permission(data: &Value, now: i64) -> crate::types::InteractionRequest {
+    let id = data.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let action = data.get("action").and_then(Value::as_str).unwrap_or("this");
+    let resources: Vec<String> = data.get("resources").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let saves: Vec<String> = data.get("save").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let message = [data.get("message").and_then(Value::as_str).unwrap_or("").to_string(), resources.join("\\n")].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\\n");
+    let always = if saves.is_empty() { "Always allow".to_string() } else { format!("Always allow ({})", saves.join(", ")) };
+    crate::types::InteractionRequest { id, kind: "select".to_string(), title: format!("Allow {action}?"), message: (!message.is_empty()).then_some(message), options: Some(vec!["Allow once".to_string(), always, "Deny".to_string()]), option_details: None, secret: None, created_at: now }
+}
+
+pub fn permission_reply(answer: &Value) -> &'static str {
+    let value = if answer.get("kind").and_then(Value::as_str) == Some("confirm") && answer.get("confirmed").and_then(Value::as_bool) == Some(true) {
+        Some("once".to_string())
+    } else { answer.get("value").and_then(Value::as_str).map(str::to_string) };
+    match value.as_deref() {
+        Some("Allow once") => "once",
+        Some(value) if value.starts_with("Always allow") => "always",
+        _ => "reject",
+    }
+}
+
+/// A form's first field whose option labels are answers; additional fields use
+/// distinct `form:id:field` request IDs, as the queue needs them.
+pub fn form_questions(form: &Value, now: i64) -> Vec<(crate::types::InteractionRequest, String)> {
+    let form_ref = form.get("form").unwrap_or(form);
+    let Some(fields) = form_ref.get("fields").and_then(Value::as_array) else { return Vec::new() };
+    let id = form_ref.get("id").and_then(Value::as_str).unwrap_or("");
+    fields.iter().enumerate().filter_map(|(index, field)| {
+        let key = field.get("key").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("q{index}"));
+        let title = field.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).or_else(|| form_ref.get("title").and_then(Value::as_str)).unwrap_or("OpenCode asks").to_string();
+        let message = field.get("description").and_then(Value::as_str).map(str::to_string).filter(|text| !text.is_empty());
+        let options: Vec<Value> = field.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+        let kind = if field.get("type").and_then(Value::as_str) == Some("boolean") { "confirm" } else if options.is_empty() { "input" } else { "select" };
+        let request = crate::types::InteractionRequest { id: format!("{id}:{key}"), kind: kind.to_string(), title, message, options: (!options.is_empty()).then(|| options.iter().map(|option| option.get("label").or_else(|| option.get("value")).and_then(Value::as_str).unwrap_or("").to_string()).collect()), option_details: (!options.is_empty()).then(|| options.iter().map(|opt| opt.get("description").and_then(Value::as_str).unwrap_or("").to_string()).collect()), secret: None, created_at: now };
+        Some((request, key))
+    }).collect()
+}
+
+/// The raw todos a todowrite call carried.
+pub fn todos_of(raw: &Value) -> Vec<TodoItem> {
+    raw.as_array().into_iter().flatten().filter_map(|todo| {
+        let text = todo.get("content").or_else(|| todo.get("text")).or_else(|| todo.get("title")).and_then(Value::as_str).unwrap_or("");
+        (!text.is_empty()).then(|| TodoItem { text: text.to_string(), status: todo.get("status").and_then(Value::as_str).unwrap_or("pending").to_string(), phase: None })
+    }).collect()
+}

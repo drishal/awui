@@ -241,6 +241,7 @@ async fn run() -> u8 {
                     env: vec![("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())],
                 }));
             }
+            if id == "opencode" { return Some(Arc::new(awui_harness::opencode::OpenCodeAdapter::new())); }
             None
         })
         .collect();

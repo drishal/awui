@@ -231,6 +231,8 @@ pub enum HarnessEvent {
     Session {
         native_id: String,
     },
+    /// A live model/role/config update from the server-side adapter.
+    Config { config: serde_json::Value },
     Busy,
     Settled,
     /// The harness is asking the person something (an approval, a question) and will not
@@ -333,6 +335,10 @@ pub trait Adapter: Send + Sync {
     fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {
         Vec::new()
     }
+    /// Project-scoped models and primary agents for a start screen, before a chat exists.
+    fn project_catalog(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
+    /// The harness's own default model and reasoning level, for those first choices.
+    fn default_model(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
     /// Open one chat in `cwd`, live: its handle and the events it will send.
     fn open(
         &self,
@@ -389,6 +395,16 @@ pub trait LiveChat: Send + Sync {
     /// (`{kind:"select", value}`, `{kind:"confirm", confirmed}`). The adapter maps its own
     /// option words onto its own wire; the chat never learns a harness's dialect.
     fn respond(&self, _request_id: &str, _answer: serde_json::Value) {}
+    /// The full model, reasoning and primary-agent choices this open chat exposes.
+    fn config(&self) -> Option<serde_json::Value> { None }
+    /// Apply one of model, thinkingLevel or agent. False means refusal, never a claimed
+    /// setting the harness did not accept.
+    fn set_config(&self, _patch: &serde_json::Value) -> bool { false }
+    /// Read a native subagent session, if its parent is this chat's own native
+    /// session. Harnesses without native subagent sessions return `None`.
+    fn subagent_transcript(&self, _parent: &str, _child: &str) -> Option<Vec<serde_json::Value>> { None }
+    /// Whether raw harness tool names reach the generic agent-card fold.
+    fn raw_tool_names(&self) -> bool { false }
 }
 
 /// One item of a harness's own todo list, as the status stack and the snapshot show it.

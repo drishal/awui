@@ -2,7 +2,7 @@
 // Harness's composer seat), with Hermes's "Current" line and OpenCode-style
 // matching plus recents. Combobox + listbox semantics; on phones it opens as
 // a bottom sheet.
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ModelInfo } from "../../shared/protocol.js";
 import { useDismiss, useLeave } from "../hooks.js";
@@ -232,6 +232,9 @@ export function ModelPicker({
   }, [open]);
 
   const pop = useRef<HTMLDivElement>(null);
+  // A phone sheet is portaled out of the trigger. Count it as inside, or its own
+  // pointer-down closes the sheet before the tap can choose a model (as AgentPicker does).
+  const reach = useMemo<RefObject<HTMLElement | null>>(() => ({ get current() { return { contains: (node: Node | null) => !!(wrap.current?.contains(node) || pop.current?.contains(node)) } as HTMLElement; } }), []);
   // Every composer picker contracts to its actual trigger; measurements are taken in the panel's
   // own local space, regardless of whether its containing block is a card, a phone sheet or a page.
   usePopupMorph(trigger, pop, showPop, leaving, true);
@@ -243,7 +246,7 @@ export function ModelPicker({
 
   // Pointerdown outside dismisses without stealing its target's focus. Escape belongs to the
   // search/refresh keys below: they close once and restore the exact invoking chip.
-  useDismiss(wrap, open, () => close(false), { escape: true, escapeFocus: () => trigger.current?.focus() });
+  useDismiss(reach, open, () => close(false), { escape: true, escapeFocus: () => trigger.current?.focus() });
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const rows = comparing ? compareFlat : flat;
