@@ -368,6 +368,9 @@ pub trait LiveChat: Send + Sync {
     fn steer(&self, _text: String) -> bool {
         false
     }
+    /// Replace the queued prompts the harness holds. Only harnesses that declare
+    /// supportsQueueEdit do this; false leaves the editor hidden.
+    fn replace_queue(&self, _steering: &[String], _follow_up: &[String]) -> bool { false }
     /// The slash commands this harness offers. `/rewind-to` is never among them: it is Edit's and
     /// Retry's, and run by hand it would move the session without the chat knowing.
     fn commands(&self) -> Vec<serde_json::Value> {

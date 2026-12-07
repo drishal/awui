@@ -299,6 +299,14 @@ impl LiveChat for FakeChat {
     fn steer(&self, text: String) -> bool {
         self.queue(false, text)
     }
+    fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
+        let Ok(mut queues) = self.queues.lock() else { return false };
+        *queues = (steering.to_vec(), follow_up.to_vec());
+        let (steering, follow_up) = queues.clone();
+        drop(queues);
+        let _ = self.tx.send(HarnessEvent::Queue { steering, follow_up });
+        true
+    }
     fn set_permission_mode(&self, mode: &str) -> bool {
         // The stand-in offers the three modes and takes any of them, as the reference's fake does.
         matches!(mode, "default" | "acceptEdits" | "bypass")

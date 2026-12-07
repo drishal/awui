@@ -499,6 +499,7 @@ pub fn build_app(
         )
         .route("/api/chats/{id}/requests/{requestId}", post(answer_request))
         .route("/api/chats/{id}/config", axum::routing::patch(patch_chat_config))
+        .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
         .route("/api/chats/{id}/restart", axum::routing::post(restart_chat))
         .route("/api/chats/{id}/models/refresh", axum::routing::post(chat_models_refresh))
@@ -5815,30 +5816,42 @@ async fn sessions_preview(State(state): State<AppState>, req: Request) -> Respon
     if let Err(response) = workspace_of(&state, &workspace_id).await {
         return response;
     }
-    let native = session_id
-        .split_once(':')
-        .map(|(_, native)| native)
-        .unwrap_or(session_id.as_str());
-    let Some(chat) = state.chats().live_for(&harness_id, native) else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "unknown_session",
-            "No open chat holds that session",
-            None,
-        );
+    let Some(native) = session_id.strip_prefix(&format!("{harness_id}:")) else {
+        return error_response(StatusCode::BAD_REQUEST, "wrong_harness", "Session belongs to another harness", None);
     };
-    let snapshot = chat.snapshot();
-    let answer = snapshot["items"]
-        .as_array()
-        .and_then(|items| items.iter().rev().find(|item| item["kind"] == "assistant"))
-        .and_then(|item| item.get("text"))
-        .and_then(|text| text.as_str())
-        .unwrap_or("")
-        .to_string();
-    Json(json!({ "title": chat.title(), "answer": answer, "harnessId": harness_id }))
+    if native.is_empty() {
+        return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
+    }
+    let Some(chat) = state.chats().live_for(&harness_id, native) else {
+        return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
+    };
+    Json(awui_harness::chats::session_preview(&chat.items(), &chat.workspace.path))
         .into_response()
 }
 
+/// `PUT /api/chats/{id}/queue`: the whole next steering/follow-up queue.
+/// The harness publishes the accepted queue to every viewer, not just this caller.
+async fn change_chat_queue(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match object_body(req, 4 * 1024 * 1024 + 4096).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let strings = |key: &str| -> Option<Vec<String>> {
+        let values = body.get(key)?.as_array()?;
+        if values.len() > 20 { return None; }
+        values.iter().map(|value| value.as_str().filter(|s| !s.is_empty() && s.chars().count() <= MAX_MESSAGE_CHARS).map(str::to_string)).collect()
+    };
+    let (Some(steering), Some(follow_up)) = (strings("steering"), strings("followUp")) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "steering and followUp must contain at most 20 prompts each", None);
+    };
+    let chat = match chat_or_404(&state, &id) { Ok(chat) => chat, Err(response) => return response };
+    match chat.replace_queue(steering, follow_up) {
+        Ok(_) => Json(json!({"accepted":true})).into_response(),
+        Err((409, code)) => error_response(StatusCode::CONFLICT, code, "Nothing is queued: the run has ended", None),
+        Err((_, code)) => error_response(StatusCode::BAD_REQUEST, code, "This harness cannot change its queue", None),
+    }
+}
 /// `GET /api/sessions/resume-command`: the line a terminal would run to resume it.
 async fn sessions_resume_command(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {

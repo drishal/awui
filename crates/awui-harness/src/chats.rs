@@ -287,6 +287,13 @@ impl Chat {
         self.publish(json!({ "type": "queue", "queue": { "steering": steering, "followUp": follow_up } }));
         self.send_as(&text, None);
     }
+    /// Replace a queue before the harness drains it, and return the published next queue.
+    pub fn replace_queue(&self, steering: Vec<String>, follow_up: Vec<String>) -> Result<Value, (u16, &'static str)> {
+        if !self.capabilities.supports_queue_edit { return Err((400, "unsupported")); }
+        if self.status() != Status::Running { return Err((409, "not_running")); }
+        if !self.live.replace_queue(&steering, &follow_up) { return Err((400, "unsupported")); }
+        Ok(json!({"steering":steering,"followUp":follow_up}))
+    }
 
     /// Send a prompt in one of the modes a client may ask for. A mode the chat cannot take is
     /// refused with the reference's own codes, so the page can word the refusal.
@@ -1265,6 +1272,7 @@ impl Chat {
         Some((run, crate::subagents::transcript_items(&text)))
     }
 
+
     /// Fold a delegation call's details onto the item's runs. The arguments promised the runs; the
 /// details say how they are doing, and results are authoritative once they arrive.
 fn fold_runs(item: &mut Value, details: &Value) {
@@ -1915,6 +1923,41 @@ impl OverviewSink {
     }
 }
 
+/// The last exchange and edit targets of a session, as a hover card reads them.
+/// This folds recorded items. It never starts a harness for the preview.
+pub fn session_preview(items: &[Value], cwd: &str) -> Value {
+    let cut = |text: &str, limit: usize| {
+        let text = text.trim();
+        if text.chars().count() <= limit { text.to_string() }
+        else { text.chars().take(limit - 1).collect::<String>().trim_end().to_string() + "…" }
+    };
+    let prompts: Vec<usize> = items.iter().enumerate().filter_map(|(at, item)| {
+        (item.get("kind").and_then(Value::as_str) == Some("user") && item.get("command").and_then(Value::as_bool) != Some(true)).then_some(at)
+    }).collect();
+    let last = prompts.last().copied();
+    let tail = last.map_or(items, |at| &items[at + 1..]);
+    let answer = tail.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant") && item.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()));
+    let model = tail.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant") && item.get("model").is_some());
+    let mut files: Vec<String> = Vec::new();
+    for item in items.iter().filter(|item| item.get("kind").and_then(Value::as_str) == Some("tool") && item.get("status").and_then(Value::as_str) != Some("error") && matches!(item.get("category").and_then(Value::as_str), Some("edit" | "write"))) {
+        for path in item.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            let inside = std::path::Path::new(path).is_absolute() && std::path::Path::new(path).starts_with(cwd);
+            if std::path::Path::new(path).is_absolute() && !inside { continue; }
+            let file = if inside { std::path::Path::new(path).strip_prefix(cwd).unwrap_or(std::path::Path::new(path)).to_string_lossy().to_string() } else { path.to_string() };
+            if file.is_empty() || file.starts_with("..") { continue; }
+            files.retain(|other| other != &file);
+            files.push(file);
+        }
+    }
+    json!({
+        "prompt": last.and_then(|at| items[at].get("text")).and_then(Value::as_str).map(|text| cut(text,400)),
+        "answer": answer.and_then(|item| item.get("text")).and_then(Value::as_str).map(|text| cut(text,1500)),
+        "turns": prompts.len(),
+        "model": model.and_then(|item| item.get("model")).cloned().unwrap_or(Value::Null),
+        "files": files.iter().rev().take(8).rev().collect::<Vec<_>>(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2303,7 +2346,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_session_preview_sums_the_last_exchange_and_real_edit_targets() {
+        let items = vec![
+            json!({"kind":"user","text":"first"}),
+            json!({"kind":"assistant","text":"first answer","model":"fake/echo"}),
+            json!({"kind":"command","text":"/ignored"}),
+            json!({"kind":"user","text":"second prompt"}),
+            json!({"kind":"tool","category":"edit","status":"done","paths":["/ws/lib/a.rs","/outside/b.rs"]}),
+            json!({"kind":"assistant","text":"final answer","model":"fake/echo"}),
+        ];
+        let preview = session_preview(&items, "/ws");
+        assert_eq!(preview["prompt"],json!("second prompt"));
+        assert_eq!(preview["answer"],json!("final answer"));
+        assert_eq!(preview["turns"],2);
+        assert_eq!(preview["model"],"fake/echo");
+        assert_eq!(preview["files"],json!(["lib/a.rs"]));
+        let command_only = session_preview(&[json!({"kind":"command","text":"/compact"})], "/ws");
+        assert_eq!(command_only["prompt"], Value::Null);
+        assert_eq!(command_only["answer"], Value::Null);
+    }
+
     #[tokio::test]
+    async fn a_replaced_queue_is_the_one_the_harness_drains() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        chat.send_mode("slow", "prompt").unwrap();
+        chat.send_mode("one", "followUp").unwrap();
+        chat.send_mode("two", "followUp").unwrap();
+        assert_eq!(chat.replace_queue(vec!["steer".into()],vec!["edited".into()]).unwrap()["followUp"],json!(["edited"]));
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(4);
+        while chat.status()==Status::Running && std::time::Instant::now()<deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(chat.snapshot()["queue"],json!({"steering":[],"followUp":[]}));
+        assert!(chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some("edited")));
+        assert!(!chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some("two")));
+    }
     async fn a_prompt_becomes_a_user_item_and_an_answer() {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(), workspace());
