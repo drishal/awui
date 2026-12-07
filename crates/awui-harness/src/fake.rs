@@ -400,6 +400,7 @@ impl FakeChat {
             send(HarnessEvent::UserMessage {
                 text: text.clone(),
                 image_count: None,
+                images: Vec::new(),
                 source,
             });
             send(HarnessEvent::Busy);

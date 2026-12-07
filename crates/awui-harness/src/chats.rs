@@ -84,6 +84,9 @@ struct State {
     /// The prompt this chat just sent, waiting for a harness that echoes it back. ACP agents do
     /// (Grok's own does), and the echo must not become a second row: the person said it once.
     expected_echo: Option<String>,
+    /// Matching prompts already published from send(), as text. An echo of the same user item must
+    /// not send a second `item` frame; a later harness session replay must still reveal its prompt.
+    published_prompts: std::collections::BTreeSet<String>,
     usage: Option<Value>,
     disposed_reason: Option<String>,
 }
@@ -220,6 +223,36 @@ impl Chat {
     /// Accept a prompt: it returns once accepted, the run streams as events.
     pub fn send(&self, text: &str) {
         self.send_as(text, None);
+    }
+
+    /// Accept a prompt with attached images: the user item holds references, never the bytes.
+    pub fn send_with_images(&self, text: &str, images: Vec<Value>) {
+        self.send_as(text, None);
+        if images.is_empty() {
+            return;
+        }
+        // Attachment bytes have already been stored by the route. Stamp both the harness's count
+        // and the references the browser fetches through /api/images/:id, as chat.ts does.
+        if let Ok(mut state) = self.state.lock() {
+            if let Some(item) = state.items.iter_mut().find(|item| {
+                item.get("kind").and_then(|kind| kind.as_str()) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text)
+            }) {
+                item["imageCount"] = serde_json::Value::Number(images.len().into());
+                item["images"] = serde_json::Value::Array(images);
+            }
+        }
+        self.announce_latest_item_if_user(text);
+    }
+
+    /// Re-publish a prompt once its images are attached, so a stream opened first sees them too.
+    fn announce_latest_item_if_user(&self, text: &str) {
+        if let Ok(state) = self.state.lock() {
+            if let Some(item) = state.items.iter().find(|item| {
+                item.get("kind").and_then(|kind| kind.as_str()) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text)
+            }) {
+                self.publish(json!({ "type": "item", "item": item }));
+            }
+        }
     }
 
     /// When this chat was last worked in, in milliseconds.
@@ -372,6 +405,9 @@ impl Chat {
             };
             state.next_item += 1;
             let id = item_id(&self.chat_id, state.next_item);
+            // send() owns this prompt's arrival. The harness's echo is its own user item and is
+            // not filtered: the first prompt may arrive only this way, and a same-text later
+            // turn must still appear. When images arrived, the echo keeps them on that item.
             state.expected_echo = Some(text.to_string());
             let mut item = serde_json::json!({
                 "kind": "user",
@@ -518,14 +554,29 @@ impl Chat {
     /// The rules are the reference's (`setConfig`): a busy run refuses a model, thinking level or
     /// agent change with `409 busy`; a harness that declares no such setting is `400 unsupported`;
     /// a mode the chat does not offer is `400 unsupported` too, rather than stored and ignored.
+    /// An empty thinking level clears an override only when the harness declares
+    /// `supportsThinkingDefault`; otherwise it is not silently reinterpreted as "default".
     pub fn set_config(&self, patch: &Value) -> Result<Value, (u16, &'static str)> {
         let idle = matches!(self.status(), Status::Idle | Status::Error);
         let wants_model = patch.get("model").is_some();
         let wants_thinking = patch.get("thinkingLevel").is_some();
-        if !idle && (wants_model || wants_thinking) {
+        let wants_agent = patch.get("agent").is_some();
+        if !idle && (wants_model || wants_thinking || wants_agent) {
             return Err((409, "busy"));
         }
+        if wants_model && !self.capabilities.supports_model_selection {
+            return Err((400, "unsupported"));
+        }
         if wants_thinking && !self.capabilities.supports_thinking_level {
+            return Err((400, "unsupported"));
+        }
+        if wants_thinking
+            && patch.get("thinkingLevel").and_then(Value::as_str) == Some("")
+            && !self.capabilities.supports_thinking_default
+        {
+            return Err((400, "unsupported"));
+        }
+        if wants_agent && !self.capabilities.supports_agent_selection {
             return Err((400, "unsupported"));
         }
         let mut changed_mode = false;
@@ -737,32 +788,47 @@ impl Chat {
                 text,
                 image_count,
                 source,
+                images,
             } => {
-                let echoed = {
-                    let Ok(mut state) = self.state.lock() else {
-                        return;
-                    };
+                // send() recorded an outgoing prompt. A matching echo is its one arrival: publish
+                // that exact item, because the StartScreen hands its box to the conversation when
+                // it arrives. It is never appended again, but the event is not suppressed either.
+                // A future turn with a different expected text makes its own user item below.
+                let (echoed, id, existing) = {
+                    let Ok(mut state) = self.state.lock() else { return };
                     let expected = state.expected_echo.take();
-                    expected.as_deref() == Some(text.as_str())
-                };
-                if echoed {
-                    return;
-                }
-                let id = {
-                    let Ok(mut state) = self.state.lock() else {
-                        return;
+                    let echoed = expected.as_deref() == Some(text.as_str());
+                    let already = if echoed {
+                        state.items.last().cloned().filter(|item| {
+                            item.get("kind").and_then(|kind| kind.as_str()) == Some("user")
+                                && item.get("text").and_then(Value::as_str) == Some(text.as_str())
+                        })
+                    } else {
+                        None
                     };
-                    state.next_item += 1;
-                    item_id(&chat_id, state.next_item)
+                    let extra_id = already.is_none();
+                    if extra_id {
+                        state.next_item += 1;
+                    }
+                    let next = already
+                        .as_ref()
+                        .and_then(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
+                        .unwrap_or_else(|| item_id(&chat_id, state.next_item));
+                    (echoed, next, already)
                 };
-                let mut item = json!({ "kind": "user", "id": id, "text": text, "at": now_ms() });
+                let mut item = existing.unwrap_or_else(|| json!({ "kind": "user", "id": id, "text": text, "at": now_ms() }));
                 if let Some(count) = image_count {
                     item["imageCount"] = json!(count);
+                }
+                if !images.is_empty() {
+                    item["images"] = serde_json::Value::Array(images);
                 }
                 if let Some(source) = source {
                     item["source"] = json!(source);
                 }
-                self.push_item(item.clone());
+                if !echoed {
+                    self.push_item(item.clone());
+                }
                 self.publish(json!({ "type": "item", "item": item }));
             }
             HarnessEvent::AssistantStart { model } => {
@@ -1528,6 +1594,7 @@ impl Chats {
                 context_history: Vec::new(),
                 pending: Vec::new(),
                 expected_echo: None,
+                published_prompts: std::collections::BTreeSet::new(),
                 usage: None,
                 disposed_reason: None,
             }),
