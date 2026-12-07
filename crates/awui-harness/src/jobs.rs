@@ -31,6 +31,14 @@ pub struct BackgroundJob {
     pub title: Option<String>,
     /// The tail of what it printed, when the harness handed it over.
     pub output: Option<String>,
+    /// When it began and ended, when the harness says (epoch ms).
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub exit_code: Option<i64>,
+    /// The job's own surface (omp's meters, a test grid), when the harness states one.
+    pub widget: Option<Value>,
+    /// How long it took, when the harness says it at the end.
+    pub duration_ms: Option<i64>,
 }
 
 impl BackgroundJob {
@@ -46,6 +54,21 @@ impl BackgroundJob {
         }
         if let Some(output) = &self.output {
             out.insert("output".into(), Value::String(output.clone()));
+        }
+        if let Some(at) = self.started_at {
+            out.insert("startedAt".into(), Value::from(at));
+        }
+        if let Some(at) = self.ended_at {
+            out.insert("endedAt".into(), Value::from(at));
+        }
+        if let Some(code) = self.exit_code {
+            out.insert("exitCode".into(), Value::from(code));
+        }
+        if let Some(widget) = &self.widget {
+            out.insert("widget".into(), widget.clone());
+        }
+        if let Some(duration) = self.duration_ms {
+            out.insert("durationMs".into(), Value::from(duration));
         }
         Value::Object(out)
     }
@@ -107,6 +130,11 @@ fn omp_job(raw: &Value) -> Option<BackgroundJob> {
         }, LABEL_CHARS),
         title: (!intent.is_empty()).then(|| one_line(&intent, TITLE_CHARS)),
         output: None,
+        started_at: raw.get("startedAt").and_then(Value::as_i64),
+        ended_at: raw.get("endedAt").and_then(Value::as_i64),
+        exit_code: raw.get("exitCode").and_then(Value::as_i64),
+        widget: raw.get("widget").filter(|value| value.is_object()).cloned(),
+        duration_ms: raw.get("durationMs").and_then(Value::as_i64),
     })
 }
 
@@ -128,6 +156,11 @@ fn bg_task(raw: &Value) -> Option<BackgroundJob> {
         label: one_line(&label, LABEL_CHARS),
         title: (!title.is_empty()).then(|| one_line(&title, TITLE_CHARS)),
         output: None,
+        started_at: raw.get("startedAt").and_then(Value::as_i64),
+        ended_at: raw.get("endedAt").and_then(Value::as_i64),
+        exit_code: raw.get("exitCode").and_then(Value::as_i64),
+        widget: raw.get("widget").filter(|value| value.is_object()).cloned(),
+        duration_ms: raw.get("durationMs").and_then(Value::as_i64),
     })
 }
 
@@ -159,6 +192,11 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
                 label: one_line(if command.is_empty() { &job_id } else { &command }, LABEL_CHARS),
                 title: (!intent.is_empty()).then(|| one_line(&intent, TITLE_CHARS)),
                 output: None,
+                started_at: None,
+                ended_at: None,
+                exit_code: None,
+                widget: None,
+                duration_ms: None,
             }]);
         }
     }
@@ -188,6 +226,11 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
                 label: gone,
                 title: None,
                 output: None,
+                started_at: None,
+                ended_at: None,
+                exit_code: None,
+                widget: None,
+                duration_ms: None,
             }]);
         }
     }
@@ -235,6 +278,11 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
             label: one_line(if command.is_empty() { &id } else { &command }, LABEL_CHARS),
             title: (!description.is_empty()).then(|| one_line(&description, TITLE_CHARS)),
             output: None,
+            started_at: None,
+            ended_at: None,
+            exit_code: None,
+            widget: None,
+            duration_ms: None,
         }]);
     }
     if surface == Some("stop") {
@@ -252,6 +300,11 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
                 label: one_line(if command.is_empty() { &task_id } else { &command }, LABEL_CHARS),
                 title: None,
                 output: None,
+                started_at: None,
+                ended_at: None,
+                exit_code: None,
+                widget: None,
+                duration_ms: None,
             }]);
         }
     }
@@ -274,7 +327,24 @@ pub fn merge_job(prior: &BackgroundJob, report: &BackgroundJob) -> BackgroundJob
         label: if report.label.is_empty() { prior.label.clone() } else { report.label.clone() },
         title: report.title.clone().or_else(|| prior.title.clone()),
         output: report.output.clone().or_else(|| prior.output.clone()),
+        started_at: report.started_at.or(prior.started_at),
+        // A row that reached an end without a clock still gets one: the status stack keeps a
+        // finished job on show for a moment only, and that window starts at `endedAt`.
+        ended_at: report.ended_at.or(prior.ended_at).or_else(|| {
+            let ended = report.status != "running" && prior.status == "running";
+            ended.then(now_ms)
+        }),
+        exit_code: report.exit_code.or(prior.exit_code),
+        widget: report.widget.clone().or_else(|| prior.widget.clone()),
+        duration_ms: report.duration_ms.or(prior.duration_ms),
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Every report merged over the rows the item already had, in the item's own order.
@@ -375,6 +445,11 @@ mod tests {
             label: "make".into(),
             title: None,
             output: None,
+            started_at: None,
+            ended_at: None,
+            exit_code: None,
+            widget: None,
+            duration_ms: None,
         };
         // A later poll repeating "running" must not undo the end.
         let repeated = BackgroundJob {
@@ -403,6 +478,11 @@ mod tests {
                 label: "x".into(),
                 title: None,
                 output: None,
+                started_at: None,
+                ended_at: None,
+                exit_code: None,
+                widget: None,
+                duration_ms: None,
             })
             .collect();
         let report = BackgroundJob {

@@ -120,6 +120,7 @@ impl FakeAdapter {
                 answers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 priced: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cold_cache: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 usagevary: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 run_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 model: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -276,6 +277,9 @@ pub struct FakeChat {
     steps: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Whether this session asked for priced figures, or for usagevary's per-model ones.
     priced: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A prompt asked for "coldcache": a big session whose prompt cache expired half an hour
+    /// ago, so the composer's cold-resume hint has something true to read.
+    cold_cache: std::sync::Arc<std::sync::atomic::AtomicBool>,
     usagevary: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// A stop the script honours: each prompt takes a generation, and a stop moves it on so
     /// the streamed answer stops where it is, as a real harness's does.
@@ -392,6 +396,7 @@ impl LiveChat for FakeChat {
         let model = self.model_name();
         let varied = self.usagevary.load(std::sync::atomic::Ordering::Relaxed);
         let priced = self.priced.load(std::sync::atomic::Ordering::Relaxed);
+        let cold = self.cold_cache.load(std::sync::atomic::Ordering::Relaxed);
         let slow = model.ends_with("/slow");
         let (input, cached, write, output, cost) = if varied {
             (
@@ -410,7 +415,7 @@ impl LiveChat for FakeChat {
                 if priced { serde_json::json!(steps * 0.014) } else { serde_json::Value::Null },
             )
         };
-        Some(serde_json::json!({
+        let mut usage = serde_json::json!({
             "turns": turns,
             "steps": steps,
             "input": input,
@@ -418,7 +423,13 @@ impl LiveChat for FakeChat {
             "cacheWrite": write,
             "output": output,
             "cost": cost,
-        }))
+        });
+        // "coldcache": the cache Claude Code wrote expired half an hour ago.
+        if cold {
+            usage["promptCacheTtlMs"] = serde_json::json!(300_000);
+            usage["promptCacheExpiresAt"] = serde_json::json!(now_millis() - 30 * 60 * 1000);
+        }
+        Some(usage)
     }
     /// The stand-in's scripted reading (`fake.ts`'s `getContextUsage`): three categories over a
     /// 100 000-token window, so the ring and the context panel have something true to draw.
@@ -429,6 +440,15 @@ impl LiveChat for FakeChat {
             { "id": "tools", "label": "Tool definitions", "tokens": 5200 },
             { "id": "messages", "label": "Messages", "tokens": messages * 850 }
         ]);
+        // A session as big as the ones the cold-resume hint is for (a million-token window).
+        if self.cold_cache.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some(serde_json::json!({
+                "tokens": 260_000,
+                "window": 1_000_000,
+                "percent": 26,
+                "categories": categories,
+            }));
+        }
         let tokens = 1500 + 5200 + messages * 850;
         Some(serde_json::json!({
             "tokens": tokens,
@@ -493,6 +513,9 @@ impl LiveChat for FakeChat {
     }
     /// A compaction is a status held long enough to see, then the reference's own notice.
     fn compact(&self, instructions: Option<&str>) -> bool {
+        // A compaction rewrites the context: the prompt cache is warm again, so the
+        // composer's cold-resume hint has nothing left to offer.
+        self.cold_cache.store(false, std::sync::atomic::Ordering::Relaxed);
         let tx = self.tx.clone();
         let slow = instructions.map(|text| text.to_ascii_lowercase().contains("slow")).unwrap_or(false);
         tokio::spawn(async move {
@@ -553,6 +576,9 @@ impl FakeChat {
         }
         if lower.contains("usagevary") {
             self.usagevary.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if lower.contains("coldcache") {
+            self.cold_cache.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let steps = std::sync::Arc::clone(&self.steps);
         // A harness command answered without a model call is no assistant record: the panel's
@@ -767,36 +793,90 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay()).await;
             }
             if bgjob {
+                // omp: a backgrounded bash starts the job, a wait streams its widget, and the
+                // wait's own end says how it finished (the reference's "bgjob").
+                let command = "npm run test:e2e:fast";
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "fake-job-1".to_string(),
-                    name: "bg_task".to_string(),
-                    args: serde_json::json!({ "action": "spawn", "command": "npm run dev", "title": "the dev server" }),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": command, "i": "Running the e2e suite" }),
                 });
-                tokio::time::sleep(chunk_delay()).await;
+                tokio::time::sleep(chunk_delay() * 2).await;
                 send(HarnessEvent::ToolEnd {
                     tool_call_id: "fake-job-1".to_string(),
-                    output: "started bg-1".to_string(),
+                    output: "Backgrounded as job bg_1; its output is injected into the conversation as a follow-up the moment it finishes.".to_string(),
                     is_error: false,
                     details: Some(serde_json::json!({
-                        "task": { "id": "bg-1", "status": "running", "command": "npm run dev", "title": "the dev server" }
+                        "async": { "state": "running", "jobId": "bg_1", "type": "bash" },
+                        "timeoutSeconds": 600
                     })),
                 });
-                tokio::time::sleep(chunk_delay()).await;
+                tokio::time::sleep(chunk_delay() * 2).await;
+                let widget = |passed: i64, failed: i64, done: bool| {
+                    serde_json::json!({
+                        "title": "e2e fast · 12 tests",
+                        "stage": if done { format!("{passed} passed, {failed} failed") } else { format!("[chromium] › tests/e2e/tabs.spec.ts:{}:1 › case {}", passed * 10, passed + failed + 1) },
+                        "headline": { "text": passed.to_string(), "label": "passed" },
+                        "blocks": [
+                            {
+                                "kind": "meter", "label": "tests done",
+                                "value": (passed + failed) as f64 / 12.0,
+                                "text": format!("{}/12", passed + failed),
+                                "tone": if failed > 0 { "warning" } else { "success" }
+                            },
+                            {
+                                "kind": "stat",
+                                "items": [
+                                    { "label": "passed", "text": passed.to_string(), "tone": "success" },
+                                    { "label": "failed", "text": failed.to_string(), "tone": if failed > 0 { "error" } else { "muted" } }
+                                ]
+                            },
+                            {
+                                "kind": "grid", "label": "tests",
+                                "items": (0..(passed + failed)).map(|i| serde_json::json!({
+                                    "label": (i + 1).to_string(),
+                                    "text": if i == 2 && failed > 0 { "✘" } else { "✓" },
+                                    "tone": if i == 2 && failed > 0 { "error" } else { "success" }
+                                })).collect::<Vec<_>>()
+                            }
+                        ]
+                    })
+                };
+                let job = |passed: i64, failed: i64, done: bool| {
+                    let mut row = serde_json::json!({
+                        "jobId": "bg_1",
+                        "type": "bash",
+                        "state": if done { "completed" } else { "running" },
+                        "command": command,
+                        "intent": "Running the e2e suite",
+                        "widget": widget(passed, failed, done)
+                    });
+                    if done {
+                        row["durationMs"] = serde_json::json!(4200);
+                    }
+                    row
+                };
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "fake-job-2".to_string(),
                     name: "wait".to_string(),
-                    args: serde_json::json!({}),
+                    args: serde_json::json!({ "i": "Waiting for the suite" }),
                 });
-                tokio::time::sleep(chunk_delay()).await;
+                for (passed, failed) in [(1, 0), (2, 0), (3, 1), (6, 1), (9, 1)] {
+                    tokio::time::sleep(chunk_delay() * 10).await;
+                    send(HarnessEvent::ToolUpdate {
+                        tool_call_id: "fake-job-2".to_string(),
+                        output: format!("waiting on 1 job ({}/12)", passed + failed),
+                        details: Some(serde_json::json!({ "op": "wait", "jobs": [job(passed, failed, false)] })),
+                    });
+                }
+                tokio::time::sleep(chunk_delay() * 2).await;
                 send(HarnessEvent::ToolEnd {
                     tool_call_id: "fake-job-2".to_string(),
-                    output: "bg_1 done".to_string(),
+                    output: "Job bg_1 completed".to_string(),
                     is_error: false,
-                    details: Some(serde_json::json!({
-                        "jobs": [{ "jobId": "bg_1", "state": "completed", "command": "npm run dev" }]
-                    })),
+                    details: Some(serde_json::json!({ "op": "wait", "jobs": [job(11, 1, true)] })),
                 });
-                tokio::time::sleep(chunk_delay()).await;
+                tokio::time::sleep(chunk_delay() * 2).await;
             }
             if says_tool {
                 send(HarnessEvent::ToolStart {

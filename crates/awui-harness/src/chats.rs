@@ -1345,6 +1345,7 @@ impl Chat {
                     item["output"] = json!(format!("{current}{output}"));
                     if let Some(details) = details.as_ref() {
                         Self::fold_runs(item, details);
+                        Self::fold_jobs(item, details, &output);
                     }
                 });
                 // A details update changes the item's own subagent rows; an output delta cannot
@@ -1392,32 +1393,8 @@ impl Chat {
                         }
                         Self::settle_item_runs(item, &output, is_error);
                     }
-                    if let Some(jobs) = crate::jobs::jobs_from_call(&name, &args, details.as_ref(), &output) {
-                        let prior: Vec<crate::jobs::BackgroundJob> = item
-                            .get("jobs")
-                            .and_then(|v| v.as_array())
-                            .map(|rows| {
-                                rows.iter()
-                                    .filter_map(|row| {
-                                        Some(crate::jobs::BackgroundJob {
-                                            id: row.get("id")?.as_str()?.to_string(),
-                                            kind: if row.get("kind").and_then(|v| v.as_str()) == Some("task") { "task" } else { "shell" },
-                                            status: match row.get("status").and_then(|v| v.as_str()) {
-                                                Some("done") => "done",
-                                                Some("failed") => "failed",
-                                                Some("stopped") => "stopped",
-                                                _ => "running",
-                                            },
-                                            label: row.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                                            title: row.get("title").and_then(|v| v.as_str()).map(str::to_string),
-                                            output: row.get("output").and_then(|v| v.as_str()).map(str::to_string),
-                                        })
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let merged = crate::jobs::merge_call_jobs(Some(&prior), &jobs);
-                        item["jobs"] = Value::Array(merged.iter().map(crate::jobs::BackgroundJob::to_json).collect());
+                    if let Some(details) = details.as_ref() {
+                        Self::fold_jobs(item, details, &output);
                     }
                     // An edit or a write shows what it changed. The call's own arguments say
                     // it when the harness reports no diff of its own; a harness that does is
@@ -1470,6 +1447,7 @@ impl Chat {
                     item["toolKind"] = json!(crate::tool_kind::tool_kind_of(item, parsed));
                 });
                 if let Some(item) = item {
+                    self.propagate_jobs(&item);
                     self.publish(json!({ "type": "item", "item": item }));
                 }
             }
@@ -1630,6 +1608,103 @@ impl Chat {
                 self.publish(json!({ "type": "todos", "todos": self.live.todos() }));
             }
         }
+    }
+
+    /// A job report reaches the rows every call carries, not only the one that reported it:
+    /// the command that started a job keeps its own card, and it must read the same state as
+    /// the wait that watched it (the reference's `job_reports` updates the same items).
+    fn propagate_jobs(&self, item: &Value) {
+        let Some(jobs) = item.get("jobs").and_then(Value::as_array).cloned() else { return };
+        if jobs.is_empty() {
+            return;
+        }
+        let source_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut changed: Vec<Value> = Vec::new();
+        if let Ok(mut state) = self.state.lock() {
+            for other in state.items.iter_mut() {
+                if other.get("kind").and_then(|kind| kind.as_str()) != Some("tool") {
+                    continue;
+                }
+                if other.get("id").and_then(Value::as_str) == Some(source_id.as_str()) {
+                    continue;
+                }
+                let Some(rows) = other.get("jobs").and_then(Value::as_array).cloned() else { continue };
+                let mut touched = false;
+                let mut merged_rows = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+                    let Some(report) = jobs.iter().find(|job| job.get("id").and_then(Value::as_str) == Some(id)) else {
+                        merged_rows.push(row);
+                        continue;
+                    };
+                    // The report wins on what it carries, but a "still running" poll never
+                    // reopens a row that already ended.
+                    let finished = row.get("status").and_then(Value::as_str) != Some("running");
+                    let incoming_running = report.get("status").and_then(Value::as_str) == Some("running");
+                    let mut next = row;
+                    if let (Some(next), Some(report)) = (next.as_object_mut(), report.as_object()) {
+                        for (key, value) in report {
+                            if finished && incoming_running && matches!(key.as_str(), "status" | "endedAt") {
+                                continue;
+                            }
+                            next.insert(key.clone(), value.clone());
+                        }
+                    }
+                    touched = true;
+                    merged_rows.push(next);
+                }
+                if touched {
+                    other["jobs"] = Value::Array(merged_rows);
+                    changed.push(other.clone());
+                }
+            }
+        }
+        for row in changed {
+            self.publish(json!({ "type": "item", "item": row }));
+        }
+    }
+
+    /// The jobs a call started or looked at, from its own structured result: merged onto the
+    /// rows the item already carries, and published with the item (the status stack and the
+    /// conversation both read them there).
+    fn fold_jobs(item: &mut Value, details: &Value, output: &str) {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let args = item
+            .get("args")
+            .and_then(|v| v.as_str())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .unwrap_or(Value::Null);
+        let Some(jobs) = crate::jobs::jobs_from_call(&name, &args, Some(details), output) else { return };
+        let prior: Vec<crate::jobs::BackgroundJob> = item
+            .get("jobs")
+            .and_then(|v| v.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        Some(crate::jobs::BackgroundJob {
+                            id: row.get("id")?.as_str()?.to_string(),
+                            kind: if row.get("kind").and_then(|v| v.as_str()) == Some("task") { "task" } else { "shell" },
+                            status: match row.get("status").and_then(|v| v.as_str()) {
+                                Some("done") => "done",
+                                Some("failed") => "failed",
+                                Some("stopped") => "stopped",
+                                _ => "running",
+                            },
+                            label: row.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            title: row.get("title").and_then(|v| v.as_str()).map(str::to_string),
+                            output: row.get("output").and_then(|v| v.as_str()).map(str::to_string),
+                            started_at: row.get("startedAt").and_then(Value::as_i64),
+                            ended_at: row.get("endedAt").and_then(Value::as_i64),
+                            exit_code: row.get("exitCode").and_then(Value::as_i64),
+                            widget: row.get("widget").filter(|value| value.is_object()).cloned(),
+                            duration_ms: row.get("durationMs").and_then(Value::as_i64),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let merged = crate::jobs::merge_call_jobs(Some(&prior), &jobs);
+        item["jobs"] = Value::Array(merged.iter().map(crate::jobs::BackgroundJob::to_json).collect());
     }
 
     fn update_tool(&self, tool_call_id: &str, edit: impl FnOnce(&mut Value)) -> Option<Value> {
@@ -2625,7 +2700,7 @@ mod tests {
     async fn a_todo_run_puts_the_harness_list_in_the_snapshot() {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(), workspace());
-        chat.send("todo");
+        chat.send("make a todo list");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut todos = Vec::new();
         while std::time::Instant::now() < deadline {
@@ -2645,22 +2720,15 @@ mod tests {
             vec!["Read the code".to_string(), "Write the fix".to_string(), "Run the tests".to_string()],
             "the chat carries the list the harness wrote"
         );
-        // The call itself is a tool row, as any other; its end arrives after the start that
-        // carried the list, so the row is waited for rather than read once.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut status = None;
-        while std::time::Instant::now() < deadline {
-            status = chat
+        // The list is a reading at the run's end, as the reference's `getTodos` is: the prompt
+        // writes no todo tool row of its own.
+        assert!(
+            !chat
                 .items()
-                .into_iter()
-                .find(|item| item.get("name").and_then(|n| n.as_str()) == Some("todo_write"))
-                .and_then(|item| item.get("status").and_then(|s| s.as_str()).map(str::to_string));
-            if status.as_deref() == Some("done") {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(status.as_deref(), Some("done"));
+                .iter()
+                .any(|item| item.get("name").and_then(|n| n.as_str()) == Some("todo_write")),
+            "a todo reading is not a tool call"
+        );
     }
 
     #[tokio::test]
@@ -2727,14 +2795,16 @@ mod tests {
             .filter_map(|item| item.get("jobs").cloned())
             .collect();
         assert_eq!(jobs.len(), 2, "both the spawn and the wait carry jobs: {jobs:?}");
-        // The spawn's own task row, as the harness described it.
-        assert_eq!(jobs[0][0]["id"], "bg-1");
-        assert_eq!(jobs[0][0]["kind"], "task");
+        // The spawn's own shell row, as the harness described it.
+        assert_eq!(jobs[0][0]["id"], "bg_1");
+        assert_eq!(jobs[0][0]["kind"], "shell");
         assert_eq!(jobs[0][0]["status"], "running");
-        assert_eq!(jobs[0][0]["title"], "the dev server");
-        // The wait's shell row, and the state it reports.
+        assert_eq!(jobs[0][0]["title"], "Running the e2e suite");
+        // The wait's row, its widget and how long it took.
         assert_eq!(jobs[1][0]["id"], "bg_1");
         assert_eq!(jobs[1][0]["status"], "done");
+        assert!(jobs[1][0]["widget"]["blocks"].is_array(), "{jobs:?}");
+        assert_eq!(jobs[1][0]["durationMs"], 4200);
     }
 
     #[tokio::test]
