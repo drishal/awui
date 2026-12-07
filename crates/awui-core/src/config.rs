@@ -109,6 +109,8 @@ pub struct ServerConfig {
     pub allowed_tailscale_users: Vec<String>,
     /// The harnesses this server was built for (AWUI_HARNESSES, else the built-ins).
     pub harnesses: Vec<String>,
+    /// The ACP agents `config.yml` defines: each one is a harness this server starts itself.
+    pub acp_agents: Vec<crate::user_config::AcpAgentDef>,
     /// ~/.config/awui (config.yml, theme.yml), or None when ignored.
     pub config_dir: Option<PathBuf>,
     pub theme_file: PathBuf,
@@ -251,7 +253,9 @@ fn home_dir(env: &Env) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn resolve(p: &str, home: &Path) -> PathBuf {
+/// A path the way a setting's folder is read: `~` expanded, then made absolute. Shared
+/// with the settings dialog, whose saved roots must compare equal to the bound ones.
+pub(crate) fn resolve(p: &str, home: &Path) -> PathBuf {
     let expanded = expand_home(p, home);
     if expanded.is_absolute() {
         expanded
@@ -407,6 +411,7 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
             .into_iter()
             .map(|u| u.to_lowercase())
             .collect(),
+        acp_agents: file.map(|config| config.acp_agents.clone()).unwrap_or_default(),
         harnesses: {
             let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
             if named.is_empty() {

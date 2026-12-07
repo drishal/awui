@@ -27,6 +27,20 @@ pub async fn write_json<T: Serialize>(file: &Path, data: &T) -> std::io::Result<
 
 /// Create or replace a file whose content only this account may read.
 pub async fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    #[cfg(unix)]
+    {
+        #[allow(unused_imports)]
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = tokio::fs::OpenOptions::new();
+        // Create the file private from the outset; chmod only fixes an existing temp file.
+        options.write(true).create(true).truncate(true).mode(0o600);
+        let mut created = options.open(file).await?;
+        created.write_all(bytes).await?;
+        created.flush().await?;
+    }
+    #[cfg(not(unix))]
     tokio::fs::write(file, bytes).await?;
     set_file_private(file).await;
     Ok(())
@@ -52,6 +66,78 @@ pub async fn set_file_private(file: &Path) {
     }
     #[cfg(not(unix))]
     let _ = file;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static UMASK: Mutex<()> = Mutex::new(());
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("awui-state-test-{}", rand::random::<u64>()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A permissive umask makes default creation public, so mode 0600 must come
+    /// from open(2), not a later chmod. The process-wide lock keeps tests serial.
+    struct PermissiveUmask(libc::mode_t);
+
+    impl PermissiveUmask {
+        unsafe fn new() -> Self {
+            Self(unsafe { libc::umask(0) })
+        }
+    }
+
+    impl Drop for PermissiveUmask {
+        fn drop(&mut self) {
+            unsafe { libc::umask(self.0) };
+        }
+    }
+
+    #[test]
+    fn private_files_are_private_even_with_a_permissive_umask() {
+        let _serial = UMASK.lock().unwrap();
+        let _umask = unsafe { PermissiveUmask::new() };
+        let dir = TestDir::new();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let file = dir.path().join("private");
+            write_private(&file, b"secret").await.unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), b"secret");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+
+            let json = dir.path().join("record.json");
+            write_json(&json, &vec!["saved"]).await.unwrap();
+            assert_eq!(read_json::<Vec<String>>(Some(&json)).await.unwrap(), vec!["saved"]);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&json).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        });
+    }
 }
 
 /// Whether a path exists (a missing file is not an error).

@@ -32,6 +32,14 @@ pub struct AuthBlock {
     pub password: Option<String>,
 }
 
+/// One agent `config.yml` defines under `harnesses.acp`: an ACP app awui starts itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AcpAgentDef {
+    pub id: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
 /// What the server reads out of config.yml so far.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UserConfig {
@@ -57,6 +65,8 @@ pub struct UserConfig {
     pub font: Option<String>,
     pub herdr: Option<bool>,
     pub settle_after_days: Option<i64>,
+    /// The ACP agents under `harnesses.acp`, in the file's own order.
+    pub acp_agents: Vec<AcpAgentDef>,
 }
 
 /// A parsed config.yml, the file it came from, and whether its mode was tightened to 0600.
@@ -193,6 +203,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.font = optional_string(file, doc, "font")?;
     config.herdr = optional_bool(file, doc, "herdr")?;
     config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
+    config.acp_agents = acp_agents(file, doc)?;
     match doc.get("auth") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(auth)) => {
@@ -204,6 +215,41 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
         Some(_) => return Err(type_error(file, "auth", "Expected object")),
     }
     Ok(config)
+}
+
+/// `harnesses.acp.<id>: { command, args }`: the ACP apps this server starts itself.
+///
+/// Only what is needed to start one: a command and its arguments. An entry without a command is
+/// refused here rather than starting something that cannot run, and the id keeps the file's
+/// spelling because it is what a chat's `harnessId` names.
+fn acp_agents(file: &Path, doc: &Value) -> Result<Vec<AcpAgentDef>, UserConfigError> {
+    let Some(harnesses) = doc.get("harnesses") else { return Ok(Vec::new()) };
+    let Some(acp) = harnesses.get("acp") else { return Ok(Vec::new()) };
+    let Some(agents) = acp.as_mapping() else {
+        return Err(type_error(file, "harnesses.acp", "Expected object"));
+    };
+    let mut out = Vec::new();
+    for (key, value) in agents {
+        let Some(id) = key.as_str() else {
+            return Err(type_error(file, "harnesses.acp", "Expected agent ids as keys"));
+        };
+        let Some(def) = value.as_mapping() else {
+            return Err(type_error(file, "harnesses.acp", "Expected an object per agent"));
+        };
+        let Some(command) = def.get("command").and_then(Value::as_str).filter(|c| !c.is_empty()) else {
+            return Err(type_error(file, "harnesses.acp", "Each agent needs a command"));
+        };
+        let args = match def.get("args") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Sequence(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string).ok_or_else(|| type_error(file, "harnesses.acp", "args must be strings")))
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err(type_error(file, "harnesses.acp", "args must be a list")),
+        };
+        out.push(AcpAgentDef { id: id.to_string(), command: command.to_string(), args });
+    }
+    Ok(out)
 }
 
 /// config.yml parsed and checked, or None when there is none. A file holding a

@@ -44,7 +44,7 @@ pub struct ProjectError {
 }
 
 impl ProjectError {
-    fn new(status: u16, code: &'static str, message: &str) -> Self {
+    pub fn new(status: u16, code: &'static str, message: &str) -> Self {
         Self {
             status,
             code,
@@ -297,6 +297,79 @@ pub async fn view_file(root: &Path, input: &str) -> Result<serde_json::Value, Pr
         "truncated": truncated,
         "lines": lines.unwrap_or(0),
     }))
+}
+
+/// How well a path answers a mention query: its own name first, then anywhere in the path, then
+/// the query's letters in order. `None` when it does not answer at all (the reference's `score`).
+fn score(file: &str, query: &str) -> Option<u8> {
+    let lowered = file.to_lowercase();
+    let base = lowered.rsplit('/').next().unwrap_or(&lowered);
+    if base.starts_with(query) {
+        return Some(0);
+    }
+    if base.contains(query) {
+        return Some(1);
+    }
+    if lowered.contains(query) {
+        return Some(2);
+    }
+    let mut at = 0usize;
+    for ch in query.chars() {
+        let found = lowered[at..].find(ch)?;
+        at += found + ch.len_utf8();
+    }
+    Some(3)
+}
+
+/// The best `limit` files for a mention query, shortest first within a rank; with no query, the
+/// shortest paths (the project's top level), as `searchFiles` answers.
+pub fn search_files(files: &[String], query: &str, limit: usize) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    let mut ranked: Vec<(u8, usize, &String)> = Vec::new();
+    for file in files {
+        let rank = if q.is_empty() { Some(0) } else { score(file, &q) };
+        if let Some(rank) = rank {
+            ranked.push((rank, file.len(), file));
+        }
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
+    ranked.into_iter().take(limit).map(|(_, _, file)| file.clone()).collect()
+}
+
+/// The largest image the viewer previews.
+pub const MEDIA_BYTES: u64 = 20 * 1024 * 1024;
+
+/// An image's bytes from a listed project file, typed by its magic bytes rather than its name, so
+/// a `.png` that is really a page or a script is refused (the reference's `readMedia`).
+pub async fn read_media(root: &Path, input: &str) -> Result<(Vec<u8>, &'static str), ProjectError> {
+    use std::io::Read;
+    let (real, meta, _shown) = listed(root, input).await?;
+    if meta.len() > MEDIA_BYTES {
+        return Err(ProjectError::new(413, "too_large", "That image is larger than 20 MB"));
+    }
+    let mut file = open_checked(&real, &meta).await?;
+    let mut bytes = vec![0u8; meta.len().min(MEDIA_BYTES) as usize];
+    let read = file
+        .read(&mut bytes)
+        .map_err(|_| ProjectError::new(422, "read_failed", "That file could not be read"))?;
+    bytes.truncate(read);
+    let head = &bytes[..bytes.len().min(16)];
+    let mime = if head.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
+        "image/png"
+    } else if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if head.starts_with(b"GIF8") {
+        "image/gif"
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        return Err(ProjectError::new(
+            415,
+            "not_an_image",
+            "Only PNG, JPEG, GIF, and WebP images preview here",
+        ));
+    };
+    Ok((bytes, mime))
 }
 
 /// One file's text, bounded (the file viewer's own rule).
