@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::Env;
-use crate::user_config::{UserConfig, UserConfigError, read_user_config};
+use crate::user_config::UserConfig;
 
 /// The keys a save may set, in the file's own spelling.
 fn yaml_key(name: &str) -> Option<&'static str> {
@@ -29,6 +29,17 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "workspaceRoots" => "workspace_roots",
         "allowedHosts" => "allowed_hosts",
         "allowedTailscaleUsers" => "allowed_tailscale_users",
+        "normalizerEnabled" => "normalizer.enabled",
+        "normalizerBackend" => "normalizer.backend",
+        "normalizerEndpoint" => "normalizer.endpoint",
+        "normalizerJevBaseUrl" => "normalizer.jev_base_url",
+        "normalizerJevModel" => "normalizer.jev_model",
+        "normalizerCloudflareAccountId" => "normalizer.cloudflare_account_id",
+        "normalizerMinChoiceProbability" => "normalizer.min_choice_probability",
+        "normalizerMinNoul" => "normalizer.min_noul",
+        "normalizerCache" => "normalizer.cache",
+        "normalizerTimeoutMs" => "normalizer.timeout_ms",
+        "normalizerAllowFreeText" => "normalizer.allow_free_text",
         _ => return None,
     })
 }
@@ -45,6 +56,8 @@ pub struct SettingsError {
 pub enum SettingsErrorKind {
     Schema,
     Lockout,
+    /// A combination the file may not hold (the normalizer on without its endpoint).
+    Invalid,
 }
 
 impl SettingsError {
@@ -52,6 +65,13 @@ impl SettingsError {
         Self {
             message: message.into(),
             kind: SettingsErrorKind::Schema,
+        }
+    }
+
+    fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: SettingsErrorKind::Invalid,
         }
     }
 }
@@ -182,6 +202,330 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<String>) {
     }
 }
 
+/// A whole top-level key's block: its line and every indented (or sequence) line under it.
+fn block_range(lines: &[String], key: &str) -> Option<(usize, usize)> {
+    let header = format!("{key}:");
+    let from = lines.iter().position(|line| {
+        let trimmed = line.trim_end();
+        trimmed == header || trimmed.starts_with(&format!("{header} "))
+    })?;
+    let mut to = from + 1;
+    while to < lines.len()
+        && (lines[to].starts_with(' ')
+            || lines[to].starts_with("- ")
+            || lines[to].trim().is_empty())
+    {
+        to += 1;
+    }
+    Some((from, to))
+}
+
+/// Replace (or remove) one top-level key's whole block with rendered YAML.
+fn replace_block(lines: &mut Vec<String>, key: &str, rendered: Option<String>) {
+    match (block_range(lines, key), rendered) {
+        (Some((from, to)), Some(text)) => {
+            let replacement: Vec<String> = text.lines().map(str::to_string).collect();
+            lines.splice(from..to, replacement);
+        }
+        (Some((from, to)), None) => {
+            lines.drain(from..to);
+        }
+        (None, Some(text)) => {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.extend(text.lines().map(str::to_string));
+        }
+        (None, None) => {}
+    }
+}
+
+/// `key:` and its value rendered as block YAML (sequences and maps included).
+fn rendered_key(key: &str, value: serde_json::Value) -> Result<String, SettingsError> {
+    let mut object = serde_json::Map::new();
+    object.insert(key.to_string(), value);
+    serde_norway::to_string(&serde_json::Value::Object(object))
+        .map_err(|error| SettingsError::schema(format!("{key}: could not be written: {error}")))
+}
+
+fn model_keys_patch(
+    value: Option<&serde_json::Value>,
+    max: usize,
+    what: &str,
+) -> Result<Vec<String>, SettingsError> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(SettingsError::schema(format!("modelPrefs.{what}: must be a list")));
+    };
+    if items.len() > max {
+        return Err(SettingsError::schema(format!(
+            "modelPrefs.{what}: at most {max} models"
+        )));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(key) = item.as_str().filter(|key| crate::user_config::is_model_key(key)) else {
+            return Err(SettingsError::schema(format!(
+                "modelPrefs.{what}: each model is a provider/id key"
+            )));
+        };
+        out.push(key.trim().to_string());
+    }
+    Ok(out)
+}
+
+/// The patch's one harness block, replaced whole.
+fn model_prefs_patch(
+    value: &serde_json::Value,
+) -> Result<(String, crate::user_config::ModelPrefs), SettingsError> {
+    let Some(object) = value.as_object() else {
+        return Err(SettingsError::schema("modelPrefs: must be an object"));
+    };
+    let Some(harness) = object
+        .get("harness")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|harness| crate::user_config::is_harness_id(harness))
+    else {
+        return Err(SettingsError::schema("modelPrefs.harness: a harness id is required"));
+    };
+    let favorites = model_keys_patch(object.get("favorites"), 32, "favorites")?;
+    let hidden = model_keys_patch(object.get("hidden"), 500, "hidden")?;
+    let custom = match object.get("custom").filter(|value| !value.is_null()) {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(items)) => {
+            if items.len() > 64 {
+                return Err(SettingsError::schema("modelPrefs.custom: at most 64 models"));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(entry) = item.as_object() else {
+                    return Err(SettingsError::schema("modelPrefs.custom: must be a list of objects"));
+                };
+                let Some(key) = entry
+                    .get("key")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|key| crate::user_config::is_model_key(key))
+                else {
+                    return Err(SettingsError::schema("modelPrefs.custom: each model needs a provider/id key"));
+                };
+                let name = match entry.get("name") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(name)) if (1..=96).contains(&name.trim().chars().count()) => {
+                        Some(name.trim().to_string())
+                    }
+                    Some(_) => {
+                        return Err(SettingsError::schema("modelPrefs.custom: a name is 1-96 characters"));
+                    }
+                };
+                out.push(crate::user_config::CustomModel {
+                    key: key.trim().to_string(),
+                    name,
+                });
+            }
+            out
+        }
+        Some(_) => return Err(SettingsError::schema("modelPrefs.custom: must be a list")),
+    };
+    Ok((
+        harness.to_string(),
+        crate::user_config::ModelPrefs { favorites, hidden, custom },
+    ))
+}
+
+fn models_json(
+    models: &std::collections::BTreeMap<String, crate::user_config::ModelPrefs>,
+) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for (id, prefs) in models {
+        let mut entry = serde_json::Map::new();
+        if !prefs.favorites.is_empty() {
+            entry.insert("favorites".to_string(), serde_json::json!(prefs.favorites));
+        }
+        if !prefs.hidden.is_empty() {
+            entry.insert("hidden".to_string(), serde_json::json!(prefs.hidden));
+        }
+        if !prefs.custom.is_empty() {
+            entry.insert("custom".to_string(), serde_json::json!(prefs.custom));
+        }
+        // Only a block with something in it; the picker's own filter reads the same way.
+        if !entry.is_empty() {
+            map.insert(id.clone(), serde_json::Value::Object(entry));
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
+fn agent_profiles_patch(
+    value: &serde_json::Value,
+) -> Result<Vec<crate::user_config::AgentProfile>, SettingsError> {
+    let Some(items) = value.as_array() else {
+        return Err(SettingsError::schema("agentProfiles: must be a list"));
+    };
+    if items.len() > 64 {
+        return Err(SettingsError::schema("agentProfiles: at most 64 profiles"));
+    }
+    let mut out: Vec<crate::user_config::AgentProfile> = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(entry) = item.as_object() else {
+            return Err(SettingsError::schema("agentProfiles: each profile is an object"));
+        };
+        let required = |key: &str, max: usize| -> Result<String, SettingsError> {
+            match entry.get(key).and_then(serde_json::Value::as_str).map(str::trim) {
+                Some(text) if !text.is_empty() && text.chars().count() <= max => Ok(text.to_string()),
+                _ => Err(SettingsError::schema(format!(
+                    "agentProfiles: {key} is 1-{max} characters"
+                ))),
+            }
+        };
+        let optional = |key: &str, max: usize| -> Result<Option<String>, SettingsError> {
+            match entry.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::String(text))
+                    if !text.trim().is_empty() && text.trim().chars().count() <= max =>
+                {
+                    Ok(Some(text.trim().to_string()))
+                }
+                Some(_) => Err(SettingsError::schema(format!(
+                    "agentProfiles: {key} is 1-{max} characters"
+                ))),
+            }
+        };
+        let profile = crate::user_config::AgentProfile {
+            name: required("name", 64)?,
+            harness: required("harness", 64)?,
+            model: optional("model", 512)?,
+            thinking: optional("thinking", 64)?,
+            permission_mode: optional("permissionMode", 64)?,
+            note: optional("note", 200)?,
+        };
+        if out
+            .iter()
+            .any(|seen| seen.name.to_lowercase() == profile.name.to_lowercase())
+        {
+            return Err(SettingsError::schema(format!(
+                "agentProfiles: \"{}\" is already defined",
+                profile.name
+            )));
+        }
+        out.push(profile);
+    }
+    Ok(out)
+}
+
+fn agent_profiles_json(profiles: &[crate::user_config::AgentProfile]) -> serde_json::Value {
+    serde_json::Value::Array(
+        profiles
+            .iter()
+            .map(|profile| {
+                let mut entry = serde_json::Map::new();
+                entry.insert("name".to_string(), serde_json::json!(profile.name));
+                entry.insert("harness".to_string(), serde_json::json!(profile.harness));
+                if let Some(model) = &profile.model {
+                    entry.insert("model".to_string(), serde_json::json!(model));
+                }
+                if let Some(thinking) = &profile.thinking {
+                    entry.insert("thinking".to_string(), serde_json::json!(thinking));
+                }
+                if let Some(mode) = &profile.permission_mode {
+                    entry.insert("permission_mode".to_string(), serde_json::json!(mode));
+                }
+                if let Some(note) = &profile.note {
+                    entry.insert("note".to_string(), serde_json::json!(note));
+                }
+                serde_json::Value::Object(entry)
+            })
+            .collect(),
+    )
+}
+
+/// The normalizer's three write-only keys: "" keeps the stored one, "-" clears it.
+fn normalizer_secret(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "normalizerJevApiKey" => "normalizer.jev_api_key",
+        "normalizerCommandCodeApiKey" => "normalizer.command_code_api_key",
+        "normalizerCloudflareApiToken" => "normalizer.cloudflare_api_token",
+        _ => return None,
+    })
+}
+
+/// The schema's own refusals for the normalizer's scalar fields, before anything is written.
+fn check_normalizer_patch(name: &str, value: &serde_json::Value) -> Result<(), SettingsError> {
+    let schema = || SettingsError::schema(format!("{name}: is not a value this server accepts"));
+    match name {
+        "normalizerEnabled" | "normalizerCache" | "normalizerAllowFreeText" => {
+            if !value.is_boolean() {
+                return Err(schema());
+            }
+        }
+        "normalizerBackend" => {
+            let known = ["local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"];
+            if !value.as_str().is_some_and(|backend| known.contains(&backend)) {
+                return Err(schema());
+            }
+        }
+        "normalizerEndpoint" => {
+            if !value.as_str().is_some_and(|text| text.chars().count() <= 2048) {
+                return Err(schema());
+            }
+        }
+        "normalizerJevBaseUrl" => {
+            if !value.as_str().is_some_and(|text| text.chars().count() <= 2048) {
+                return Err(schema());
+            }
+        }
+        "normalizerJevModel" => {
+            if !value.as_str().is_some_and(|text| text.chars().count() <= 128) {
+                return Err(schema());
+            }
+        }
+        "normalizerCloudflareAccountId" => {
+            if !value.as_str().is_some_and(|text| text.chars().count() <= 128) {
+                return Err(schema());
+            }
+        }
+        "normalizerMinChoiceProbability" | "normalizerMinNoul" => {
+            if !value
+                .as_f64()
+                .is_some_and(|number| (0.05..=1.0).contains(&number))
+            {
+                return Err(schema());
+            }
+        }
+        "normalizerTimeoutMs" => {
+            if !value.is_null()
+                && !value
+                    .as_i64()
+                    .is_some_and(|number| (100..=5000).contains(&number))
+            {
+                return Err(schema());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// On with the local backend and no endpoint sends nowhere: the save is refused, as the
+/// TypeScript server refuses it.
+fn normalizer_problem(config: &crate::user_config::UserConfig) -> Option<String> {
+    let file = config.normalizer.as_ref()?;
+    if file.enabled != Some(true) {
+        return None;
+    }
+    let backend = file.backend.as_deref().unwrap_or("local-clef-flash");
+    let endpoint = file.endpoint.as_deref().unwrap_or("").trim();
+    if backend == "local-clef-flash" && endpoint.is_empty() {
+        return Some(
+            "The local Clef-flash backend needs an endpoint before the tool-card normalizer can be turned on: set where your own server answers, or pick a remote backend (which sends tool output off this machine)."
+                .to_string(),
+        );
+    }
+    None
+}
+
 /// Apply a Settings patch to config.yml and return the config as saved.
 pub fn write_patch(
     file: &Path,
@@ -203,7 +547,68 @@ pub fn write_patch(
     }
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    // The nested blocks are replaced whole; the rest of the file keeps its comments and order.
+    let existing = crate::user_config::read_user_config(file.parent())
+        .map_err(|error| SettingsError::schema(error.0))?
+        .map(|read| read.config)
+        .unwrap_or_default();
+    let mut models = existing.models.clone();
     for (name, value) in patch {
+        if name == "modelPrefs" {
+            let (harness, prefs) = model_prefs_patch(value)?;
+            if prefs.favorites.is_empty() && prefs.hidden.is_empty() && prefs.custom.is_empty() {
+                models.remove(&harness);
+            } else {
+                models.insert(harness, prefs);
+            }
+            let rendered = if models.is_empty() {
+                None
+            } else {
+                Some(rendered_key("models", models_json(&models))?)
+            };
+            replace_block(&mut lines, "models", rendered);
+            continue;
+        }
+        if name == "agentProfiles" {
+            let profiles = agent_profiles_patch(value)?;
+            let rendered = if profiles.is_empty() {
+                None
+            } else {
+                Some(rendered_key(
+                    "agent_profiles",
+                    agent_profiles_json(&profiles),
+                )?)
+            };
+            replace_block(&mut lines, "agent_profiles", rendered);
+            continue;
+        }
+        if let Some(key) = normalizer_secret(name) {
+            let Some(text) = value
+                .as_str()
+                .filter(|text| text.chars().count() <= 512)
+            else {
+                return Err(SettingsError::schema(format!(
+                    "{name}: must be a string of at most 512 characters"
+                )));
+            };
+            let trimmed = text.trim();
+            if trimmed == "-" {
+                set_path(&mut lines, key, None);
+            } else if !trimmed.is_empty() {
+                set_path(
+                    &mut lines,
+                    key,
+                    Some(format!(
+                        "\"{}\"",
+                        trimmed.replace('\\', "\\\\").replace('"', "\\\"")
+                    )),
+                );
+            }
+            continue;
+        }
+        if name.starts_with("normalizer") {
+            check_normalizer_patch(name, value)?;
+        }
         let Some(key) = yaml_key(name) else {
             return Err(SettingsError::schema(format!(
                 "{name}: is not a setting this server saves"
@@ -242,6 +647,15 @@ pub fn write_patch(
     }
     let mut body = lines.join("\n");
     body.push('\n');
+    // Checked in memory first, the way startup checks it, so a save the schema would refuse
+    // never reaches the file.
+    let document: serde_norway::Value = serde_norway::from_str(&body)
+        .map_err(|error| SettingsError::schema(format!("config.yml: {error}")))?;
+    let next = crate::user_config::check_user_config(&document, file)
+        .map_err(|error| SettingsError::schema(error.0))?;
+    if let Some(problem) = normalizer_problem(&next) {
+        return Err(SettingsError::invalid(problem));
+    }
     if let Some(parent) = file.parent()
         && std::fs::create_dir_all(parent).is_err()
     {
@@ -252,12 +666,7 @@ pub fn write_patch(
     std::fs::write(file, body).map_err(|error| {
         SettingsError::schema(format!("config.yml could not be written: {error}"))
     })?;
-    // The saved file is checked the way startup checks it.
-    match read_user_config(file.parent()) {
-        Ok(Some(read)) => Ok(read.config),
-        Ok(None) => Err(SettingsError::schema("config.yml was not saved")),
-        Err(UserConfigError(message)) => Err(SettingsError::schema(message)),
-    }
+    Ok(next)
 }
 
 /// The settings the running server started with, as `config.yml` stated them at the
@@ -457,6 +866,85 @@ mod tests {
                 "  password: \"pw\"".to_string()
             ]
         );
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "awui-settings-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.yml")
+    }
+
+    #[test]
+    fn model_prefs_profiles_and_the_normalizer_round_trip() {
+        let file = scratch("round-trip");
+        std::fs::write(&file, "# keep me\nport: 4800\n").unwrap();
+        let mut patch = serde_json::Map::new();
+        patch.insert(
+            "modelPrefs".to_string(),
+            serde_json::json!({
+                "harness": "fake",
+                "favorites": ["acme/gpt-5.5-mini"],
+                "custom": [{ "key": "local/llama-4" }]
+            }),
+        );
+        patch.insert(
+            "agentProfiles".to_string(),
+            serde_json::json!([
+                { "name": "Reviewer", "harness": "claude", "permissionMode": "acceptEdits" }
+            ]),
+        );
+        patch.insert("normalizerEnabled".to_string(), serde_json::json!(true));
+        patch.insert("normalizerBackend".to_string(), serde_json::json!("jev"));
+        patch.insert("normalizerJevApiKey".to_string(), serde_json::json!("secret"));
+        let saved = write_patch(&file, &patch).unwrap();
+        assert_eq!(saved.models["fake"].favorites, vec!["acme/gpt-5.5-mini".to_string()]);
+        assert_eq!(saved.models["fake"].custom[0].key, "local/llama-4");
+        assert_eq!(saved.agent_profiles[0].permission_mode.as_deref(), Some("acceptEdits"));
+        let normalizer = saved.normalizer.as_ref().unwrap();
+        assert_eq!(normalizer.enabled, Some(true));
+        assert_eq!(normalizer.backend.as_deref(), Some("jev"));
+        assert_eq!(normalizer.jev_api_key.as_deref(), Some("secret"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# keep me"));
+        assert_eq!(text.matches("agent_profiles:").count(), 1);
+
+        // A blank write-only key keeps the stored one; "-" clears it.
+        let mut blank = serde_json::Map::new();
+        blank.insert("normalizerJevApiKey".to_string(), serde_json::json!(""));
+        let saved = write_patch(&file, &blank).unwrap();
+        assert_eq!(saved.normalizer.as_ref().unwrap().jev_api_key.as_deref(), Some("secret"));
+        let mut clear = serde_json::Map::new();
+        clear.insert("normalizerJevApiKey".to_string(), serde_json::json!("-"));
+        let saved = write_patch(&file, &clear).unwrap();
+        assert!(saved.normalizer.as_ref().unwrap().jev_api_key.is_none());
+
+        // Emptying the one harness removes its block with it.
+        let mut empty = serde_json::Map::new();
+        empty.insert(
+            "modelPrefs".to_string(),
+            serde_json::json!({ "harness": "fake", "favorites": [], "hidden": [], "custom": [] }),
+        );
+        let saved = write_patch(&file, &empty).unwrap();
+        assert!(saved.models.is_empty());
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("models:"));
+    }
+
+    #[test]
+    fn the_local_normalizer_cannot_be_turned_on_without_an_endpoint() {
+        let file = scratch("normalizer-refusal");
+        std::fs::write(&file, "port: 4800\n").unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        let mut patch = serde_json::Map::new();
+        patch.insert("normalizerEnabled".to_string(), serde_json::json!(true));
+        let error = write_patch(&file, &patch).unwrap_err();
+        assert_eq!(error.kind, SettingsErrorKind::Invalid);
+        assert!(error.message.contains("needs an endpoint"));
+        // Refused before the write: the file is exactly as it was.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     }
 
     #[test]

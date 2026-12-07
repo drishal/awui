@@ -40,6 +40,64 @@ pub struct AcpAgentDef {
     pub args: Vec<String>,
 }
 
+/// One model the person added by key (`models.<harness>.custom`), with an optional label.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CustomModel {
+    pub key: String,
+    pub name: Option<String>,
+}
+
+/// One harness's model prefs (`models.<harness>`): the models its menus show first, the
+/// ones they leave out, and the ones added by key. The harness's own list is never changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelPrefs {
+    pub favorites: Vec<String>,
+    pub hidden: Vec<String>,
+    pub custom: Vec<CustomModel>,
+}
+
+/// A shared agent profile (`agent_profiles`): a named harness/model/thinking/mode bundle
+/// every room and delegation can use. Credentials never live here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentProfile {
+    pub name: String,
+    pub harness: String,
+    pub model: Option<String>,
+    pub thinking: Option<String>,
+    pub permission_mode: Option<String>,
+    pub note: Option<String>,
+}
+
+/// config.yml's `normalizer:` block as written; every field is optional and the defaults
+/// apply where it is silent. The keys are secrets: the settings route only reports whether
+/// one is set.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NormalizerFileConfig {
+    pub enabled: Option<bool>,
+    pub backend: Option<String>,
+    pub endpoint: Option<String>,
+    pub jev_base_url: Option<String>,
+    pub jev_model: Option<String>,
+    pub jev_api_key: Option<String>,
+    pub command_code_api_key: Option<String>,
+    pub cloudflare_account_id: Option<String>,
+    pub cloudflare_api_token: Option<String>,
+    pub min_choice_probability: Option<f64>,
+    pub min_noul: Option<f64>,
+    pub cache: Option<bool>,
+    pub timeout_ms: Option<i64>,
+    pub allow_free_text: Option<bool>,
+}
+
+impl NormalizerFileConfig {
+    /// Whether any provider key is set (the file holds a secret, so it is made 0600).
+    pub fn has_key(&self) -> bool {
+        [&self.jev_api_key, &self.command_code_api_key, &self.cloudflare_api_token]
+            .iter()
+            .any(|key| key.as_ref().is_some_and(|key| !key.is_empty()))
+    }
+}
+
 /// What the server reads out of config.yml so far.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UserConfig {
@@ -67,6 +125,12 @@ pub struct UserConfig {
     pub settle_after_days: Option<i64>,
     /// The ACP agents under `harnesses.acp`, in the file's own order.
     pub acp_agents: Vec<AcpAgentDef>,
+    /// `models:`: each harness's model prefs, by harness id.
+    pub models: std::collections::BTreeMap<String, ModelPrefs>,
+    /// `agent_profiles:`: the shared profiles, in the file's own order.
+    pub agent_profiles: Vec<AgentProfile>,
+    /// `normalizer:`: the optional tool-card normalizer's block, unresolved.
+    pub normalizer: Option<NormalizerFileConfig>,
 }
 
 /// A parsed config.yml, the file it came from, and whether its mode was tightened to 0600.
@@ -204,6 +268,9 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.herdr = optional_bool(file, doc, "herdr")?;
     config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
     config.acp_agents = acp_agents(file, doc)?;
+    config.models = models(file, doc)?;
+    config.agent_profiles = agent_profiles(file, doc)?;
+    config.normalizer = normalizer(file, doc)?;
     match doc.get("auth") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(auth)) => {
@@ -252,6 +319,245 @@ fn acp_agents(file: &Path, doc: &Value) -> Result<Vec<AcpAgentDef>, UserConfigEr
     Ok(out)
 }
 
+/// A harness id as `models:` and the agent list spell it: lowercase, digits, dashes.
+pub fn is_harness_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    matches!(bytes.next(), Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && id.len() <= 64
+}
+
+/// A model key as the pickers write it: `provider/id`, no spaces.
+pub fn is_model_key(value: &str) -> bool {
+    let value = value.trim();
+    if value.chars().count() < 3 || value.chars().count() > 256 {
+        return false;
+    }
+    match value.split_once('/') {
+        Some((provider, rest)) => {
+            !provider.is_empty()
+                && !provider.contains('/')
+                && !provider.chars().any(char::is_whitespace)
+                && !rest.is_empty()
+                && !rest.chars().any(char::is_whitespace)
+        }
+        None => false,
+    }
+}
+
+fn model_keys_at(
+    file: &Path,
+    block: &Value,
+    key: &str,
+    max: usize,
+    where_: &str,
+) -> Result<Vec<String>, UserConfigError> {
+    match block.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Sequence(items)) => {
+            if items.len() > max {
+                return Err(type_error(file, where_, &format!("{key}: at most {max} models")));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(text) = item.as_str() else {
+                    return Err(type_error(file, where_, &format!("{key} must be a list of strings")));
+                };
+                if !is_model_key(text) {
+                    return Err(type_error(file, where_, &format!("{key}: a model key is provider/id")));
+                }
+                out.push(text.trim().to_string());
+            }
+            Ok(out)
+        }
+        Some(_) => Err(type_error(file, where_, &format!("{key} must be a list"))),
+    }
+}
+
+/// `models.<harness>`: favorites, hidden, and models added by key.
+fn models(file: &Path, doc: &Value) -> Result<std::collections::BTreeMap<String, ModelPrefs>, UserConfigError> {
+    let Some(value) = doc.get("models") else {
+        return Ok(Default::default());
+    };
+    if value.is_null() {
+        return Ok(Default::default());
+    }
+    let Some(map) = value.as_mapping() else {
+        return Err(type_error(file, "models", "Expected object"));
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (key, value) in map {
+        let Some(id) = key.as_str() else {
+            return Err(type_error(file, "models", "Expected harness ids as keys"));
+        };
+        if !is_harness_id(id) {
+            return Err(type_error(file, "models", &format!("{id}: is not a harness id")));
+        }
+        let Some(block) = value.as_mapping() else {
+            return Err(type_error(file, "models", "Expected an object per harness"));
+        };
+        let block = Value::Mapping(block.clone());
+        let where_ = format!("models.{id}");
+        let mut prefs = ModelPrefs {
+            favorites: model_keys_at(file, &block, "favorites", 32, &where_)?,
+            hidden: model_keys_at(file, &block, "hidden", 500, &where_)?,
+            custom: Vec::new(),
+        };
+        match block.get("custom") {
+            None | Some(Value::Null) => {}
+            Some(Value::Sequence(items)) => {
+                if items.len() > 64 {
+                    return Err(type_error(file, &where_, "custom: at most 64 models"));
+                }
+                for item in items {
+                    let Some(entry) = item.as_mapping() else {
+                        return Err(type_error(file, &where_, "custom must be a list of objects"));
+                    };
+                    let Some(key) = entry.get("key").and_then(Value::as_str).filter(|k| is_model_key(k)) else {
+                        return Err(type_error(file, &where_, "custom: each model needs a provider/id key"));
+                    };
+                    let name = match entry.get("name") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(name)) if (1..=96).contains(&name.trim().chars().count()) => {
+                            Some(name.trim().to_string())
+                        }
+                        Some(_) => return Err(type_error(file, &where_, "custom: a name is 1-96 characters")),
+                    };
+                    prefs.custom.push(CustomModel {
+                        key: key.trim().to_string(),
+                        name,
+                    });
+                }
+            }
+            Some(_) => return Err(type_error(file, &where_, "custom must be a list")),
+        }
+        if !(prefs.favorites.is_empty() && prefs.hidden.is_empty() && prefs.custom.is_empty()) {
+            out.insert(id.to_string(), prefs);
+        }
+    }
+    Ok(out)
+}
+
+/// `agent_profiles`: the shared harness/model/thinking/mode bundles, names unique.
+fn agent_profiles(file: &Path, doc: &Value) -> Result<Vec<AgentProfile>, UserConfigError> {
+    let Some(value) = doc.get("agent_profiles") else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(list) = value.as_sequence() else {
+        return Err(type_error(file, "agent_profiles", "Expected array"));
+    };
+    if list.len() > 64 {
+        return Err(type_error(file, "agent_profiles", "at most 64 profiles"));
+    }
+    let mut out: Vec<AgentProfile> = Vec::with_capacity(list.len());
+    for item in list {
+        let Some(entry) = item.as_mapping() else {
+            return Err(type_error(file, "agent_profiles", "Expected an object per profile"));
+        };
+        let required = |key: &str, max: usize| -> Result<String, UserConfigError> {
+            match entry.get(key).and_then(Value::as_str).map(str::trim) {
+                Some(text) if !text.is_empty() && text.chars().count() <= max => Ok(text.to_string()),
+                _ => Err(type_error(file, "agent_profiles", &format!("{key} is 1-{max} characters"))),
+            }
+        };
+        let optional = |key: &str, max: usize| -> Result<Option<String>, UserConfigError> {
+            match entry.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(text)) if !text.trim().is_empty() && text.trim().chars().count() <= max => {
+                    Ok(Some(text.trim().to_string()))
+                }
+                Some(_) => Err(type_error(file, "agent_profiles", &format!("{key} is 1-{max} characters"))),
+            }
+        };
+        let profile = AgentProfile {
+            name: required("name", 64)?,
+            harness: required("harness", 64)?,
+            model: optional("model", 512)?,
+            thinking: optional("thinking", 64)?,
+            permission_mode: optional("permission_mode", 64)?,
+            note: optional("note", 200)?,
+        };
+        if out.iter().any(|seen| seen.name.to_lowercase() == profile.name.to_lowercase()) {
+            return Err(type_error(
+                file,
+                "agent_profiles",
+                &format!("\"{}\" is already defined", profile.name),
+            ));
+        }
+        out.push(profile);
+    }
+    Ok(out)
+}
+
+const NORMALIZER_BACKENDS: [&str; 4] = ["local-clef-flash", "command-code-jev", "jev", "workers-ai-clef-flash"];
+
+/// `normalizer:`: the tool-card normalizer's block, checked against the schema's types.
+fn normalizer(file: &Path, doc: &Value) -> Result<Option<NormalizerFileConfig>, UserConfigError> {
+    let Some(value) = doc.get("normalizer") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(block) = value.as_mapping() else {
+        return Err(type_error(file, "normalizer", "Expected object"));
+    };
+    let mut out = NormalizerFileConfig::default();
+    let flag = |key: &str| -> Result<Option<bool>, UserConfigError> {
+        match block.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(flag)) => Ok(Some(*flag)),
+            Some(_) => Err(type_error(file, "normalizer", &format!("{key}: Expected boolean"))),
+        }
+    };
+    let text = |key: &str, max: usize| -> Result<Option<String>, UserConfigError> {
+        match block.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if text.chars().count() <= max => Ok(Some(text.clone())),
+            Some(_) => Err(type_error(file, "normalizer", &format!("{key}: Expected string (at most {max} characters)"))),
+        }
+    };
+    let probability = |key: &str| -> Result<Option<f64>, UserConfigError> {
+        match block.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(number)) => match number.as_f64().filter(|value| (0.05..=1.0).contains(value)) {
+                Some(value) => Ok(Some(value)),
+                None => Err(type_error(file, "normalizer", &format!("{key}: must be between 0.05 and 1"))),
+            },
+            Some(_) => Err(type_error(file, "normalizer", &format!("{key}: Expected number"))),
+        }
+    };
+    out.enabled = flag("enabled")?;
+    match text("backend", 64)? {
+        Some(backend) if NORMALIZER_BACKENDS.contains(&backend.as_str()) => out.backend = Some(backend),
+        Some(_) => return Err(type_error(file, "normalizer", "backend: is not a backend this server knows")),
+        None => {}
+    }
+    out.endpoint = text("endpoint", 2048)?;
+    out.jev_base_url = text("jev_base_url", 2048)?;
+    out.jev_model = text("jev_model", 128)?;
+    out.jev_api_key = text("jev_api_key", 512)?;
+    out.command_code_api_key = text("command_code_api_key", 512)?;
+    out.cloudflare_account_id = text("cloudflare_account_id", 128)?;
+    out.cloudflare_api_token = text("cloudflare_api_token", 512)?;
+    out.min_choice_probability = probability("min_choice_probability")?;
+    out.min_noul = probability("min_noul")?;
+    out.cache = flag("cache")?;
+    out.timeout_ms = match block.get("timeout_ms") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_i64().filter(|value| (100..=5000).contains(value)) {
+            Some(value) => Some(value),
+            None => return Err(type_error(file, "normalizer", "timeout_ms: must be 100-5000")),
+        },
+        Some(_) => return Err(type_error(file, "normalizer", "timeout_ms: Expected number")),
+    };
+    out.allow_free_text = flag("allow_free_text")?;
+    Ok(Some(out))
+}
+
 /// config.yml parsed and checked, or None when there is none. A file holding a
 /// password is made 0600.
 pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, UserConfigError> {
@@ -288,7 +594,8 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
     let holds_secret = config
         .auth
         .as_ref()
-        .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()));
+        .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()))
+        || config.normalizer.as_ref().is_some_and(NormalizerFileConfig::has_key);
     if holds_secret {
         #[cfg(unix)]
         {
@@ -384,6 +691,40 @@ mod tests {
         assert_eq!(config.theme_scheme.as_deref(), Some("dracula"));
         let env = config_env_of(&config);
         assert!(env.contains(&("PORT".to_string(), "4800".to_string())));
+    }
+
+    #[test]
+    fn reads_model_prefs_profiles_and_the_normalizer() {
+        let doc: Value = serde_norway::from_str(
+            "models:\n  fake:\n    favorites: [acme/gpt-5.5-mini]\n    hidden: [zeta/glm-5.3-flash]\n    custom:\n      - key: local/llama-4\n        name: Llama\nagent_profiles:\n  - name: Reviewer\n    harness: claude\n    model: acme/opus\n    permission_mode: acceptEdits\n    note: Review it\nnormalizer:\n  enabled: true\n  backend: jev\n  endpoint: http://127.0.0.1:8000/v1/systemone\n  min_choice_probability: 0.8\n  timeout_ms: 400\n",
+        )
+        .unwrap();
+        let config = check_user_config(&doc, &file()).unwrap();
+        let prefs = &config.models["fake"];
+        assert_eq!(prefs.favorites, vec!["acme/gpt-5.5-mini".to_string()]);
+        assert_eq!(prefs.hidden, vec!["zeta/glm-5.3-flash".to_string()]);
+        assert_eq!(prefs.custom[0].key, "local/llama-4");
+        assert_eq!(prefs.custom[0].name.as_deref(), Some("Llama"));
+        assert_eq!(config.agent_profiles[0].name, "Reviewer");
+        assert_eq!(config.agent_profiles[0].permission_mode.as_deref(), Some("acceptEdits"));
+        let normalizer = config.normalizer.as_ref().unwrap();
+        assert_eq!(normalizer.enabled, Some(true));
+        assert_eq!(normalizer.backend.as_deref(), Some("jev"));
+        assert_eq!(normalizer.timeout_ms, Some(400));
+        assert!(!normalizer.has_key());
+    }
+
+    #[test]
+    fn a_bad_model_key_or_a_duplicate_profile_is_refused() {
+        let doc: Value = serde_norway::from_str("models:\n  fake:\n    favorites: [no-provider]\n").unwrap();
+        assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("provider/id"));
+        let doc: Value = serde_norway::from_str(
+            "agent_profiles:\n  - {name: One, harness: pi}\n  - {name: one, harness: omp}\n",
+        )
+        .unwrap();
+        assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("already defined"));
+        let doc: Value = serde_norway::from_str("normalizer:\n  backend: elsewhere\n").unwrap();
+        assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("backend"));
     }
 
     #[test]

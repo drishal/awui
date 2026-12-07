@@ -1109,6 +1109,7 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
         );
     };
     let config = state.user_config();
+    let profile_config = config.as_ref().map(|c| c.config.clone()).unwrap_or_default();
     let ui = ui_json(config.as_ref().map(|c| &c.config));
     let theme = state.theme_info();
     let mut theme_json = serde_json::Map::new();
@@ -1143,12 +1144,17 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
         "theme": serde_json::Value::Object(theme_json),
         "ui": ui,
         "breakdown": { "tests": DEFAULT_TESTS, "generated": DEFAULT_GENERATED },
-        "agentProfiles": [],
+        "agentProfiles": agent_profiles_json(&profile_config.agent_profiles),
         "startHarness": null,
         "pairing": { "urls": pairing },
         "limits": { "maxMessageChars": MAX_MESSAGE_CHARS },
         "features": { "sideChats": true },
     });
+    let mut body = body;
+    // Where a save can land, the pickers get the saved prefs; nowhere else do they offer a star.
+    if state.config().config_dir.is_some() {
+        body["modelPrefs"] = model_prefs_json(&profile_config.models);
+    }
     Json(body).into_response()
 }
 
@@ -1397,6 +1403,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
     let roots = c.workspace_roots.clone().unwrap_or_default();
     let hosts = c.allowed_hosts.clone().unwrap_or_default();
     let users = c.allowed_tailscale_users.clone().unwrap_or_default();
+    let normalizer = normalizer_view(c.normalizer.as_ref(), &state.inner.options.env);
     json!({
         "port": ports,
         "host": host,
@@ -1424,26 +1431,124 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "acpAgents": [],
         "harnessLaunch": [],
         "harnessInstances": [],
-        "modelPrefs": {},
-        "agentProfiles": [],
+        "modelPrefs": model_prefs_json(&c.models),
+        "agentProfiles": agent_profiles_json(&c.agent_profiles),
         "harnessOrder": [],
         "harnessesOff": [],
         "harnessCheckMinutes": 0,
-        "normalizerEnabled": false,
-        "normalizerBackend": "local-clef-flash",
-        "normalizerEndpoint": "",
-        "normalizerJevBaseUrl": "",
-        "normalizerJevModel": "",
-        "normalizerCloudflareAccountId": "",
-        "normalizerMinChoiceProbability": 0,
-        "normalizerMinNoul": 0,
-        "normalizerCache": true,
-        "normalizerTimeoutMs": 0,
-        "normalizerAllowFreeText": false,
-        "hasJevKey": false,
-        "hasCommandCodeKey": false,
-        "hasCloudflareToken": false,
+        "normalizerEnabled": normalizer.enabled,
+        "normalizerBackend": normalizer.backend,
+        "normalizerEndpoint": normalizer.endpoint,
+        "normalizerJevBaseUrl": normalizer.jev_base_url,
+        "normalizerJevModel": normalizer.jev_model,
+        "normalizerCloudflareAccountId": normalizer.cloudflare_account_id,
+        "normalizerMinChoiceProbability": normalizer.min_choice,
+        "normalizerMinNoul": normalizer.min_noul,
+        "normalizerCache": normalizer.cache,
+        "normalizerTimeoutMs": normalizer.timeout_ms,
+        "normalizerAllowFreeText": normalizer.allow_free_text,
+        "hasJevKey": normalizer.has_jev_key,
+        "hasCommandCodeKey": normalizer.has_command_code_key,
+        "hasCloudflareToken": normalizer.has_cloudflare_token,
     })
+}
+
+/// The model prefs as every model menu reads them: per harness, all three lists, and only
+/// a block with something in it (the picker's own filter uses the same rule).
+fn model_prefs_json(
+    models: &std::collections::BTreeMap<String, awui_core::user_config::ModelPrefs>,
+) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for (id, prefs) in models {
+        if prefs.favorites.is_empty() && prefs.hidden.is_empty() && prefs.custom.is_empty() {
+            continue;
+        }
+        out.insert(
+            id.clone(),
+            json!({
+                "favorites": prefs.favorites,
+                "hidden": prefs.hidden,
+                "custom": prefs.custom,
+            }),
+        );
+    }
+    serde_json::Value::Object(out)
+}
+
+/// The shared agent profiles in the protocol's spelling (`permissionMode`).
+fn agent_profiles_json(profiles: &[awui_core::user_config::AgentProfile]) -> serde_json::Value {
+    serde_json::Value::Array(
+        profiles
+            .iter()
+            .map(|profile| {
+                json!({
+                    "name": profile.name,
+                    "harness": profile.harness,
+                    "model": profile.model,
+                    "thinking": profile.thinking,
+                    "permissionMode": profile.permission_mode,
+                    "note": profile.note,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The normalizer's block resolved the way the feature reads it: defaults where config.yml is
+/// silent, a key's environment variable over the file's, and only whether a key is set ever
+/// reaching a client.
+struct NormalizerView {
+    enabled: bool,
+    backend: String,
+    endpoint: String,
+    jev_base_url: String,
+    jev_model: String,
+    cloudflare_account_id: String,
+    min_choice: f64,
+    min_noul: f64,
+    cache: bool,
+    timeout_ms: Option<i64>,
+    allow_free_text: bool,
+    has_jev_key: bool,
+    has_command_code_key: bool,
+    has_cloudflare_token: bool,
+}
+
+fn normalizer_view(
+    file: Option<&awui_core::user_config::NormalizerFileConfig>,
+    env: &awui_core::config::Env,
+) -> NormalizerView {
+    let f = file.cloned().unwrap_or_default();
+    let text = |value: &Option<String>| value.as_deref().map(str::trim).unwrap_or("").to_string();
+    let set = |env_name: &str, file_key: &Option<String>| {
+        env.get(env_name).is_some_and(|value| !value.trim().is_empty())
+            || file_key.as_deref().is_some_and(|value| !value.trim().is_empty())
+    };
+    let backend = f.backend.clone().unwrap_or_else(|| "local-clef-flash".to_string());
+    NormalizerView {
+        enabled: f.enabled == Some(true),
+        backend,
+        endpoint: text(&f.endpoint),
+        jev_base_url: if text(&f.jev_base_url).is_empty() {
+            "https://api.typesafe.ai/v1/systemone".to_string()
+        } else {
+            text(&f.jev_base_url)
+        },
+        jev_model: if text(&f.jev_model).is_empty() {
+            "jev-latest".to_string()
+        } else {
+            text(&f.jev_model)
+        },
+        cloudflare_account_id: text(&f.cloudflare_account_id),
+        min_choice: f.min_choice_probability.unwrap_or(0.7),
+        min_noul: f.min_noul.unwrap_or(0.7),
+        cache: f.cache.unwrap_or(true),
+        timeout_ms: f.timeout_ms,
+        allow_free_text: f.allow_free_text == Some(true),
+        has_jev_key: set("TYPESAFE_API_KEY", &f.jev_api_key),
+        has_command_code_key: set("CMD_API_KEY", &f.command_code_api_key),
+        has_cloudflare_token: set("", &f.cloudflare_api_token),
+    }
 }
 
 fn stored_credentials_user(file: &std::path::Path) -> Option<String> {
