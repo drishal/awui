@@ -78,13 +78,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chats/{id}/second-opinion", get(chat_empty_opinion))
         .route("/api/chats/{id}/html-render/{renderId}", get(chat_render_page))
         .route("/api/chats/{id}/rotate", post(chat_rotate))
-        // Handoff, restart, and side chats: their feature is not ported, so a live
-        // chat is refused as "not ported" and a disposed one as unknown.
-        .route(
-            "/api/chats/{id}/side",
-            get(chat_side).delete(chat_side_delete),
-        )
-        .route("/api/chats/{id}/side/{sideId}", axum::routing::delete(chat_side_delete_one))
         // A bot's own memory, and the one "About you" every bot reads.
         .route("/api/bot-memory/about", get(about_you))
         .route("/api/bots/{id}/memory", get(bot_memory))

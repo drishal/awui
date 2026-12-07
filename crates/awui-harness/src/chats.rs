@@ -154,6 +154,28 @@ pub struct Chat {
     /// The viewer count clients were last told, and whether a debounce is already running.
     viewers_said: std::sync::atomic::AtomicUsize,
     viewers_timer: std::sync::atomic::AtomicBool,
+    /// Set when this chat is a side question asked beside another: its own metadata, never the
+    /// parent's content (the reference's SideAttachment).
+    side: Mutex<Option<SideMeta>>,
+    /// Set on a chat a side chat belongs to: its bounded children, as the panel lists them.
+    side_chats: Mutex<Value>,
+}
+
+/// A side chat's attachment: what its own pane labels it with, and its durable store key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideMeta {
+    /// The durable side id: the store's key, and what a discard names.
+    pub id: String,
+    /// The parent's stable native session (`harnessId:nativeId`).
+    pub parent_session_id: String,
+    /// True only when the harness enforces read-only; a chat merely asked to change nothing says false.
+    pub read_only: bool,
+    /// `fork`, `seed`, or `brief`.
+    pub context_mode: String,
+    /// The parent turn this side chat was opened on; None for a slash-created one.
+    pub anchor_turn: Option<i64>,
+    pub through_turn: i64,
+    pub created_at: i64,
 }
 
 /// A v4-shaped uuid: 16 random bytes with the version and variant bits set.
@@ -937,6 +959,44 @@ impl Chat {
 
     pub fn is_hidden(&self) -> bool {
         self.hidden.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Mark this chat as a side question asked beside another: hidden from every list, and
+    /// labelled by its own pane with this metadata.
+    pub fn attach_side(&self, meta: SideMeta) {
+        self.hide();
+        if let Ok(mut side) = self.side.lock() {
+            *side = Some(meta);
+        }
+        self.publish_snapshot();
+    }
+
+    /// This chat's side id, when it is a side chat.
+    pub fn side_id(&self) -> Option<String> {
+        self.side.lock().ok().and_then(|side| side.as_ref().map(|meta| meta.id.clone()))
+    }
+
+    pub fn side_meta(&self) -> Option<SideMeta> {
+        self.side.lock().ok().and_then(|side| side.clone())
+    }
+
+    /// The side chats this chat's own store lists, as its snapshot and the panel read them.
+    pub fn set_side_chats(&self, list: Value) {
+        if let Ok(mut held) = self.side_chats.lock() {
+            *held = list;
+        }
+        self.publish_snapshot();
+    }
+
+    /// The child list this chat last carried, to tell whether it changed.
+    pub fn side_chats_json(&self) -> Value {
+        self.side_chats.lock().map(|list| list.clone()).unwrap_or(Value::Null)
+    }
+
+    /// Tell this chat's viewers the child list changed (a new side chat, a status, a discard).
+    pub fn announce_side_chats(&self) {
+        let list = self.side_chats.lock().map(|list| list.clone()).unwrap_or(Value::Null);
+        self.publish(json!({ "type": "side_chats", "sideChats": list }));
     }
 
     /// Rename the chat: the title a person sees and the sidebar lists. The harness's own
@@ -1905,6 +1965,34 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
         if let Some(reason) = self.disposed_reason() {
             snapshot["disposedReason"] = json!(reason);
         }
+        if let Some(side) = self.side_meta() {
+            let pending = snapshot.get("pending").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            let status = match status {
+                Status::Running | Status::Compacting => "running",
+                Status::Error => "error",
+                _ if pending > 0 => "needs_attention",
+                _ => "done",
+            };
+            let tool_activity = items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool"));
+            snapshot["side"] = json!({
+                "id": side.id,
+                "chatId": self.chat_id,
+                "sessionId": snapshot.get("sessionId").cloned().unwrap_or(Value::Null),
+                "title": snapshot.get("title").cloned().unwrap_or(Value::Null),
+                "status": if pending > 0 && status == "done" { "needs_attention" } else { status },
+                "anchorTurn": side.anchor_turn,
+                "throughTurn": side.through_turn,
+                "contextMode": side.context_mode,
+                "readOnly": side.read_only,
+                "toolActivity": tool_activity && !side.read_only,
+                "createdAt": side.created_at,
+                "updatedAt": now_ms(),
+            });
+        }
+        let children = self.side_chats.lock().map(|list| list.clone()).unwrap_or(Value::Null);
+        if !children.is_null() {
+            snapshot["sideChats"] = children;
+        }
         snapshot
     }
 
@@ -2200,6 +2288,8 @@ impl Chats {
             refreshed: std::sync::atomic::AtomicBool::new(false),
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
             viewers_timer: std::sync::atomic::AtomicBool::new(false),
+            side: Mutex::new(None),
+            side_chats: Mutex::new(Value::Null),
             overview: Some(Arc::clone(&self.overview)),
             hidden: std::sync::atomic::AtomicBool::new(false),
             ran_here: std::sync::atomic::AtomicBool::new(false),

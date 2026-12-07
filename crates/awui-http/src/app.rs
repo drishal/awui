@@ -94,6 +94,8 @@ struct Inner {
     handovers: crate::handover::Handovers,
     /// Projects' icon picks, and what each folder holds (project_icons.rs).
     project_icons: crate::project_icons::ProjectIcons,
+    /// Side chats' durable records (side_chats.rs).
+    side_chats: crate::side_chats::SideChats,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
@@ -139,6 +141,7 @@ impl AppState {
         let session_marks = crate::session_marks::SessionMarks::open(&options.config.state_dir);
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
+        let side_chats = crate::side_chats::SideChats::open(&options.config.state_dir);
         // The reaper the reference starts in its manager: an idle chat with nobody reading it
         // is closed, so a long-lived server does not keep every chat it ever served. Only when
         // a runtime exists — a unit test that builds a state has nothing to schedule on.
@@ -177,6 +180,7 @@ impl AppState {
                 session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
                 handovers,
                 project_icons,
+                side_chats,
                 presets: std::sync::Mutex::new(loaded_presets),
             }),
         }
@@ -307,6 +311,11 @@ impl AppState {
         &self.inner.project_icons
     }
 
+    /// Side chats' durable records.
+    pub fn side_chats(&self) -> &crate::side_chats::SideChats {
+        &self.inner.side_chats
+    }
+
     pub fn workspaces(&self) -> &Arc<Workspaces> {
         &self.inner.options.workspaces
     }
@@ -387,6 +396,20 @@ pub fn build_app(
     prompts: SavedPrompts,
 ) -> (Router, AppState) {
     let state = AppState::new(options, invites, boards, prompts);
+    // A side chat's card is derived from its live child (a run, a pending question): the
+    // parents' lists are re-read on a short clock, so a rail never says Running while the
+    // child waits on the person, and a settle reaches the rail without a reload.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let refresher = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                for parent in refresher.side_chats().parent_sessions() {
+                    refresh_side_chats(&refresher, &parent);
+                }
+            }
+        });
+    }
     let api = Router::new()
         .route("/api/health", get(health))
         .route("/api/login", post(login))
@@ -517,6 +540,8 @@ pub fn build_app(
         .route("/api/workspaces/open", post(open_workspace))
         .route("/api/chats", post(create_chat))
         .route("/api/chats/resume", post(resume_chat))
+        .route("/api/chats/{id}/side", get(list_side_chats).post(open_side_chat).delete(discard_side_self))
+        .route("/api/chats/{id}/side/{sideId}", axum::routing::delete(discard_side_chat))
         .route(
             "/api/chats/{id}/review-threads",
             get(list_review_threads).post(create_review_thread),
@@ -1991,7 +2016,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         for adapter in state.adapters() {
             for session in adapter.recent_sessions(&roots, 200) {
                 let id = format!("{}:{}", adapter.id(), session.native_id);
-                if live.contains(&id) {
+                if live.contains(&id) || state.side_chats().owns_session(&id) {
                     continue;
                 }
                 // The project is the session's own folder, which is the workspace a person
@@ -2403,7 +2428,17 @@ async fn get_chat(
         return refusal;
     }
     match chat_or_404(&state, &id) {
-        Ok(chat) => Json(chat.snapshot()).into_response(),
+        Ok(chat) => {
+            let mut snapshot = chat.snapshot();
+            if chat.side_id().is_none()
+                && let Some(session) = chat.session_id()
+            {
+                // A parent's children are part of its snapshot, even on a process that has just
+                // read them from the state folder: the panel needs no second fetch.
+                snapshot["sideChats"] = side_list_of(&state, &session);
+            }
+            Json(snapshot).into_response()
+        }
         Err(response) => response,
     }
 }
@@ -7669,4 +7704,286 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(directory);
     }
+}
+
+fn epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// One side chat as its parent's rail and its own pane read it, from the live chat when open.
+fn side_summary_of(state: &AppState, record: &crate::side_chats::SideChatRecord) -> Value {
+    let live = state
+        .chats()
+        .list()
+        .into_iter()
+        .find(|chat| chat.side_id().as_deref() == Some(record.id.as_str()));
+    let Some(chat) = live else {
+        return state.side_chats().summary(record, None);
+    };
+    let pending = chat.pending_requests().len();
+    let snapshot = chat.snapshot();
+    let status = if pending > 0 {
+        "needs_attention"
+    } else {
+        match snapshot.get("status").and_then(Value::as_str) {
+            Some("running") | Some("compacting") => "running",
+            Some("error") => "error",
+            _ => "done",
+        }
+    };
+    let title = if chat.title().is_empty() { record.title.clone() } else { chat.title() };
+    let tool = snapshot
+        .get("items")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool")));
+    let mut out = state.side_chats().summary(record, Some(&chat.chat_id));
+    out["status"] = json!(status);
+    out["title"] = json!(title);
+    out["toolActivity"] = json!(tool && !record.read_only);
+    out["sessionId"] = snapshot.get("sessionId").cloned().unwrap_or(Value::Null);
+    let _ = state.side_chats().note(
+        &record.id,
+        crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool && !record.read_only), interrupted: Some(false) },
+    );
+    out
+}
+
+/// A parent's side chats, newest use first, as its panel lists them.
+fn side_list_of(state: &AppState, parent_session_id: &str) -> Value {
+    Value::Array(state.side_chats().of(parent_session_id).iter().map(|record| side_summary_of(state, record)).collect())
+}
+
+/// Tell every live parent of this native session what its children look like now.
+fn refresh_side_chats(state: &AppState, parent_session_id: &str) {
+    let list = side_list_of(state, parent_session_id);
+    for chat in state.chats().list() {
+        if chat.side_id().is_none() && chat.session_id().as_deref() == Some(parent_session_id) && chat.side_chats_json() != list {
+            chat.set_side_chats(list.clone());
+            chat.announce_side_chats();
+        }
+    }
+}
+
+/// The live child of one side record, when it is open here.
+fn live_side(state: &AppState, side_id: &str) -> Option<Arc<awui_harness::chats::Chat>> {
+    state.chats().list().into_iter().find(|chat| chat.side_id().as_deref() == Some(side_id))
+}
+
+/// Open (or resume) one recorded side chat: the child chat its pane shows.
+async fn resume_side(state: &AppState, record: &crate::side_chats::SideChatRecord) -> Result<Arc<awui_harness::chats::Chat>, Response> {
+    if let Some(chat) = live_side(state, &record.id) {
+        return Ok(chat);
+    }
+    let Some(adapter) = state.adapter_for(&record.harness_id) else {
+        return Err(error_response(StatusCode::NOT_FOUND, "unknown_harness", "The side chat's harness is not available", None));
+    };
+    let workspace = match state.workspaces().get(&record.workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return Err(workspace_refusal(error)),
+    };
+    let prefix = format!("{}:", record.harness_id);
+    let native = record.session_id.strip_prefix(&prefix).unwrap_or(&record.session_id);
+    let path = std::path::Path::new(&workspace.path);
+    let history = if record.session_id.is_empty() { Vec::new() } else { adapter.history(path, native) };
+    let chat = if record.session_id.is_empty() {
+        state.chats().create_with(adapter.as_ref(), workspace, None, history)
+    } else {
+        state.chats().create_with(adapter.as_ref(), workspace, Some(native), history)
+    };
+    chat.attach_side(awui_harness::chats::SideMeta {
+        id: record.id.clone(),
+        parent_session_id: record.parent_session_id.clone(),
+        read_only: record.read_only,
+        context_mode: record.context_mode.clone(),
+        anchor_turn: record.anchor_turn,
+        through_turn: record.through_turn,
+        created_at: record.created_at,
+    });
+    if let Some(session) = chat.session_id() {
+        state.side_chats().assign_session(&record.id, &session);
+    }
+    Ok(chat)
+}
+
+/// `GET /api/chats/{id}/side`: this chat's side chats, newest use first (never resumes one).
+async fn list_side_chats(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let list = if chat.side_id().is_some() {
+        Value::Array(Vec::new())
+    } else {
+        chat.session_id().map(|session| side_list_of(&state, &session)).unwrap_or_else(|| Value::Array(Vec::new()))
+    };
+    Json(json!({ "sideChats": list })).into_response()
+}
+
+/// `POST /api/chats/{id}/side {question?, turn?, sideId?}`: ask beside this chat, or reopen one.
+async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if chat.side_id().is_some() {
+        return error_response(StatusCode::CONFLICT, "side_nested", "Side chats cannot start inside a side chat.", None);
+    }
+    let body = match object_body(req, 32 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let question = body.get("question").and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+    let side_id = body.get("sideId").and_then(Value::as_str).filter(|text| !text.is_empty());
+    let turn = body.get("turn").and_then(Value::as_i64);
+    if question.is_none() {
+        if turn.is_some() {
+            return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "A turn needs a question: ask one, or name the side chat to open", None);
+        }
+        let Some(parent_session) = chat.session_id() else {
+            return error_response(StatusCode::CONFLICT, "parent_not_saved", "Try again when the parent session is ready.", None);
+        };
+        let record = side_id
+            .and_then(|side| state.side_chats().get(side))
+            .or_else(|| state.side_chats().of(&parent_session).into_iter().next());
+        let Some(record) = record.filter(|record| record.parent_session_id == parent_session) else {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                if side_id.is_some() { "side_not_found" } else { "no_side_thread" },
+                if side_id.is_some() { "That side chat is not one of this chat's" } else { "No side chat yet. Ask one with /btw <question>." },
+                None,
+            );
+        };
+        let child = match resume_side(&state, &record).await {
+            Ok(child) => child,
+            Err(response) => return response,
+        };
+        state.side_chats().opened(&record.id);
+        refresh_side_chats(&state, &parent_session);
+        let summary = side_summary_of(&state, &state.side_chats().get(&record.id).unwrap_or(record.clone()));
+        return Json(json!({ "snapshot": child.snapshot(), "readOnly": record.read_only, "side": summary, "reused": true })).into_response();
+    }
+    if side_id.is_some() {
+        return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "Ask a question, or open a side chat by its id, not both", None);
+    }
+    let Some(parent_session) = chat.session_id() else {
+        return error_response(StatusCode::CONFLICT, "parent_not_saved", "Try again when the parent session is ready.", None);
+    };
+    if let Some(problem) = state.side_chats().limit_problem(&parent_session) {
+        let message = if problem == "parent" { "This chat already has its newest side chats; discard one to ask another" } else { "The server holds its newest side chats; discard one to ask another" };
+        return error_response(StatusCode::CONFLICT, "side_limit", message, None);
+    }
+    let Some(adapter) = state.adapter_for(&chat.harness_id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "The chat's harness is not available", None);
+    };
+    let workspace = match state.workspaces().get(&chat.workspace.id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return workspace_refusal(error),
+    };
+    let question_text = question.unwrap_or("").trim().to_string();
+    let question_text: String = question_text.chars().take(8000).collect();
+    let read_only = adapter.capabilities().supports_read_only_open;
+    let created_at = epoch_ms();
+    let record_id = awui_harness::chats::uuid_v4();
+    let child = state.chats().create_with(adapter.as_ref(), workspace, None, Vec::new());
+    child.attach_side(awui_harness::chats::SideMeta {
+        id: record_id.clone(),
+        parent_session_id: parent_session.clone(),
+        read_only,
+        context_mode: "fork".to_string(),
+        anchor_turn: turn,
+        through_turn: turn.unwrap_or(0),
+        created_at,
+    });
+    let record = crate::side_chats::SideChatRecord {
+        id: record_id.clone(),
+        parent_session_id: parent_session.clone(),
+        parent_workspace_id: chat.workspace.id.clone(),
+        session_id: child.session_id().unwrap_or_default(),
+        harness_id: chat.harness_id.clone(),
+        workspace_id: chat.workspace.id.clone(),
+        title: question_text.chars().take(80).collect(),
+        anchor_turn: turn,
+        through_turn: turn.unwrap_or(0),
+        context_mode: "fork".to_string(),
+        read_only,
+        tool_activity: false,
+        last_status: "running".to_string(),
+        interrupted: false,
+        created_at,
+        updated_at: created_at,
+        last_opened_at: created_at,
+    };
+    state.side_chats().add(record.clone());
+    // A prompt-only chat is asked plainly; a read-only one says so once, then asks its question.
+    let prompt = if read_only {
+        format!("This is a side question about the chat beside this one. Change nothing and run no command; answer only.\n\n{question_text}")
+    } else {
+        question_text
+    };
+    child.send(&prompt);
+    // The question names the chat, not the read-only instruction wrapped around it.
+    child.rename(&record.title);
+    refresh_side_chats(&state, &parent_session);
+    let summary = side_summary_of(&state, &state.side_chats().get(&record_id).unwrap_or(record));
+    (StatusCode::CREATED, Json(json!({ "snapshot": child.snapshot(), "readOnly": read_only, "side": summary, "reused": false }))).into_response()
+}
+
+/// Discard one record: close its writer, hide its native session, and tell the parent's viewers.
+fn discard_record(state: &AppState, record: &crate::side_chats::SideChatRecord) {
+    if let Some(child) = live_side(state, &record.id) {
+        child.dispose("Side chat discarded");
+        state.chats().remove(&child.chat_id);
+    }
+    state.side_chats().discard(&record.id);
+    refresh_side_chats(state, &record.parent_session_id);
+}
+
+/// `DELETE /api/chats/{id}/side/{sideId}`: discard one of this chat's side chats.
+async fn discard_side_chat(State(state): State<AppState>, axum::extract::Path((id, side_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if chat.side_id().is_some() {
+        return error_response(StatusCode::CONFLICT, "side_chat_action", "Not available in a side chat.", None);
+    }
+    let Some(record) = state.side_chats().get(&side_id) else {
+        return error_response(StatusCode::NOT_FOUND, "side_not_found", "That side chat is not one of this chat's", None);
+    };
+    if chat.session_id().as_deref() != Some(record.parent_session_id.as_str()) {
+        return error_response(StatusCode::NOT_FOUND, "side_not_found", "That side chat is not one of this chat's", None);
+    }
+    discard_record(&state, &record);
+    Json(json!({ "discarded": true })).into_response()
+}
+
+/// `DELETE /api/chats/{id}/side`: a side chat discarding itself.
+async fn discard_side_self(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let Some(side_id) = chat.side_id() else {
+        return error_response(StatusCode::BAD_REQUEST, "not_a_side_chat", "This chat is not a side chat; discard one from the chat it belongs to", None);
+    };
+    let Some(record) = state.side_chats().get(&side_id) else {
+        return error_response(StatusCode::BAD_REQUEST, "not_a_side_chat", "This chat is not a side chat; discard one from the chat it belongs to", None);
+    };
+    discard_record(&state, &record);
+    Json(json!({ "discarded": true })).into_response()
 }

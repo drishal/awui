@@ -20,6 +20,7 @@ pub mod route_table;
 pub mod routines;
 pub mod security;
 pub mod session_marks;
+pub mod side_chats;
 pub mod static_web;
 pub mod terminal;
 pub mod unported_guards;
