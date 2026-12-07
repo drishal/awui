@@ -98,6 +98,9 @@ struct State {
     continue_at: Option<i64>,
     /// A compaction inside a run: the status returns to running when it ends, as pi's does.
     ran_before_compact: bool,
+    /// When the current model step started and when its first token arrived: the panel's timing.
+    step_started_at: Option<i64>,
+    first_token_at: Option<i64>,
     disposed_reason: Option<String>,
 }
 
@@ -1020,6 +1023,8 @@ impl Chat {
                 // `ensureAssistant`).
                 if let Ok(mut state) = self.state.lock() {
                     state.current_model = model;
+                    state.step_started_at = Some(now_ms());
+                    state.first_token_at = None;
                 }
             }
             HarnessEvent::AssistantDelta { field, delta } => {
@@ -1031,6 +1036,11 @@ impl Chat {
                 let Some(at) = self.ensure_assistant(&chat_id) else {
                     return;
                 };
+                if let Ok(mut state) = self.state.lock()
+                    && state.first_token_at.is_none()
+                {
+                    state.first_token_at = Some(now_ms());
+                }
                 let Some(item) = self.edit_item(at, |item| {
                     let key = field.as_str();
                     let current = item
@@ -1077,11 +1087,30 @@ impl Chat {
                         None => return,
                     },
                 };
+                // Measured by this server, over the step it just watched: the panel's three figures.
+                let ended = now_ms();
+                let timing = {
+                    let state = self.state.lock().ok();
+                    let start = state.as_ref().and_then(|s| s.step_started_at);
+                    let first = state.as_ref().and_then(|s| s.first_token_at);
+                    let llm = start.map(|s| ended - s);
+                    let ttft = match (start, first) {
+                        (Some(s), Some(f)) => Some(f - s),
+                        _ => None,
+                    };
+                    let tps = match (first, usage.as_ref()) {
+                        (Some(f), Some(u)) if ended > f && u.output > 0 => {
+                            Some(((u.output as f64) * 1000.0 / (ended - f) as f64).round() as i64)
+                        }
+                        _ => None,
+                    };
+                    (llm, ttft, tps)
+                };
                 let Some(item) = self.edit_item(at, |item| {
                     item["text"] = json!(text);
                     item["thinking"] = json!(thinking);
                     item["streaming"] = json!(false);
-                    item["endedAt"] = json!(now_ms());
+                    item["endedAt"] = json!(ended);
                     if let Some(error) = &error {
                         item["error"] = json!(error);
                     }
@@ -1091,13 +1120,15 @@ impl Chat {
                 if let Ok(mut state) = self.state.lock() {
                     state.stream_item = None;
                     state.current_model = None;
+                    state.step_started_at = None;
+                    state.first_token_at = None;
                     if let Some(usage) = usage {
-                        state.usage = Some(usage_json(usage));
+                        state.usage = Some(usage_json_with(usage, timing.0, timing.1, timing.2));
                     }
                 }
                 self.publish(json!({ "type": "item", "item": item }));
                 if let Some(usage) = usage {
-                    self.publish(json!({ "type": "usage", "usage": usage_json(usage) }));
+                    self.publish(json!({ "type": "usage", "usage": usage_json_with(usage, timing.0, timing.1, timing.2) }));
                 }
             }
             HarnessEvent::Config { config } => {
@@ -1678,6 +1709,10 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 fn usage_json(usage: StepUsage) -> Value {
+    usage_json_with(usage, None, None, None)
+}
+
+fn usage_json_with(usage: StepUsage, llm_ms: Option<i64>, ttft_ms: Option<i64>, tokens_per_second: Option<i64>) -> Value {
     json!({
         "turns": 1,
         "steps": 1,
@@ -1686,9 +1721,9 @@ fn usage_json(usage: StepUsage) -> Value {
         "cacheWrite": usage.cache_write,
         "output": usage.output,
         "cost": usage.cost,
-        "llmMs": null,
-        "ttftMs": null,
-        "tokensPerSecond": null,
+        "llmMs": llm_ms,
+        "ttftMs": ttft_ms,
+        "tokensPerSecond": tokens_per_second,
     })
 }
 
@@ -1874,6 +1909,8 @@ impl Chats {
                 usage: None,
                 continue_at: None,
                 ran_before_compact: false,
+                step_started_at: None,
+                first_token_at: None,
                 disposed_reason: None,
             }),
             log: Mutex::new(Log {
