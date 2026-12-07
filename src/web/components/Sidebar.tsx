@@ -886,9 +886,6 @@ function useListKeys(list: RefObject<HTMLUListElement | null>) {
 const WASH_FOLLOW_FRAMES = 120;
 
 /** One active wash per visible list. Its identity is the actual row marked aria-current. */
-// Where the highlight was last drawn, across section lists: a row that changes category is a new node under a
-// new head, and the effect order can land the arriving wash before the leaving one hands its box over.
-let lastWash: Box | null = null;
 // While the wash left behind by a category change is gliding to its row in another list, the arriving list's
 // wash waits its turn: two highlights travelling at once read as two highlights.
 let washTravellingUntil = 0;
@@ -986,17 +983,13 @@ function ActiveWash() {
     el.hidden = false;
     carrying.current = null;
     const box = place(el, row);
-    lastWash = box;
     const from = previous.current;
     const onscreen = (r: Box) => r.top + r.height > 0 && r.top < window.innerHeight;
     // `land` is the cross-list case: the open row just moved here, so the highlight did too, and the list it
     // left has already handed its last box over. Without one, the wash must come from its own old row, or else
     // from nothing (the first draw, a jump whose other end was off screen).
-    // The list the open row left hands its last box over (`handoff`): this list's wash has no row of its own to
-    // start from, and the carried box (or where the highlight was last drawn) is where it travels from.
-    const carried = peekBox("session-active") ?? lastWash;
-    const travelling = Date.now() < washTravellingUntil;
-    const fromBox = travelling ? null : from.row && from.row !== row && from.box && onscreen(from.box) ? from.box : carried && onscreen(carried) ? carried : null;
+    const handed = !from.row && pending("session-active") ? peekBox("session-active") : null;
+    const fromBox = from.row && from.row !== row && from.box && onscreen(from.box) ? from.box : handed && onscreen(handed) ? handed : null;
     if (fromBox) {
       el.dataset.moved = "true";
       // The wash was already somewhere visible, and it belongs to a different row now: glide from there. If that
