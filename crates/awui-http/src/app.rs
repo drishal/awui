@@ -3005,7 +3005,10 @@ async fn acp_registry(State(state): State<AppState>, req: Request) -> Response {
     ) {
         return refusal;
     }
-    not_ported("The ACP registry")
+    // The registry is a remote catalogue (8 s, 1 MiB, cached a day) and is not fetched yet:
+    // the dialog draws its static presets from `offline` rather than a refusal. The shape is
+    // the protocol's, so the client need not special-case this port.
+    Json(json!({ "source": "offline", "agents": [] })).into_response()
 }
 
 /// `GET /api/settings/acp/registry/icons/{id}.svg`: a proxied icon (not ported yet).
@@ -3019,7 +3022,8 @@ async fn acp_registry_icon(State(state): State<AppState>, req: Request) -> Respo
     ) {
         return refusal;
     }
-    not_ported("ACP registry icons")
+    // No entry exists, so no icon was fetched: a stated 404, never an invented image.
+    error_response(StatusCode::NOT_FOUND, "no_icon", "No such registry icon", None)
 }
 
 /// `POST /api/herdr/focus`: switch herdr's pane, on the machine looking at it.
