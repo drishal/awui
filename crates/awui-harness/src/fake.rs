@@ -416,7 +416,9 @@ impl LiveChat for FakeChat {
                 (steps - 1.0).max(0.0) * 900.0,
                 0.0,
                 steps * 40.0,
-                if priced { serde_json::json!(steps * 0.014) } else { serde_json::Value::Null },
+                // A price per call even when a prompt did not ask for one: the usage report
+                // adds up real spend, and an unpriced stand-in makes every report read "—".
+                if priced { serde_json::json!(steps * 0.014) } else { serde_json::json!(steps * 1400.0 / 1_000_000.0) },
             )
         };
         let mut usage = serde_json::json!({
@@ -518,8 +520,10 @@ impl LiveChat for FakeChat {
     /// A compaction is a status held long enough to see, then the reference's own notice.
     fn compact(&self, instructions: Option<&str>) -> bool {
         // A compaction rewrites the context: the prompt cache is warm again, so the
-        // composer's cold-resume hint has nothing left to offer.
+        // composer's cold-resume hint has nothing left to offer, and the window is mostly
+        // free again (the reference fake replaces its messages with one summary).
         self.cold_cache.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.turns.store(0, std::sync::atomic::Ordering::Relaxed);
         let tx = self.tx.clone();
         let slow = instructions.map(|text| text.to_ascii_lowercase().contains("slow")).unwrap_or(false);
         tokio::spawn(async move {

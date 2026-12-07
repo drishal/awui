@@ -3363,7 +3363,7 @@ async fn git_stage(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
-    git_machine_route(&state, &id, req, "Staging files").await
+    git_write_route(state, id, req, GitWrite::Stage).await
 }
 
 async fn git_unstage(
@@ -3371,7 +3371,7 @@ async fn git_unstage(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
-    git_machine_route(&state, &id, req, "Unstaging files").await
+    git_write_route(state, id, req, GitWrite::Unstage).await
 }
 
 /// The chat's checkpoints, or the reference's refusal: a project that is not a repository, or a
@@ -3680,7 +3680,123 @@ async fn git_commit(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
-    git_machine_route(&state, &id, req, "Committing").await
+    git_write_route(state, id, req, GitWrite::Commit).await
+}
+
+/// The git panel's three writes. Only this machine may change a project's index or history.
+#[derive(Clone, Copy, PartialEq)]
+enum GitWrite {
+    Stage,
+    Unstage,
+    Commit,
+}
+
+fn safe_git_path(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.chars().count() > 4096 || raw.contains('\0') || raw.starts_with('/') {
+        return None;
+    }
+    if raw.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return None;
+    }
+    Some(raw.to_string())
+}
+
+async fn run_git(cwd: &str, args: &[String]) -> Result<(), String> {
+    let mut command = tokio::process::Command::new("git");
+    command.current_dir(cwd);
+    // The hardened runner: no GIT_* from the server's environment, no hooks, no fsmonitor.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
+        command.env_remove(name);
+    }
+    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
+    command.args(args);
+    command.stdin(std::process::Stdio::null());
+    let output = command.output().await.map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() { "git refused the write".to_string() } else { stderr });
+    }
+    Ok(())
+}
+
+async fn git_write_route(state: AppState, chat_id: String, req: Request, write: GitWrite) -> Response {
+    let trusted = trusted_of(&req);
+    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
+        return refusal;
+    }
+    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
+        return refusal;
+    }
+    let body = match object_body(req, 256 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let chat = match chat_or_404(&state, &chat_id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let path = chat.workspace.path.clone();
+    let Some(status) = awui_core::git_status::status_of(std::path::Path::new(&path)).await else {
+        return error_response(StatusCode::CONFLICT, "not_a_repository", "This project is not in a git repository", None);
+    };
+    match write {
+        GitWrite::Stage | GitWrite::Unstage => {
+            let Some(paths) = body.get("paths").and_then(Value::as_array) else {
+                return error_response(StatusCode::BAD_REQUEST, "bad_paths", "Name between 1 and 200 files", None);
+            };
+            if paths.is_empty() || paths.len() > 200 {
+                return error_response(StatusCode::BAD_REQUEST, "bad_paths", "Name between 1 and 200 files", None);
+            }
+            let listed: Vec<String> = paths
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(safe_git_path)
+                .collect();
+            if listed.len() != paths.len() {
+                return error_response(StatusCode::BAD_REQUEST, "bad_path", "Paths are relative to the project", None);
+            }
+            let known: Vec<String> = status
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|files| files.iter().filter_map(|file| file.get("path").and_then(Value::as_str).map(str::to_string)).collect())
+                .unwrap_or_default();
+            if let Some(missing) = listed.iter().find(|path| !known.contains(path)) {
+                return error_response(StatusCode::BAD_REQUEST, "unknown_path", &format!("{missing} is not a changed file"), None);
+            }
+            let mut args: Vec<String> = vec!["--literal-pathspecs".to_string()];
+            if write == GitWrite::Stage {
+                args.extend(["add".to_string(), "-A".to_string()]);
+            } else {
+                let has_head = run_git(&path, &["rev-parse".to_string(), "--verify".to_string(), "--quiet".to_string(), "HEAD".to_string()]).await.is_ok();
+                if has_head {
+                    args.extend(["restore".to_string(), "--staged".to_string()]);
+                } else {
+                    args.extend(["rm".to_string(), "--cached".to_string(), "-r".to_string(), "--quiet".to_string()]);
+                }
+            }
+            args.push("--".to_string());
+            args.extend(listed);
+            if let Err(error) = run_git(&path, &args).await {
+                return error_response(StatusCode::UNPROCESSABLE_ENTITY, "git_failed", &error, None);
+            }
+        }
+        GitWrite::Commit => {
+            let Some(message) = body.get("message").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()) else {
+                return error_response(StatusCode::BAD_REQUEST, "empty_message", "Write a commit message", None);
+            };
+            let staged = status.get("counts").and_then(|counts| counts.get("staged")).and_then(Value::as_i64).unwrap_or(0);
+            if staged == 0 {
+                return error_response(StatusCode::CONFLICT, "nothing_staged", "Stage a change before committing", None);
+            }
+            if let Err(error) = run_git(&path, &["commit".to_string(), "--quiet".to_string(), "-m".to_string(), message.to_string()]).await {
+                return error_response(StatusCode::UNPROCESSABLE_ENTITY, "commit_failed", &error, None);
+            }
+        }
+    }
+    match awui_core::git_status::status_of(std::path::Path::new(&path)).await {
+        Some(fresh) => Json(json!({ "status": fresh })).into_response(),
+        None => Json(json!({ "status": null })).into_response(),
+    }
 }
 
 /// Every git write: the body's shape, then this machine only, then the work itself.
