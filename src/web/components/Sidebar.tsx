@@ -44,7 +44,7 @@ import { SnoozeUntil } from "./SnoozeUntil.js";
 import { plainTitle } from "../plain-title.js";
 import { drawsMarkColumn, rowState, rowSubline, rowTitle, runElapsed, type TagFact } from "../session-state.js";
 import { matchSpan } from "../sidebar-filter.js";
-import { type Box, firstLineBox, glide, handoff, land, MORPH_IN_MS, pending } from "../morph.js";
+import { type Box, firstLineBox, glide, handoff, land, MORPH_IN_MS, peekBox, pending } from "../morph.js";
 import { Collapse } from "./Collapse.js";
 import { boxOf } from "../measure.js";
 import { setBackdropSource } from "../backdrop-live.js";
@@ -882,6 +882,10 @@ function useListKeys(list: RefObject<HTMLUListElement | null>) {
 const WASH_FOLLOW_FRAMES = 120;
 
 /** One active wash per visible list. Its identity is the actual row marked aria-current. */
+// Where the highlight was last drawn, across section lists: a row that changes category is a new node under a
+// new head, and the effect order can land the arriving wash before the leaving one hands its box over.
+let lastWash: Box | null = null;
+
 function ActiveWash() {
   const ref = useRef<HTMLLIElement>(null);
   const previous = useRef<{ row: HTMLElement | null; box: Box | null }>({ row: null, box: null });
@@ -933,18 +937,22 @@ function ActiveWash() {
     }
     el.hidden = false;
     const box = place(el, row);
+    lastWash = box;
     const from = previous.current;
     const onscreen = (r: Box) => r.top + r.height > 0 && r.top < window.innerHeight;
     // `land` is the cross-list case: the open row just moved here, so the highlight did too, and the list it
     // left has already handed its last box over. Without one, the wash must come from its own old row, or else
     // from nothing (the first draw, a jump whose other end was off screen).
-    const handed = pending("session-active") && !from.row;
-    if (from.row && from.row !== row && from.box && onscreen(from.box)) {
+    // The list the open row left hands its last box over (`handoff`): this list's wash has no row of its own to
+    // start from, and the carried box (or where the highlight was last drawn) is where it travels from.
+    const carried = peekBox("session-active") ?? lastWash;
+    const fromBox = from.row && from.row !== row && from.box && onscreen(from.box) ? from.box : carried && onscreen(carried) ? carried : null;
+    if (fromBox) {
       el.dataset.moved = "true";
       // The wash was already somewhere visible, and it belongs to a different row now: glide from there. If that
       // fails (both ends off screen, a row mid-fold, the row already travelling), the wash just stays where it was
       // and there's no third party to ask; nothing is left double-highlighted.
-      glide(from.box, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
+      glide(fromBox, el, { duration: MORPH_IN_MS, height: true, spring: true, id: "morph:session-active" });
     } else {
       el.dataset.moved = "false";
       // A change of row that no glide carries lands on its box at once (sidebar.css): the first draw, and a jump
