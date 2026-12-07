@@ -3,6 +3,12 @@
 //! `LiveChat`, and the registry opens one through an `Adapter`.
 use serde::Serialize;
 
+
+/// Serde's `skip_serializing_if` takes a predicate. The reference's optional capability booleans are
+/// omitted when false, not serialized as false, because the client checks `=== true` too.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 /// One picture a prompt or a result carried, already in the image store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImageRef {
@@ -54,6 +60,12 @@ pub struct Capabilities {
     pub supports_queue_edit: bool,
     #[serde(rename = "supportsPermissionMode")]
     pub supports_permission_mode: bool,
+    /// Empty thinkingLevel clears an override. Absent means unsupported, as the reference's fake.
+    #[serde(rename = "supportsThinkingDefault", skip_serializing_if = "is_false")]
+    pub supports_thinking_default: bool,
+    /// Visible primary roles may be picked when a chat starts.
+    #[serde(rename = "supportsAgentSelection", skip_serializing_if = "is_false")]
+    pub supports_agent_selection: bool,
     #[serde(rename = "supportsResumeCommand")]
     pub supports_resume_command: bool,
     #[serde(rename = "jobsSurviveRestart")]
@@ -92,6 +104,8 @@ impl Default for Capabilities {
             supports_permission_mode: true,
             supports_resume_command: false,
             jobs_survive_restart: false,
+            supports_thinking_default: false,
+            supports_agent_selection: false,
             supports_project_folders: true,
             web_only: false,
         }
@@ -147,6 +161,9 @@ pub enum HarnessEvent {
     UserMessage {
         text: String,
         image_count: Option<u32>,
+        /// Image references the prompt kept (`ImageRef{id,mimeType}`). Send the bytes to the image
+        /// store once and never inline them here; the start screen's handoff must have everything.
+        images: Vec<serde_json::Value>,
         source: Option<&'static str>,
     },
     AssistantStart {

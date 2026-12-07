@@ -161,6 +161,8 @@ impl Adapter for OpenCodeAdapter {
             supports_html_render: false,
             supports_queue_edit: false,
             supports_permission_mode: false,
+            supports_thinking_default: false,
+            supports_agent_selection: false,
             supports_resume_command: false,
             supports_project_folders: false,
             web_only: false,

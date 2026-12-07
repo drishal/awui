@@ -93,6 +93,8 @@ impl Adapter for ClaudeAdapter {
             supports_html_render: false,
             supports_queue_edit: false,
             supports_permission_mode: false,
+            supports_thinking_default: false,
+            supports_agent_selection: false,
             supports_resume_command: false,
             supports_project_folders: false,
             web_only: false,
@@ -586,6 +588,7 @@ fn user_message(text: &str, images: usize) -> Vec<HarnessEvent> {
     vec![HarnessEvent::UserMessage {
         text: text.to_string(),
         image_count: if images > 0 { Some(images as u32) } else { None },
+        images: Vec::new(),
         source: None,
     }]
 }
