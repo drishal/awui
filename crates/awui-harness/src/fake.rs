@@ -1057,6 +1057,17 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay()).await;
             }
             if edits {
+                // A comparison reads the worktree's disk, not the harness's JSON: the edit is real.
+                let file = std::path::Path::new(&cwd).join("src").join("app.ts");
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let before = std::fs::read_to_string(&file).ok();
+                let text = match before {
+                    Some(before) if before.contains("const b = 1;") => before.replace("const b = 1;", "const changed = true;"),
+                    other => format!("{}\n// Managed by the fake harness's edit command.\nexport const changed = true;\n", other.unwrap_or_default().trim_end()),
+                };
+                let _ = std::fs::write(&file, text);
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "fake-edit-1".to_string(),
                     name: "edit".to_string(),

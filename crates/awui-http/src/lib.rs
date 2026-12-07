@@ -16,6 +16,7 @@ pub mod invites;
 pub mod network;
 pub mod paste_store;
 pub mod project_icons;
+pub mod races;
 pub mod review_threads;
 pub mod route_table;
 pub mod routines;

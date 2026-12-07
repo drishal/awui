@@ -100,6 +100,8 @@ struct Inner {
     herdr: Option<std::sync::Arc<crate::herdr::Herdr>>,
     /// The awui.yml versions a person trusted, in the state folder.
     project_config_trust: std::sync::Arc<awui_core::project_config::Trust>,
+    /// Comparisons of agents in isolated worktrees (races.rs).
+    races: crate::races::Races,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
@@ -147,6 +149,7 @@ impl AppState {
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
         let side_chats = crate::side_chats::SideChats::open(&options.config.state_dir);
         let project_config_trust = std::sync::Arc::new(awui_core::project_config::Trust::open(&options.config.state_dir));
+        let races = crate::races::Races::open(&options.config.state_dir);
         // The integration follows AWUI_HERDR (the launcher's own switch) then config.yml's
         // `herdr`; a herdr that is not running answers no panes, which is not an error.
         let herdr_on = match std::env::var("AWUI_HERDR") {
@@ -206,6 +209,7 @@ impl AppState {
                 side_chats,
                 herdr,
                 project_config_trust,
+                races,
                 presets: std::sync::Mutex::new(loaded_presets),
             }),
         }
@@ -349,6 +353,11 @@ impl AppState {
     /// The awui.yml versions a person trusted.
     pub fn project_config_trust(&self) -> &awui_core::project_config::Trust {
         &self.inner.project_config_trust
+    }
+
+    /// The comparisons of agents in isolated worktrees.
+    pub fn races(&self) -> &crate::races::Races {
+        &self.inner.races
     }
 
     pub fn workspaces(&self) -> &Arc<Workspaces> {
@@ -541,6 +550,7 @@ pub fn build_app(
         .route("/api/usage", get(usage))
         .route("/api/limits", get(limits))
         .route("/api/orchestration/prompts", get(orchestration_prompts))
+        .route("/api/compare", post(compare_agents))
         .route("/api/races", get(list_races))
         .route("/api/races/{id}", get(get_race))
         .route(
@@ -568,6 +578,7 @@ pub fn build_app(
         .route("/api/chats/{id}/tasks/{taskId}/review", get(crate::unported_guards::chat_task_review).post(task_review))
         .route("/api/chats/{id}/tasks/{taskId}/cancel", post(cancel_task))
         .route("/api/races/{id}/winner", post(race_winner))
+        .route("/api/races/{id}/cleanup", post(race_cleanup))
         .route("/api/workspaces/{id}/github/push", post(github_push))
         .route("/api/workspaces/{id}/github/pr", post(github_pr_open))
         .route("/api/workspaces/{id}/pr-stack", post(pr_stack_create))
@@ -3966,20 +3977,6 @@ async fn task_review(
         return response;
     }
     not_ported("Reviewing a delegated task")
-}
-
-async fn race_winner(State(state): State<AppState>, req: Request) -> Response {
-    let trusted = trusted_of(&req);
-    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
-        return refusal;
-    }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
-    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
-        return refusal;
-    }
-    not_ported("Picking a race's winner")
 }
 
 async fn github_push(State(state): State<AppState>, req: Request) -> Response {
@@ -7675,21 +7672,315 @@ async fn list_races(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(json!({ "races": [] })).into_response()
+    let mut races = Vec::new();
+    for record in state.races().all() {
+        races.push(race_view(&state, &record).await);
+    }
+    Json(json!({ "races": races })).into_response()
 }
 
-async fn get_race(State(state): State<AppState>, req: Request) -> Response {
+async fn get_race(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None)
+    match state.races().get(&id) {
+        Some(record) => Json(race_view(&state, &record).await).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None),
+    }
 }
 
-async fn race_member_diff(State(state): State<AppState>, req: Request) -> Response {
+/// One comparison as the panel reads it: each member's status, counts, files and answer.
+async fn race_view(state: &AppState, record: &crate::races::RaceRecord) -> Value {
+    let mut members = Vec::new();
+    for member in &record.members {
+        let chat = state.chats().get(&member.chat_id);
+        let status = crate::races::member_status(chat.as_ref().map(|chat| chat.status().as_str()));
+        let (added, removed, files) = crate::races::numstat(&member.path, &member.fork).await;
+        let dirty = crate::races::dirty(&member.path).await;
+        let unmerged = crate::races::unmerged(&record.workspace_path, &member.branch, &record.base).await;
+        let answer = chat.as_ref().and_then(|chat| {
+            chat.items()
+                .into_iter()
+                .rev()
+                .find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"))
+                .and_then(|item| item.get("text").and_then(Value::as_str).map(str::to_string))
+                .map(|text| text.trim().chars().take(300).collect::<String>())
+                .filter(|text| !text.is_empty())
+        });
+        let mut row = json!({
+            "chatId": member.chat_id,
+            "harnessId": member.harness_id,
+            "model": member.model,
+            "branch": member.branch,
+            "worktree": member.worktree,
+            "startedAt": member.started_at,
+            "status": status,
+            "winner": record.winner.as_ref().is_some_and(|winner| winner.chat_id == member.chat_id),
+            "added": added,
+            "removed": removed,
+            "files": files,
+            "dirty": dirty,
+            "unmerged": unmerged,
+        });
+        if let Some(answer) = answer {
+            row["answer"] = json!(answer);
+        }
+        members.push(row);
+    }
+    json!({
+        "id": record.id,
+        "workspaceId": record.workspace_id,
+        "workspaceName": record.workspace_name,
+        "prompt": record.prompt,
+        "base": record.base,
+        "createdAt": record.created_at,
+        "winnerChatId": record.winner.as_ref().map(|winner| winner.chat_id.clone()),
+        "cleanedAt": record.cleaned_at,
+        "members": members,
+    })
+}
+
+async fn race_member_diff(State(state): State<AppState>, axum::extract::Path((id, chat_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None)
+    let Some(record) = state.races().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None);
+    };
+    let Some(member) = record.members.iter().find(|member| member.chat_id == chat_id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_member", "That chat is not a member of this race", None);
+    };
+    let Some(path) = query_param(&req, "path") else {
+        return error_response(StatusCode::BAD_REQUEST, "bad_path", "Name a file inside the worktree", None);
+    };
+    if path.is_empty() || path.chars().count() > 4096 || path.starts_with('/') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return error_response(StatusCode::BAD_REQUEST, "bad_path", "Paths are relative to the worktree, with no `..`", None);
+    }
+    let Some(diff) = crate::races::file_diff(&member.path, &member.fork, &path).await else {
+        return error_response(StatusCode::NOT_FOUND, "not_changed", "That file has no change against the fork point now", None);
+    };
+    Json(json!({ "path": path, "diff": diff })).into_response()
+}
+
+/// `POST /api/compare { workspaceId, name, prompt, base, choices }`: one prompt in one
+/// isolated worktree per chosen harness, and the record of the comparison.
+async fn compare_agents(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(workspace_id) = body.get("workspaceId").and_then(Value::as_str) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "workspaceId: is required", None);
+    };
+    let Some(name) = body.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty() && name.chars().count() <= 64) else {
+        return error_response(StatusCode::BAD_REQUEST, "bad_name", "The task prefix takes 1-64 characters", None);
+    };
+    if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return error_response(StatusCode::BAD_REQUEST, "bad_name", "The task prefix takes lowercase letters, digits, and hyphens", None);
+    }
+    let Some(prompt) = body.get("prompt").and_then(Value::as_str).map(str::trim).filter(|prompt| !prompt.is_empty() && prompt.chars().count() <= 100_000) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "prompt: is required", None);
+    };
+    let base = body.get("base").and_then(Value::as_str).unwrap_or("HEAD").to_string();
+    let Some(choices) = body.get("choices").and_then(Value::as_array).filter(|list| (1..=4).contains(&list.len())) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "choices: two to four agents are required", None);
+    };
+    let parent = match state.workspaces().get(workspace_id).await {
+        Ok(parent) => parent,
+        Err(error) => return workspace_refusal(error),
+    };
+    let mut seen: Vec<String> = Vec::new();
+    for choice in choices {
+        let Some(harness) = choice.get("harnessId").and_then(Value::as_str) else {
+            return error_response(StatusCode::BAD_REQUEST, "invalid_request", "Each choice needs a harnessId", None);
+        };
+        if seen.contains(&harness.to_string()) {
+            return error_response(StatusCode::BAD_REQUEST, "duplicate_harness", "Each harness can run once in a comparison", None);
+        }
+        if state.adapter_for(harness).is_none() {
+            return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", "Every chosen harness must be available before a comparison starts", None);
+        }
+        seen.push(harness.to_string());
+    }
+    let mut results = Vec::new();
+    let mut members = Vec::new();
+    for choice in choices {
+        let harness = choice.get("harnessId").and_then(Value::as_str).unwrap_or("");
+        let model = choice.get("model").and_then(Value::as_str).map(str::to_string);
+        let suffix: String = harness.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' { c } else { '-' }).collect();
+        let slug: String = format!("{}-{}", &name[..name.len().min(63_usize.saturating_sub(suffix.len()))], suffix).chars().take(64).collect();
+        let tree_id = format!("{slug}-{:04x}", rand::random::<u16>());
+        let path = std::path::Path::new(&parent.path).join(".awui").join("worktrees").join(&tree_id);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let branch = format!("awui/{tree_id}");
+        let created = tokio::process::Command::new("git")
+            .args(["worktree", "add", "-b", &branch])
+            .arg(&path)
+            .arg(&base)
+            .current_dir(&parent.path)
+            .output()
+            .await;
+        match created {
+            Ok(done) if done.status.success() => {}
+            Ok(done) => {
+                let why = String::from_utf8_lossy(&done.stderr).trim().to_string();
+                results.push(json!({ "harnessId": harness, "tree": Value::Null, "workspace": Value::Null, "snapshot": Value::Null, "error": why }));
+                continue;
+            }
+            Err(error) => {
+                results.push(json!({ "harnessId": harness, "tree": Value::Null, "workspace": Value::Null, "snapshot": Value::Null, "error": error.to_string() }));
+                continue;
+            }
+        }
+        let fork = tokio::process::Command::new("git")
+            .args(["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])
+            .current_dir(&parent.path)
+            .output()
+            .await
+            .ok()
+            .filter(|done| done.status.success())
+            .map(|done| String::from_utf8_lossy(&done.stdout).trim().to_string())
+            .unwrap_or_default();
+        let opened = match state.workspaces().open(&path.to_string_lossy()).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                results.push(json!({ "harnessId": harness, "tree": Value::Null, "workspace": Value::Null, "snapshot": Value::Null, "error": format!("{:?}", error) }));
+                continue;
+            }
+        };
+        let Some(adapter) = state.adapter_for(harness) else { continue };
+        let chat = state.chats().create_with(adapter.as_ref(), opened.clone(), None, Vec::new());
+        if let Some(model) = &model {
+            chat.set_model(model);
+        }
+        chat.send(prompt);
+        members.push(crate::races::RaceMember {
+            chat_id: chat.chat_id.clone(),
+            worktree_id: tree_id.clone(),
+            worktree: tree_id.clone(),
+            path: path.to_string_lossy().to_string(),
+            branch: branch.clone(),
+            harness_id: harness.to_string(),
+            model: model.clone(),
+            started_at: now_ms(),
+            fork,
+        });
+        results.push(json!({
+            "harnessId": harness,
+            "tree": { "id": tree_id, "name": name, "branch": branch, "base": base, "path": path.to_string_lossy() },
+            "workspace": opened,
+            "snapshot": chat.snapshot(),
+            "error": Value::Null,
+        }));
+    }
+    let race_id = if members.is_empty() {
+        Value::Null
+    } else {
+        let record = state.races().create(crate::races::RaceRecord {
+            id: awui_harness::chats::uuid_v4(),
+            workspace_id: parent.id.clone(),
+            workspace_path: parent.path.clone(),
+            workspace_name: parent.name.clone(),
+            prompt: prompt.to_string(),
+            base: base.clone(),
+            created_at: now_ms(),
+            members,
+            winner: None,
+            cleaned_at: None,
+        });
+        json!(record.id)
+    };
+    (StatusCode::CREATED, Json(json!({ "raceId": race_id, "results": results }))).into_response()
+}
+
+/// `POST /api/races/{id}/winner { chatId }`: mark the member kept (the project is untouched).
+async fn race_winner(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(chat_id) = body.get("chatId").and_then(Value::as_str) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "chatId: is required", None);
+    };
+    let Some(record) = state.races().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None);
+    };
+    if !record.members.iter().any(|member| member.chat_id == chat_id) {
+        return error_response(StatusCode::NOT_FOUND, "no_member", "That chat is not a member of this race", None);
+    }
+    let mode = if body.get("mode").and_then(Value::as_str) == Some("apply") { "apply" } else { "keep" };
+    // Applying a patch is a separate, explicit action in this port: the winner is marked, the
+    // project's own working tree is not written here.
+    state.races().set_winner(&id, crate::races::RaceWinner { chat_id: chat_id.to_string(), mode: mode.to_string(), at: now_ms() });
+    let record = state.races().get(&id).unwrap();
+    Json(json!({
+        "race": race_view(&state, &record).await,
+        "mode": "keep",
+        "applied": false,
+        "instructions": "The winner is kept in its worktree. Apply it into the project from its checkout when you are ready.",
+    }))
+    .into_response()
+}
+
+/// `POST /api/races/{id}/cleanup`: remove the losers git agrees to drop; anything with
+/// uncommitted work is kept and said so.
+async fn race_cleanup(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let Some(record) = state.races().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None);
+    };
+    let Some(winner) = record.winner.clone() else {
+        return error_response(StatusCode::CONFLICT, "no_winner", "Pick a winner before cleaning up", None);
+    };
+    let mut results = Vec::new();
+    for member in &record.members {
+        if member.chat_id == winner.chat_id {
+            continue;
+        }
+        if let Some(chat) = state.chats().get(&member.chat_id) {
+            chat.dispose("Race cleaned up");
+            state.chats().remove(&chat.chat_id);
+        }
+        if crate::races::dirty(&member.path).await {
+            results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "uncommitted" }));
+            continue;
+        }
+        let removed = tokio::process::Command::new("git")
+            .args(["worktree", "remove", &member.path])
+            .current_dir(&record.workspace_path)
+            .output()
+            .await
+            .is_ok_and(|done| done.status.success());
+        if !removed {
+            results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "worktree_refused" }));
+            continue;
+        }
+        let branch_removed = tokio::process::Command::new("git")
+            .args(["branch", "-d", &member.branch])
+            .current_dir(&record.workspace_path)
+            .output()
+            .await
+            .is_ok_and(|done| done.status.success());
+        results.push(json!({
+            "chatId": member.chat_id,
+            "removed": true,
+            "branchRemoved": branch_removed,
+            "reason": if branch_removed { Value::Null } else { json!("branch_kept") },
+        }));
+    }
+    state.races().mark_cleaned(&id, now_ms());
+    let record = state.races().get(&id).unwrap();
+    Json(json!({ "race": race_view(&state, &record).await, "results": results })).into_response()
 }
 
 
