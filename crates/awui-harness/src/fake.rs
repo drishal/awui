@@ -611,56 +611,8 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
-            if ticking {
-                let lines: Vec<String> = (1..=6)
-                    .map(|n| format!(" \u{2713} tests/unit/step-{n}.test.ts"))
-                    .collect();
-                let mut so_far = String::new();
-                send(HarnessEvent::ToolStart {
-                    tool_call_id: "fake-call-1".to_string(),
-                    name: "bash".to_string(),
-                    args: serde_json::json!({ "command": "npm test" }),
-                });
-                for line in &lines {
-                    tokio::time::sleep(chunk_delay()).await;
-                    so_far.push_str(line);
-                    so_far.push('\n');
-                    send(HarnessEvent::ToolUpdate {
-                        tool_call_id: "fake-call-1".to_string(),
-                        output: format!("{line}\n"),
-                        details: None,
-                    });
-                }
-                let final_output = format!("{so_far}\n Tests  6 passed (6)");
-                send(HarnessEvent::ToolEnd {
-                    tool_call_id: "fake-call-1".to_string(),
-                    output: final_output,
-                    is_error: false,
-                    details: None,
-                });
-                tokio::time::sleep(chunk_delay()).await;
-            }
-            if toolchain {
-                for (id, name, args, output) in [
-                    (
-                        "fake-chain-1",
-                        "web_fetch",
-                        serde_json::json!({ "url": "https://example.com/docs" }),
-                        "Documentation",
-                    ),
-                    (
-                        "fake-chain-2",
-                        "grep",
-                        serde_json::json!({ "pattern": "toolStyle", "path": "src/web" }),
-                        "src/web/styles/tool-card.css",
-                    ),
-                    (
-                        "fake-chain-3",
-                        "read",
-                        serde_json::json!({ "path": "src/web/styles/tool-card.css" }),
-                        "Cards finish on their rows.",
-                    ),
-                ] {
+            if showcase {
+                for (id, name, args, output) in showcase_calls() {
                     send(HarnessEvent::ToolStart {
                         tool_call_id: id.to_string(),
                         name: name.to_string(),
@@ -1001,8 +953,56 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
-            if showcase {
-                for (id, name, args, output) in showcase_calls() {
+            if ticking {
+                let lines: Vec<String> = (1..=6)
+                    .map(|n| format!(" \u{2713} tests/unit/step-{n}.test.ts"))
+                    .collect();
+                let mut so_far = String::new();
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-call-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm test" }),
+                });
+                for line in &lines {
+                    tokio::time::sleep(chunk_delay()).await;
+                    so_far.push_str(line);
+                    so_far.push('\n');
+                    send(HarnessEvent::ToolUpdate {
+                        tool_call_id: "fake-call-1".to_string(),
+                        output: format!("{line}\n"),
+                        details: None,
+                    });
+                }
+                let final_output = format!("{so_far}\n Tests  6 passed (6)");
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-call-1".to_string(),
+                    output: final_output,
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if toolchain {
+                for (id, name, args, output) in [
+                    (
+                        "fake-chain-1",
+                        "web_fetch",
+                        serde_json::json!({ "url": "https://example.com/docs" }),
+                        "Documentation",
+                    ),
+                    (
+                        "fake-chain-2",
+                        "grep",
+                        serde_json::json!({ "pattern": "toolStyle", "path": "src/web" }),
+                        "src/web/styles/tool-card.css",
+                    ),
+                    (
+                        "fake-chain-3",
+                        "read",
+                        serde_json::json!({ "path": "src/web/styles/tool-card.css" }),
+                        "Cards finish on their rows.",
+                    ),
+                ] {
                     send(HarnessEvent::ToolStart {
                         tool_call_id: id.to_string(),
                         name: name.to_string(),
@@ -1017,6 +1017,110 @@ impl FakeChat {
                     });
                     tokio::time::sleep(chunk_delay()).await;
                 }
+            }
+            if word(&text, "slowthought") {
+                // A thought read out slowly, then a command: the row is open while it streams
+                // and folds once the call starts. The bold word stays in the summary preview.
+                let thought = "Looking for the card's **model**, then its driver, before running the command.";
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks(thought, 3) {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    send(HarnessEvent::AssistantDelta {
+                        field: DeltaField::Thinking,
+                        delta: chunk,
+                    });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: String::new(),
+                    thinking: thought.to_string(),
+                    error: None,
+                    usage: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-slow-thought-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm run check" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-slow-thought-1".to_string(),
+                    output: "ok".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if word(&text, "workreply") {
+                // Work, a reply to the person, then work again: the stretch above the reply folds
+                // as the reply lands, and the second command prints a line at a time.
+                for (id, name, args, output) in [
+                    ("fake-work-1", "bash", serde_json::json!({ "command": "npm run build" }), "built"),
+                    ("fake-work-2", "read", serde_json::json!({ "path": "dist/index.js" }), "// built"),
+                ] {
+                    send(HarnessEvent::ToolStart { tool_call_id: id.to_string(), name: name.to_string(), args });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: id.to_string(),
+                        output: output.to_string(),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                }
+                let reply = "The build is fine; now the tests.";
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks(reply, 4) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta {
+                        field: DeltaField::Text,
+                        delta: chunk,
+                    });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: reply.to_string(),
+                    thinking: String::new(),
+                    error: None,
+                    usage: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                let lines: Vec<String> = (1..=6).map(|n| format!(" \u{2713} tests/unit/case-{n}.test.ts")).collect();
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-work-3".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm test" }),
+                });
+                let mut so_far = String::new();
+                for line in &lines {
+                    tokio::time::sleep(chunk_delay()).await;
+                    so_far.push_str(line);
+                    so_far.push('\n');
+                    send(HarnessEvent::ToolUpdate {
+                        tool_call_id: "fake-work-3".to_string(),
+                        output: so_far.clone(),
+                        details: None,
+                    });
+                }
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-work-3".to_string(),
+                    output: so_far,
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-work-4".to_string(),
+                    name: "read".to_string(),
+                    args: serde_json::json!({ "path": "test-results/last.txt" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-work-4".to_string(),
+                    output: "all good".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
             }
             send(HarnessEvent::AssistantStart {
                 model: Some(FAKE_MODEL.to_string()),
