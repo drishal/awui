@@ -67,7 +67,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form))
         .route("/api/chats/{id}/tasks", get(chat_tasks))
         .route("/api/chats/{id}/tasks/{taskId}/review/diff", get(chat_task_review_diff))
-        .route("/api/chats/{id}/tasks/{taskId}/cancel", post(chat_task_action))
         .route("/api/chats/{id}/tasks/{taskId}/review/cleanup", post(chat_task_action))
         .route("/api/chats/{id}/tasks/{taskId}/unreview", post(chat_task_action))
         // The chat's own reads whose store this server does not keep yet.

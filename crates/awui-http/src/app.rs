@@ -530,6 +530,7 @@ pub fn build_app(
         .route("/api/chats/{id}/git/unstage", post(git_unstage))
         .route("/api/chats/{id}/git/commit", post(git_commit))
         .route("/api/chats/{id}/tasks/{taskId}/review", get(crate::unported_guards::chat_task_review).post(task_review))
+        .route("/api/chats/{id}/tasks/{taskId}/cancel", post(cancel_task))
         .route("/api/races/{id}/winner", post(race_winner))
         .route("/api/workspaces/{id}/github/push", post(github_push))
         .route("/api/workspaces/{id}/github/pr", post(github_pr_open))
@@ -580,6 +581,7 @@ pub fn build_app(
         .route("/api/chats/{id}/run", post(run_block))
         .route("/api/sessions/order", post(set_session_order))
         .route("/api/presets", get(list_presets).put(replace_presets))
+        .route("/api/chats/{id}/chain", axum::routing::put(set_chain))
         .route("/api/chats/{id}/compact", post(compact_chat))
         .route("/api/chats/{id}/rewind", post(rewind_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
@@ -3815,6 +3817,61 @@ async fn git_machine_route(state: &AppState, chat_id: &str, req: Request, what: 
         return response;
     }
     not_ported(what)
+}
+
+/// `PUT /api/chats/{id}/chain { steps, resume }`: prompts that run after this run settles.
+async fn set_chain(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(steps) = body.get("steps").and_then(Value::as_array) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "steps: must be a list", None);
+    };
+    if steps.len() > 20 {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "steps: at most 20", None);
+    }
+    for step in steps {
+        if step.get("prompt").and_then(Value::as_str).is_some_and(|prompt| prompt.chars().count() > 100_000) {
+            return error_response(StatusCode::BAD_REQUEST, "invalid_request", "a step's prompt is too long", None);
+        }
+    }
+    let resume = body.get("resume").and_then(Value::as_bool) == Some(true);
+    chat.set_chain(steps.clone(), resume);
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// `POST /api/chats/{id}/tasks/{taskId}/cancel`: stop the child and mark its row cancelled.
+async fn cancel_task(State(state): State<AppState>, axum::extract::Path((id, task_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let Some(row) = chat.delegated_row(&task_id) else {
+        return error_response(StatusCode::NOT_FOUND, "no_task", "No such delegated task", None);
+    };
+    if let Some(child_id) = row.get("childChatId").and_then(Value::as_str)
+        && let Some(child) = state.chats().get(child_id)
+    {
+        child.abort();
+        child.dispose("Cancelled");
+        state.chats().remove(&child.chat_id);
+    }
+    let at = now_ms();
+    match chat.update_delegated(&task_id, json!({ "state": "result_available", "outcome": "cancelled", "endedAt": at, "activity": Value::Null })) {
+        Some(task) => Json(json!({ "task": task })).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "no_task", "No such delegated task", None),
+    }
 }
 
 async fn task_review(

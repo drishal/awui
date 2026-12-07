@@ -98,6 +98,10 @@ struct State {
     continue_at: Option<i64>,
     /// A compaction inside a run: the status returns to running when it ends, as pi's does.
     ran_before_compact: bool,
+    /// Steps that run after this run settles, even with no page open (the composer's Then).
+    chain: Vec<Value>,
+    /// Why the chain waits; None means it goes on by itself.
+    chain_paused: Option<String>,
     /// When the current model step started and when its first token arrived: the panel's timing.
     step_started_at: Option<i64>,
     first_token_at: Option<i64>,
@@ -670,7 +674,55 @@ impl Chat {
         if let Some(item) = stopped {
             self.publish(json!({ "type": "item", "item": item }));
         }
+        // A stop pauses what is left of the chain; Resume is the person's own press.
+        let paused = if let Ok(mut state) = self.state.lock() {
+            if state.chain.is_empty() {
+                false
+            } else {
+                state.chain_paused = Some("Stopped".to_string());
+                true
+            }
+        } else {
+            false
+        };
+        if paused {
+            self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        }
         self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": null }));
+    }
+
+    /// Replace the chain's steps; `resume` clears a pause and starts the next step now.
+    pub fn set_chain(&self, steps: Vec<Value>, resume: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            state.chain = steps.into_iter().take(20).collect();
+            if resume {
+                state.chain_paused = None;
+            }
+        }
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        // A chain set while the run already settled starts at once; while one runs, its
+        // settle starts it (run_chain no-ops for a busy chat).
+        let _ = resume;
+        self.run_chain();
+    }
+
+    /// Run the chain's next step when the chat is idle and the chain is not paused.
+    pub fn run_chain(&self) {
+        let next = {
+            let Ok(mut state) = self.state.lock() else { return };
+            if state.chain.is_empty() || state.chain_paused.is_some() || !matches!(state.status, Status::Idle | Status::Error) {
+                return;
+            }
+            state.chain.remove(0)
+        };
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        let prompt = next.get("text").and_then(Value::as_str).or_else(|| next.get("prompt").and_then(Value::as_str));
+        if let Some(prompt) = prompt.filter(|prompt| !prompt.is_empty()) {
+            let same_harness = next.get("harnessId").and_then(Value::as_str).is_none_or(|harness| harness == self.harness_id);
+            if same_harness {
+                self.send(prompt);
+            }
+        }
     }
 
     /// A line in this chat's transcript that no harness said: a server-side event the person
@@ -681,6 +733,34 @@ impl Chat {
             state.delegated.insert(0, task);
             state.delegated.truncate(20);
         }
+    }
+
+    /// Merge fields onto one delegated row and tell the parent's viewers, so a cancel names its
+    /// own outcome at once (the reference's task row does the same).
+    pub fn update_delegated(&self, id: &str, patch: Value) -> Option<Value> {
+        let row = {
+            let mut state = self.state.lock().ok()?;
+            let row = state.delegated.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(id))?;
+            if let (Some(row), Some(patch)) = (row.as_object_mut(), patch.as_object()) {
+                for (key, value) in patch {
+                    row.insert(key.clone(), value.clone());
+                }
+            }
+            row.clone()
+        };
+        self.publish(json!({ "type": "task", "task": row }));
+        Some(row)
+    }
+
+    /// The delegated row a task id names.
+    pub fn delegated_row(&self, id: &str) -> Option<Value> {
+        self.state
+            .lock()
+            .ok()?
+            .delegated
+            .iter()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
     }
 
     /// Mark this chat as another's delegated child.
@@ -1680,6 +1760,7 @@ impl Chat {
                 // todos on agent_settled), so this frame follows the idle one: a settled chat
                 // draws its todos folded instead of closing a group it opened while running.
                 self.publish(json!({ "type": "todos", "todos": self.live.todos() }));
+                self.run_chain();
             }
         }
     }
@@ -2059,8 +2140,8 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
                 .as_ref()
                 .and_then(|checkpoints| checkpoints.points().as_array().map(|points| points.iter().filter_map(|p| p.get("turn").cloned()).collect::<Vec<_>>()))
                 .unwrap_or_default(),
-            "chain": [],
-            "chainPaused": null,
+            "chain": self.state.lock().map(|state| state.chain.clone()).unwrap_or_default(),
+            "chainPaused": self.state.lock().ok().and_then(|state| state.chain_paused.clone()),
             "continueAt": self.state.lock().ok().and_then(|state| state.continue_at).map(serde_json::Value::from).unwrap_or(Value::Null),
             "viewers": self.viewers(),
             "generation": 1,
@@ -2426,6 +2507,8 @@ impl Chats {
                 usage: None,
                 continue_at: None,
                 ran_before_compact: false,
+                chain: Vec::new(),
+                chain_paused: None,
                 step_started_at: None,
                 first_token_at: None,
                 delegated: Vec::new(),
