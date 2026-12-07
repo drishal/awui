@@ -1,0 +1,387 @@
+//! Pi's session files (`src/server/harness/session-files.ts` + `pi.ts`'s listing), as far as a
+//! session list needs them.
+//!
+//! The format is documented by the installed package (`docs/session-format.md`): one JSON object
+//! per line, a `session` header carrying `id` and `cwd`, `message` entries carrying a role and
+//! content, and a `session_info` entry that may name the session. The folder is
+//! `~/.pi/agent/sessions/--<path with its symbols dashed>--/`.
+//!
+//! Like the Claude listing, this reads only what a sidebar row shows — id, folder, title, last
+//! activity — and nothing else. The tree (`id`/`parentId` branching) is not walked: a listing is
+//! not a transcript, and the active branch needs the transcript port.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+/// One session Pi wrote, as a listing shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiSession {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub title: String,
+    pub updated_at: Option<i64>,
+}
+
+/// The folder Pi keeps one working directory's sessions in: a leading `--`, the path with every
+/// symbol dashed, and a closing `--`.
+pub fn sessions_dir_name(cwd: &str) -> String {
+    let trimmed = cwd.trim_start_matches('/');
+    format!("--{}--", trimmed.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect::<String>())
+}
+
+/// Fold one session file into a listing row; `None` when it holds no message.
+pub fn session_meta(text: &str, fallback_id: &str) -> Option<PiSession> {
+    let mut id: Option<String> = None;
+    let mut cwd: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut first_user: Option<String> = None;
+    let mut messages = 0u32;
+    let mut last: Option<i64> = None;
+
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        match entry.get("type").and_then(Value::as_str).unwrap_or("") {
+            "session" => {
+                id = entry.get("id").and_then(Value::as_str).map(str::to_string);
+                cwd = entry.get("cwd").and_then(Value::as_str).map(str::to_string);
+            }
+            "session_info" => {
+                if let Some(shown) = entry.get("name").and_then(Value::as_str).map(str::trim) {
+                    if !shown.is_empty() {
+                        name = Some(shown.to_string());
+                    }
+                }
+            }
+            "message" => {
+                let Some(message) = entry.get("message") else { continue };
+                let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+                if role != "user" && role != "assistant" {
+                    continue;
+                }
+                messages += 1;
+                if role == "user" && first_user.is_none() {
+                    let text = content_text(message.get("content"));
+                    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !collapsed.is_empty() {
+                        first_user = Some(collapsed);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(at) = entry.get("timestamp").and_then(timestamp) {
+            last = Some(last.map_or(at, |seen| seen.max(at)));
+        }
+    }
+
+    if messages == 0 {
+        return None;
+    }
+    let first = first_user.unwrap_or_default();
+    let title = name
+        .or_else(|| {
+            let cut: String = first.chars().take(80).collect();
+            (!cut.is_empty()).then_some(cut)
+        })
+        .unwrap_or_else(|| "Untitled".to_string());
+    Some(PiSession { id: id.unwrap_or_else(|| fallback_id.to_string()), cwd, title, updated_at: last })
+}
+
+/// Every session under `sessions_root` whose own folder is inside one of `roots`, newest first.
+pub fn list_recent_sessions(sessions_root: &Path, roots: &[PathBuf], limit: usize) -> Vec<PiSession> {
+    let Ok(dirs) = std::fs::read_dir(sessions_root) else { return Vec::new() };
+    let mut out: Vec<PiSession> = Vec::new();
+    for dir in dirs.flatten() {
+        let folder = dir.path();
+        let Ok(files) = std::fs::read_dir(&folder) else { continue };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            // The file name is `<timestamp>_<session id>.jsonl`; the header carries the id.
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let fallback = stem.rsplit_once('_').map(|(_, id)| id).unwrap_or(stem);
+            let Some(session) = session_meta(&text, fallback) else { continue };
+            let Some(cwd) = session.cwd.clone() else { continue };
+            if !roots.iter().any(|root| Path::new(&cwd).starts_with(root)) {
+                continue;
+            }
+            out.push(session);
+        }
+    }
+    out.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)).then_with(|| b.id.cmp(&a.id)));
+    out.truncate(limit);
+    out
+}
+
+/// One session file's conversation as awui's items, in the order it was written.
+///
+/// The file is append-ordered; the tree (`id`/`parentId`) is not walked, because a resumed
+/// session's own file is already the branch it ended on. Kept: the person's prompts, the
+/// assistant's text (one item per message, the file writes one entry per message), and each
+/// `toolCall` with the `toolResult` that answered it.
+pub fn session_items(text: &str) -> Vec<Value> {
+    // A long session folds to thousands of items (this machine's own port session: 5 308). A chat
+    // draws the newest; the older ones are dropped together with a notice that says so, never
+    // silently.
+    const KEEP: usize = 2000;
+    let mut items: Vec<Value> = Vec::new();
+    let mut next = 0u64;
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let Some(message) = entry.get("message") else { continue };
+        let at = entry.get("timestamp").and_then(timestamp).unwrap_or(0);
+        match message.get("role").and_then(Value::as_str).unwrap_or("") {
+            "user" => {
+                let text = content_text(message.get("content"));
+                if text.trim().is_empty() {
+                    continue;
+                }
+                next += 1;
+                items.push(serde_json::json!({ "kind": "user", "id": format!("h{next}"), "text": text, "at": at }));
+            }
+            "assistant" => {
+                let content = message.get("content");
+                let text = content_text(content);
+                if !text.trim().is_empty() {
+                    next += 1;
+                    items.push(serde_json::json!({ "kind": "assistant", "id": format!("h{next}"), "text": text, "at": at }));
+                }
+                // A call rides after the text that asked for it, as the live path draws it.
+                for block in content.and_then(Value::as_array).into_iter().flatten() {
+                    if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                        continue;
+                    }
+                    let Some(id) = block.get("id").and_then(Value::as_str) else { continue };
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    let args = block.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+                    let mut item = serde_json::json!({
+                        "kind": "tool",
+                        "id": id,
+                        "name": name,
+                        "args": crate::chats::stringify_args(&args),
+                        "status": "running",
+                        "category": crate::tool_kind::tool_category(name).as_str(),
+                        "at": at,
+                    });
+                    if item.get("category").is_none() {
+                        item["category"] = Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
+                    }
+                    items.push(item);
+                }
+            }
+            // The result of a call closes its own item.
+            "toolResult" => {
+                let Some(call) = message.get("toolCallId").and_then(Value::as_str) else { continue };
+                let output = content_text(message.get("content"));
+                let is_error = message.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(item) = items.iter_mut().find(|item| item.get("id").and_then(|id| id.as_str()) == Some(call)) {
+                    item["output"] = Value::String(output);
+                    item["status"] = Value::String(if is_error { "error" } else { "done" }.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if items.len() > KEEP {
+        let dropped = items.len() - KEEP;
+        items.drain(..dropped);
+        items.insert(
+            0,
+            serde_json::json!({
+                "kind": "notice",
+                "id": "h0-truncated",
+                "level": "info",
+                "text": format!("{dropped} earlier items are not shown"),
+                "at": 0,
+            }),
+        );
+    }
+    items
+}
+
+/// The file of one session id under `sessions_root`, wherever its folder is.
+pub fn session_file(sessions_root: &Path, native_id: &str) -> Option<PathBuf> {
+    let dirs = std::fs::read_dir(sessions_root).ok()?;
+    for dir in dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if stem.rsplit_once('_').map(|(_, id)| id) == Some(native_id) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn content_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+/// A timestamp as milliseconds: RFC 3339 or a number.
+fn timestamp(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => rfc3339_ms(text),
+        _ => None,
+    }
+}
+
+/// `2026-12-06T16:34:54.501Z` as milliseconds. The same arithmetic as the Claude listing's, kept
+/// here so a session file of either harness is read without reaching across modules.
+fn rfc3339_ms(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let num = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let millis = text.get(19..).filter(|rest| rest.starts_with('.')).and_then(|rest| {
+        let digits: String = rest[1..].chars().take_while(char::is_ascii_digit).take(3).collect();
+        digits.parse::<i64>().ok().map(|value| match digits.len() {
+            1 => value * 100,
+            2 => value * 10,
+            _ => value,
+        })
+    });
+    let (y, m) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis.unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_header_a_name_and_a_prompt_make_a_row() {
+        let file = [
+            r#"{"type":"session","version":3,"id":"s-1","timestamp":"2026-12-06T10:00:00.000Z","cwd":"/w/alpha"}"#,
+            r#"{"type":"message","id":"a","parentId":null,"timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Fix  the\nsidebar"}]}}"#,
+            r#"{"type":"session_info","id":"b","parentId":"a","timestamp":"2026-12-06T10:00:05.000Z","name":"My own name"}"#,
+            r#"{"type":"message","id":"c","parentId":"b","timestamp":"2026-12-06T10:00:09.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
+        ]
+        .join("\n");
+        let session = session_meta(&file, "fallback").expect("a message makes a session");
+        assert_eq!(session.id, "s-1");
+        assert_eq!(session.cwd.as_deref(), Some("/w/alpha"));
+        assert_eq!(session.title, "My own name", "the session's own name wins");
+        assert_eq!(session.updated_at, Some(1_796_551_209_000));
+    }
+
+    #[test]
+    fn without_a_name_the_first_prompt_titles_it() {
+        let file = [
+            r#"{"type":"session","id":"s-2","cwd":"/w/alpha","timestamp":"2026-12-06T10:00:00.000Z"}"#,
+            r#"{"type":"message","timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":"Fix  the\nsidebar filters"}}"#,
+        ]
+        .join("\n");
+        let session = session_meta(&file, "fallback").expect("a session");
+        assert_eq!(session.title, "Fix the sidebar filters", "whitespace collapses");
+    }
+
+    #[test]
+    fn a_system_only_file_is_not_a_session() {
+        let file = [
+            r#"{"type":"session","id":"s-3","cwd":"/w/alpha"}"#,
+            r#"{"type":"message","message":{"role":"system","content":""}}"#,
+        ]
+        .join("\n");
+        assert!(session_meta(&file, "fallback").is_none(), "no prompt, no row");
+    }
+
+    #[test]
+    fn a_session_file_reads_back_as_items_with_its_calls_and_their_results() {
+        let file = [
+            r#"{"type":"message","timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":"Fix the tests"}}"#,
+            r#"{"type":"message","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Looking."},{"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"ls"}}]}}"#,
+            r#"{"type":"message","timestamp":"2026-12-06T10:00:03.000Z","message":{"role":"toolResult","toolCallId":"call_1","toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":false}}"#,
+            r#"{"type":"message","timestamp":"2026-12-06T10:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"One test fails."}]}}"#,
+        ]
+        .join("\n");
+        let items = session_items(&file);
+        let kinds: Vec<&str> = items.iter().filter_map(|item| item.get("kind").and_then(|k| k.as_str())).collect();
+        assert_eq!(kinds, vec!["user", "assistant", "tool", "assistant"]);
+        assert_eq!(items[0].get("text").and_then(|t| t.as_str()), Some("Fix the tests"));
+        assert_eq!(items[2].get("name").and_then(|n| n.as_str()), Some("bash"));
+        assert_eq!(items[2].get("output").and_then(|o| o.as_str()), Some("a.txt"));
+        assert_eq!(items[2].get("status").and_then(|s| s.as_str()), Some("done"));
+        let args = items[2].get("args").and_then(|a| a.as_str()).unwrap_or("");
+        assert!(args.contains("ls"), "args were {args:?}");
+    }
+
+    #[test]
+    fn a_very_long_session_keeps_its_newest_items_and_says_what_it_dropped() {
+        let mut lines = Vec::new();
+        for at in 0..2100 {
+            lines.push(format!(
+                r#"{{"type":"message","timestamp":"2026-12-06T10:00:00.000Z","message":{{"role":"user","content":"prompt {at}"}}}}"#
+            ));
+        }
+        let items = session_items(&lines.join("\n"));
+        assert_eq!(items.len(), 2001, "one notice and the kept items");
+        assert_eq!(items[0].get("kind").and_then(|k| k.as_str()), Some("notice"));
+        assert!(
+            items[0].get("text").and_then(|t| t.as_str()).unwrap_or("").contains("100 earlier items"),
+            "the notice counts what it dropped: {:?}",
+            items[0].get("text")
+        );
+        assert_eq!(items[2000].get("text").and_then(|t| t.as_str()), Some("prompt 2099"), "the newest item is kept");
+    }
+
+    #[test]
+    fn a_root_lists_the_projects_inside_it_newest_first() {
+        let root = std::env::temp_dir().join(format!("awui-pi-sessions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let inside = root.join(sessions_dir_name("/w/code/one"));
+        let outside = root.join(sessions_dir_name("/elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(
+            inside.join("2026-12-06T10-00-00-000Z_one.jsonl"),
+            r#"{"type":"session","id":"one","cwd":"/w/code/one","timestamp":"2026-12-06T10:00:00.000Z"}
+{"type":"message","timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":"older"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            inside.join("2026-12-06T11-00-00-000Z_two.jsonl"),
+            r#"{"type":"session","id":"two","cwd":"/w/code/one","timestamp":"2026-12-06T11:00:00.000Z"}
+{"type":"message","timestamp":"2026-12-06T11:00:01.000Z","message":{"role":"user","content":"newer"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            outside.join("2026-12-06T12-00-00-000Z_three.jsonl"),
+            r#"{"type":"session","id":"three","cwd":"/elsewhere","timestamp":"2026-12-06T12:00:00.000Z"}
+{"type":"message","message":{"role":"user","content":"outside"}}"#,
+        )
+        .unwrap();
+        let recent = list_recent_sessions(&root, &[PathBuf::from("/w/code")], 10);
+        assert_eq!(recent.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["newer", "older"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
