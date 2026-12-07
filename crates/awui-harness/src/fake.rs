@@ -760,6 +760,54 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+            if says_tool {
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-call-1".to_string(),
+                    name: "read".to_string(),
+                    args: serde_json::json!({ "path": "README.md" }),
+                });
+                send(HarnessEvent::ToolUpdate {
+                    tool_call_id: "fake-call-1".to_string(),
+                    output: if big {
+                        "x".repeat(200_000)
+                    } else {
+                        "# Fake README\nhello".to_string()
+                    },
+                    details: None,
+                });
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-call-1".to_string(),
+                    output: if big {
+                        "x".repeat(200_000)
+                    } else {
+                        "# Fake README\nhello".to_string()
+                    },
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if edits {
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-edit-1".to_string(),
+                    name: "edit".to_string(),
+                    // The reference fake's own pair (`editScenario`), which the browser suite asserts
+                    // on line by line.
+                    args: serde_json::json!({
+                        "path": "src/app.ts",
+                        "oldText": "a",
+                        "newText": "b",
+                    }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-edit-1".to_string(),
+                    output: "Edited src/app.ts (+1 -1)".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
             if showcase {
                 for (id, name, args, output, details) in showcase_calls() {
                     send(HarnessEvent::ToolStart {
@@ -1119,54 +1167,6 @@ impl FakeChat {
                     thinking: WIDE_THOUGHT.to_string(),
                     error: None,
                     usage: None,
-                });
-                tokio::time::sleep(chunk_delay()).await;
-            }
-            if says_tool {
-                send(HarnessEvent::ToolStart {
-                    tool_call_id: "fake-call-1".to_string(),
-                    name: "read".to_string(),
-                    args: serde_json::json!({ "path": "README.md" }),
-                });
-                send(HarnessEvent::ToolUpdate {
-                    tool_call_id: "fake-call-1".to_string(),
-                    output: if big {
-                        "x".repeat(200_000)
-                    } else {
-                        "# Fake README\nhello".to_string()
-                    },
-                    details: None,
-                });
-                send(HarnessEvent::ToolEnd {
-                    tool_call_id: "fake-call-1".to_string(),
-                    output: if big {
-                        "x".repeat(200_000)
-                    } else {
-                        "# Fake README\nhello".to_string()
-                    },
-                    is_error: false,
-                    details: None,
-                });
-                tokio::time::sleep(chunk_delay()).await;
-            }
-            if edits {
-                send(HarnessEvent::ToolStart {
-                    tool_call_id: "fake-edit-1".to_string(),
-                    name: "edit".to_string(),
-                    // The reference fake's own pair (`editScenario`), which the browser suite asserts
-                    // on line by line.
-                    args: serde_json::json!({
-                        "path": "src/app.ts",
-                        "oldText": "a",
-                        "newText": "b",
-                    }),
-                });
-                tokio::time::sleep(chunk_delay()).await;
-                send(HarnessEvent::ToolEnd {
-                    tool_call_id: "fake-edit-1".to_string(),
-                    output: "Edited src/app.ts (+1 -1)".to_string(),
-                    is_error: false,
-                    details: None,
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
