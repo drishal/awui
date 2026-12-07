@@ -4628,13 +4628,9 @@ async fn list_rooms(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    // The list route answers an array, as the TypeScript server does.
-    let rooms: Vec<Value> = state
-        .boards()
-        .rooms()
-        .iter()
-        .map(|room| json!({ "id": room.id, "name": room.name, "topic": room.topic, "archived": room.archived, "workspaceId": room.workspace_id, "workspaceName": room.workspace_name, "memberCount": room.members.len() }))
-        .collect();
+    // The list route answers an array of the same rows the overview stream carries: a row
+    // without its `usage` (or status) is one the page cannot draw.
+    let rooms: Vec<Value> = state.boards().rooms().iter().map(|room| state.boards().summary(room)).collect();
     Json(rooms).into_response()
 }
 
