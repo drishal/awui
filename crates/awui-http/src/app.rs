@@ -1854,6 +1854,27 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
         Err(error) => return workspace_refusal(error),
     };
     let chat = state.chats().create(adapter.as_ref(), workspace);
+    // The start screen's own picks apply before any model call, through the same patch a running
+    // chat takes — so a pick the harness refuses refuses the chat, and no chat is left claiming a
+    // model it never got.
+    let mut patch = serde_json::Map::new();
+    for key in ["model", "thinkingLevel", "agent"] {
+        if let Some(value) = body.get(key).and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+            patch.insert(key.to_string(), Value::String(value.to_string()));
+        }
+    }
+    if !patch.is_empty() {
+        if let Err((status, code)) = chat.set_config(&Value::Object(patch)) {
+            chat.dispose("The chosen model, thinking level, or primary agent was refused");
+            state.chats().remove(&chat.chat_id);
+            let message = match code {
+                "busy" => "The agent is busy",
+                "config_rejected" => "The harness refused the choice",
+                _ => "This harness has no such setting",
+            };
+            return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None);
+        }
+    }
     (StatusCode::CREATED, Json(chat.snapshot())).into_response()
 }
 
@@ -2029,12 +2050,49 @@ async fn send_message(
             None,
         );
     }
+    // sendMessageSchema: at most eight raster attachments, each encoded base64 within the 5 MiB
+    // bound. Reject rather than silently strip: otherwise the composer says it sent something the
+    // agent never saw, and a harness's user item would have neither its count nor its references.
+    let images = match body.get("images") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(files)) => {
+            if files.len() > 8 {
+                return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: at most 8 are accepted", None);
+            }
+            let mut refs = Vec::new();
+            for file in files {
+                let (Some(mime), Some(data)) = (
+                    file.get("mimeType").and_then(|v| v.as_str()),
+                    file.get("data").and_then(|v| v.as_str()),
+                ) else {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: every attachment needs mimeType and data", None);
+                };
+                if data.len() < 8 || data.len() > 5 * 1024 * 1024 / 3 * 4 + 4 || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: data must be base64, at most 5 MiB decoded", None);
+                }
+                match crate::image_store::remember_image(mime, data) {
+                    Some(image) => refs.push(image),
+                    None => {
+                        return error_response(
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            "images: only PNG, JPEG, GIF, or WebP attachments are accepted",
+                            None,
+                        );
+                    }
+                }
+            }
+            refs
+        }
+        Some(_) => {
+            return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: must be an array", None);
+        }
+    };
     let mode = body
         .get("mode")
         .and_then(|v| v.as_str())
         .unwrap_or("normal")
         .to_string();
-    // A person ran a turn here: the session joins the unified sidebar's inbox and stays
     // there, so a session found on disk is browsed rather than listed until someone
     // works in it (session-marks.ts's `noteWorked`).
     if let Some(session_id) = chat.session_id() {
@@ -2071,7 +2129,7 @@ async fn send_message(
     // The snapshot a prompt's restore would need is taken before the prompt goes: after it, the
     // files it changed are already the ones a restore would keep.
     chat.checkpoint_before(&text).await;
-    chat.send(text);
+    chat.send_with_images(&text, images);
     // The row's marks travel with it, so an open sidebar places it without a reload.
     state.chats().announce(&chat);
     (
@@ -5510,12 +5568,22 @@ async fn harness_models(
     if let Err(response) = workspace_of(&state, &workspace_id).await {
         return response;
     }
-    // A stand-in harness offers the reference's own model list; a harness this server does
-    // not run offers none, which is the truth and hides the pickers that would choose one.
+    // The start screen needs the same catalog a fresh chat reads: models, levels, the harness's own
+    // default, and the modes a fresh chat may start in. Omitting the last two hides the model name
+    // and the permission chip before any child exists, and Create then cannot apply the pick.
     match state.adapter_for(&id) {
         Some(_) => Json(json!({
             "models": awui_harness::fake::fake_models(),
             "thinkingLevels": awui_harness::fake::fake_thinking_levels(),
+            // The reference fake names its first model and lowest level. The client shows this
+            // default only when that model appears in the list above, so keep both in step.
+            "defaultModel": { "model": "fake/echo", "thinkingLevel": "low" },
+            "permissionModes": [
+                { "id": "default", "label": "Ask first", "description": "Asks before edits and commands", "isDefault": true },
+                { "id": "acceptEdits", "label": "Accept edits", "description": "Edits files without asking; asks before commands" },
+                { "id": "bypass", "label": "Bypass", "description": "Runs everything without asking", "caution": true }
+            ],
+            "defaultPermissionMode": "default",
         }))
         .into_response(),
         None => Json(json!({ "models": [], "thinkingLevels": [] })).into_response(),
