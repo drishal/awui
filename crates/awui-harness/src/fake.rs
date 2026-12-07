@@ -515,23 +515,6 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
-            if showcase {
-                for (id, name, args, output) in showcase_calls() {
-                    send(HarnessEvent::ToolStart {
-                        tool_call_id: id.to_string(),
-                        name: name.to_string(),
-                        args,
-                    });
-                    tokio::time::sleep(chunk_delay()).await;
-                    send(HarnessEvent::ToolEnd {
-                        tool_call_id: id.to_string(),
-                        output: output.to_string(),
-                        is_error: false,
-                        details: None,
-                    });
-                    tokio::time::sleep(chunk_delay()).await;
-                }
-            }
             if bgjob {
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "fake-job-1".to_string(),
@@ -906,27 +889,6 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
-            if edits {
-                send(HarnessEvent::ToolStart {
-                    tool_call_id: "fake-edit-1".to_string(),
-                    name: "edit".to_string(),
-                    // The reference fake's own pair (`editScenario`), which the browser suite asserts
-                    // on line by line.
-                    args: serde_json::json!({
-                        "path": "src/app.ts",
-                        "oldText": "a",
-                        "newText": "b",
-                    }),
-                });
-                tokio::time::sleep(chunk_delay()).await;
-                send(HarnessEvent::ToolEnd {
-                    tool_call_id: "fake-edit-1".to_string(),
-                    output: "Edited src/app.ts (+1 -1)".to_string(),
-                    is_error: false,
-                    details: None,
-                });
-                tokio::time::sleep(chunk_delay()).await;
-            }
             if says_tool {
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "fake-call-1".to_string(),
@@ -953,6 +915,44 @@ impl FakeChat {
                     details: None,
                 });
                 tokio::time::sleep(chunk_delay()).await;
+            }
+            if edits {
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-edit-1".to_string(),
+                    name: "edit".to_string(),
+                    // The reference fake's own pair (`editScenario`), which the browser suite asserts
+                    // on line by line.
+                    args: serde_json::json!({
+                        "path": "src/app.ts",
+                        "oldText": "a",
+                        "newText": "b",
+                    }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-edit-1".to_string(),
+                    output: "Edited src/app.ts (+1 -1)".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if showcase {
+                for (id, name, args, output) in showcase_calls() {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: id.to_string(),
+                        name: name.to_string(),
+                        args,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: id.to_string(),
+                        output: output.to_string(),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                }
             }
             send(HarnessEvent::AssistantStart {
                 model: Some(FAKE_MODEL.to_string()),
