@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+use tokio_stream::StreamExt;
 
 use awui_core::config::{Env, ServerConfig};
 use awui_core::pressure::SharedPressure;
@@ -454,7 +455,7 @@ pub fn build_app(
         .route("/api/chats/{id}/git/stage", post(git_stage))
         .route("/api/chats/{id}/git/unstage", post(git_unstage))
         .route("/api/chats/{id}/git/commit", post(git_commit))
-        .route("/api/chats/{id}/tasks/{taskId}/review", post(task_review))
+        .route("/api/chats/{id}/tasks/{taskId}/review", get(crate::unported_guards::chat_task_review).post(task_review))
         .route("/api/races/{id}/winner", post(race_winner))
         .route("/api/workspaces/{id}/github/push", post(github_push))
         .route("/api/workspaces/{id}/github/pr", post(github_pr_open))
@@ -3357,17 +3358,12 @@ async fn idempotent_run(
         return Ok(next.run(req).await);
     }
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return Err(error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "bad_request",
-                "Request too large",
-                None,
-            ));
-        }
+    let (parts, read) = match read_limited_parts((parts, body), 8 * 1024 * 1024).await {
+        Ok(read) => read,
+        Err(response) => return Err(response),
     };
+    if read.oversized { return Err(too_large(false)); }
+    let bytes = read.bytes;
     let who = if local {
         "local".to_string()
     } else {
@@ -3911,44 +3907,18 @@ async fn unported_response(_state: &AppState, req: Request) -> Response {
             None,
         );
     }
-    if path.starts_with("/api/workspaces/") && path.ends_with("/upload") && method == "POST" {
-        // A raw upload's own bound: the file itself, at most 8 MB.
-        let (_parts, body) = req.into_parts();
-        return match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
-            Ok(_) => not_ported("Uploading a file"),
-            Err(_) => error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "bad_request",
-                "Request too large",
-                None,
-            ),
-        };
-    }
     if route.body {
-        let (parts, body) = req.into_parts();
-        let bytes = match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return error_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "bad_request",
-                    "Request too large",
-                    None,
-                );
-            }
-        };
-        let is_json = parts
-            .headers
+        let is_json = req
+            .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .map(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            })
+            .map(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
             .unwrap_or(false);
+        let bytes = match read_limited(req, 4 * 1024 * 1024).await {
+            Ok(body) if body.oversized => return too_large(false),
+            Ok(body) => body.bytes,
+            Err(response) => return response,
+        };
         if is_json && !bytes.is_empty() {
             match serde_json::from_slice::<serde_json::Value>(&bytes) {
                 Ok(serde_json::Value::Object(_)) => {}
@@ -4598,6 +4568,56 @@ async fn workspace_search(
     }
 }
 
+/// Read a bounded body before returning its size verdict. Returning 413 through axum's
+/// `to_bytes(limit)` leaves the rest unread, and Hyper closes that connection while a
+/// peer is still writing. Consume a finite declared excess instead, within this bound.
+struct ReadBody {
+    bytes: Bytes,
+    oversized: bool,
+}
+
+async fn read_limited_parts(
+    (parts, body): (axum::http::request::Parts, Body),
+    limit: usize,
+) -> Result<(axum::http::request::Parts, ReadBody), Response> {
+    let declared = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if !declared.is_some_and(|length| length <= (limit + 16 * 1024 * 1024) as u64) {
+        // Unknown or plainly excessive input is never drained without a bound.
+        return Err(too_large(true));
+    }
+    let mut stream = body.into_data_stream();
+    let mut retained = Vec::new();
+    let mut oversized = false;
+    while let Some(chunk) = StreamExt::next(&mut stream).await {
+        match chunk {
+            Ok(chunk) => {
+                if !oversized {
+                    oversized = retained.len().saturating_add(chunk.len()) > limit;
+                    if !oversized { retained.extend_from_slice(&chunk); }
+                }
+            }
+            Err(_) => return Err(too_large(true)),
+        }
+    }
+    Ok((parts, ReadBody { bytes: Bytes::from(retained), oversized }))
+}
+
+async fn read_limited(req: Request, limit: usize) -> Result<ReadBody, Response> {
+    let (_parts, read) = read_limited_parts(req.into_parts(), limit).await?;
+    Ok(read)
+}
+
+fn too_large(close: bool) -> Response {
+    let mut response = error_response(StatusCode::PAYLOAD_TOO_LARGE, "bad_request", "Request too large", None);
+    if close {
+        response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
 /// `POST /api/workspaces/{id}/upload?name=`: one new file, at most 8 MB.
 async fn workspace_upload(
     State(state): State<AppState>,
@@ -4619,18 +4639,12 @@ async fn workspace_upload(
             None,
         );
     };
-    let bytes =
-        match axum::body::to_bytes(req.into_body(), awui_core::project::MAX_UPLOAD_BYTES).await {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return error_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "bad_request",
-                    "Request too large",
-                    None,
-                );
-            }
-        };
+    let body = match read_limited(req, awui_core::project::MAX_UPLOAD_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if body.oversized { return too_large(false); }
+    let bytes = body.bytes;
     match awui_core::project::upload(std::path::Path::new(&workspace.path), &name, &bytes).await {
         // `upload` already answers `{ path, bytes }`. Wrapping it again made `path` an object,
         // so a client that builds an `@mention` from it put `@[object Object]` in the draft.
@@ -6350,16 +6364,10 @@ async fn read_json_body(req: Request, limit: usize) -> Result<serde_json::Value,
     if !is_json {
         return Ok(serde_json::Value::Null);
     }
-    let bytes = match axum::body::to_bytes(req.into_body(), limit).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return Err(error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "bad_request",
-                "Request too large",
-                None,
-            ));
-        }
+    let bytes = match read_limited(req, limit).await {
+        Ok(body) if body.oversized => return Err(too_large(false)),
+        Ok(body) => body.bytes,
+        Err(response) => return Err(response),
     };
     if bytes.is_empty() {
         return Ok(serde_json::Value::Null);

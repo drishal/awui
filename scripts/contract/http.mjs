@@ -20,7 +20,9 @@ export function send(baseUrl, path, options = {}) {
   if (payload !== null && body !== undefined && typeof body !== "string" && !Buffer.isBuffer(body) && requestHeaders["Content-Type"] === undefined && requestHeaders["content-type"] === undefined) requestHeaders["Content-Type"] = "application/json";
   if (payload !== null) requestHeaders["Content-Length"] = Buffer.byteLength(payload);
   return new Promise((resolve, reject) => {
+    let replyStarted = false;
     const req = http.request({ hostname: url.hostname, port: Number(url.port) || 80, path: `${url.pathname}${url.search}`, method, headers: requestHeaders }, (res) => {
+      replyStarted = true;
       const chunks = [];
       let size = 0;
       let done = false;
@@ -57,7 +59,13 @@ export function send(baseUrl, path, options = {}) {
       req.destroy(new Error(`request timed out after ${timeout}ms: ${method} ${path}`));
     }, timeout);
     timer.unref?.();
-    req.on("error", reject);
+    req.on("error", (error) => {
+      // A server may reject a body at its size limit before the client finishes
+      // writing. Node reports that write-only EPIPE after the response arrived;
+      // read the actual answer rather than failing the assertion on this race.
+      if (replyStarted && error.code === "EPIPE") return;
+      reject(error);
+    });
     if (payload !== null) req.write(payload);
     req.end();
   }).then((res) => {

@@ -7,6 +7,7 @@
 // whose store is not ported answers its empty shape and says nothing it cannot
 // know: the mesh view reports the mesh as off, and a list whose feature does not
 // exist here is empty because this server never wrote one.
+// The real chat review route also answers the unknown-task read through this module.
 //
 // The chat-scoped routes look the chat up first and answer `chat_not_found`, then
 // their own guard: the contract's sweep disposes its chat before the routes that
@@ -65,7 +66,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chats/{id}/requests/{requestId}/form", get(chat_form))
         .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form))
         .route("/api/chats/{id}/tasks", get(chat_tasks))
-        .route("/api/chats/{id}/tasks/{taskId}/review", get(chat_task_review))
         .route("/api/chats/{id}/tasks/{taskId}/review/diff", get(chat_task_review_diff))
         .route("/api/chats/{id}/tasks/{taskId}/cancel", post(chat_task_action))
         .route("/api/chats/{id}/tasks/{taskId}/review/cleanup", post(chat_task_action))
@@ -364,7 +364,7 @@ async fn chat_tasks(
 }
 
 /// `GET /api/chats/{id}/tasks/{taskId}/review`: an unknown task.
-async fn chat_task_review(
+pub(crate) async fn chat_task_review(
     State(state): State<AppState>,
     axum::extract::Path((id, _task_id)): axum::extract::Path<(String, String)>,
     req: Request,
