@@ -68,6 +68,9 @@ impl Default for FakeAdapter {
 /// (no steering, no rewind, no permission picker, no resume command), as the reference's is.
 fn fake_capabilities(id: &str) -> Capabilities {
     let mut caps = Capabilities::default();
+    // Both stand-ins resume from their session file in the reference; Fake B is the one the
+    // suite switches to for its missing features, this among them.
+    caps.supports_resume_command = id != "fake-b";
     if id == "fake-b" {
         caps.supports_steer = false;
         caps.supports_rewind = false;
@@ -311,6 +314,16 @@ impl Adapter for FakeAdapter {
         held.as_ref()
             .and_then(|sessions| sessions.get(native_id).cloned())
             .unwrap_or_default()
+    }
+    /// The line that resumes this session in the stand-in's own CLI, from its own record: the
+    /// reference fake's `resumeCommand` asks the same of its kept sessions and folder.
+    fn resume_command(&self, cwd: &std::path::Path, native_id: &str) -> Option<Vec<String>> {
+        let (folder, _) = self.meta.lock().ok()?.get(native_id)?.clone();
+        if std::path::Path::new(&folder) != cwd {
+            return None;
+        }
+        let said = self.sessions.lock().ok()?.get(native_id).is_some_and(|items| !items.is_empty());
+        said.then(|| vec![self.id.clone(), "--resume".to_string(), native_id.to_string()])
     }
     fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
         let meta = self.meta.lock().ok().map(|m| m.clone()).unwrap_or_default();

@@ -9,6 +9,7 @@ pub mod attribution;
 pub mod boards;
 pub mod compress;
 pub mod guests;
+pub mod handover;
 pub mod idempotency;
 pub mod invites;
 pub mod network;

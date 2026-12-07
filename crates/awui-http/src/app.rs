@@ -90,6 +90,8 @@ struct Inner {
     handoff_writers: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
     /// Hand-made session orders, by `harnessId:workspaceId`: the sidebar's Move up/down.
     session_orders: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// Sessions handed to a terminal, by the namespaced session id: the resume lock.
+    handovers: crate::handover::Handovers,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
@@ -133,6 +135,7 @@ impl AppState {
         let build = build_id_of(shell.as_deref());
         let guests = GuestStore::open(Some(guests_file_of(&options.config.state_dir)));
         let session_marks = crate::session_marks::SessionMarks::open(&options.config.state_dir);
+        let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         // The reaper the reference starts in its manager: an idle chat with nobody reading it
         // is closed, so a long-lived server does not keep every chat it ever served. Only when
         // a runtime exists — a unit test that builds a state has nothing to schedule on.
@@ -169,6 +172,7 @@ impl AppState {
                 review_threads,
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
+                handovers,
                 presets: std::sync::Mutex::new(loaded_presets),
             }),
         }
@@ -287,6 +291,11 @@ impl AppState {
 
     pub fn prompts(&self) -> &SavedPrompts {
         &self.inner.prompts
+    }
+
+    /// Sessions handed to a terminal, by the namespaced session id.
+    pub fn handovers(&self) -> &crate::handover::Handovers {
+        &self.inner.handovers
     }
 
     pub fn workspaces(&self) -> &Arc<Workspaces> {
@@ -446,8 +455,8 @@ pub fn build_app(
         .route("/api/sessions/browse", get(sessions_browse))
         .route("/api/sessions/preview", get(sessions_preview))
         .route("/api/sessions/resume-command", get(sessions_resume_command))
-        .route("/api/sessions/handover", post(not_portable))
-        .route("/api/sessions/reclaim", post(not_portable))
+        .route("/api/sessions/handover", post(sessions_handover))
+        .route("/api/sessions/reclaim", post(sessions_reclaim))
         .route("/api/prompts", get(list_prompts).post(create_prompt))
         .route("/api/prompts/{id}", axum::routing::delete(delete_prompt))
         .route("/api/themes", get(list_themes))
@@ -1996,6 +2005,14 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
                     "status": "idle",
                     "workspaceId": workspace.id,
                 });
+                // A session handed to a terminal is locked, and no chat here holds it: the
+                // row says so and carries the line, so the sidebar can offer the reclaim.
+                if state.handovers().has(&id) {
+                    row["handover"] = json!(true);
+                    if let Some(command) = state.handovers().get(&id) {
+                        row["handoverCommand"] = json!(command);
+                    }
+                }
                 if let Some(marks) = state.session_marks().json_of(&id)
                     && let (Some(row), Some(marks)) = (row.as_object_mut(), marks.as_object())
                 {
@@ -2247,6 +2264,21 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         Err(error) => return workspace_refusal(error),
     };
     let native = session_id.strip_prefix(&format!("{harness_id}:")).unwrap_or(session_id);
+    // A handover locked this session: resuming here would be the second writer it forbids,
+    // unless the client says it is reclaiming the lock.
+    let reclaiming = body.get("reclaim").and_then(Value::as_bool) == Some(true);
+    if !reclaiming && state.handovers().has(session_id) {
+        let command = state.handovers().get(session_id).unwrap_or_else(|| "its command is no longer retained".to_string());
+        return error_response(
+            StatusCode::CONFLICT,
+            "session_handed",
+            &format!("This session was handed to a terminal ({command}); reclaim it before resuming it here"),
+            None,
+        );
+    }
+    if reclaiming {
+        state.handovers().take(session_id);
+    }
     let history = adapter.history(std::path::Path::new(&workspace.path), native);
     // A harness that replays a loaded session over the wire needs no file read here: its record
     // arrives as events, so an empty history is not a missing session.
@@ -6786,7 +6818,7 @@ async fn sessions_resume_command(State(state): State<AppState>, req: Request) ->
             None,
         );
     };
-    let Some(harness) = harness_by_id(&state, &harness_id) else {
+    let Some(adapter) = state.adapter_for(&harness_id) else {
         return error_response(
             StatusCode::NOT_FOUND,
             "unknown_harness",
@@ -6794,21 +6826,49 @@ async fn sessions_resume_command(State(state): State<AppState>, req: Request) ->
             None,
         );
     };
+    if !adapter.capabilities().supports_resume_command {
+        return error_response(StatusCode::BAD_REQUEST, "unsupported", "This harness has no resume command", None);
+    }
     let workspace = match workspace_of(&state, &workspace_id).await {
         Ok(workspace) => workspace,
         Err(response) => return response,
     };
-    let native = session_id
-        .split_once(':')
-        .map(|(_, native)| native)
-        .unwrap_or(session_id.as_str());
-    let command = format!(
-        "{} --resume {} --cwd {}",
-        harness.id,
-        native,
-        shell_quote(&workspace.path)
-    );
-    Json(json!({ "command": command, "harnessId": harness_id })).into_response()
+    let prefix = format!("{harness_id}:");
+    if !session_id.starts_with(&prefix) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "wrong_harness",
+            "Session belongs to another harness",
+            None,
+        );
+    }
+    let native = session_id.strip_prefix(&prefix).unwrap_or(&session_id);
+    // The adapter's own store is the truth: a session it has nothing saved for has no line,
+    // and an empty one would resume nothing. A handed-over session still resolves here: the
+    // lock is about who writes it, not whether its record exists.
+    let Some(argv) = adapter.resume_command(std::path::Path::new(&workspace.path), native) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_saved",
+            "That session has nothing saved to resume yet",
+            None,
+        );
+    };
+    let command = shell_line(&workspace.path, &argv);
+    // A live chat on this session is a second writer if a terminal joins it: the client says so.
+    let live = state
+        .chats()
+        .list()
+        .into_iter()
+        .any(|chat| chat.harness_id == harness_id && chat.has_session(native));
+    // A previous handover recorded exactly this line: the session is locked against a resume
+    // here until a client says it is reclaiming it.
+    let held = state.handovers().has(&session_id);
+    let mut answer = json!({ "command": command, "live": live, "harnessId": harness_id });
+    if held {
+        answer["held"] = json!(true);
+    }
+    Json(answer).into_response()
 }
 
 fn shell_quote(value: &str) -> String {
@@ -6820,7 +6880,105 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// A route whose work needs a session this port cannot open yet (handover, reclaim).
+/// A word needing no quotes: no spaces, globs, expansions, or quotes in any shell
+/// (`shellWord` in the reference's shell-line.ts).
+fn shell_word(value: &str) -> String {
+    let bare = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '=' | '.' | ',' | '/' | ':' | '@' | '%'));
+    if bare {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+/// Change to `cwd`, then run the command, as one line to paste (`shellLine`).
+fn shell_line(cwd: &str, argv: &[String]) -> String {
+    let words = argv.iter().map(|word| shell_word(word)).collect::<Vec<_>>().join(" ");
+    format!("cd {} && {words}", shell_word(cwd))
+}
+
+/// `POST /api/sessions/handover { harnessId, sessionId, workspaceId }`: record the lock and
+/// close this server's live writer, so only one process writes the session.
+async fn sessions_handover(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let field = |name: &str| body.get(name).and_then(|value| value.as_str()).filter(|text| !text.is_empty());
+    let (Some(harness_id), Some(session_id), Some(workspace_id)) = (field("harnessId"), field("sessionId"), field("workspaceId")) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harnessId, sessionId and workspaceId are required", None);
+    };
+    let prefix = format!("{harness_id}:");
+    let Some(native) = session_id.strip_prefix(&prefix) else {
+        return error_response(StatusCode::BAD_REQUEST, "wrong_harness", "Session belongs to another harness", None);
+    };
+    let Some(adapter) = state.adapter_for(harness_id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
+    };
+    if !adapter.capabilities().supports_resume_command {
+        return error_response(StatusCode::BAD_REQUEST, "unsupported", "This harness cannot hand a session to its own CLI", None);
+    }
+    let workspace = match workspace_of(&state, &workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return error,
+    };
+    let Some(argv) = adapter.resume_command(std::path::Path::new(&workspace.path), native) else {
+        return error_response(StatusCode::NOT_FOUND, "not_saved", "That session has nothing saved to resume yet", None);
+    };
+    let command = shell_line(&workspace.path, &argv);
+    let live = state
+        .chats()
+        .list()
+        .into_iter()
+        .find(|chat| chat.harness_id == harness_id && chat.has_session(native));
+    if let Some(chat) = &live {
+        let status = chat.status().as_str().to_string();
+        if status != "idle" && status != "error" {
+            return error_response(StatusCode::CONFLICT, "busy", "Stop the run before handing this session to the terminal", None);
+        }
+        chat.dispose("Handed to the harness CLI");
+        state.chats().remove(&chat.chat_id);
+    }
+    state.handovers().set(session_id, &command);
+    Json(json!({ "command": command, "live": false })).into_response()
+}
+
+/// `POST /api/sessions/reclaim { harnessId, sessionId }`: take the lock back; the line it
+/// held comes with the answer, so the client can show what took the session over.
+async fn sessions_reclaim(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+        return refusal;
+    }
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let field = |name: &str| body.get(name).and_then(|value| value.as_str()).filter(|text| !text.is_empty());
+    let (Some(harness_id), Some(session_id)) = (field("harnessId"), field("sessionId")) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "harnessId and sessionId are required", None);
+    };
+    if state.adapter_for(&harness_id).is_none() {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
+    }
+    let prefix = format!("{harness_id}:");
+    if !session_id.starts_with(&prefix) {
+        return error_response(StatusCode::BAD_REQUEST, "wrong_harness", "Session belongs to another harness", None);
+    }
+    let native = session_id.strip_prefix(&prefix).unwrap_or(&session_id);
+    let live = state
+        .chats()
+        .list()
+        .into_iter()
+        .any(|chat| chat.harness_id == harness_id && chat.has_session(native));
+    Json(json!({ "command": state.handovers().take(&session_id), "live": live })).into_response()
+}
+
+/// A route whose work needs a session this port cannot open yet.
 async fn not_portable(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;

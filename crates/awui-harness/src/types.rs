@@ -357,6 +357,11 @@ pub trait Adapter: Send + Sync {
     fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {
         Vec::new()
     }
+    /// The argv that resumes this session in the harness's own CLI, when its store holds the
+    /// session for this folder; None when nothing is saved, which the route turns into a 404.
+    fn resume_command(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<Vec<String>> {
+        None
+    }
     /// Project-scoped models and primary agents for a start screen, before a chat exists.
     fn project_catalog(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
     /// The harness's own default model and reasoning level, for those first choices.
