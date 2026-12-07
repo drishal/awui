@@ -476,6 +476,14 @@ impl Board {
                     "canLead": member.can_lead,
                     "consultable": member.consultable,
                     "consultants": member.consultants,
+                    // A stored member is enabled: disabling one is a later feature.
+                    "enabled": true,
+                    "accent": bot.as_ref().and_then(|b| b.accent.clone()),
+                    "harnessId": bot.as_ref().map(|b| b.harness_id.clone()).unwrap_or_default(),
+                    "model": bot.as_ref().and_then(|b| b.model.clone()),
+                    "thinkingLevel": bot.as_ref().and_then(|b| b.thinking_level.clone()),
+                    "role": bot.as_ref().map(|b| b.role.clone()).unwrap_or_default(),
+                    "permissionMode": bot.as_ref().and_then(|b| b.permission_mode.clone()),
                 })
             })
             .collect();

@@ -4755,6 +4755,13 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
                 .unwrap_or_default(),
         });
     }
+    // The editor picks the lead separately from the add order: the member it names is the
+    // one that leads, and nobody else does.
+    if let Some(lead) = body.get("leadBotId").and_then(Value::as_str) {
+        for member in records.iter_mut() {
+            member.can_lead = member.bot_id == lead;
+        }
+    }
     let workspace = match state.workspaces().get(workspace_id).await {
         Ok(workspace) => workspace,
         Err(error) => return workspace_refusal(error),
