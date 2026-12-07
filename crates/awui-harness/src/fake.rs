@@ -836,6 +836,27 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+            if word(&text, "halfdone") {
+                // A command that has streamed some output and waits for a stop: the run is
+                // live until someone ends it.
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-half-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm run build" }),
+                });
+                tokio::time::sleep(chunk_delay() * 2).await;
+                send(HarnessEvent::ToolUpdate {
+                    tool_call_id: "fake-half-1".to_string(),
+                    output: "compiling 1/3\ncompiling 2/3".to_string(),
+                    details: None,
+                });
+                loop {
+                    if run_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
             if word(&text, "stopstuck") {
                 // A stop the harness takes without ever saying the run is over, with a question
                 // open (pi did this once): the run stays running until the chat is disposed.

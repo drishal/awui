@@ -96,6 +96,8 @@ struct Inner {
     project_icons: crate::project_icons::ProjectIcons,
     /// Side chats' durable records (side_chats.rs).
     side_chats: crate::side_chats::SideChats,
+    /// herdr's panes, when the integration is on: its socket, read quietly.
+    herdr: Option<std::sync::Arc<crate::herdr::Herdr>>,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
@@ -142,6 +144,24 @@ impl AppState {
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
         let side_chats = crate::side_chats::SideChats::open(&options.config.state_dir);
+        // The integration follows AWUI_HERDR (the launcher's own switch) then config.yml's
+        // `herdr`; a herdr that is not running answers no panes, which is not an error.
+        let herdr_on = match std::env::var("AWUI_HERDR") {
+            Ok(value) => value != "0",
+            Err(_) => options
+                .user_config
+                .as_ref()
+                .and_then(|read| read.config.herdr)
+                .unwrap_or(true),
+        };
+        let herdr = herdr_on.then(|| {
+            let socket = crate::herdr::socket_path(
+                std::env::var("HERDR_SOCKET_PATH").ok().as_deref(),
+                None,
+                &options.config.home,
+            );
+            std::sync::Arc::new(crate::herdr::Herdr::new(socket))
+        });
         // The reaper the reference starts in its manager: an idle chat with nobody reading it
         // is closed, so a long-lived server does not keep every chat it ever served. Only when
         // a runtime exists — a unit test that builds a state has nothing to schedule on.
@@ -181,6 +201,7 @@ impl AppState {
                 handovers,
                 project_icons,
                 side_chats,
+                herdr,
                 presets: std::sync::Mutex::new(loaded_presets),
             }),
         }
@@ -314,6 +335,11 @@ impl AppState {
     /// Side chats' durable records.
     pub fn side_chats(&self) -> &crate::side_chats::SideChats {
         &self.inner.side_chats
+    }
+
+    /// herdr's panes, when the integration is on.
+    pub fn herdr(&self) -> Option<&std::sync::Arc<crate::herdr::Herdr>> {
+        self.inner.herdr.as_ref()
     }
 
     pub fn workspaces(&self) -> &Arc<Workspaces> {
@@ -1952,6 +1978,10 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         _ => None,
     };
     let mut projects: Vec<WorkspaceInfo> = current.into_iter().collect();
+    let herdr_panes = match state.herdr() {
+        Some(herdr) => herdr.by_session().await,
+        None => std::collections::HashMap::new(),
+    };
     let mut sessions: Vec<serde_json::Value> = Vec::new();
     for chat in state.chats().list() {
         if chat.is_hidden() {
@@ -1984,6 +2014,10 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         // `asking`, and the reference omits the key unless one is pending.
         if !chat.pending_requests().is_empty() {
             row["asking"] = json!(true);
+        }
+        // A session open in a herdr pane is marked, so a person sees where it runs.
+        if let Some(pane) = herdr_panes.get(&session_id) {
+            row["herdr"] = json!({ "paneId": pane.pane_id, "status": pane.status });
         }
         // A chat worked in here belongs in the inbox. The chat's own flag is the live
         // truth, because the session id can change when the harness names it; the mark
@@ -2049,6 +2083,9 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
                     "status": "idle",
                     "workspaceId": workspace.id,
                 });
+                if let Some(pane) = herdr_panes.get(&id) {
+                    row["herdr"] = json!({ "paneId": pane.pane_id, "status": pane.status });
+                }
                 // A session handed to a terminal is locked, and no chat here holds it: the
                 // row says so and carries the line, so the sidebar can offer the reclaim.
                 if state.handovers().has(&id) {
@@ -2318,6 +2355,21 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         Err(error) => return workspace_refusal(error),
     };
     let native = session_id.strip_prefix(&format!("{harness_id}:")).unwrap_or(session_id);
+    // A herdr pane already runs this session's harness: a resume here would write the same
+    // session file from a second process.
+    let asked_anyway = body.get("ignoreHerdr").and_then(Value::as_bool) == Some(true);
+    if !asked_anyway
+        && let Some(herdr) = state.herdr()
+        && let Some(pane) = herdr.by_session().await.get(session_id)
+        && state.chats().live_for(harness_id, native).is_none()
+    {
+        return error_response(
+            StatusCode::CONFLICT,
+            "open_in_herdr",
+            &format!("This session is open in herdr (pane {}, {}): opening it here as well would run a second writer on the same session", pane.pane_id, pane.status),
+            None,
+        );
+    }
     // A handover locked this session: resuming here would be the second writer it forbids,
     // unless the client says it is reclaiming the lock.
     let reclaiming = body.get("reclaim").and_then(Value::as_bool) == Some(true);
@@ -3351,13 +3403,23 @@ async fn herdr_focus(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     }
-    // The integration has no stand-in in this server yet: it is off, exactly as with AWUI_HERDR=0.
-    error_response(
-        StatusCode::NOT_FOUND,
-        "herdr_off",
-        "The herdr integration is turned off",
-        None,
-    )
+    let Some(herdr) = state.herdr() else {
+        return error_response(StatusCode::NOT_FOUND, "herdr_off", "The herdr integration is turned off", None);
+    };
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(pane_id) = body.get("paneId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.chars().count() <= 200) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "paneId: must be a pane id", None);
+    };
+    match herdr.focus(pane_id).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) if error.starts_with("not_running") || error.starts_with("timeout") => {
+            error_response(StatusCode::SERVICE_UNAVAILABLE, "herdr_failed", &format!("herdr: {error}"), None)
+        }
+        Err(error) => error_response(StatusCode::UNPROCESSABLE_ENTITY, "herdr_failed", &format!("herdr: {error}"), None),
+    }
 }
 
 async fn git_stage(
