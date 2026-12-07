@@ -1809,6 +1809,84 @@ async fn set_session_order(State(state): State<AppState>, req: Request) -> Respo
     Json(json!({ "ids": ids })).into_response()
 }
 
+/// Which git repository each project belongs to, its branch, and whether it is the repository's
+/// own working tree: the sidebar groups a repository's projects by it and the hide filter reads
+/// "on the default branch" from it. Two git calls per folder, cached 30 seconds as the reference's
+/// `checkoutOf` caches; a folder outside git has no entry.
+async fn checkouts_json(projects: &[WorkspaceInfo]) -> Value {
+    let mut out = serde_json::Map::new();
+    for workspace in projects {
+        if let Some(checkout) = checkout_of(std::path::Path::new(&workspace.path)).await {
+            out.insert(workspace.id.clone(), checkout);
+        }
+    }
+    Value::Object(out)
+}
+
+type CheckoutCache =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Option<Value>)>>;
+
+fn checkout_cache() -> &'static CheckoutCache {
+    static CACHE: std::sync::OnceLock<CheckoutCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+async fn checkout_of(folder: &std::path::Path) -> Option<Value> {
+    let key = folder.to_string_lossy().to_string();
+    let now = std::time::Instant::now();
+    if let Ok(cache) = checkout_cache().lock()
+        && let Some((at, value)) = cache.get(&key)
+        && now.duration_since(*at) < std::time::Duration::from_secs(30)
+    {
+        return value.clone();
+    }
+    let value = read_checkout(folder).await;
+    if let Ok(mut cache) = checkout_cache().lock() {
+        cache.insert(key, (now, value.clone()));
+    }
+    value
+}
+
+/// `rev-parse` says the common dir and this tree's git dir (their equality is `primary`);
+/// `symbolic-ref` says the branch, and exits 1 with no output on a detached HEAD.
+async fn read_checkout(folder: &std::path::Path) -> Option<Value> {
+    async fn run(folder: &std::path::Path, args: &[&str]) -> Option<(bool, String)> {
+        let output = tokio::process::Command::new("git")
+            .arg("--no-optional-locks")
+            .args(args)
+            .current_dir(folder)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .await
+            .ok()?;
+        Some((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).to_string(),
+        ))
+    }
+    let (ok, dirs) = run(folder, &["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]).await?;
+    if !ok {
+        return None;
+    }
+    let mut lines = dirs.lines().filter(|line| !line.trim().is_empty());
+    let common = lines.next()?.trim().to_string();
+    let own = lines.next()?.trim().to_string();
+    let (_, branch) = run(folder, &["symbolic-ref", "-q", "--short", "HEAD"]).await?;
+    let branch = branch.trim().to_string();
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(common.as_bytes());
+    let repo = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+    Some(json!({
+        "repo": repo.chars().take(16).collect::<String>(),
+        "branch": if branch.is_empty() { Value::Null } else { json!(branch) },
+        "primary": common == own,
+    }))
+}
+
 async fn list_sessions(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
@@ -1939,7 +2017,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         "workspaces": projects,
         "sessions": sessions,
         "errors": [],
-        "checkouts": {},
+        "checkouts": checkouts_json(&projects).await,
         "orders": state.session_orders(),
         "icons": {},
     }))
