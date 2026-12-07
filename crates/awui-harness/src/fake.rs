@@ -413,6 +413,21 @@ impl FakeChat {
                 source,
             });
             send(HarnessEvent::Busy);
+            // The stand-in's own command: a harness reports it without a model call, as the
+            // reference's fake does. Its output is a fenced block, like a command's result.
+            if text.trim() == "/fake-status" {
+                send(HarnessEvent::AssistantStart {
+                    model: Some(FAKE_MODEL.to_string()),
+                });
+                send(HarnessEvent::AssistantEnd {
+                    text: "```text\nfake status: all good\n```".to_string(),
+                    thinking: String::new(),
+                    error: None,
+                    usage: None,
+                });
+                send(HarnessEvent::Settled);
+                return;
+            }
             if ratelimit {
                 let at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

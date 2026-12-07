@@ -500,6 +500,7 @@ pub fn build_app(
         .route("/api/chats/{id}/requests/{requestId}", post(answer_request))
         .route("/api/chats/{id}/config", axum::routing::patch(patch_chat_config))
         .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
+        .route("/api/chats/{id}/rename", post(rename_chat))
         .route("/api/chats/{id}/tools/{toolId}/agents/{runId}", get(subagent_transcript))
         .route("/api/chats/{id}/restart", axum::routing::post(restart_chat))
         .route("/api/chats/{id}/models/refresh", axum::routing::post(chat_models_refresh))
@@ -5866,6 +5867,36 @@ async fn sessions_preview(State(state): State<AppState>, req: Request) -> Respon
 
 /// `PUT /api/chats/{id}/queue`: the whole next steering/follow-up queue.
 /// The harness publishes the accepted queue to every viewer, not just this caller.
+/// `POST /api/chats/{id}/rename { name }`: the title a person gives a chat. The harness's
+/// own session name is not touched; the reducer's title and the sidebar row are.
+async fn rename_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let body = match object_body(req, 4 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(name) = body.get("name").and_then(Value::as_str) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "name: is required", None);
+    };
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "name: must be 1-200 characters", None);
+    }
+    chat.rename(name);
+    state.chats().announce(&chat);
+    Json(json!({ "title": name })).into_response()
+}
+
 async fn change_chat_queue(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
     let body = match object_body(req, 4 * 1024 * 1024 + 4096).await {

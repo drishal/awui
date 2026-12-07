@@ -737,6 +737,19 @@ impl Chat {
             .unwrap_or_default()
     }
 
+    /// Rename the chat: the title a person sees and the sidebar lists. The harness's own
+    /// session may keep its own name; this is awui's title, as the reference's rename is.
+    pub fn rename(&self, name: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.status == Status::Disposed {
+                return;
+            }
+            state.title = name.to_string();
+        }
+        let session_id = self.session_id();
+        self.publish(serde_json::json!({ "type": "title", "title": name, "sessionId": session_id }));
+    }
+
     /// Fill a new chat with a previous transcript: the fork's session starts where
     /// the old one was at that turn, never with its abandoned branch.
     pub fn seed(&self, items: Vec<Value>) {
