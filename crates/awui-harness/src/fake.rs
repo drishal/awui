@@ -401,6 +401,7 @@ impl FakeChat {
         let showcase = word(&text, "showcase");
         // A plan handed over for review, which the page draws as a card rather than a tool row.
         let planned = word(&text, "planned");
+        let ratelimit = word(&text, "ratelimit");
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
                 let _ = tx.send(event);
@@ -412,6 +413,24 @@ impl FakeChat {
                 source,
             });
             send(HarnessEvent::Busy);
+            if ratelimit {
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0)
+                    + 3600;
+                send(HarnessEvent::AssistantStart {
+                    model: Some(FAKE_MODEL.to_string()),
+                });
+                send(HarnessEvent::AssistantEnd {
+                    text: String::new(),
+                    thinking: String::new(),
+                    error: Some(format!("Claude AI usage limit reached|{at}")),
+                    usage: None,
+                });
+                send(HarnessEvent::Settled);
+                return;
+            }
             if fails {
                 // One erroring answer, with no separate notice: the reference folds the
                 // failure into the reply it belongs to.

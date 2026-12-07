@@ -535,6 +535,7 @@ pub fn build_app(
             axum::routing::delete(close_terminal),
         )
         .route("/api/chats/{id}/abort", post(abort_chat))
+        .route("/api/chats/{id}/continue-at", post(continue_at_chat))
         .route("/api/chats/{id}/dispose", post(dispose_chat))
         .route("/api/guests/redeem", post(redeem_guest))
         .route(
@@ -2158,6 +2159,33 @@ async fn abort_chat(
     chat.abort();
     (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response()
 }
+/// `POST /api/chats/{id}/continue-at`: schedule (or cancel with `at: null`) the
+/// carry-on a user asked for after a usage limit resets. The timer is the server's.
+async fn continue_at_chat(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match object_body(req, 4096).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let at = match body.get("at") {
+        Some(Value::Null) | None => None,
+        Some(value) => match value.as_i64() {
+            Some(at) => Some(at),
+            None => return error_response(StatusCode::BAD_REQUEST, "bad_continue", "at must be an epoch in milliseconds or null", None),
+        },
+    };
+    let chat = match chat_or_404(&state, &id) { Ok(chat) => chat, Err(response) => return response };
+    match chat.schedule_continue(at) {
+        Ok(set) => Json(json!({ "ok": true, "continueAt": set.map(serde_json::Value::from).unwrap_or(Value::Null) })).into_response(),
+        Err((410, code)) => error_response(StatusCode::GONE, code, "This chat was closed", None),
+        Err((_, code)) => error_response(StatusCode::BAD_REQUEST, code, "That time has passed or is further away than a month", None),
+    }
+}
+
 
 /// `POST /api/chats/{id}/dispose`: close the chat; its session file stays.
 async fn dispose_chat(

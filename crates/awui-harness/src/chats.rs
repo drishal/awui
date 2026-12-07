@@ -14,6 +14,9 @@ use crate::types::{Capabilities, HarnessEvent, StepUsage};
 
 /// The event log's capacity: how far behind a reconnecting client may fall.
 const LOG_CAPACITY: usize = 4096;
+/// What goes when a usage limit resets: the harness carries on from the cut
+/// (`CONTINUE_TEXT` in the reference's own `shared/limit-stop.ts`).
+const CONTINUE_TEXT: &str = "Continue from where you stopped.";
 /// A call's output and arguments, as `agent-events.ts` bounds them.
 const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
 const MAX_TOOL_ARGS_CHARS: usize = 4_000;
@@ -88,6 +91,9 @@ struct State {
     /// not send a second `item` frame; a later harness session replay must still reveal its prompt.
     published_prompts: std::collections::BTreeSet<String>,
     usage: Option<Value>,
+    /// The user's scheduled carry-on after a usage limit resets. The timer lives on
+    /// the chat, so it fires with no viewer attached; null means none.
+    continue_at: Option<i64>,
     disposed_reason: Option<String>,
 }
 
@@ -383,6 +389,56 @@ impl Chat {
             .unwrap_or_default();
         self.publish(serde_json::json!({ "type": "checkpoints", "turns": turns }));
     }
+    /// Schedule (or cancel with `None`) the carry-on a user asked for after a usage
+    /// limit resets. The timer is the server's, so it fires with no viewer attached;
+    /// any prompt of the user's own, a stop, or a close calls it off.
+    pub fn schedule_continue(self: &Arc<Self>, at: Option<i64>) -> Result<Option<i64>, (u16, &'static str)> {
+        if self.status() == Status::Disposed { return Err((410, "chat_closed")); }
+        if let Some(at) = at {
+            if at <= now_ms() { return Err((400, "bad_continue")); }
+            if at > now_ms() + 24 * 86_400_000 { return Err((400, "bad_continue")); }
+        }
+        self.clear_continue(false);
+        if let Some(at) = at {
+            if let Ok(mut state) = self.state.lock() { state.continue_at = Some(at); }
+            let chat = Arc::clone(self);
+            tokio::spawn(async move {
+                let wait = (at - now_ms()).max(0) as u64;
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                // The appointment may have moved or been called off while this slept.
+                let still = chat.state.lock().ok().and_then(|state| state.continue_at);
+                if still != Some(at) { return; }
+                chat.run_continue(at);
+            });
+        }
+        let set = self.state.lock().ok().and_then(|state| state.continue_at);
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        Ok(set)
+    }
+
+    /// The appointment fired: continue from where the run stopped, unless the chat
+    /// has moved on. A clock that moved back waits again rather than continue early.
+    fn run_continue(self: &Arc<Self>, at: i64) {
+        if now_ms() < at {
+            let _ = self.schedule_continue(Some(at));
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() { state.continue_at = None; }
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        let status = self.status();
+        if status != Status::Idle && status != Status::Error { return; }
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        self.send_as(CONTINUE_TEXT, None);
+    }
+
+    /// Drop a scheduled continuation, telling the clients when one was pending.
+    fn clear_continue(&self, notify: bool) {
+        let pending = self.state.lock().ok().and_then(|state| state.continue_at).is_some();
+        if let Ok(mut state) = self.state.lock() { state.continue_at = None; }
+        if pending && notify {
+            self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+        }
+    }
 
     pub fn send_as(&self, text: &str, source: Option<&'static str>) {
         self.ran_here.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -402,6 +458,13 @@ impl Chat {
             state.status = Status::Running;
             state.run_started_at = Some(now_ms());
             state.talked_at = now_ms();
+            // The user's own prompt takes the place of a scheduled continuation.
+            let had = state.continue_at.is_some();
+            state.continue_at = None;
+            drop(state);
+            if had {
+                self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+            }
         }
         // The prompt is recorded here, by the chat that sent it: a harness that echoes it back
         // would otherwise be the only record, and one that does not would leave no row at all.
@@ -442,8 +505,10 @@ impl Chat {
         self.live.prompt(text.to_string(), source);
     }
 
-    /// Abort the run: the scripted answer stops and the chat settles.
+    /// Abort the run: the scripted answer stops and the chat settles. A stop calls
+    /// off a continuation the user scheduled, as the reference's own stop does.
     pub fn abort(&self) {
+        self.clear_continue(true);
         if let Ok(mut state) = self.state.lock()
             && state.status == Status::Running
         {
@@ -511,6 +576,8 @@ impl Chat {
     }
 
     pub fn dispose(&self, reason: &str) {
+        // A closed chat keeps no timer.
+        self.clear_continue(false);
         if let Ok(mut state) = self.state.lock() {
             state.status = Status::Disposed;
             state.disposed_reason = Some(reason.to_string());
@@ -1384,7 +1451,7 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
                 .unwrap_or_default(),
             "chain": [],
             "chainPaused": null,
-            "continueAt": null,
+            "continueAt": self.state.lock().ok().and_then(|state| state.continue_at).map(serde_json::Value::from).unwrap_or(Value::Null),
             "viewers": self.viewers(),
             "generation": 1,
             "lastEventId": last_event_id,
@@ -1640,6 +1707,7 @@ impl Chats {
                 expected_echo: None,
                 published_prompts: std::collections::BTreeSet::new(),
                 usage: None,
+                continue_at: None,
                 disposed_reason: None,
             }),
             log: Mutex::new(Log {
@@ -2382,6 +2450,53 @@ mod tests {
         assert_eq!(chat.snapshot()["queue"],json!({"steering":[],"followUp":[]}));
         assert!(chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some("edited")));
         assert!(!chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some("two")));
+    }
+    #[tokio::test]
+    async fn a_scheduled_continue_fires_and_a_prompt_calls_it_off() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        chat.send("fail here");
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(4);
+        while chat.status()==Status::Running && std::time::Instant::now()<deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // A past time is refused; a near one is set and then cancelled by the user's own prompt.
+        assert!(chat.schedule_continue(Some(now_ms()-1)).is_err());
+        let at = now_ms()+250;
+        assert_eq!(chat.schedule_continue(Some(at)).unwrap(), Some(at));
+        assert_eq!(chat.snapshot()["continueAt"],serde_json::Value::from(at));
+        chat.send("my own prompt");
+        for _ in 0..200 {
+            if chat.snapshot()["continueAt"] == Value::Null && chat.status()==Status::Idle { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(chat.snapshot()["continueAt"],Value::Null);
+        assert!(chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some("my own prompt")));
+        assert!(!chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some(CONTINUE_TEXT)));
+    }
+
+    #[tokio::test]
+    async fn a_fired_continue_sends_the_cut_text_when_idle() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        let at = now_ms()+180;
+        assert_eq!(chat.schedule_continue(Some(at)).unwrap(), Some(at));
+        for _ in 0..250 {
+            if chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some(CONTINUE_TEXT)) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some(CONTINUE_TEXT)));
+        assert_eq!(chat.snapshot()["continueAt"],Value::Null);
+        // A stop calls off a later appointment too.
+        let later = now_ms()+400;
+        let _ = chat.schedule_continue(Some(later));
+        assert_eq!(chat.snapshot()["continueAt"],serde_json::Value::from(later));
+        chat.abort();
+        for _ in 0..100 {
+            if chat.snapshot()["continueAt"] == Value::Null { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(chat.snapshot()["continueAt"],Value::Null);
     }
     async fn a_prompt_becomes_a_user_item_and_an_answer() {
         let chats = Chats::new();
