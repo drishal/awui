@@ -1246,6 +1246,168 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+            if word(&text, "noticefold") {
+                // Work, a reply, an extension's notice, then a second reply: the notice's
+                // stretch holds no tool, so it draws inline rather than as an empty fold card.
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-notice-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "sleep 1" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-notice-1".to_string(),
+                    output: String::new(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                for (part, text) in [("First reply, then the notice.", true), ("Second reply, after the notice.", false)] {
+                    send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                    for chunk in chunks(part, 8) {
+                        tokio::time::sleep(chunk_delay()).await;
+                        send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                    }
+                    send(HarnessEvent::AssistantEnd {
+                        text: part.to_string(),
+                        thinking: String::new(),
+                        error: None,
+                        usage: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    if text {
+                        send(HarnessEvent::ExtensionMessage {
+                            level: NoticeLevel::Info,
+                            title: "Kendex background tasks:event".to_string(),
+                            text: "Background task bg-1 finished.".to_string(),
+                            detail: "Background task bg-1 finished.\nCommand: npm run e2e".to_string(),
+                            markdown: false,
+                        });
+                        tokio::time::sleep(chunk_delay()).await;
+                    }
+                }
+            }
+            if word(&text, "afterreply") {
+                // The answer, then a call after it: the work keeps its place below the reply.
+                let answer = "The answer comes first.\n\nThen the agent keeps working.";
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks(answer, 8) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: answer.to_string(),
+                    thinking: String::new(),
+                    error: None,
+                    usage: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-after-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm run lint" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-after-1".to_string(),
+                    output: "clean".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::Settled);
+                return;
+            }
+            if word(&text, "codethought") {
+                // A thought whose first line carries inline code, so the folded preview's chips
+                // match the opened body's.
+                for (command, output) in [("grep -c '= {' flake.nix", "26"), ("nix eval .#inputs --apply builtins.length", "27")] {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: format!("fake-code-{}", command.len()),
+                        name: "bash".to_string(),
+                        args: serde_json::json!({ "command": command }),
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: format!("fake-code-{}", command.len()),
+                        output: output.to_string(),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    if command.starts_with("grep") {
+                        let thought = "`nixpkgs-master.url = ...` is a one-liner — my grep for `= {` missed it. So total = 26 + 1 = 27.\n\nLet me verify with a count.";
+                        send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                        for chunk in chunks(thought, 8) {
+                            tokio::time::sleep(chunk_delay()).await;
+                            send(HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: chunk });
+                        }
+                        send(HarnessEvent::AssistantEnd {
+                            text: String::new(),
+                            thinking: thought.to_string(),
+                            error: None,
+                            usage: None,
+                        });
+                        tokio::time::sleep(chunk_delay()).await;
+                    }
+                }
+            }
+            if word(&text, "moaref") {
+                send(HarnessEvent::ExtensionStatus {
+                    key: "fake:status".to_string(),
+                    text: Some("MoA · 1/2 references done".to_string()),
+                });
+                send(HarnessEvent::ExtensionMessage {
+                    level: NoticeLevel::Info,
+                    title: "MoA · opencode-go:glm-5.3-flash (1/2)".to_string(),
+                    text: "MoA reference advice from opencode-go:glm-5.3-flash".to_string(),
+                    detail: "## Advice one\n\nUse `cache` for repeats.".to_string(),
+                    markdown: true,
+                });
+                send(HarnessEvent::ExtensionMessage {
+                    level: NoticeLevel::Info,
+                    title: "MoA · opencode-go:deepseek-v4.1-flash (2/2)".to_string(),
+                    text: "MoA reference advice from opencode-go:deepseek-v4.1-flash".to_string(),
+                    detail: "- fast\n- cheap".to_string(),
+                    markdown: true,
+                });
+                send(HarnessEvent::ExtensionStatus {
+                    key: "fake:status".to_string(),
+                    text: None,
+                });
+            }
+            if word(&text, "todolist") {
+                let last = if word(&text, "finished") { "completed" } else if word(&text, "tail") { "in_progress" } else { "pending" };
+                let moved = if last == "pending" { 2 } else { 3 };
+                let moved_status = if last == "pending" { "in_progress" } else { last };
+                let tasks = serde_json::json!([
+                    { "id": 1, "subject": "Read the tool card", "status": "completed" },
+                    { "id": 2, "subject": "Draw the reason inline", "status": if last == "pending" { "in_progress" } else { "completed" } },
+                    { "id": 3, "subject": "Run the suite", "status": last }
+                ]);
+                if let Ok(mut held) = todos.lock() {
+                    *held = tasks.as_array().map(|list| list.iter().filter_map(|task| {
+                        Some(TodoItem {
+                            text: task.get("subject")?.as_str()?.to_string(),
+                            status: task.get("status")?.as_str()?.to_string(),
+                            phase: None,
+                        })
+                    }).collect()).unwrap_or_default();
+                }
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-todolist-1".to_string(),
+                    name: "todo".to_string(),
+                    args: serde_json::json!({ "action": "update", "id": moved, "status": moved_status }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-todolist-1".to_string(),
+                    output: format!("Updated #{moved} (pending → {moved_status})"),
+                    is_error: false,
+                    details: Some(serde_json::json!({ "action": "update", "params": { "action": "update", "id": moved, "status": moved_status }, "tasks": tasks, "nextId": 4 })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
             if bloat {
                 bloat_turns.fetch_add(70, std::sync::atomic::Ordering::Relaxed);
             }
