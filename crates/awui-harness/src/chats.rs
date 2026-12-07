@@ -8,11 +8,15 @@ use tokio::sync::broadcast;
 
 use awui_core::workspaces::WorkspaceInfo;
 
-use crate::fake::{FAKE_MODEL, FakeAdapter, FakeChat};
+use crate::fake::{FAKE_MODEL, FakeAdapter};
+use crate::types::{Adapter, LiveChat};
 use crate::types::{Capabilities, HarnessEvent, StepUsage};
 
 /// The event log's capacity: how far behind a reconnecting client may fall.
 const LOG_CAPACITY: usize = 4096;
+/// A call's output and arguments, as `agent-events.ts` bounds them.
+const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
+const MAX_TOOL_ARGS_CHARS: usize = 4_000;
 /// Subscribers are dropped when they fall this far behind; they then take a snapshot.
 const BROADCAST_CAPACITY: usize = 1024;
 
@@ -56,9 +60,30 @@ struct State {
     session_id: Option<String>,
     title: String,
     run_started_at: Option<i64>,
+    /// When this chat was last worked in, in milliseconds. A session list orders by it,
+    /// so it must be the chat's own time rather than the moment the list is built.
+    talked_at: i64,
     next_item: u64,
+    /// The item an open assistant reply streams into. It does not exist until the
+    /// reply says something: a run that answers nothing leaves no empty bubble.
     stream_item: Option<usize>,
+    /// The model `assistant_start` named, so the item it creates later carries it.
+    current_model: Option<String>,
+    /// The mode the composer's permission picker shows, and the thinking level beside it. Held here
+    /// because a change must survive the next snapshot, not only the frame that announced it.
+    permission_mode: String,
+    thinking_level: String,
+    /// The harness's queue: steering for this run, follow-ups for the next.
+    queue: (Vec<String>, Vec<String>),
+    /// The harness's own status lines, by key: a provider wait, a retry, a compaction.
+    extension_status: std::collections::BTreeMap<String, String>,
+    /// The last context reading (what the ring draws) and the recent ones (the sparkline).
+    context: Option<Value>,
+    context_history: Vec<Value>,
     pending: Vec<Value>,
+    /// The prompt this chat just sent, waiting for a harness that echoes it back. ACP agents do
+    /// (Grok's own does), and the echo must not become a second row: the person said it once.
+    expected_echo: Option<String>,
     usage: Option<Value>,
     disposed_reason: Option<String>,
 }
@@ -69,17 +94,59 @@ struct Log {
     next: u64,
 }
 
+/// Whether a stream's cursor still sits inside the replay window (chat.ts's `canReplay`):
+/// not past the newest event, and no older than the oldest frame kept — a cursor one
+/// before the oldest has seen every frame the log dropped.
+fn in_window(log: &Log, last: u64) -> bool {
+    let oldest = log
+        .frames
+        .front()
+        .map_or(log.next.saturating_add(1), |frame| frame.id);
+    last <= log.next && last.saturating_add(1) >= oldest
+}
+
 /// One conversation with an adapter's session.
-#[derive(Debug)]
 pub struct Chat {
     pub chat_id: String,
     pub harness_id: String,
     pub workspace: WorkspaceInfo,
     capabilities: Capabilities,
-    live: FakeChat,
+    /// The open chat behind the registry's trait: the stand-in today, a real child tomorrow.
+    live: Box<dyn LiveChat>,
     state: Mutex<State>,
     log: Mutex<Log>,
     tx: broadcast::Sender<Frame>,
+    /// A person ran a turn in this chat through this server. The sidebar lists such a
+    /// session; one found on disk is browsed instead until someone works in it.
+    ran_here: std::sync::atomic::AtomicBool,
+    /// When this chat last had activity or a reader: the idle reaper's own clock.
+    last_seen: std::sync::atomic::AtomicI64,
+    /// The overview stream this chat announces its own status changes on, so a sidebar
+    /// stops drawing a finished run as running.
+    overview: Option<Arc<OverviewSink>>,
+    /// File checkpoints, when the server keeps them: a snapshot before each prompt.
+    pub checkpoints: Option<Arc<crate::checkpoints::ChatCheckpoints>>,
+    /// Whether a model refresh was taken since this chat opened.
+    refreshed: std::sync::atomic::AtomicBool,
+    /// The viewer count clients were last told, and whether a debounce is already running.
+    viewers_said: std::sync::atomic::AtomicUsize,
+    viewers_timer: std::sync::atomic::AtomicBool,
+}
+
+/// A v4-shaped uuid: 16 random bytes with the version and variant bits set.
+pub fn uuid_v4() -> String {
+    let mut bytes: [u8; 16] = rand::random();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 fn now_ms() -> i64 {
@@ -90,6 +157,35 @@ fn now_ms() -> i64 {
 }
 
 /// A new item id: the chat's name plus a counter, unique inside the log.
+/// What an answer says in words, as the reference's `describeAnswer` does: the option's own text
+/// for a choice, and approved/denied for a yes-or-no card.
+/// How a request's answer is recorded, in the reference's own words — a client draws this exactly
+/// as it stands, so the capitalisation and the quotes are part of the contract.
+fn describe_answer(request: &Value, answer: &Value) -> String {
+    match answer.get("kind").and_then(|kind| kind.as_str()) {
+        Some("cancel") => "Dismissed".to_string(),
+        Some("select") => {
+            let value = answer.get("value").and_then(|value| value.as_str()).unwrap_or("");
+            format!("Chose \u{201c}{value}\u{201d}")
+        }
+        Some("form") => "Submitted".to_string(),
+        Some("confirm") => {
+            if answer.get("confirmed").and_then(|confirmed| confirmed.as_bool()) == Some(true) {
+                "Approved".to_string()
+            } else {
+                "Denied".to_string()
+            }
+        }
+        _ => {
+            if request.get("kind").and_then(|kind| kind.as_str()) == Some("editor") {
+                "Edited".to_string()
+            } else {
+                "Answered".to_string()
+            }
+        }
+    }
+}
+
 fn item_id(chat_id: &str, counter: u64) -> String {
     format!("{chat_id}-i{counter}")
 }
@@ -126,8 +222,130 @@ impl Chat {
         self.send_as(text, None);
     }
 
+    /// When this chat was last worked in, in milliseconds.
+    pub fn talked_at(&self) -> i64 {
+        self.state.lock().map(|state| state.talked_at).unwrap_or(0)
+    }
+
+    /// Whether a person ran a turn in this chat here: its session belongs in the inbox.
+    pub fn ran_here(&self) -> bool {
+        self.ran_here.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// A prompt the person did not type here (an owner released a guest's message).
+    /// Take the next queued prompt, if any, as a turn of its own: steering first, then follow-ups.
+    /// Only an idle chat does this, so a settle that arrives while another turn runs is ignored.
+    fn drain_queue(&self) {
+        if self.status() != Status::Idle {
+            return;
+        }
+        let next = {
+            let Ok(mut state) = self.state.lock() else { return };
+            if !state.queue.0.is_empty() {
+                Some((state.queue.0.remove(0), state.queue.1.clone(), Vec::new()))
+            } else if !state.queue.1.is_empty() {
+                let text = state.queue.1.remove(0);
+                Some((text, Vec::new(), state.queue.1.clone()))
+            } else {
+                None
+            }
+        };
+        let Some((text, steering, follow_up)) = next else { return };
+        self.publish(json!({ "type": "queue", "queue": { "steering": steering, "followUp": follow_up } }));
+        self.send_as(&text, None);
+    }
+
+    /// Send a prompt in one of the modes a client may ask for. A mode the chat cannot take is
+    /// refused with the reference's own codes, so the page can word the refusal.
+    pub fn send_mode(&self, text: &str, mode: &str) -> Result<(), (u16, &'static str)> {
+        let capabilities = &self.capabilities;
+        let running = matches!(self.status(), Status::Running);
+        match mode {
+            "steer" => {
+                if !capabilities.supports_steer {
+                    return Err((400, "unsupported"));
+                }
+                if !running {
+                    return Err((409, "not_running"));
+                }
+                if !self.live.steer(text.to_string()) {
+                    return Err((400, "unsupported"));
+                }
+                Ok(())
+            }
+            "followUp" => {
+                if !capabilities.supports_follow_up {
+                    return Err((400, "unsupported"));
+                }
+                if !running {
+                    return Err((409, "not_running"));
+                }
+                if !self.live.follow_up(text.to_string()) {
+                    return Err((400, "unsupported"));
+                }
+                Ok(())
+            }
+            "stopAndSend" => {
+                if running {
+                    self.abort();
+                }
+                self.send_as(text, None);
+                Ok(())
+            }
+            _ => {
+                if running {
+                    return Err((409, "busy"));
+                }
+                self.send_as(text, None);
+                Ok(())
+            }
+        }
+    }
+
+    /// The slash commands the harness offers, as the chat's own list.
+    pub fn commands(&self) -> Vec<Value> {
+        self.live.commands()
+    }
+
+    /// Re-read the models the harness offers and say the config that follows.
+    pub fn refresh_models(&self) -> Value {
+        if self.live.refresh_models() {
+            self.refreshed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let config = self.config_json();
+        self.publish(json!({ "type": "config", "config": config.clone() }));
+        config
+    }
+
+    /// Take the checkpoint a prompt is about to need. A chat with no checkpoints does nothing.
+    pub async fn checkpoint_before(&self, text: &str) {
+        if let Some(checkpoints) = &self.checkpoints {
+            checkpoints.before_prompt(text).await;
+        }
+    }
+
+    /// The prompt was recorded as a user turn: give its snapshot to that turn. A command's own
+    /// turn takes none — the harness never ran it.
+    fn tie_checkpoint(&self, text: &str, command: bool) {
+        let Some(checkpoints) = &self.checkpoints else { return };
+        let ordinal = self
+            .state
+            .lock()
+            .map(|state| state.items.iter().filter(|item| item.get("kind").and_then(|k| k.as_str()) == Some("user")).count() as u32)
+            .unwrap_or(0);
+        checkpoints.on_user_turn(text, command, ordinal);
+        // The page keeps its own copy of the turns: without this frame a chat opened before its
+        // first prompt would offer no timeline until it was reloaded.
+        let turns: Vec<Value> = checkpoints
+            .points()
+            .as_array()
+            .map(|points| points.iter().filter_map(|p| p.get("turn").cloned()).collect())
+            .unwrap_or_default();
+        self.publish(serde_json::json!({ "type": "checkpoints", "turns": turns }));
+    }
+
     pub fn send_as(&self, text: &str, source: Option<&'static str>) {
+        self.ran_here.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
                 return;
@@ -143,10 +361,40 @@ impl Chat {
             }
             state.status = Status::Running;
             state.run_started_at = Some(now_ms());
+            state.talked_at = now_ms();
         }
+        // The prompt is recorded here, by the chat that sent it: a harness that echoes it back
+        // would otherwise be the only record, and one that does not would leave no row at all.
+        // The echo itself is dropped below.
+        let user_item = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.next_item += 1;
+            let id = item_id(&self.chat_id, state.next_item);
+            state.expected_echo = Some(text.to_string());
+            let mut item = serde_json::json!({
+                "kind": "user",
+                "id": id,
+                "text": text,
+                "at": now_ms(),
+            });
+            if let Some(source) = source {
+                item["source"] = serde_json::Value::String(source.to_string());
+            }
+            item
+        };
+        self.push_item(user_item.clone());
+        self.publish(serde_json::json!({ "type": "item", "item": user_item }));
+        // A slash command is a turn of the chat's own, not work the harness ran.
+        let command = text.trim_start().starts_with('/');
+        self.tie_checkpoint(text, command);
         let title = self.title();
         let session_id = self.session_id();
-        self.publish(json!({ "type": "status", "status": "running", "runStartedAt": now_ms() }));
+        // The stream reports the run's own start instant, not a fresh one: the snapshot and
+        // the event must name the same moment, or a client comparing a prompt's time with
+        // `runStartedAt` decides the live turn belongs to a different run.
+        self.publish(json!({ "type": "status", "status": "running", "runStartedAt": self.state.lock().ok().and_then(|state| state.run_started_at) }));
         self.publish(json!({ "type": "title", "title": title, "sessionId": session_id }));
         self.live.prompt(text.to_string(), source);
     }
@@ -163,6 +411,62 @@ impl Chat {
         self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": null }));
     }
 
+    /// A line in this chat's transcript that no harness said: a server-side event the person
+    /// must read, worded by whoever knows what happened (a handoff's own account).
+    pub fn note(&self, text: &str, chat_id: Option<&str>) {
+        let id = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.next_item += 1;
+            item_id(&self.chat_id, state.next_item)
+        };
+        let mut item = json!({
+            "kind": "notice",
+            "id": id,
+            "level": "info",
+            "text": text,
+            "at": now_ms(),
+        });
+        if let Some(chat_id) = chat_id {
+            item["chatId"] = json!(chat_id);
+        }
+        self.push_item(item.clone());
+        self.publish(json!({ "type": "item", "item": item }));
+    }
+
+    /// How many streams hold this chat open right now.
+    pub fn viewers(&self) -> usize {
+        self.tx.receiver_count()
+    }
+
+    /// Say the subscriber count a second after it last changed, and only when it ended up different
+    /// from what clients were told (`noteViewers` in the reference). A page reload opens its new
+    /// stream before it closes the old one, so an immediate frame would read as one person too many.
+    pub fn note_viewers(self: &Arc<Self>) {
+        if self.viewers_said.load(std::sync::atomic::Ordering::SeqCst) == self.viewers() {
+            return;
+        }
+        if self.viewers_timer.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let chat = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            chat.viewers_timer.store(false, std::sync::atomic::Ordering::SeqCst);
+            let count = chat.viewers();
+            if chat.viewers_said.swap(count, std::sync::atomic::Ordering::SeqCst) == count {
+                return;
+            }
+            chat.publish(json!({ "type": "viewers", "viewers": count }));
+        });
+    }
+
+    /// When this chat last had activity or a reader, in milliseconds.
+    pub fn last_seen(&self) -> i64 {
+        self.last_seen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn dispose(&self, reason: &str) {
         if let Ok(mut state) = self.state.lock() {
             state.status = Status::Disposed;
@@ -172,25 +476,132 @@ impl Chat {
         self.publish(json!({ "type": "disposed", "reason": reason }));
     }
 
-    /// Every log entry after `last` (all of them when it is unknown), then the live stream.
-    pub fn subscribe(&self, last: Option<u64>) -> (Vec<Frame>, broadcast::Receiver<Frame>) {
-        let replay = {
-            let log = self.log.lock().ok();
-            match (log, last) {
-                (Some(log), Some(last)) => log
-                    .frames
-                    .iter()
-                    .filter(|frame| frame.id > last)
-                    .cloned()
-                    .collect(),
-                (Some(log), None) => log.frames.iter().cloned().collect(),
-                (None, _) => Vec::new(),
+    /// The frames a stream resumes from, the live stream, and whether `last` was a cursor
+    /// still inside the replay window. A cursor that is not (no cursor at all, one past the
+    /// newest event, or one older than the window) replays nothing: the caller sends a fresh
+    /// snapshot instead, which stands for every frame before it.
+    pub fn subscribe(&self, last: Option<u64>) -> (Vec<Frame>, broadcast::Receiver<Frame>, bool) {
+        self.last_seen.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+        let (replay, resumable) = {
+            let Ok(log) = self.log.lock() else {
+                return (Vec::new(), self.tx.subscribe(), false);
+            };
+            match last {
+                Some(last) if in_window(&log, last) => (
+                    log.frames
+                        .iter()
+                        .filter(|frame| frame.id > last)
+                        .cloned()
+                        .collect(),
+                    true,
+                ),
+                Some(_) => (Vec::new(), false),
+                None => (log.frames.iter().cloned().collect(), false),
             }
         };
-        (replay, self.tx.subscribe())
+        (replay, self.tx.subscribe(), resumable)
     }
 
     /// A chat's items as they are now (a fork seeds a new session with them).
+    /// The requests waiting on a person: what the snapshot's `pending` carries.
+    pub fn pending_requests(&self) -> Vec<Value> {
+        self.state.lock().map(|state| state.pending.clone()).unwrap_or_default()
+    }
+
+    /// Answer one of the harness's requests. The outcome is what the reference's route returns:
+    /// the option the person picked, or approved/denied for a yes-or-no card.
+    ///
+    /// A request that is no longer pending is refused rather than answered twice — the harness
+    /// has moved on, and a second answer would be sent to a child that is not waiting.
+    /// Change what the composer may change: a permission mode mid-run, the rest only at rest.
+    ///
+    /// The rules are the reference's (`setConfig`): a busy run refuses a model, thinking level or
+    /// agent change with `409 busy`; a harness that declares no such setting is `400 unsupported`;
+    /// a mode the chat does not offer is `400 unsupported` too, rather than stored and ignored.
+    pub fn set_config(&self, patch: &Value) -> Result<Value, (u16, &'static str)> {
+        let idle = matches!(self.status(), Status::Idle | Status::Error);
+        let wants_model = patch.get("model").is_some();
+        let wants_thinking = patch.get("thinkingLevel").is_some();
+        if !idle && (wants_model || wants_thinking) {
+            return Err((409, "busy"));
+        }
+        if wants_thinking && !self.capabilities.supports_thinking_level {
+            return Err((400, "unsupported"));
+        }
+        let mut changed_mode = false;
+        if let Some(mode) = patch.get("permissionMode").and_then(Value::as_str) {
+            if !self.capabilities.supports_permission_mode {
+                return Err((400, "unsupported"));
+            }
+            if !self.permission_modes().iter().any(|id| id == mode) {
+                return Err((400, "unsupported"));
+            }
+            if let Ok(mut state) = self.state.lock() {
+                state.permission_mode = mode.to_string();
+            }
+            changed_mode = true;
+        }
+        if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
+            if let Ok(mut state) = self.state.lock() {
+                state.thinking_level = level.to_string();
+            }
+        }
+        if let Some(model) = patch.get("model").and_then(Value::as_str) {
+            if let Ok(mut state) = self.state.lock() {
+                state.current_model = Some(model.to_string());
+            }
+        }
+        if changed_mode && !self.live.set_permission_mode(patch.get("permissionMode").and_then(Value::as_str).unwrap_or("")) {
+            return Err((422, "config_rejected"));
+        }
+        let config = self.config_json();
+        self.publish(json!({ "type": "config", "config": config }));
+        Ok(config)
+    }
+
+    /// The mode ids this chat offers.
+    fn permission_modes(&self) -> Vec<String> {
+        ["default", "acceptEdits", "bypass"].iter().map(|id| id.to_string()).collect()
+    }
+
+    pub fn answer(&self, request_id: &str, answer: Value) -> Result<String, &'static str> {
+        let request = {
+            let Ok(mut state) = self.state.lock() else {
+                return Err("request_resolved");
+            };
+            let Some(at) = state
+                .pending
+                .iter()
+                .position(|request| request.get("id").and_then(|id| id.as_str()) == Some(request_id))
+            else {
+                return Err("request_resolved");
+            };
+            let request = state.pending.remove(at);
+            // The item keeps the answer beside the question, as the reference's reducer does.
+            let outcome = describe_answer(&request, &answer);
+            if let Some(item) = state.items.iter_mut().find(|item| {
+                item.get("kind").and_then(|kind| kind.as_str()) == Some("request")
+                    && item.get("request").and_then(|r| r.get("id")).and_then(|id| id.as_str()) == Some(request_id)
+            }) {
+                item["outcome"] = Value::String(outcome.clone());
+            }
+            request
+        };
+        let outcome = describe_answer(&request, &answer);
+        self.live.respond(request_id, answer.clone());
+        self.publish(json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome }));
+        // The item keeps the answer beside the question, so a reopened chat shows what was decided.
+        if let Ok(state) = self.state.lock() {
+            if let Some(item) = state.items.iter().find(|item| {
+                item.get("kind").and_then(|kind| kind.as_str()) == Some("request")
+                    && item.get("request").and_then(|r| r.get("id")).and_then(|id| id.as_str()) == Some(request_id)
+            }) {
+                self.publish(json!({ "type": "item", "item": item }));
+            }
+        }
+        Ok(outcome)
+    }
+
     pub fn items(&self) -> Vec<Value> {
         self.state
             .lock()
@@ -238,6 +649,37 @@ impl Chat {
         let _ = self.tx.send(frame);
     }
 
+    /// The item an open reply streams into, created on first use (chat.ts's
+    /// `ensureAssistant`): a reply with no item yet opens one that carries the model
+    /// its start named.
+    fn ensure_assistant(&self, chat_id: &str) -> Option<usize> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        if let Some(at) = state.stream_item {
+            return Some(at);
+        }
+        state.next_item += 1;
+        let id = item_id(chat_id, state.next_item);
+        let mut item = json!({
+            "kind": "assistant",
+            "id": id,
+            "text": "",
+            "thinking": "",
+            "streaming": true,
+            "at": now_ms(),
+        });
+        if let Some(model) = state.current_model.take() {
+            item["model"] = json!(model);
+        }
+        let at = state.items.len();
+        state.items.push(item.clone());
+        state.stream_item = Some(at);
+        drop(state);
+        self.publish(json!({ "type": "item", "item": item }));
+        Some(at)
+    }
+
     fn push_item(&self, item: Value) -> usize {
         if let Ok(mut state) = self.state.lock() {
             state.items.push(item);
@@ -257,13 +699,55 @@ impl Chat {
 
     /// Take one event from the adapter into the items and the log.
     fn apply(&self, event: HarnessEvent) {
+        self.last_seen.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut state) = self.state.lock() {
+            state.talked_at = now_ms();
+        }
+        let before = self.status();
+        self.apply_event(event);
+        // A sidebar draws the row by its status: a run that settled must say so, or the
+        // session stays in "working" until the page is reloaded.
+        if self.status() != before
+            && let Some(overview) = &self.overview
+        {
+            overview.emit(self);
+        }
+    }
+
+    fn apply_event(&self, event: HarnessEvent) {
         let chat_id = self.chat_id.clone();
+        // A harness echoes the prompt it was given; the echo is not a second thing said. The wait
+        // ends when the *conversation* moves on (an answer, a call, a notice) — not on a
+        // bookkeeping event: a handshake names the session just before the echo arrives, and
+        // clearing on that would record every prompt twice.
+        let moves_on = matches!(
+            event,
+            HarnessEvent::AssistantStart { .. }
+                | HarnessEvent::AssistantDelta { .. }
+                | HarnessEvent::AssistantEnd { .. }
+                | HarnessEvent::ToolStart { .. }
+                | HarnessEvent::ToolEnd { .. }
+                | HarnessEvent::Notice { .. }
+        );
+        if moves_on && let Ok(mut state) = self.state.lock() {
+            state.expected_echo = None;
+        }
         match event {
             HarnessEvent::UserMessage {
                 text,
                 image_count,
                 source,
             } => {
+                let echoed = {
+                    let Ok(mut state) = self.state.lock() else {
+                        return;
+                    };
+                    let expected = state.expected_echo.take();
+                    expected.as_deref() == Some(text.as_str())
+                };
+                if echoed {
+                    return;
+                }
                 let id = {
                     let Ok(mut state) = self.state.lock() else {
                         return;
@@ -282,25 +766,15 @@ impl Chat {
                 self.publish(json!({ "type": "item", "item": item }));
             }
             HarnessEvent::AssistantStart { model } => {
-                let id = {
-                    let Ok(mut state) = self.state.lock() else {
-                        return;
-                    };
-                    state.next_item += 1;
-                    item_id(&chat_id, state.next_item)
-                };
-                let mut item = json!({ "kind": "assistant", "id": id, "text": "", "thinking": "", "streaming": true, "at": now_ms() });
-                if let Some(model) = model {
-                    item["model"] = json!(model);
-                }
-                let at = self.push_item(item.clone());
+                // A reply's bubble is created by its first token, not by its start: a run
+                // that says nothing must not leave an empty one behind (chat.ts's
+                // `ensureAssistant`).
                 if let Ok(mut state) = self.state.lock() {
-                    state.stream_item = Some(at);
+                    state.current_model = model;
                 }
-                self.publish(json!({ "type": "item", "item": item }));
             }
             HarnessEvent::AssistantDelta { field, delta } => {
-                let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) else {
+                let Some(at) = self.ensure_assistant(&chat_id) else {
                     return;
                 };
                 let Some(item) = self.edit_item(at, |item| {
@@ -327,8 +801,22 @@ impl Chat {
                 error,
                 usage,
             } => {
-                let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) else {
-                    return;
+                // A reply that streamed nothing and then said nothing (a quiet run) leaves
+                // no bubble; one that streamed only thinking keeps what it streamed, because
+                // the closing frame's own text may be empty.
+                let open = self.state.lock().ok().and_then(|state| state.stream_item);
+                let at = match open {
+                    Some(at) => at,
+                    None if text.is_empty() && thinking.is_empty() && error.is_none() => {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.current_model = None;
+                        }
+                        return;
+                    }
+                    None => match self.ensure_assistant(&chat_id) {
+                        Some(at) => at,
+                        None => return,
+                    },
                 };
                 let Some(item) = self.edit_item(at, |item| {
                     item["text"] = json!(text);
@@ -343,6 +831,7 @@ impl Chat {
                 };
                 if let Ok(mut state) = self.state.lock() {
                     state.stream_item = None;
+                    state.current_model = None;
                     if let Some(usage) = usage {
                         state.usage = Some(usage_json(usage));
                     }
@@ -351,6 +840,29 @@ impl Chat {
                 if let Some(usage) = usage {
                     self.publish(json!({ "type": "usage", "usage": usage_json(usage) }));
                 }
+            }
+            HarnessEvent::ExtensionStatus { key, text } => {
+                if let Ok(mut state) = self.state.lock() {
+                    match &text {
+                        Some(line) if !line.trim().is_empty() => {
+                            state.extension_status.insert(key.clone(), line.clone());
+                        }
+                        _ => {
+                            state.extension_status.remove(&key);
+                        }
+                    }
+                }
+                self.publish(json!({
+                    "type": "extension_status",
+                    "key": key,
+                    "text": text,
+                }));
+            }
+            HarnessEvent::Queue { steering, follow_up } => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.queue = (steering.clone(), follow_up.clone());
+                }
+                self.publish(json!({ "type": "queue", "queue": { "steering": steering, "followUp": follow_up } }));
             }
             HarnessEvent::ToolStart {
                 tool_call_id,
@@ -363,7 +875,7 @@ impl Chat {
                     "kind": "tool",
                     "id": tool_call_id,
                     "name": name,
-                    "args": serde_json::to_string(&args).unwrap_or_default(),
+                    "args": stringify_args(&args),
                     "status": "running",
                     "output": "",
                     "truncated": false,
@@ -378,6 +890,7 @@ impl Chat {
             HarnessEvent::ToolUpdate {
                 tool_call_id,
                 output,
+                details,
             } => {
                 self.update_tool(&tool_call_id, |item| {
                     let current = item
@@ -386,6 +899,9 @@ impl Chat {
                         .unwrap_or("")
                         .to_string();
                     item["output"] = json!(format!("{current}{output}"));
+                    if let Some(details) = details.as_ref() {
+                        Self::fold_runs(item, details);
+                    }
                 });
                 self.publish(json!({ "type": "delta", "itemId": tool_call_id, "field": "output", "append": output }));
             }
@@ -393,15 +909,144 @@ impl Chat {
                 tool_call_id,
                 output,
                 is_error,
+                details,
             } => {
+                // A call may have rewritten the harness's todo list, and the page listens for it:
+                // `chat-state.ts` applies a `todos` frame and nothing else. Published before the
+                // call's own row so a settled chat's last frame already carries the list.
+                let todos = self.live.todos();
+                self.publish(json!({ "type": "todos", "todos": todos }));
+                let (text, truncated) = bound_text(&output, MAX_TOOL_OUTPUT_CHARS);
                 let item = self.update_tool(&tool_call_id, |item| {
-                    item["output"] = json!(truncate(&output));
+                    item["output"] = json!(text);
+                    item["truncated"] = json!(truncated);
                     item["status"] = json!(if is_error { "error" } else { "done" });
                     item["endedAt"] = json!(now_ms());
+                    // The call's own structured result says what jobs it started or looked
+                    // at; they ride on the item, which is where the panel reads them.
+                    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let args = item
+                        .get("args")
+                        .and_then(|v| v.as_str())
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        .unwrap_or(Value::Null);
+                    if crate::subagents::is_agent_tool(&name) {
+                        if let Some(details) = details.as_ref() {
+                            Self::fold_runs(item, details);
+                        }
+                        Self::settle_item_runs(item, &output, is_error);
+                    }
+                    if let Some(jobs) = crate::jobs::jobs_from_call(&name, &args, details.as_ref(), &output) {
+                        let prior: Vec<crate::jobs::BackgroundJob> = item
+                            .get("jobs")
+                            .and_then(|v| v.as_array())
+                            .map(|rows| {
+                                rows.iter()
+                                    .filter_map(|row| {
+                                        Some(crate::jobs::BackgroundJob {
+                                            id: row.get("id")?.as_str()?.to_string(),
+                                            kind: if row.get("kind").and_then(|v| v.as_str()) == Some("task") { "task" } else { "shell" },
+                                            status: match row.get("status").and_then(|v| v.as_str()) {
+                                                Some("done") => "done",
+                                                Some("failed") => "failed",
+                                                Some("stopped") => "stopped",
+                                                _ => "running",
+                                            },
+                                            label: row.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                            title: row.get("title").and_then(|v| v.as_str()).map(str::to_string),
+                                            output: row.get("output").and_then(|v| v.as_str()).map(str::to_string),
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let merged = crate::jobs::merge_call_jobs(Some(&prior), &jobs);
+                        item["jobs"] = Value::Array(merged.iter().map(crate::jobs::BackgroundJob::to_json).collect());
+                    }
+                    // An edit or a write shows what it changed. The call's own arguments say
+                    // it when the harness reports no diff of its own; a harness that does is
+                    // read on the result path, which is not ported yet.
+                    let category = item.get("category").and_then(|v| v.as_str()).unwrap_or("");
+                    if matches!(category, "edit" | "write") && item.get("diff").is_none() {
+                        if let Some(diff) = crate::tool_diff::args_diff(&args) {
+                            // `diffStat` beside the diff: the row draws its `+1 −1` badge from that
+                            // field alone (Conversation.tsx), and falls back to plain text without it.
+                            item["diffStat"] = serde_json::json!({
+                                "added": diff.added,
+                                "removed": diff.removed,
+                            });
+                            item["diff"] = diff.to_json();
+                        }
+                    }
+                    // A plan handed over for review is shown as a card, not as a tool row
+                    // with JSON arguments: its Markdown lives apart from the 4 KB cut.
+                    if let Some(plan) = crate::tool_kind::plan_from_args(&name, Some(&args))
+                        .or_else(|| crate::tool_kind::plan_from_details(details.as_ref()))
+                    {
+                        item["plan"] = json!(plan);
+                    }
+                    // The row family is decided once, on settle, so no client re-derives it. The
+                    // output's own kind is read here: a command that ran a test runner is a
+                    // test run, and the page prefers this field over reading the facts itself.
+                    let parsed = crate::output_facts::parsed_kind(
+                        item.get("output").and_then(|v| v.as_str()).unwrap_or(""),
+                        item.get("category").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    item["toolKind"] = json!(crate::tool_kind::tool_kind_of(item, parsed));
                 });
                 if let Some(item) = item {
                     self.publish(json!({ "type": "item", "item": item }));
                 }
+            }
+            HarnessEvent::Request(request) => {
+                let id = {
+                    let Ok(mut state) = self.state.lock() else {
+                        return;
+                    };
+                    state.next_item += 1;
+                    // The snapshot's `pending` is what a client answers against; the item is
+                    // what the transcript keeps, question and outcome together.
+                    state.pending.push(serde_json::to_value(&request).unwrap_or(serde_json::Value::Null));
+                    item_id(&chat_id, state.next_item)
+                };
+                let request_json = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+                // The page keeps its pending stack from this frame, and the transcript keeps the
+                // item: `chat-state.ts` answers `request` and nothing else.
+                self.publish(json!({ "type": "request", "request": request_json }));
+                let item = json!({
+                    "kind": "request",
+                    "id": id,
+                    "request": request_json,
+                    "at": now_ms(),
+                });
+                self.push_item(item.clone());
+                self.publish(json!({ "type": "item", "item": item }));
+                self.publish(json!({ "type": "status", "status": self.status().as_str(), "pending": self.pending_requests() }));
+            }
+            HarnessEvent::ExtensionMessage { level, title, text, detail, markdown } => {
+                let id = {
+                    let Ok(mut state) = self.state.lock() else {
+                        return;
+                    };
+                    state.next_item += 1;
+                    item_id(&chat_id, state.next_item)
+                };
+                // A labelled row whose full text sits behind the disclosure, as the protocol's
+                // `NoticeItem` says with `title` and `detail`.
+                let mut item = json!({
+                    "kind": "notice",
+                    "id": id,
+                    "level": level.as_str(),
+                    "text": text,
+                    "title": title,
+                    "detail": detail,
+                    "at": now_ms(),
+                });
+                if markdown {
+                    item["detailFormat"] = json!("markdown");
+                }
+                self.push_item(item.clone());
+                self.publish(json!({ "type": "item", "item": item }));
             }
             HarnessEvent::Notice { level, text } => {
                 let id = {
@@ -440,6 +1085,10 @@ impl Chat {
                     state.run_started_at = None;
                     state.stream_item = None;
                 }
+                self.refresh_context();
+                // A run that ended takes the next queued prompt: a person who steered or queued a
+                // follow-up expects it spoken, not left in a list nobody empties.
+                self.drain_queue();
                 self.publish(json!({ "type": "status", "status": self.status().as_str(), "runStartedAt": null }));
             }
         }
@@ -459,6 +1108,123 @@ impl Chat {
     }
 
     /// The whole chat as `GET /api/chats/:id` answers it.
+    /// Read the harness's context usage and say it when it changed, keeping the newest readings
+    /// for the sparkline (`noteContext` in the reference). Best effort: a harness that cannot say
+    /// leaves the ring empty rather than showing a guess.
+    fn refresh_context(&self) {
+        let Some(reading) = self.live.context() else { return };
+        let mut publish = false;
+        if let Ok(mut state) = self.state.lock() {
+            if state.context.as_ref() != Some(&reading) {
+                state.context = Some(reading.clone());
+                state.context_history.push(json!({
+                    "percent": reading.get("percent").cloned().unwrap_or(Value::Null),
+                    "tokens": reading.get("tokens").cloned().unwrap_or(Value::Null),
+                }));
+                if state.context_history.len() > 120 {
+                    let drop = state.context_history.len() - 120;
+                    state.context_history.drain(..drop);
+                }
+                publish = true;
+            }
+        }
+        if publish {
+            self.publish(json!({ "type": "context", "context": reading }));
+        }
+    }
+
+    /// One run's own transcript, for the viewer: the file its harness wrote, folded into items.
+    /// A run the chat does not know is a 404 the route maps; a run with no file is an empty list.
+    pub fn subagent_transcript(&self, tool_id: &str, run_id: &str) -> Option<(Value, Vec<Value>)> {
+        let tool_id = tool_id.trim_start_matches("t:");
+        let item = self
+            .state
+            .lock()
+            .ok()?
+            .items
+            .iter()
+            .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(tool_id))?
+            .clone();
+        if item.get("kind").and_then(|v| v.as_str()) != Some("tool") {
+            return None;
+        }
+        let run = item
+            .get("subagents")?
+            .get("runs")?
+            .as_array()?
+            .iter()
+            .find(|run| run.get("id").and_then(|v| v.as_str()) == Some(run_id))?
+            .clone();
+        let Some(file) = crate::subagents::transcript_file(tool_id, run_id) else {
+            return Some((run, Vec::new()));
+        };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return Some((run, Vec::new()));
+        };
+        Some((run, crate::subagents::transcript_items(&text)))
+    }
+
+    /// Fold a delegation call's details onto the item's runs. The arguments promised the runs; the
+/// details say how they are doing, and results are authoritative once they arrive.
+fn fold_runs(item: &mut Value, details: &Value) {
+    let tool_call_id = item.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let prior = item.get("subagents").filter(|v| !v.is_null()).cloned();
+    // A first update has nothing to fold onto: the item's own arguments say what the runs are.
+    let prior = prior.or_else(|| {
+        let args = item.get("args").and_then(|v| v.as_str()).and_then(|t| serde_json::from_str::<Value>(t).ok())?;
+        crate::subagents::runs_from_args(&args)
+    });
+    if let Some(info) = crate::subagents::runs_from_details(&tool_call_id, details, prior.as_ref()) {
+        item["subagents"] = info;
+    }
+}
+
+/// A settled call closes the runs its harness never reported on: a single open run takes the
+/// answer, and every open one becomes done or failed as the call did.
+fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
+    let Some(info) = item.get("subagents").filter(|v| !v.is_null()).cloned() else { return };
+    item["subagents"] = crate::subagents::settle_runs(&info, output, is_error);
+}
+
+/// The config the composer draws: the model, its list, the thinking levels, and the permission
+    /// modes with the one this chat is in.
+    /// The models this chat offers: the harness's list, plus the one a refresh added. A getter
+    /// never asks the harness anything — it reads what a refresh already recorded.
+    fn models_json(&self) -> Value {
+        let mut models = self.live.models().unwrap_or_else(|| json!(crate::fake::fake_models()));
+        if self.refreshed.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(list) = models.as_array_mut() {
+                if !list.iter().any(|model| model.get("key").and_then(|k| k.as_str()) == Some("fake/fresh")) {
+                    list.push(json!({ "key": "fake/fresh", "provider": "fake", "id": "fresh", "name": "Fake Fresh" }));
+                }
+            }
+        }
+        models
+    }
+
+    pub fn config_json(&self) -> Value {
+        let (model, thinking_level, permission_mode) = {
+            let Ok(state) = self.state.lock() else {
+                return json!({});
+            };
+            (state.current_model.clone(), state.thinking_level.clone(), state.permission_mode.clone())
+        };
+        json!({
+            "model": model.unwrap_or_else(|| FAKE_MODEL.to_string()),
+            "thinkingLevel": thinking_level,
+            "models": self.models_json(),
+            "thinkingLevels": crate::fake::fake_thinking_levels(),
+            "permissionMode": permission_mode,
+            // The reference's own three (`FAKE_PERMISSION_MODES`): a picker reads `id`, `label`,
+            // `description` and `isDefault` from each, so a list of bare strings drew nothing.
+            "permissionModes": [
+                { "id": "default", "label": "Ask first", "description": "Asks before edits and commands", "isDefault": true },
+                { "id": "acceptEdits", "label": "Accept edits", "description": "Edits files without asking; asks before commands" },
+                { "id": "bypass", "label": "Bypass", "description": "Runs everything without asking", "caution": true }
+            ],
+        })
+    }
+
     pub fn snapshot(&self) -> Value {
         let (status, items, session_id, title, run_started_at, pending, usage) = {
             let Ok(state) = self.state.lock() else {
@@ -484,25 +1250,32 @@ impl Chat {
             "status": status.as_str(),
             "runStartedAt": run_started_at,
             "items": items,
-            "queue": { "steering": [], "followUp": [] },
-            "pending": pending,
-            "config": {
-                "model": FAKE_MODEL,
-                "thinkingLevel": null,
-                "models": [],
-                "thinkingLevels": [],
+            "queue": {
+                "steering": self.state.lock().map(|state| state.queue.0.clone()).unwrap_or_default(),
+                "followUp": self.state.lock().map(|state| state.queue.1.clone()).unwrap_or_default(),
             },
+            "pending": pending,
+            "config": self.config_json(),
             "capabilities": self.capabilities,
-            "extensionStatus": {},
-            "context": null,
+            "extensionStatus": self
+                .state
+                .lock()
+                .map(|state| serde_json::to_value(&state.extension_status).unwrap_or_else(|_| json!({})))
+                .unwrap_or_else(|_| json!({})),
+            "context": self.state.lock().ok().and_then(|state| state.context.clone()),
+            "contextHistory": self.state.lock().map(|state| state.context_history.clone()).unwrap_or_default(),
             "usage": usage,
-            "todos": [],
-            "checkpoints": [],
+            // The harness's own list, read from the live chat: a harness without one answers empty.
+            "todos": self.live.todos(),
+            "checkpoints": self
+                .checkpoints
+                .as_ref()
+                .and_then(|checkpoints| checkpoints.points().as_array().map(|points| points.iter().filter_map(|p| p.get("turn").cloned()).collect::<Vec<_>>()))
+                .unwrap_or_default(),
             "chain": [],
             "chainPaused": null,
             "continueAt": null,
-            "viewers": 0,
-            "contextHistory": [],
+            "viewers": self.viewers(),
             "generation": 1,
             "lastEventId": last_event_id,
             "limitedAccounts": [],
@@ -523,15 +1296,21 @@ impl Chat {
 
 /// An ISO-8601 timestamp for an overview row.
 fn now_iso() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
+    let millis = now_ms();
+    iso_of(millis)
+}
+
+/// The wire's timestamp for one moment in milliseconds.
+pub fn iso_of(millis: i64) -> String {
+    let secs = millis.div_euclid(1000);
+    // The milliseconds are kept: a session list ordered by this field needs them, or a
+    // burst of chats shares one stamp and the order falls back to whatever the sort does.
+    let thous = millis.rem_euclid(1000);
     let days = secs.div_euclid(86_400);
     let time = secs.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{thous:03}Z",
         time / 3600,
         (time % 3600) / 60,
         time % 60
@@ -559,7 +1338,7 @@ fn usage_json(usage: StepUsage) -> Value {
         "cachedInput": usage.cache_read,
         "cacheWrite": usage.cache_write,
         "output": usage.output,
-        "cost": null,
+        "cost": usage.cost,
         "llmMs": null,
         "ttftMs": null,
         "tokensPerSecond": null,
@@ -568,24 +1347,32 @@ fn usage_json(usage: StepUsage) -> Value {
 
 /// Read the fact a harness states and leave the rest alone: a harness output is
 /// bounded at head and tail (16 KB).
-fn truncate(output: &str) -> String {
-    const CAP: usize = 16 * 1024;
-    if output.len() <= CAP {
-        return output.to_string();
+/// Keep the head and the tail of oversized text, and say that it was cut
+/// (agent-events.ts's `boundText`): payloads stay bounded on the wire, and a client
+/// can tell a short answer from a long one that was trimmed.
+fn bound_text(text: &str, max: usize) -> (String, bool) {
+    let length = text.chars().count();
+    if length <= max {
+        return (text.to_string(), false);
     }
-    let head: String = output.chars().take(CAP / 2).collect();
-    let tail: String = output
-        .chars()
-        .rev()
-        .take(CAP / 2)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!(
-        "{head}\n\n… {len} bytes cut …\n\n{tail}",
-        len = output.len() - CAP
-    )
+    let half = (max.saturating_sub(40)) / 2;
+    let head: String = text.chars().take(half).collect();
+    let tail: String = {
+        let all: Vec<char> = text.chars().collect();
+        all[length - half..].iter().collect()
+    };
+    let omitted = length - half * 2;
+    (format!("{head}\n…[{omitted} chars omitted]…\n{tail}"), true)
+}
+
+/// The text a call's arguments are shown as: pretty JSON, bounded like any other
+/// payload (agent-events.ts's `stringifyArgs`).
+pub fn stringify_args(args: &Value) -> String {
+    let text = match args {
+        Value::String(text) => text.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    };
+    bound_text(&text, MAX_TOOL_ARGS_CHARS).0
 }
 
 fn tool_category(name: &str) -> &'static str {
@@ -601,7 +1388,7 @@ fn tool_category(name: &str) -> &'static str {
     }
 }
 
-fn tool_summary(args: &Value) -> String {
+pub fn tool_summary(args: &Value) -> String {
     for key in ["path", "file_path", "command", "query", "pattern", "url"] {
         if let Some(value) = args.get(key).and_then(|v| v.as_str()) {
             return value
@@ -616,7 +1403,7 @@ fn tool_summary(args: &Value) -> String {
     String::new()
 }
 
-fn tool_paths(args: &Value) -> Vec<String> {
+pub fn tool_paths(args: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for key in ["path", "file_path"] {
         if let Some(value) = args.get(key).and_then(|v| v.as_str()) {
@@ -628,12 +1415,20 @@ fn tool_paths(args: &Value) -> Vec<String> {
 
 /// The chats this process keeps, one live chat per native session, and the
 /// metadata-only overview stream every tab shares (no transcripts in it).
-#[derive(Debug)]
 pub struct Chats {
+    /// Where file checkpoints are kept, when the server keeps them at all.
+    pub checkpoint_service: Option<Arc<crate::checkpoints::CheckpointRoot>>,
     by_id: Mutex<Vec<Arc<Chat>>>,
-    overview: broadcast::Sender<Frame>,
-    overview_log: Mutex<Vec<Frame>>,
-    overview_next: Mutex<u64>,
+    overview: Arc<OverviewSink>,
+}
+
+/// The metadata-only overview stream and its replay window: one per server, shared by
+/// every chat so a chat can announce its own status change without a handle to `Chats`.
+#[derive(Debug)]
+struct OverviewSink {
+    tx: broadcast::Sender<Frame>,
+    log: Mutex<Vec<Frame>>,
+    next: Mutex<u64>,
 }
 
 impl Default for Chats {
@@ -649,43 +1444,19 @@ impl Chats {
     pub fn new() -> Self {
         let (overview, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self {
+            checkpoint_service: None,
             by_id: Mutex::new(Vec::new()),
-            overview,
-            overview_log: Mutex::new(Vec::new()),
-            overview_next: Mutex::new(0),
+            overview: Arc::new(OverviewSink {
+                tx: overview,
+                log: Mutex::new(Vec::new()),
+                next: Mutex::new(0),
+            }),
         }
     }
 
     /// One metadata row on the overview stream: a chat's status, title or last activity.
     fn emit_overview(&self, chat: &Chat) {
-        let native_id = chat
-            .session_id()
-            .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
-        let event = json!({
-            "type": "session",
-            "nativeId": native_id.split_once(':').map(|(_, native)| native).unwrap_or(""),
-            "harnessId": chat.harness_id,
-            "workspaceId": chat.workspace.id,
-            "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
-            "liveChatId": chat.chat_id,
-            "status": chat.status().as_str(),
-            "updatedAt": now_iso(),
-        });
-        let frame = {
-            let Ok(mut next) = self.overview_next.lock() else {
-                return;
-            };
-            *next += 1;
-            let frame = Frame { id: *next, event };
-            if let Ok(mut log) = self.overview_log.lock() {
-                log.push(frame.clone());
-                while log.len() > OVERVIEW_LOG {
-                    log.remove(0);
-                }
-            }
-            frame
-        };
-        let _ = self.overview.send(frame);
+        self.overview.emit(chat);
     }
 
     /// The overview stream: a snapshot marker when there is no replay point, the
@@ -694,55 +1465,69 @@ impl Chats {
         &self,
         last: Option<u64>,
     ) -> (Vec<Frame>, broadcast::Receiver<Frame>, u64) {
-        let (replay, marker) = {
-            let log = self.overview_log.lock().ok();
-            let next = self.overview_next.lock().map(|next| *next).unwrap_or(0);
-            match log {
-                Some(log) => {
-                    let oldest = log.first().map(|frame| frame.id).unwrap_or(next + 1);
-                    let replayable = last.is_some_and(|last| last + 1 >= oldest - 1);
-                    if replayable {
-                        (
-                            log.iter()
-                                .filter(|frame| last.is_some_and(|last| frame.id > last))
-                                .cloned()
-                                .collect(),
-                            None,
-                        )
-                    } else {
-                        (Vec::new(), Some(next))
-                    }
-                }
-                None => (Vec::new(), Some(next)),
-            }
-        };
-        (replay, self.overview.subscribe(), marker.unwrap_or(0))
+        self.overview.subscribe(last)
     }
 
-    /// Open a chat on the fake adapter and start its event pump.
-    pub fn create(&self, adapter: &FakeAdapter, workspace: WorkspaceInfo) -> Arc<Chat> {
-        let chat_id: [u8; 12] = rand::random();
-        let chat_id = chat_id
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        let (live, mut rx) = adapter.open(None);
+    pub fn create(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo) -> Arc<Chat> {
+        self.create_with(adapter, workspace, None, Vec::new())
+    }
+
+    /// Open a chat that already has a record: a session read from the harness's own store.
+    ///
+    /// `resume` names the harness's session, so the next prompt continues it instead of starting
+    /// a new one, and `history` is what that session already said, in the order it said it.
+    pub fn create_with(
+        &self,
+        adapter: &dyn Adapter,
+        workspace: WorkspaceInfo,
+        resume: Option<&str>,
+        history: Vec<Value>,
+    ) -> Arc<Chat> {
+        // A chat's id is a v4-shaped uuid, as the reference's is: stores and routes that
+        // take one validate its shape, and an id that looks like something else would be
+        // refused by a guard written against the reference.
+        let chat_id = crate::chats::uuid_v4();
+        let (live, mut rx) = adapter.open(resume, std::path::Path::new(&workspace.path));
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let checkpoints = self.checkpoint_service.as_ref().map(|service| {
+            Arc::new(crate::checkpoints::ChatCheckpoints::new(
+                awui_core::checkpoints::Checkpoints::new(service.dir()),
+                service.sessions_dir(),
+                adapter.id(),
+                std::path::PathBuf::from(&workspace.path),
+            ))
+        });
         let chat = Arc::new(Chat {
+            checkpoints: checkpoints.clone(),
+            refreshed: std::sync::atomic::AtomicBool::new(false),
+            viewers_said: std::sync::atomic::AtomicUsize::new(0),
+            viewers_timer: std::sync::atomic::AtomicBool::new(false),
+            overview: Some(Arc::clone(&self.overview)),
+            ran_here: std::sync::atomic::AtomicBool::new(false),
+            last_seen: std::sync::atomic::AtomicI64::new(now_ms()),
             chat_id: chat_id.clone(),
-            harness_id: adapter.id.clone(),
+            harness_id: adapter.id().to_string(),
             workspace,
-            capabilities: Capabilities::default(),
+            capabilities: adapter.capabilities(),
             live,
             state: Mutex::new(State {
                 status: Status::Idle,
                 items: Vec::new(),
-                session_id: Some(format!("{}:{}", adapter.id, "")),
+                session_id: Some(format!("{}:{}", adapter.id(), "")),
                 title: String::new(),
                 run_started_at: None,
+                talked_at: now_ms(),
                 next_item: 0,
                 stream_item: None,
+                current_model: None,
+                permission_mode: "default".to_string(),
+                thinking_level: "low".to_string(),
+                queue: (Vec::new(), Vec::new()),
+                extension_status: std::collections::BTreeMap::new(),
+                context: None,
+                context_history: Vec::new(),
                 pending: Vec::new(),
+                expected_echo: None,
                 usage: None,
                 disposed_reason: None,
             }),
@@ -752,10 +1537,17 @@ impl Chats {
             }),
             tx,
         });
+        // What the session already said. Seeded before the chat is handed out, so its first
+        // snapshot is the whole record and no subscriber has to replay into an empty one.
+        if !history.is_empty()
+            && let Ok(mut state) = chat.state.lock()
+        {
+            state.items = history;
+        }
         // The session id the adapter assigned at open, announced before the first prompt.
-        let native = chat.live.native_id.clone();
+        let native = chat.live.native_id();
         if let Ok(mut state) = chat.state.lock() {
-            state.session_id = Some(format!("{}:{native}", adapter.id));
+            state.session_id = Some(format!("{}:{native}", adapter.id()));
         }
         let pump = Arc::clone(&chat);
         tokio::spawn(async move {
@@ -774,6 +1566,67 @@ impl Chats {
         }
         self.emit_overview(&chat);
         chat
+    }
+
+    /// Continue a chat in a fresh one, carrying its whole record across.
+    ///
+    /// The reference's rotation opens a new harness session from a seed transcript
+    /// (`adapter.seedChat`). This port's only adapter is the in-process fake, whose
+    /// "session" is the item list itself, so carrying every item over is the same
+    /// rotation: the conversation continues and nothing is dropped. A real harness
+    /// would need the seed writer, and this must be revisited when one is ported.
+    pub fn rotate(&self, source: &Arc<Chat>) -> Arc<Chat> {
+        self.fork(source, u32::MAX)
+    }
+
+    /// The newest overview id, which a lagging receiver resubscribes from.
+    pub fn overview_head(&self) -> u64 {
+        self.overview.next.lock().map(|next| *next).unwrap_or(0)
+    }
+
+    /// Announce a chat's overview row again, after something a sidebar draws changed.
+    pub fn announce(&self, chat: &Chat) {
+        self.overview.emit(chat);
+    }
+
+    /// Close every chat that is finished and unwatched, and say how many went.
+    ///
+    /// A run outlives its clients: closing a browser never stops one. The other half of that
+    /// rule is this — an idle chat with nobody reading it is reaped, or a long-lived server
+    /// keeps every chat it ever served in memory and in every session list. A chat waiting on
+    /// an answer, and one still running, are never taken.
+    pub fn reap_idle(&self, max_idle_ms: i64) -> usize {
+        let now = now_ms();
+        let doomed: Vec<Arc<Chat>> = self
+            .by_id
+            .lock()
+            .map(|chats| {
+                chats
+                    .iter()
+                    .filter(|chat| {
+                        matches!(chat.status(), Status::Idle | Status::Error)
+                            && chat.viewers() == 0
+                            && now - chat.last_seen() > max_idle_ms
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let count = doomed.len();
+        for chat in doomed {
+            chat.dispose("Closed after being idle with no viewers");
+            if let Ok(mut chats) = self.by_id.lock() {
+                chats.retain(|held| held.chat_id != chat.chat_id);
+            }
+            self.overview.emit_gone(&chat.chat_id);
+        }
+        count
+    }
+
+    /// Announce a room on the overview stream. A sidebar learns about a new room from this
+    /// row, not from a refetch: without it the room exists and never appears.
+    pub fn announce_room(&self, room: serde_json::Value) {
+        self.overview.emit_room(room);
     }
 
     /// Branch a chat at user turn `through` into a new session of the same project.
@@ -829,9 +1682,138 @@ impl Chats {
     }
 }
 
+
+impl OverviewSink {
+    /// One metadata row: a chat's status, title or last activity, with the marks a
+    /// sidebar places it by.
+    fn emit(&self, chat: &Chat) {
+        let native_id = chat
+            .session_id()
+            .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
+        let mut event = json!({
+            "type": "session",
+            "nativeId": native_id.split_once(':').map(|(_, native)| native).unwrap_or(""),
+            "harnessId": chat.harness_id,
+            "workspaceId": chat.workspace.id,
+            "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
+            "liveChatId": chat.chat_id,
+            "status": chat.status().as_str(),
+            "updatedAt": iso_of(chat.talked_at()),
+        });
+        // A live sidebar places the row by this mark, so it must travel with the row:
+        // without it a just-worked session would fall out of the inbox until a reload.
+        if chat.ran_here.load(std::sync::atomic::Ordering::SeqCst)
+            && let Some(row) = event.as_object_mut()
+        {
+            row.insert("inbox".to_string(), json!(true));
+        }
+        let frame = {
+            let Ok(mut next) = self.next.lock() else {
+                return;
+            };
+            *next += 1;
+            let frame = Frame {
+                id: *next,
+                event,
+            };
+            if let Ok(mut log) = self.log.lock() {
+                log.push(frame.clone());
+                while log.len() > OVERVIEW_LOG {
+                    log.remove(0);
+                }
+            }
+            frame
+        };
+        let _ = self.tx.send(frame);
+    }
+
+    /// One chat leaving the registry: a sidebar drops its row rather than drawing it for ever.
+    fn emit_gone(&self, chat_id: &str) {
+        let frame = {
+            let Ok(mut next) = self.next.lock() else {
+                return;
+            };
+            *next += 1;
+            let frame = Frame {
+                id: *next,
+                event: json!({ "type": "session", "liveChatId": chat_id, "disposed": true }),
+            };
+            if let Ok(mut log) = self.log.lock() {
+                log.push(frame.clone());
+                while log.len() > OVERVIEW_LOG {
+                    log.remove(0);
+                }
+            }
+            frame
+        };
+        let _ = self.tx.send(frame);
+    }
+
+    /// One room row on the overview stream: metadata a sidebar lists.
+    fn emit_room(&self, room: Value) {
+        let frame = {
+            let Ok(mut next) = self.next.lock() else {
+                return;
+            };
+            *next += 1;
+            let frame = Frame {
+                id: *next,
+                event: json!({ "type": "room", "room": room }),
+            };
+            if let Ok(mut log) = self.log.lock() {
+                log.push(frame.clone());
+                while log.len() > OVERVIEW_LOG {
+                    log.remove(0);
+                }
+            }
+            frame
+        };
+        let _ = self.tx.send(frame);
+    }
+
+    /// Subscribe before reading the log. Reading first leaves a window where a frame
+    /// is appended and broadcast between the two, so it is in neither the replay nor
+    /// the live receiver and a sidebar silently misses a session. Subscribing first
+    /// can only duplicate a frame, and an id tells the two apart, so the duplicates
+    /// are dropped here instead of being sent twice or lost.
+    fn subscribe(&self, last: Option<u64>) -> (Vec<Frame>, broadcast::Receiver<Frame>, u64) {
+        let mut live = self.tx.subscribe();
+        let (replay, marker, replayed_through) = {
+            let log = self.log.lock().ok();
+            let next = self.next.lock().map(|next| *next).unwrap_or(0);
+            match log {
+                Some(log) => {
+                    let oldest = log.first().map(|frame| frame.id).unwrap_or(next + 1);
+                    let replayable =
+                        last.is_some_and(|last| last <= next && last.saturating_add(1) >= oldest - 1);
+                    if replayable {
+                        let replay: Vec<Frame> = log
+                            .iter()
+                            .filter(|frame| last.is_some_and(|last| frame.id > last))
+                            .cloned()
+                            .collect();
+                        let through = replay.last().map(|frame| frame.id).unwrap_or(last.unwrap_or(0));
+                        (replay, None, through)
+                    } else {
+                        (Vec::new(), Some(next), next)
+                    }
+                }
+                None => (Vec::new(), Some(next), next),
+            }
+        };
+        while let Ok(frame) = live.try_recv() {
+            if frame.id > replayed_through {
+                break;
+            }
+        }
+        (replay, live, marker.unwrap_or(0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use awui_core::workspaces::WorkspaceInfo;
 
     fn workspace() -> WorkspaceInfo {
@@ -840,6 +1822,361 @@ mod tests {
             path: "/tmp".to_string(),
             name: "tmp".to_string(),
         }
+    }
+
+    #[test]
+    fn bound_text_keeps_the_head_and_tail_and_says_it_cut() {
+        let short = bound_text("hello", 16_000);
+        assert_eq!(short, ("hello".to_string(), false));
+        let long = "x".repeat(20_000);
+        let (text, truncated) = bound_text(&long, 16_000);
+        assert!(truncated, "past the cap the text is marked as cut");
+        let omitted = 20_000 - ((16_000 - 40) / 2) * 2;
+        assert!(
+            text.contains(&format!("…[{omitted} chars omitted]…")),
+            "the marker names how much went: {text:?}"
+        );
+        assert_eq!(text.chars().filter(|c| *c == 'x').count(), 20_000 - omitted);
+    }
+
+    #[test]
+    fn arguments_are_pretty_json_and_bounded() {
+        let args = json!({ "path": "README.md" });
+        assert_eq!(stringify_args(&args), "{\n  \"path\": \"README.md\"\n}");
+        // A caller that passes a string keeps it as it is, not as a JSON string.
+        assert_eq!(stringify_args(&json!("raw text")), "raw text");
+        let heavy = json!({ "code": "y".repeat(9_000) });
+        assert!(stringify_args(&heavy).chars().count() < 4_100);
+    }
+
+    /// The log as the window's boundary cases need it: kept frames `oldest..=next`.
+    fn log_with(oldest: u64, next: u64) -> Log {
+        Log {
+            frames: (oldest..=next)
+                .map(|id| Frame {
+                    id,
+                    event: json!({ "type": "status" }),
+                })
+                .collect(),
+            next,
+        }
+    }
+
+    #[test]
+    fn a_cursor_is_resumable_only_inside_the_replay_window() {
+        let log = log_with(100, 105);
+        assert!(
+            in_window(&log, 99),
+            "one before the oldest has seen everything the log dropped"
+        );
+        assert!(in_window(&log, 102));
+        assert!(
+            in_window(&log, 105),
+            "the newest event is a place a stream can resume from"
+        );
+        assert!(
+            !in_window(&log, 98),
+            "older than the window: the frames after it are gone"
+        );
+        assert!(
+            !in_window(&log, 106),
+            "a future id claims an event that does not exist"
+        );
+        // An empty log has nothing to replay, so only the newest id (0) is inside.
+        let empty = log_with(1, 0);
+        assert!(in_window(&empty, 0));
+        assert!(!in_window(&empty, 1));
+    }
+
+    #[tokio::test]
+    async fn an_overview_cursor_outside_the_window_requests_a_snapshot() {
+        let chats = Chats::new();
+        let _chat = chats.create(&FakeAdapter::default(), workspace());
+
+        let (_, _, marker) = chats.subscribe_overview(Some(1));
+        assert_eq!(marker, 0, "the newest overview id needs no snapshot");
+        assert_eq!(marker, 0, "one before the oldest kept id has seen every dropped frame");
+        let (_, _, marker) = chats.subscribe_overview(Some(1_000));
+        assert_eq!(marker, 1, "a future id needs a fresh list snapshot");
+    }
+
+    #[test]
+    fn a_timestamp_carries_its_milliseconds() {
+        // 2026-12-06T16:34:54.501Z, the shape every row and event sends.
+        assert_eq!(iso_of(1_796_574_894_501), "2026-12-06T16:34:54.501Z");
+        assert!(iso_of(1_796_574_894_000).ends_with(".000Z"));
+        assert_ne!(
+            iso_of(1_796_574_894_001),
+            iso_of(1_796_574_894_002),
+            "two chats opened in one second are ordered by their milliseconds"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_todo_run_puts_the_harness_list_in_the_snapshot() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("todo");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut todos = Vec::new();
+        while std::time::Instant::now() < deadline {
+            let snapshot = chat.snapshot();
+            todos = snapshot
+                .get("todos")
+                .and_then(|todos| todos.as_array())
+                .map(|rows| rows.iter().filter_map(|row| row.get("text").and_then(|t| t.as_str()).map(str::to_string)).collect())
+                .unwrap_or_default();
+            if !todos.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            todos,
+            vec!["Read the code".to_string(), "Write the fix".to_string(), "Run the tests".to_string()],
+            "the chat carries the list the harness wrote"
+        );
+        // The call itself is a tool row, as any other; its end arrives after the start that
+        // carried the list, so the row is waited for rather than read once.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut status = None;
+        while std::time::Instant::now() < deadline {
+            status = chat
+                .items()
+                .into_iter()
+                .find(|item| item.get("name").and_then(|n| n.as_str()) == Some("todo_write"))
+                .and_then(|item| item.get("status").and_then(|s| s.as_str()).map(str::to_string));
+            if status.as_deref() == Some("done") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(status.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn a_plan_call_puts_its_plan_on_the_item() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("planned");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while chat.status() == Status::Running && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let plan = chat
+            .items()
+            .into_iter()
+            .find_map(|item| item.get("plan").and_then(|plan| plan.as_str()).map(str::to_string))
+            .expect("the plan call carries its plan");
+        assert!(plan.starts_with("## Plan"), "{plan}");
+        assert!(plan.contains("Run the suite"), "{plan}");
+        // The reference fake's own ten steps, which the browser test asserts on by name.
+        assert!(plan.contains("Split the handler") && plan.contains("Tell the user"), "{plan}");
+    }
+
+    #[tokio::test]
+    async fn an_edit_call_puts_its_diff_on_the_item() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("showcase");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while chat.status() == Status::Running && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let edit = chat
+            .items()
+            .into_iter()
+            .find(|item| item.get("name").and_then(|n| n.as_str()) == Some("edit"))
+            .expect("the showcase's edit call");
+        let diff = edit.get("diff").unwrap_or_else(|| panic!("the edit carries a diff: {edit}"));
+        // The showcase's edit replaces two of the file's three lines and adds one.
+        assert_eq!(diff["added"], 3, "{diff}");
+        assert_eq!(diff["removed"], 2, "{diff}");
+        assert!(diff["lines"].as_array().is_some_and(|rows| !rows.is_empty()));
+        // A read changes nothing, so it carries no diff.
+        let read = chat
+            .items()
+            .into_iter()
+            .find(|item| item.get("name").and_then(|n| n.as_str()) == Some("read"))
+            .expect("the showcase's read call");
+        assert!(read.get("diff").is_none(), "{read}");
+    }
+
+    #[tokio::test]
+    async fn a_call_that_starts_a_job_puts_it_on_the_item() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("bgjob please");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while chat.status() == Status::Running && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let jobs: Vec<_> = chat
+            .items()
+            .into_iter()
+            .filter(|item| item.get("kind").and_then(|k| k.as_str()) == Some("tool"))
+            .filter_map(|item| item.get("jobs").cloned())
+            .collect();
+        assert_eq!(jobs.len(), 2, "both the spawn and the wait carry jobs: {jobs:?}");
+        // The spawn's own task row, as the harness described it.
+        assert_eq!(jobs[0][0]["id"], "bg-1");
+        assert_eq!(jobs[0][0]["kind"], "task");
+        assert_eq!(jobs[0][0]["status"], "running");
+        assert_eq!(jobs[0][0]["title"], "the dev server");
+        // The wait's shell row, and the state it reports.
+        assert_eq!(jobs[1][0]["id"], "bg_1");
+        assert_eq!(jobs[1][0]["status"], "done");
+    }
+
+    #[tokio::test]
+    async fn an_idle_unwatched_chat_is_reaped_and_a_watched_one_is_not() {
+        let chats = Chats::new();
+        let watched = chats.create(&FakeAdapter::default(), workspace());
+        let ignored = chats.create(&FakeAdapter::default(), workspace());
+        let viewer = watched.subscribe(None).1;
+        // Nothing has run, so both are idle; the clock is pushed past the window by hand.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let reaped = chats.reap_idle(1);
+        assert_eq!(reaped, 1, "only the unwatched chat is taken");
+        assert!(chats.get(&ignored.chat_id).is_none(), "the unwatched idle chat went");
+        assert!(chats.get(&watched.chat_id).is_some(), "a chat with a viewer stays");
+        drop(viewer);
+        // Once nobody is watching, the next sweep takes it.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 1);
+        assert!(chats.get(&watched.chat_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_running_chat_is_never_reaped() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        // A run is accepted and the chat is Running at once, with no viewer attached.
+        chat.send("hello");
+        assert_eq!(chat.status(), Status::Running, "the send started a run");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(chats.reap_idle(1), 0, "a running chat is never taken");
+        assert!(chats.get(&chat.chat_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_rotation_carries_the_whole_record_into_a_new_chat() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("carry me over");
+        // Wait for the run to settle, as a rotation requires.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while chat.status() == Status::Running && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(chat.status(), Status::Idle, "the run settled");
+        let kept = chat.items();
+        assert!(kept.len() >= 2, "a prompt and an answer: {}", kept.len());
+
+        let fresh = chats.rotate(&chat);
+        assert_ne!(fresh.chat_id, chat.chat_id, "a rotation is a new chat");
+        assert_eq!(fresh.workspace.id, chat.workspace.id, "same project");
+        assert_eq!(fresh.harness_id, chat.harness_id, "same harness");
+        assert_eq!(fresh.items().len(), kept.len(), "every item carried over");
+        assert_eq!(
+            fresh.items().first().unwrap()["text"],
+            kept.first().unwrap()["text"],
+            "the first prompt is the same"
+        );
+        // The source is untouched: a rotation adds a chat, it never rewrites one.
+        assert_eq!(chat.items().len(), kept.len());
+    }
+
+    #[tokio::test]
+    async fn a_resumed_overview_stream_delivers_each_frame_once() {
+        let chats = Chats::new();
+        // Creating a chat announces it, so this is frame 1.
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chats.emit_overview(&chat);
+        // A client that saw frame 1 resumes: it gets 2 as replay and must not get it again live.
+        let (replay, mut live, marker) = chats.subscribe_overview(Some(1));
+        assert_eq!(marker, 0, "a resumable cursor needs no snapshot");
+        assert_eq!(replay.iter().map(|f| f.id).collect::<Vec<_>>(), vec![2]);
+        chats.emit_overview(&chat);
+        let next = live.recv().await.expect("the live frame after the resume");
+        assert_eq!(next.id, 3, "the next frame is 3, not a repeat of 2");
+    }
+
+    #[tokio::test]
+    async fn a_frame_after_a_full_snapshot_is_not_delivered_twice() {
+        let chats = Chats::new();
+        // Creating a chat announces it: that is the frame a snapshot would already hold.
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        // No cursor: the client takes a list snapshot that already holds frame 1.
+        let (replay, mut live, marker) = chats.subscribe_overview(None);
+        assert!(replay.is_empty());
+        assert_eq!(marker, 1);
+        chats.emit_overview(&chat);
+        let next = live.recv().await.expect("the frame after the snapshot");
+        assert_eq!(next.id, 2, "the snapshot's own frame is not repeated live");
+    }
+
+    #[tokio::test]
+    async fn an_overview_receiver_reports_lag_at_the_current_head() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        let (_, mut live, _) = chats.subscribe_overview(None);
+        for _ in 0..BROADCAST_CAPACITY + 1 {
+            chats.emit_overview(&chat);
+        }
+        assert!(matches!(
+            live.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        assert_eq!(chats.overview_head(), BROADCAST_CAPACITY as u64 + 2);
+    }
+
+    #[tokio::test]
+    async fn a_chat_receiver_reports_lag() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        let (_, mut live, resumable) = chat.subscribe(None);
+        assert!(!resumable);
+        assert_eq!(chat.snapshot()["lastEventId"].as_u64().unwrap_or(0), 0);
+        for _ in 0..BROADCAST_CAPACITY + 1 {
+            chat.publish(json!({ "type": "status", "status": "running" }));
+        }
+        assert!(matches!(
+            live.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        assert!(chat.snapshot()["lastEventId"].as_u64().unwrap_or(0) > BROADCAST_CAPACITY as u64);
+        chat.publish(json!({ "type": "status", "status": "idle" }));
+    }
+
+    #[tokio::test]
+    async fn a_cursor_outside_the_window_replays_nothing() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.publish(json!({ "type": "status", "status": "running" }));
+        chat.publish(json!({ "type": "status", "status": "idle" }));
+        let next = chat.snapshot()["lastEventId"].as_u64().unwrap_or(0);
+        assert!(next >= 2);
+
+        let (replay, _live, resumable) = chat.subscribe(Some(0));
+        assert!(resumable);
+        assert_eq!(replay.last().map(|frame| frame.id), Some(next));
+
+        let (replay, _live, resumable) = chat.subscribe(Some(next));
+        assert!(resumable, "the newest id needs no snapshot");
+        assert!(replay.is_empty());
+
+        let (replay, _live, resumable) = chat.subscribe(Some(next + 1_000));
+        assert!(!resumable, "a future id cannot be resumed from");
+        assert!(replay.is_empty(), "the caller sends a snapshot instead");
+
+        let (replay, _live, resumable) = chat.subscribe(None);
+        assert!(!resumable);
+        assert_eq!(
+            replay.last().map(|frame| frame.id),
+            Some(next),
+            "no cursor keeps the whole buffer"
+        );
     }
 
     #[tokio::test]

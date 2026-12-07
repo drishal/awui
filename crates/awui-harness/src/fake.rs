@@ -5,10 +5,28 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::types::{Capabilities, DeltaField, HarnessEvent, HarnessStatus, NoticeLevel};
+use crate::types::{Adapter, Capabilities, DeltaField, HarnessEvent, HarnessStatus, LiveChat, NoticeLevel, TodoItem};
 
 /// A fake chat's model, as the harness names it.
-pub const FAKE_MODEL: &str = "fake-model";
+pub const FAKE_MODEL: &str = "fake/echo";
+
+/// The models the fake harness offers, as the reference's stand-in does: three providers
+/// and two reasoning shapes, so a model menu has something to draw and to choose between.
+pub fn fake_models() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    vec![
+        json!({ "key": "fake/echo", "provider": "fake", "id": "echo", "name": "Fake Echo", "reasoning": true, "vision": true, "levels": ["low", "high"] }),
+        json!({ "key": "fake/slow", "provider": "fake", "id": "slow", "name": "Fake Slow", "reasoning": false }),
+        json!({ "key": "acme/gpt-5.5", "provider": "acme", "id": "gpt-5.5", "name": "GPT-5.5", "reasoning": true, "levels": ["minimal", "low", "medium", "high", "xhigh"] }),
+        json!({ "key": "acme/gpt-5.5-mini", "provider": "acme", "id": "gpt-5.5-mini", "name": "GPT-5.5 Mini" }),
+        json!({ "key": "zeta/glm-5.3-flash", "provider": "zeta", "id": "glm-5.3-flash", "name": "GLM-5.3-Flash", "reasoning": true, "vision": false, "levels": ["low", "high", "max"] }),
+    ]
+}
+
+/// The thinking levels the fake harness offers, weakest first.
+pub fn fake_thinking_levels() -> Vec<&'static str> {
+    vec!["off", "low", "high"]
+}
 /// How long each streamed chunk waits: enough for a live run to be observed, short
 /// enough that a test never waits on it (the launcher sets AWUI_FAKE_DELAY_MS=0).
 fn chunk_delay() -> Duration {
@@ -27,6 +45,9 @@ fn chunk_delay() -> Duration {
 pub struct FakeAdapter {
     pub id: String,
     pub display_name: String,
+    /// Each session's items as this adapter recorded them: a restart of the same session reads
+    /// them back, which is the whole point of a restart.
+    sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>,
 }
 
 impl Default for FakeAdapter {
@@ -34,6 +55,7 @@ impl Default for FakeAdapter {
         Self {
             id: "fake".to_string(),
             display_name: "Fake".to_string(),
+            sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -43,6 +65,7 @@ impl FakeAdapter {
         Self {
             id: id.unwrap_or("fake").to_string(),
             display_name: display_name.unwrap_or("Fake").to_string(),
+            sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -72,6 +95,11 @@ impl FakeAdapter {
                 adapter: self.clone(),
                 native_id,
                 tx,
+                todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                turns: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                cwd: String::new(),
+                queues: std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), Vec::new()))),
+                record_into: None,
             },
             rx,
         )
@@ -86,22 +114,285 @@ fn new_session_id() -> String {
     )
 }
 
+
+/// One call of every kind a card can draw, as the reference's `showcase` does: an edit, a
+/// write, a command, a search, a read, a fetch, a todo list, and an MCP tool whose name
+/// carries its server.
+fn showcase_calls() -> Vec<(&'static str, &'static str, serde_json::Value, &'static str)> {
+    use serde_json::json;
+    vec![
+        (
+            "show-1",
+            "edit",
+            json!({ "path": "src/server.ts", "edits": [{
+                "oldText": "const port = 3000;\nconst host = \"localhost\";\nlisten(port);",
+                "newText": "const port = Number(process.env.PORT ?? 3000);\nconst host = \"localhost\";\nlisten(port, host);\nlog(`listening on ${host}:${port}`);"
+            }] }),
+            "Edited src/server.ts",
+        ),
+        (
+            "show-2",
+            "write",
+            json!({ "path": "notes/todo.md", "content": "# Todo\n\n- [ ] ship the diff view\n- [x] tidy tool cards\n" }),
+            "Wrote 4 lines to notes/todo.md",
+        ),
+        (
+            "show-3",
+            "bash",
+            json!({ "command": "npm test -- --run tool-diff", "timeout": 120 }),
+            " \u{2713} tests/unit/tool-diff.test.ts (5 tests) 12ms\n\n Test Files  1 passed (1)\n      Tests  5 passed (5)",
+        ),
+        (
+            "show-4",
+            "grep",
+            json!({ "pattern": "listen\\(", "path": "src" }),
+            "src/server.ts:13:listen(port, host);\nsrc/net.ts:4:export function listen(port: number, host?: string) {",
+        ),
+        (
+            "show-5",
+            "read",
+            json!({ "path": "src/net.ts", "offset": 1, "limit": 20 }),
+            "1\timport { createServer } from \"node:http\";\n2\n3\texport function listen(port: number, host?: string) {\n4\t  createServer().listen(port, host);\n5\t}",
+        ),
+        (
+            "show-6",
+            "web_fetch",
+            json!({ "url": "https://example.com/docs/listen" }),
+            "Example Domain\nThis domain is for use in illustrative examples in documents.",
+        ),
+        (
+            "show-7",
+            "todo_write",
+            json!({ "_i": "Updating progress", "ops": [{ "op": "done", "task": "Normalize each harness's diff" }, { "op": "done", "task": "Ship the diff view" }] }),
+            "Updated",
+        ),
+        (
+            "show-8",
+            "mcp__tracker__triage_ticket",
+            json!({ "query": "listen", "filter": { "state": "open", "labels": ["bug", "server"] }, "limit": 2 }),
+            "2 tickets matched",
+        ),
+    ]
+}
+
 /// One live fake chat: it streams a scripted answer for every prompt.
 #[derive(Debug, Clone)]
 pub struct FakeChat {
     pub adapter: FakeAdapter,
     pub native_id: String,
     tx: mpsc::UnboundedSender<HarnessEvent>,
+    /// The list a "todo" run writes, and the list a chat reads back.
+    todos: std::sync::Arc<std::sync::Mutex<Vec<TodoItem>>>,
+    /// How many turns this chat has run, which its scripted context reading counts messages from.
+    turns: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Where the chat works: a delegation's transcripts are files inside it.
+    cwd: String,
+    /// Prompts held for this run (steering) and the next (follow-ups).
+    queues: std::sync::Arc<std::sync::Mutex<(Vec<String>, Vec<String>)>>,
+    /// Where this chat's items are kept, when it belongs to an adapter that remembers sessions.
+    record_into: Option<std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_json::Value>>>>>,
+}
+
+/// The stand-in behind the registry's trait, so a real adapter and this one are opened the
+/// same way.
+impl Adapter for FakeAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+    fn status(&self) -> HarnessStatus {
+        FakeAdapter::status(self)
+    }
+    /// What this session has said, so a restart of it reads the conversation back instead of an
+    /// empty chat. The reference's fake keeps `this.sessions` for the same reason.
+    fn history(&self, _cwd: &std::path::Path, native_id: &str) -> Vec<serde_json::Value> {
+        let held = self.sessions.lock().ok();
+        held.as_ref()
+            .and_then(|sessions| sessions.get(native_id).cloned())
+            .unwrap_or_default()
+    }
+    fn open(
+        &self,
+        resume: Option<&str>,
+        cwd: &std::path::Path,
+    ) -> (Box<dyn LiveChat>, mpsc::UnboundedReceiver<HarnessEvent>) {
+        let (mut chat, rx) = FakeAdapter::open(self, resume);
+        chat.cwd = cwd.to_string_lossy().to_string();
+        // What this session says is kept on the adapter, so a restart of it reads the
+        // conversation back — the reference's fake keeps `this.sessions` the same way.
+        chat.record_into = Some(std::sync::Arc::clone(&self.sessions));
+        (Box::new(chat), rx)
+    }
+}
+
+/// What the run says after an answer. A chosen option is named; a typed value is *never* repeated —
+/// a secret's whole point is that it is not shown back, so an input's reply says only that it was
+/// taken (the reference fake's own "Password accepted").
+fn reply_to(answer: &serde_json::Value) -> Option<String> {
+    match answer.get("kind").and_then(|k| k.as_str())? {
+        "select" => answer.get("value").and_then(|v| v.as_str()).map(|value| format!("Chose: {value}")),
+        "input" => Some("Password accepted".to_string()),
+        "confirm" => answer
+            .get("confirmed")
+            .and_then(|c| c.as_bool())
+            .map(|yes| if yes { "Approved path.".to_string() } else { "Denied path.".to_string() }),
+        _ => None,
+    }
+}
+
+impl FakeChat {
+    /// Hold a prompt in the queue and say what the queue now is.
+    pub fn queue(&self, follow_up: bool, text: String) -> bool {
+        let Ok(mut queues) = self.queues.lock() else { return false };
+        if follow_up { queues.1.push(text) } else { queues.0.push(text) };
+        let (steering, follow_up) = queues.clone();
+        drop(queues);
+        let _ = self.tx.send(HarnessEvent::Queue { steering, follow_up });
+        true
+    }
+
+}
+
+impl LiveChat for FakeChat {
+    /// The stand-in's scripted reading (`fake.ts`'s `getContextUsage`): three categories over a
+    /// 100 000-token window, so the ring and the context panel have something true to draw.
+    fn context(&self) -> Option<serde_json::Value> {
+        let messages = self.turns.load(std::sync::atomic::Ordering::Relaxed);
+        let categories = serde_json::json!([
+            { "id": "system", "label": "System prompt", "tokens": 1500 },
+            { "id": "tools", "label": "Tool definitions", "tokens": 5200 },
+            { "id": "messages", "label": "Messages", "tokens": messages * 850 }
+        ]);
+        let tokens = 1500 + 5200 + messages * 850;
+        Some(serde_json::json!({
+            "tokens": tokens,
+            "window": 100_000,
+            "percent": (tokens as f64 / 100_000.0 * 100.0).min(100.0),
+            "categories": categories,
+        }))
+    }
+    /// The reference fake's two: one built in, one a skill, so the `/` menu has both shapes.
+    fn commands(&self) -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({ "name": "fake-status", "description": "Report the fake harness's status without a model call", "source": "builtin" }),
+            serde_json::json!({ "name": "skill:review", "description": "Review the work so far", "hint": "[focus]", "source": "skill" }),
+        ]
+    }
+    /// The stand-in's own list; a refresh adds one to it, which the chat states.
+    fn models(&self) -> Option<serde_json::Value> {
+        Some(serde_json::Value::Array(crate::fake::fake_models()))
+    }
+    /// A refresh answers one model more, so a client can show that it took effect.
+    fn refresh_models(&self) -> bool {
+        // The stand-in always answers a refresh; the chat remembers that it took one.
+        true
+    }
+    /// The stand-in keeps a queue while it runs, as the reference's fake does.
+    fn follow_up(&self, text: String) -> bool {
+        self.queue(true, text)
+    }
+    fn steer(&self, text: String) -> bool {
+        self.queue(false, text)
+    }
+    fn set_permission_mode(&self, mode: &str) -> bool {
+        // The stand-in offers the three modes and takes any of them, as the reference's fake does.
+        matches!(mode, "default" | "acceptEdits" | "bypass")
+    }
+    fn todos(&self) -> Vec<TodoItem> {
+        self.todos.lock().map(|held| held.clone()).unwrap_or_default()
+    }
+    fn native_id(&self) -> String {
+        self.native_id.clone()
+    }
+    fn prompt(&self, text: String, source: Option<&'static str>) {
+        FakeChat::prompt(self, text, source);
+    }
+    fn stop(&self) {
+        // The stand-in answers a script, not a run: there is nothing to interrupt.
+    }
+    fn respond(&self, _request_id: &str, answer: serde_json::Value) {
+        // A question the script asked is answered: the run carries on and says what was chosen, as
+        // the reference fake's own reply does ("Chose: …").
+        // What the run says next. A typed secret is never echoed: the reference's own sudo reply
+        // names only that it was accepted, and repeating the value would put it in the transcript.
+        let Some(reply) = reply_to(&answer) else { return };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+            let text = reply;
+            for chunk in chunks(&text, 8) {
+                tokio::time::sleep(chunk_delay()).await;
+                let _ = tx.send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+            }
+            let usage = crate::types::StepUsage {
+                input: 1200,
+                output: (text.len() as u64).div_ceil(4),
+                cache_read: 0,
+                cache_write: 0,
+                cost: Some((1200 + (text.len() as u64).div_ceil(4) * 5) as f64 / 1_000_000.0),
+            };
+            let _ = tx.send(HarnessEvent::AssistantEnd { text, thinking: String::new(), usage: Some(usage), error: None });
+            let _ = tx.send(HarnessEvent::Settled);
+        });
+    }
 }
 
 impl FakeChat {
     /// Run one prompt's script: this returns once accepted, the events follow.
     pub fn prompt(&self, text: String, source: Option<&'static str>) {
         let tx = self.tx.clone();
+        // The list this run may write, shared with the chat so a snapshot can read it back.
+        let todos = std::sync::Arc::clone(&self.todos);
+        let cwd = self.cwd.clone();
+        // What this session said, kept where a restart of it will look.
+        let record = self.record_into.clone();
+        let session = self.native_id.clone();
+        if let Some(into) = &record {
+            if let Ok(mut sessions) = into.lock() {
+                let items = sessions.entry(session.clone()).or_default();
+                items.push(serde_json::json!({ "kind": "user", "id": format!("fake-user-{}", items.len()), "text": text, "at": 0 }));
+            }
+        }
+        self.turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let says_tool = word(&text, "tool") || word(&text, "big");
+        // An edit of a project file, with the old and new text a diff is built from.
+        let edits = word(&text, "edit");
+        // A test run that ends with one failure, as Vitest prints it: the output-facts fold reads
+        // its tally, so the card shows the counts the suite asserts on.
+        let testrun = word(&text, "testrun");
+        // A call, a step that only thinks (narration with a code line wider than the column), then
+        // another call: the thought row's own fold.
+        let widethought = word(&text, "widethought");
+        // A memory extension's recall, as pi-book injects it: a labelled row, its full text behind
+        // the disclosure (`extensionMessage` in the reference).
+        let recall = word(&text, "recall");
+        // A parallel delegation: two agents promised by the arguments, live progress while they
+        // run, then results. The reference fake's own data, so a browser test can assert on it.
+        let subagents = word(&text, "subagents");
+        // An approval the run waits on, as the reference's `ask` raises: one confirm card, and the
+        // answer decides which path the answer text names.
+        let ask = text.split_whitespace().any(|w| w.eq_ignore_ascii_case("ask"));
         let big = word(&text, "big");
         let silent = word(&text, "silent");
         let fails = word(&text, "fail");
+        // A command whose output arrives a line at a time, the way a test run prints while
+        // you watch it: the card's live rows need something to grow.
+        let ticking = word(&text, "ticking");
+        // Three calls in a row, so a card has more than one row under it.
+        let toolchain = word(&text, "toolchain");
+        // Many small chunks, so a test can act while the answer is still streaming.
+        let slow = word(&text, "slow");
+        // A backgrounded task, then a wait that reports it: the status stack's own source.
+        let bgjob = word(&text, "bgjob");
+        // One call of each kind, so a card's every row shape has something to draw.
+        let showcase = word(&text, "showcase");
+        // A plan handed over for review, which the page draws as a card rather than a tool row.
+        let planned = word(&text, "planned");
         tokio::spawn(async move {
             let send = |event: HarnessEvent| {
                 let _ = tx.send(event);
@@ -113,17 +404,15 @@ impl FakeChat {
             });
             send(HarnessEvent::Busy);
             if fails {
-                send(HarnessEvent::Notice {
-                    level: NoticeLevel::Error,
-                    text: "The fake harness was told to fail this run.".to_string(),
-                });
+                // One erroring answer, with no separate notice: the reference folds the
+                // failure into the reply it belongs to.
                 send(HarnessEvent::AssistantStart {
                     model: Some(FAKE_MODEL.to_string()),
                 });
                 send(HarnessEvent::AssistantEnd {
                     text: String::new(),
                     thinking: String::new(),
-                    error: Some("The fake harness failed this run".to_string()),
+                    error: Some("Fake failure".to_string()),
                     usage: None,
                 });
                 send(HarnessEvent::Settled);
@@ -142,6 +431,474 @@ impl FakeChat {
                 send(HarnessEvent::Settled);
                 return;
             }
+            if word(&text, "todo") {
+                // The list the chat carries is read through the same normalizer a real harness's
+                // payload goes through, so the stand-in exercises that path rather than a
+                // hand-built `Vec`.
+                // The reference fake's own list (`fake.ts`'s `getTodos`): two phases, so the
+                // status stack's tree has something to fold.
+                let args = serde_json::json!({
+                    "todos": [
+                        { "phase": "Plan", "content": "Read the code", "status": "completed" },
+                        { "phase": "Plan", "content": "Write the fix", "status": "in_progress" },
+                        { "phase": "Verify", "content": "Run the tests", "status": "pending" },
+                    ]
+                });
+                if let Ok(mut held) = todos.lock() {
+                    *held = crate::todos::normalize(&args);
+                }
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-todo-1".to_string(),
+                    name: "todo_write".to_string(),
+                    args,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-todo-1".to_string(),
+                    output: "Todos have been modified successfully.".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if word(&text, "wait") {
+                send(HarnessEvent::ExtensionStatus {
+                    key: "fake:status".to_string(),
+                    text: Some("Provider temporarily unavailable — retrying in 2s (cycle 1/5)".to_string()),
+                });
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                send(HarnessEvent::ExtensionStatus {
+                    key: "fake:status".to_string(),
+                    text: None,
+                });
+            }
+            if planned {
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-plan-1".to_string(),
+                    name: "ExitPlanMode".to_string(),
+                    args: serde_json::json!({ "plan": "## Plan\n\n1. Read `src/app.ts`\n2. Split the handler\n3. Add a test\n4. Run the suite\n5. Update the README\n6. Check the build\n7. Tidy the imports\n8. Write the commit\n9. Push it\n10. Tell the user" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-plan-1".to_string(),
+                    output: "The plan is ready for review.".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if showcase {
+                for (id, name, args, output) in showcase_calls() {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: id.to_string(),
+                        name: name.to_string(),
+                        args,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: id.to_string(),
+                        output: output.to_string(),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                }
+            }
+            if bgjob {
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-job-1".to_string(),
+                    name: "bg_task".to_string(),
+                    args: serde_json::json!({ "action": "spawn", "command": "npm run dev", "title": "the dev server" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-job-1".to_string(),
+                    output: "started bg-1".to_string(),
+                    is_error: false,
+                    details: Some(serde_json::json!({
+                        "task": { "id": "bg-1", "status": "running", "command": "npm run dev", "title": "the dev server" }
+                    })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-job-2".to_string(),
+                    name: "wait".to_string(),
+                    args: serde_json::json!({}),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-job-2".to_string(),
+                    output: "bg_1 done".to_string(),
+                    is_error: false,
+                    details: Some(serde_json::json!({
+                        "jobs": [{ "jobId": "bg_1", "state": "completed", "command": "npm run dev" }]
+                    })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if ticking {
+                let lines: Vec<String> = (1..=6)
+                    .map(|n| format!(" \u{2713} tests/unit/step-{n}.test.ts"))
+                    .collect();
+                let mut so_far = String::new();
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-call-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm test" }),
+                });
+                for line in &lines {
+                    tokio::time::sleep(chunk_delay()).await;
+                    so_far.push_str(line);
+                    so_far.push('\n');
+                    send(HarnessEvent::ToolUpdate {
+                        tool_call_id: "fake-call-1".to_string(),
+                        output: format!("{line}\n"),
+                        details: None,
+                    });
+                }
+                let final_output = format!("{so_far}\n Tests  6 passed (6)");
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-call-1".to_string(),
+                    output: final_output,
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if toolchain {
+                for (id, name, args, output) in [
+                    (
+                        "fake-chain-1",
+                        "web_fetch",
+                        serde_json::json!({ "url": "https://example.com/docs" }),
+                        "Documentation",
+                    ),
+                    (
+                        "fake-chain-2",
+                        "grep",
+                        serde_json::json!({ "pattern": "toolStyle", "path": "src/web" }),
+                        "src/web/styles/tool-card.css",
+                    ),
+                    (
+                        "fake-chain-3",
+                        "read",
+                        serde_json::json!({ "path": "src/web/styles/tool-card.css" }),
+                        "Cards finish on their rows.",
+                    ),
+                ] {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: id.to_string(),
+                        name: name.to_string(),
+                        args,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: id.to_string(),
+                        output: output.to_string(),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                }
+            }
+            if word(&text, "interleaved") {
+                // A reply to the person *between* calls: the client draws it as an interim reply and
+                // keeps only the stretches of work around it folded.
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                for chunk in chunks("this is reply block 1", 6) {
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: chunk });
+                }
+                send(HarnessEvent::AssistantEnd {
+                    text: "this is reply block 1".to_string(),
+                    thinking: String::new(),
+                    usage: Some(crate::types::StepUsage {
+                        input: 1200,
+                        output: 5,
+                        cache_read: 0,
+                        cache_write: 0,
+                        cost: Some((1200 + 5 * 5) as f64 / 1_000_000.0),
+                    }),
+                    error: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-interleaved-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "sleep 1" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-interleaved-1".to_string(),
+                    output: String::new(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if word(&text, "sudo") {
+                // Hermes's one-string prompt: a masked answer, sent once and not recorded.
+                let created_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                send(HarnessEvent::Request(crate::types::InteractionRequest {
+                    id: "fake-sudo".to_string(),
+                    kind: "input".to_string(),
+                    title: "Sudo password".to_string(),
+                    message: Some("The fake agent wants to run:\n\nsudo du -xh --max-depth=1 /".to_string()),
+                    options: None,
+                    option_details: None,
+                    secret: Some(true),
+                    created_at,
+                }));
+                return;
+            }
+            if word(&text, "quiz") {
+                let described = word(&text, "described");
+                let created_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let request = if described {
+                    crate::types::InteractionRequest {
+                        id: "fake-quiz-described".to_string(),
+                        kind: "select".to_string(),
+                        title: "Settings".to_string(),
+                        message: Some("Should the theme and the text size both move into config.yml?".to_string()),
+                        options: Some(vec!["Both shared".into(), "Only text size".into(), "Neither".into()]),
+                        option_details: Some(vec![
+                            "Every device gets the same look.".into(),
+                            "The theme stays per device.".into(),
+                            "Keep both in each browser.".into(),
+                        ]),
+                        secret: None,
+                        created_at,
+                    }
+                } else {
+                    crate::types::InteractionRequest {
+                        id: "fake-quiz".to_string(),
+                        kind: "select".to_string(),
+                        title: "Move both theme AND text size into config.yml? (1/2)".to_string(),
+                        message: None,
+                        options: Some(vec![
+                            "Both shared (Recommended)".into(),
+                            "Only text size shared, theme stays per-device".into(),
+                            "Other (type your own)".into(),
+                        ]),
+                        option_details: None,
+                        secret: None,
+                        created_at,
+                    }
+                };
+                send(HarnessEvent::Request(request));
+                return;
+            }
+            if ask {
+                let created_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                send(HarnessEvent::Request(crate::types::InteractionRequest {
+                    id: "fake-ask-1".to_string(),
+                    kind: "confirm".to_string(),
+                    title: "Allow tool: read".to_string(),
+                    message: Some("The fake agent wants to read README.md".to_string()),
+                    options: None,
+                    option_details: None,
+                    secret: None,
+                    created_at,
+                }));
+                // The answer arrives through the chat's own route; nothing follows until it does.
+                return;
+            }
+            if subagents {
+                let args = serde_json::json!({
+                    "tasks": [
+                        { "agent": "scout", "task": "Find where the server starts listening.\n\nReport the file and line." },
+                        { "agent": "worker", "task": "Summarize the startup path in two sentences." }
+                    ]
+                });
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-subagents".to_string(),
+                    name: "subagent".to_string(),
+                    args: args.clone(),
+                });
+                tokio::time::sleep(chunk_delay().max(Duration::from_millis(60))).await;
+                // Whichever agent is running shows an activity line; the other says nothing yet.
+                let progress = |first: &str, second: &str| {
+                    serde_json::json!({
+                        "mode": "parallel",
+                        "progress": [
+                            { "index": 0, "agent": "scout", "status": first, "task": "[prompt redacted]", "recentTools": [{ "tool": "bash", "args": "rg -n listen src" }], "toolCount": 1, "tokens": 1800, "durationMs": 1200 },
+                            { "index": 1, "agent": "worker", "status": second, "task": "[prompt redacted]", "recentTools": if second == "running" { serde_json::json!([{ "tool": "bash", "args": "sed -n 1,40p src/server.ts" }]) } else { serde_json::json!([]) }, "toolCount": if second == "running" { 1 } else { 0 }, "tokens": 0, "durationMs": 0 }
+                        ]
+                    })
+                };
+                send(HarnessEvent::ToolUpdate {
+                    tool_call_id: "fake-subagents".to_string(),
+                    output: "(running...)".to_string(),
+                    details: Some(progress("running", "pending")),
+                });
+                tokio::time::sleep(chunk_delay().max(Duration::from_millis(60))).await;
+                send(HarnessEvent::ToolUpdate {
+                    tool_call_id: "fake-subagents".to_string(),
+                    output: "(running...)".to_string(),
+                    details: Some(progress("completed", "running")),
+                });
+                tokio::time::sleep(chunk_delay().max(Duration::from_millis(60))).await;
+                let answers = [
+                    "`src/server.ts:13` calls `listen(port, host)`.",
+                    "The server reads its config, then listens on the configured host and port.",
+                ];
+                // Each run's transcript, written where the reference writes it: inside the
+                // workspace, so it goes when the workspace does.
+                let transcripts: Vec<String> = answers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, answer)| {
+                        let tool = if i == 0 { "rg -n listen src" } else { "sed -n 1,40p src/server.ts" };
+                        let dir = std::path::Path::new(&cwd).join(".awui-fake-subagents");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let file = dir.join(format!("fake-subagents_{i}_transcript.jsonl"));
+                        let agent = if i == 0 { "scout" } else { "worker" };
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        let record = |message: serde_json::Value| {
+                            serde_json::json!({
+                                "version": 1,
+                                "recordType": "message",
+                                "agent": agent,
+                                "childIndex": i,
+                                "ts": ts,
+                                "message": message,
+                            })
+                            .to_string()
+                        };
+                        let lines = [
+                            record(serde_json::json!({ "role": "user", "content": [{ "type": "text", "text": format!("Task: {agent}") }] })),
+                            record(serde_json::json!({ "role": "assistant", "content": [
+                                { "type": "thinking", "thinking": "Looking around first." },
+                                { "type": "toolCall", "id": format!("c{i}"), "name": "bash", "arguments": { "command": tool } }
+                            ] })),
+                            record(serde_json::json!({ "role": "toolResult", "toolCallId": format!("c{i}"), "toolName": "bash", "content": [{ "type": "text", "text": "src/server.ts:13:listen(port, host);" }], "isError": false })),
+                            record(serde_json::json!({ "role": "assistant", "content": [{ "type": "text", "text": answer }] })),
+                        ];
+                        let _ = std::fs::write(&file, lines.join("\n"));
+                        file.to_string_lossy().to_string()
+                    })
+                    .collect();
+                let results: Vec<serde_json::Value> = answers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, answer)| {
+                        serde_json::json!({
+                            "index": i,
+                            "agent": if i == 0 { "scout" } else { "worker" },
+                            "task": "[prompt redacted]",
+                            "exitCode": 0,
+                            "model": FAKE_MODEL,
+                            "finalOutput": answer,
+                            "usage": { "input": 2100, "output": 240, "cacheRead": 0, "cacheWrite": 0, "cost": 0.0012, "turns": 2 },
+                            "toolCalls": [{ "text": if i == 0 { "$ rg -n listen src" } else { "$ sed -n 1,40p src/server.ts" }, "expandedText": if i == 0 { "$ rg -n listen src" } else { "$ sed -n 1,40p src/server.ts" } }],
+                            "transcriptPath": transcripts.get(i)
+                        })
+                    })
+                    .collect();
+                let output = answers.join("\n\n");
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-subagents".to_string(),
+                    output: output.clone(),
+                    is_error: false,
+                    details: Some(serde_json::json!({ "mode": "parallel", "results": results })),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if recall {
+                send(HarnessEvent::ExtensionMessage {
+                    level: NoticeLevel::Info,
+                    title: "Memory".to_string(),
+                    text: "Your memory book: notes about the user.".to_string(),
+                    // Markdown, as pi-book's recall is: the bullet renders as a list item.
+                    detail: "Your memory book: notes about the user.\n\n- prefers tabs over spaces".to_string(),
+                    markdown: true,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if testrun {
+                // The reference fake's own text, verbatim, so a facts parser is exercised by the
+                // same summary the browser suite reads.
+                let output = " RUN  v5.0.3 /work\n\n \u{276f} tests/unit/sum.test.ts (2 tests | 1 failed) 10ms\n   \u{00d7} keeps the order of two lists 7ms\n\n FAIL  tests/unit/sum.test.ts > keeps the order of two lists\nAssertionError: expected [ 1, 2 ] to deeply equal [ 2, 1 ]\n\n Test Files  1 failed (1)\n      Tests  1 failed | 1 passed (2)\n   Duration  220ms";
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-test-1".to_string(),
+                    name: "bash".to_string(),
+                    args: serde_json::json!({ "command": "npm test" }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-test-1".to_string(),
+                    output: output.to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if widethought {
+                for (command, output) in [
+                    ("ls -l /sys/class/sound/card0", "card0 -> ../../devices/usb5/5-1.1/5-1.1:1.1/sound/card0"),
+                    ("udevadm info /sys/class/sound/card0", "E: ID_MODEL=ACCENTUM_Plus"),
+                ] {
+                    send(HarnessEvent::ToolStart {
+                        tool_call_id: format!("fake-wide-{}", command.len()),
+                        name: "bash".to_string(),
+                        args: serde_json::json!({ "command": command }),
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                    send(HarnessEvent::ToolEnd {
+                        tool_call_id: format!("fake-wide-{}", command.len()),
+                        output: output.to_string(),
+                        is_error: false,
+                        details: None,
+                    });
+                    tokio::time::sleep(chunk_delay()).await;
+                }
+                // The narration between them: a code line far wider than the column.
+                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                send(HarnessEvent::AssistantDelta {
+                    field: DeltaField::Thinking,
+                    delta: WIDE_THOUGHT.to_string(),
+                });
+                send(HarnessEvent::AssistantEnd {
+                    text: String::new(),
+                    thinking: WIDE_THOUGHT.to_string(),
+                    error: None,
+                    usage: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
+            if edits {
+                send(HarnessEvent::ToolStart {
+                    tool_call_id: "fake-edit-1".to_string(),
+                    name: "edit".to_string(),
+                    // The reference fake's own pair (`editScenario`), which the browser suite asserts
+                    // on line by line.
+                    args: serde_json::json!({
+                        "path": "src/app.ts",
+                        "oldText": "a",
+                        "newText": "b",
+                    }),
+                });
+                tokio::time::sleep(chunk_delay()).await;
+                send(HarnessEvent::ToolEnd {
+                    tool_call_id: "fake-edit-1".to_string(),
+                    output: "Edited src/app.ts (+1 -1)".to_string(),
+                    is_error: false,
+                    details: None,
+                });
+                tokio::time::sleep(chunk_delay()).await;
+            }
             if says_tool {
                 send(HarnessEvent::ToolStart {
                     tool_call_id: "fake-call-1".to_string(),
@@ -155,6 +912,7 @@ impl FakeChat {
                     } else {
                         "# Fake README\nhello".to_string()
                     },
+                    details: None,
                 });
                 send(HarnessEvent::ToolEnd {
                     tool_call_id: "fake-call-1".to_string(),
@@ -164,13 +922,17 @@ impl FakeChat {
                         "# Fake README\nhello".to_string()
                     },
                     is_error: false,
+                    details: None,
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
             send(HarnessEvent::AssistantStart {
                 model: Some(FAKE_MODEL.to_string()),
             });
-            let thinking = format!("Considering: {}", text.chars().take(40).collect::<String>());
+            // The reference thinks about the answer it is about to give, which opens with
+            // the user's words, not about the raw prompt.
+            let echo = format!("Echo: {text}");
+            let thinking = format!("Considering: {}", echo.chars().take(40).collect::<String>());
             for chunk in chunks(&thinking, 3) {
                 tokio::time::sleep(chunk_delay()).await;
                 send(HarnessEvent::AssistantDelta {
@@ -178,19 +940,27 @@ impl FakeChat {
                     delta: chunk,
                 });
             }
-            let body = format!("Echo: {text}\n\n- line 1 with **markdown**");
-            for chunk in chunks(&body, 8) {
-                tokio::time::sleep(chunk_delay()).await;
+            let body = format!("{echo}\n\n- line 1 with **markdown**");
+            // "slow" streams many small chunks so a test can act while the run is live.
+            // A slow run streams one character at a time on a slower clock, so a test has a turn
+            // long enough to act inside: the reference's own `slow` sends forty chunks over 800 ms.
+            let chunk_size = if slow { 1 } else { 8 };
+            let delay = if slow { chunk_delay().max(Duration::from_millis(25)) } else { chunk_delay() };
+            for chunk in chunks(&body, chunk_size) {
+                tokio::time::sleep(delay).await;
                 send(HarnessEvent::AssistantDelta {
                     field: DeltaField::Text,
                     delta: chunk,
                 });
             }
+            let output = (body.len() as u64).div_ceil(4);
             let usage = crate::types::StepUsage {
                 input: 1200,
-                output: (body.len() as u64).div_ceil(4),
+                output,
                 cache_read: 0,
                 cache_write: 0,
+                // The reference fake's own price, so a report has something real to add up.
+                cost: Some((1200 + output * 5) as f64 / 1_000_000.0),
             };
             send(HarnessEvent::AssistantEnd {
                 text: body,
@@ -202,6 +972,10 @@ impl FakeChat {
         });
     }
 }
+
+/// The reference fake's `WIDE_THOUGHT`, line for line: narration whose fenced command is much
+/// wider than the chat column, which is what the thought row's fold has to hold.
+const WIDE_THOUGHT: &str = "Key findings:\n\n1. The sound card symlink goes through the **USB interface** `5-1.1:1.1`, not the device. The interface has no `product` / `idVendor`, so `ATTRS{product}` walks up to the parent.\n2. udev sets `ID_MODEL=ACCENTUM_Plus`, derived from the USB product string; `ID_MODEL_ENC=ACCENTUM\\x20Plus` is its encoded form.\n\n```\nSUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_USB_MODEL}==\"ACCENTUM_Plus\", RUN+=\"/run/current-system/sw/bin/amixer -c %n sset PCM 0dB /run/current-system/sw/bin/amixer -c %n sset PCM 0dB /run/current-system/sw/bin/amixer -c %n sset PCM 0dB /run/current-system/sw/bin/amixer -c %n sset PCM 0dB \"\n```\n\nWhich is better? Both match by name; combine them for robustness.";
 
 fn word(text: &str, wanted: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
@@ -244,6 +1018,94 @@ mod tests {
         }
         assert!(settled);
         assert!(text.starts_with("Echo: hello"));
+    }
+
+    /// Every event one prompt produced, up to and including `settled`.
+    async fn run_script(text: &str) -> Vec<HarnessEvent> {
+        let adapter = FakeAdapter::default();
+        let (chat, mut rx) = adapter.open(None);
+        chat.prompt(text.to_string(), None);
+        let mut events = Vec::new();
+        while let Some(event) = rx.recv().await {
+            let settled = matches!(event, HarnessEvent::Settled);
+            events.push(event);
+            if settled {
+                break;
+            }
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn a_ticking_run_grows_its_output_a_line_at_a_time() {
+        let events = run_script("ticking please").await;
+        let updates: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::ToolUpdate { output, .. } => Some(output.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates.len(), 6, "a line for each step");
+        // Each update is one line, and they arrive in order: the card grows downward.
+        assert!(updates[0].contains("step-1"));
+        assert!(!updates[0].contains("step-2"), "one line at a time: {:?}", updates[0]);
+        assert!(updates[5].contains("step-6"));
+        let ended = events
+            .iter()
+            .find_map(|event| match event {
+                HarnessEvent::ToolEnd { output, .. } => Some(output.clone()),
+                _ => None,
+            })
+            .expect("the call ends");
+        assert!(ended.contains("6 passed"), "{ended:?}");
+        assert!(ended.contains("step-6"), "the settled output holds every line");
+    }
+
+    #[tokio::test]
+    async fn a_toolchain_run_makes_three_calls() {
+        let events = run_script("toolchain").await;
+        let started: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::ToolStart { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started, vec!["web_fetch", "grep", "read"]);
+        let ended = events
+            .iter()
+            .filter(|event| matches!(event, HarnessEvent::ToolEnd { .. }))
+            .count();
+        assert_eq!(ended, 3, "every call settles");
+    }
+
+    #[tokio::test]
+    async fn a_slow_run_streams_more_pieces_of_the_same_answer() {
+        // The prompt is the same in both runs, so only the pacing differs.
+        let fast = run_script("hello there").await;
+        let slow = run_script("hello there slow").await;
+        let deltas = |events: &[HarnessEvent]| {
+            events
+                .iter()
+                .filter(|event| matches!(event, HarnessEvent::AssistantDelta { field: DeltaField::Text, .. }))
+                .count()
+        };
+        assert!(deltas(&slow) > deltas(&fast), "slow streams smaller pieces");
+        let text = |events: &[HarnessEvent]| {
+            events
+                .iter()
+                .find_map(|event| match event {
+                    HarnessEvent::AssistantEnd { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            text(&slow),
+            text(&fast).replace("hello there", "hello there slow"),
+            "the same answer, in more pieces"
+        );
     }
 
     #[test]

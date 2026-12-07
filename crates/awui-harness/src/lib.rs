@@ -1,6 +1,26 @@
 //! The harness boundary (`src/server/harness/`): what an agent's chat tells the
 //! server, in one normalized vocabulary, and the deterministic stand-in the tests
 //! drive. SDK and wire shapes stay inside an adapter.
+pub mod acp;
 pub mod chats;
+pub mod checkpoints;
 pub mod fake;
+pub mod hermes;
+pub mod http;
+pub mod jobs;
+pub mod opencode;
+pub mod output_facts;
+pub mod subagents;
+pub mod pi;
+pub mod pi_sessions;
+pub mod jsonrpc;
+pub mod todos;
+pub mod tool_diff;
+pub mod tool_kind;
 pub mod types;
+pub mod claude;
+pub mod codex;
+pub mod claude_sessions;
+
+#[cfg(test)]
+pub mod testing;

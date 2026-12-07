@@ -1,4 +1,6 @@
-//! The normalized events and status every adapter states (`harness/types.ts`).
+//! The normalized events and status every adapter states (`harness/types.ts`), and the two
+//! traits that keep the chat registry from being typed against one adapter: a chat talks to a
+//! `LiveChat`, and the registry opens one through an `Adapter`.
 use serde::Serialize;
 
 /// One picture a prompt or a result carried, already in the image store.
@@ -30,6 +32,18 @@ pub struct Capabilities {
     pub supports_model_selection: bool,
     #[serde(rename = "supportsFork")]
     pub supports_fork: bool,
+    /// Whether a session's branches can be listed. The page offers its branch picker on this.
+    #[serde(rename = "supportsBranches")]
+    pub supports_branches: bool,
+    /// A session can be opened read-only (a briefing writer reads a chat as a record).
+    #[serde(rename = "supportsReadOnlyOpen")]
+    pub supports_read_only_open: bool,
+    /// The harness itself is read-only: its chats never write.
+    #[serde(rename = "readOnlyHarness")]
+    pub read_only_harness: bool,
+    /// Per-session OAuth account pin: a native command, not a global setting.
+    #[serde(rename = "supportsAccountSelection")]
+    pub supports_account_selection: bool,
     #[serde(rename = "supportsHandoff")]
     pub supports_handoff: bool,
     #[serde(rename = "supportsRewind")]
@@ -44,6 +58,13 @@ pub struct Capabilities {
     pub supports_resume_command: bool,
     #[serde(rename = "jobsSurviveRestart")]
     pub jobs_survive_restart: bool,
+    /// Whether the header shows the project's own name as a link that starts a chat in it.
+    /// The page reads this to decide whether that link exists at all.
+    #[serde(rename = "supportsProjectFolders")]
+    pub supports_project_folders: bool,
+    /// The harness's chats only make sense on the web UI; terminal clients omit it from their lists.
+    #[serde(rename = "webOnly")]
+    pub web_only: bool,
 }
 
 impl Default for Capabilities {
@@ -58,13 +79,21 @@ impl Default for Capabilities {
             supports_rename: true,
             supports_model_selection: true,
             supports_fork: true,
+            supports_branches: true,
+            supports_read_only_open: true,
+            read_only_harness: false,
+            supports_account_selection: false,
             supports_handoff: true,
             supports_rewind: true,
             supports_html_render: false,
             supports_queue_edit: true,
-            supports_permission_mode: false,
+            // The stand-in offers the three modes below (`config.permissionModes`), so the
+            // composer draws its picker; the reference's fake declares the same.
+            supports_permission_mode: true,
             supports_resume_command: false,
             jobs_survive_restart: false,
+            supports_project_folders: true,
+            web_only: false,
         }
     }
 }
@@ -89,7 +118,7 @@ pub struct HarnessStatus {
 }
 
 /// One prompt's token counts, as the provider reported them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct StepUsage {
     pub input: u64,
     pub output: u64,
@@ -97,6 +126,10 @@ pub struct StepUsage {
     pub cache_read: u64,
     #[serde(rename = "cacheWrite")]
     pub cache_write: u64,
+    /// What the harness says the step cost, in USD. `None` when it did not price it, which the
+    /// usage report counts as unpriced rather than as free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
 }
 
 /// One session the harness's own store lists.
@@ -129,6 +162,17 @@ pub enum HarnessEvent {
         error: Option<String>,
         usage: Option<StepUsage>,
     },
+    /// A harness's own status line: a provider wait, a retry counter, a compaction. Absent text
+    /// clears the line, which is how a wait ends.
+    ExtensionStatus {
+        key: String,
+        text: Option<String>,
+    },
+    /// The harness's queue as it stands: steering (taken during a run) and follow-ups (after it).
+    Queue {
+        steering: Vec<String>,
+        follow_up: Vec<String>,
+    },
     ToolStart {
         tool_call_id: String,
         name: String,
@@ -137,15 +181,32 @@ pub enum HarnessEvent {
     ToolUpdate {
         tool_call_id: String,
         output: String,
+        /// What the call reports while it runs (a delegation's `progress`, a job's state); a
+        /// harness that streams only output leaves it absent.
+        details: Option<serde_json::Value>,
     },
     ToolEnd {
         tool_call_id: String,
         output: String,
         is_error: bool,
+        /// The call's structured result, where a harness puts the machine-readable part a
+        /// row is built from (a background job's id and state, a diff, a plan).
+        details: Option<serde_json::Value>,
     },
     Notice {
         level: NoticeLevel,
         text: String,
+    },
+    /// What an extension injected as a displayed message (pi-book's recall): a labelled row whose
+    /// full text sits behind a disclosure, unlike a plain notice's one line.
+    ExtensionMessage {
+        level: NoticeLevel,
+        title: String,
+        text: String,
+        detail: String,
+        /// The detail is the harness's own Markdown (pi-book's recall), drawn as such instead of
+        /// verbatim — the protocol's `detailFormat: "markdown"`.
+        markdown: bool,
     },
     Title {
         title: String,
@@ -155,6 +216,9 @@ pub enum HarnessEvent {
     },
     Busy,
     Settled,
+    /// The harness is asking the person something (an approval, a question) and will not
+    /// continue until it is answered.
+    Request(InteractionRequest),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +263,135 @@ pub struct InteractionRequest {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<String>>,
+    /// A line under each option, where the harness describes them (Claude Code's questions).
+    #[serde(rename = "optionDetails", skip_serializing_if = "Option::is_none")]
+    pub option_details: Option<Vec<String>>,
+    /// A value the person must not be shown back (a sudo password): the card masks it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<bool>,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
+}
+
+/// A harness that can open a chat (`HarnessAdapter` in the reference).
+///
+/// Deliberately small: what the registry needs to label a chat, open one, and declare what it
+/// supports. Anything wider would drag the reference's whole surface in at once, and the point
+/// of this trait today is that a second implementation can exist at all.
+pub trait Adapter: Send + Sync {
+    /// The id `config.yml` and the protocol use (`claude`, `fake`).
+    fn id(&self) -> &str;
+    /// What a session row and the header call it.
+    fn display_name(&self) -> &str;
+    /// What it offers, declared honestly so clients hide what is absent.
+    fn capabilities(&self) -> Capabilities;
+    /// The row the harness list shows. The default is an available harness that reports no
+    /// version; one that can be discovered overrides it rather than the caller special-casing it.
+    fn status(&self) -> HarnessStatus {
+        HarnessStatus {
+            id: self.id().to_string(),
+            display_name: self.display_name().to_string(),
+            available: true,
+            version: None,
+            version_detail: None,
+            reason: None,
+            warnings: Vec::new(),
+            capabilities: self.capabilities(),
+            overrides: serde_json::Map::new(),
+            accent: "link".to_string(),
+        }
+    }
+    /// The sessions this harness already has on disk, for projects inside `roots`, newest
+    /// first and capped. Empty by default: a harness that keeps no store of its own lists none.
+    fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
+        Vec::new()
+    }
+    /// Whether opening a session replays its conversation over the wire, so a resume can show a
+    /// record the server has not read from disk.
+    fn replays_on_open(&self) -> bool {
+        false
+    }
+    /// One session's transcript, as items, read from this harness's own store. Empty when the
+    /// store holds no such session, which a resume route turns into a 404 rather than an empty chat.
+    fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
+    /// Open one chat in `cwd`, live: its handle and the events it will send.
+    fn open(
+        &self,
+        resume: Option<&str>,
+        cwd: &std::path::Path,
+    ) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>);
+}
+
+/// One open chat's side of the wire (`LiveChat` in the reference).
+pub trait LiveChat: Send + Sync {
+    /// The harness's own id for this session, once it has one.
+    fn native_id(&self) -> String;
+    /// Send a prompt. Returns once the harness accepted it; the events follow.
+    fn prompt(&self, text: String, source: Option<&'static str>);
+    /// Ask the harness to stop the run it is doing. A no-op where it cannot.
+    fn stop(&self);
+    /// How full the context window is, when the harness can say: what the ring draws and what the
+    /// sparkline remembers. Read after a run, as the reference does.
+    fn context(&self) -> Option<serde_json::Value> {
+        None
+    }
+    /// Put a prompt after the current run. False when the harness has no such queue.
+    fn follow_up(&self, _text: String) -> bool {
+        false
+    }
+    /// Put a prompt into the current run. False when the harness cannot steer.
+    fn steer(&self, _text: String) -> bool {
+        false
+    }
+    /// The slash commands this harness offers. `/rewind-to` is never among them: it is Edit's and
+    /// Retry's, and run by hand it would move the session without the chat knowing.
+    fn commands(&self) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
+    /// The models this harness offers, when it states them itself.
+    fn models(&self) -> Option<serde_json::Value> {
+        None
+    }
+    /// Re-read the models the harness offers. False when it cannot (nothing changes).
+    fn refresh_models(&self) -> bool {
+        false
+    }
+    /// Ask the harness to change its permission mode. False when it cannot: the chat then says the
+    /// change was rejected (`422 config_rejected`) instead of showing a mode the harness never took.
+    fn set_permission_mode(&self, _mode: &str) -> bool {
+        false
+    }
+    /// The harness's todo list as it stands, when the harness keeps one. A harness that has no
+    /// such list answers empty, and a chat shows none.
+    fn todos(&self) -> Vec<TodoItem> {
+        Vec::new()
+    }
+    /// Answer the harness's own request, in the protocol's answer shape
+    /// (`{kind:"select", value}`, `{kind:"confirm", confirmed}`). The adapter maps its own
+    /// option words onto its own wire; the chat never learns a harness's dialect.
+    fn respond(&self, _request_id: &str, _answer: serde_json::Value) {}
+}
+
+/// One item of a harness's own todo list, as the status stack and the snapshot show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TodoItem {
+    pub text: String,
+    /// The harness's own word: `pending`, `in_progress`, `completed`, …
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+}
+
+/// One session a harness keeps on disk, before it is a sidebar row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    /// The harness's own id for the session.
+    pub native_id: String,
+    pub title: String,
+    /// The folder it ran in, when the store records one.
+    pub cwd: Option<String>,
+    /// Last activity, in milliseconds since the epoch.
+    pub updated_at: Option<i64>,
 }

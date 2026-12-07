@@ -1,0 +1,653 @@
+// Edit and write calls as line diffs, one shape for every harness
+// (`src/server/harness/tool-diff.ts`).
+//
+// A harness's own diff wins when its result carries one; until then, and for harnesses
+// that give none, the diff comes from the call's arguments (old and new text, a patch, a
+// file's new content). This module is the part every one of those ends at: two lists of
+// lines aligned so a client can draw unchanged, removed and added rows.
+//
+// Alignment is a longest-common-subsequence walk, bounded: past the cell cap the middle is
+// shown as removed-then-added rather than aligned, because a pathological edit must not
+// cost a server its memory. What a row carries is bounded too — lines, characters per line,
+// and a total — so a huge file cannot become a huge payload.
+//
+// One deliberate divergence: the reference counts and cuts by UTF-16 code units, because
+// that is what a JavaScript string is. Rust strings cannot hold a lone surrogate, so a cut
+// that would fall inside an astral character moves to the nearest boundary instead. That
+// changes a row only when a 400-unit line ends mid-emoji.
+
+use serde_json::{Value, json};
+
+/// Lines, and characters, kept per diff on the wire; the stat still counts them all.
+const MAX_DIFF_LINES: usize = 800;
+const MAX_DIFF_CHARS: usize = 40_000;
+const MAX_LINE_CHARS: usize = 400;
+/// Above this many old×new lines, the middle is shown as removed-then-added instead of aligned.
+const MAX_LCS_CELLS: usize = 4_000_000;
+
+/// One row of a diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    /// `ctx`, `add`, `del`, or `gap` for a folded stretch.
+    pub kind: &'static str,
+    pub text: String,
+    /// The file line this row sits at, when the caller named one.
+    pub line: Option<u32>,
+}
+
+impl DiffLine {
+    fn to_json(&self) -> Value {
+        let mut out = serde_json::Map::new();
+        out.insert("kind".into(), Value::String(self.kind.into()));
+        out.insert("text".into(), Value::String(self.text.clone()));
+        if let Some(line) = self.line {
+            out.insert("line".into(), json!(line));
+        }
+        Value::Object(out)
+    }
+}
+
+/// A call's diff: the rows a card draws, and the counts its header states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDiff {
+    pub lines: Vec<DiffLine>,
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl ToolDiff {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "lines": self.lines.iter().map(DiffLine::to_json).collect::<Vec<_>>(),
+            "added": self.added,
+            "removed": self.removed,
+        })
+    }
+}
+
+/// A file's lines: a trailing newline ends the last line, it does not start an empty one.
+pub fn split_lines(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// UTF-16 length, as a JavaScript string counts, capped at a boundary Rust can hold.
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The first `max` UTF-16 units, ending on a character boundary.
+fn cut_utf16(text: &str, max: usize) -> &str {
+    let mut units = 0;
+    for (at, ch) in text.char_indices() {
+        let width = ch.len_utf16();
+        if units + width > max {
+            return &text[..at];
+        }
+        units += width;
+    }
+    text
+}
+
+/// Stop at the bounds, and say how many rows were left out.
+fn finish(lines: Vec<DiffLine>) -> Option<ToolDiff> {
+    let added = lines.iter().filter(|line| line.kind == "add").count();
+    let removed = lines.iter().filter(|line| line.kind == "del").count();
+    if added + removed == 0 {
+        return None;
+    }
+    let mut kept: Vec<DiffLine> = Vec::new();
+    let mut chars = 0usize;
+    for line in &lines {
+        if kept.len() >= MAX_DIFF_LINES || chars > MAX_DIFF_CHARS {
+            break;
+        }
+        let width = utf16_len(&line.text);
+        let text = if width > MAX_LINE_CHARS {
+            format!("{}…", cut_utf16(&line.text, MAX_LINE_CHARS))
+        } else {
+            line.text.clone()
+        };
+        chars += utf16_len(&text);
+        kept.push(DiffLine {
+            kind: line.kind,
+            text,
+            line: line.line,
+        });
+    }
+    let more = lines.len().saturating_sub(kept.len());
+    if more > 0 {
+        kept.push(DiffLine {
+            kind: "gap",
+            text: format!("{more} more line{}", if more == 1 { "" } else { "s" }),
+            line: None,
+        });
+    }
+    Some(ToolDiff {
+        lines: kept,
+        added,
+        removed,
+    })
+}
+
+/// Lines of `a` and `b` aligned: unchanged ones as context, the rest removed or added.
+pub fn line_diff(a: &[String], b: &[String], first_line: Option<u32>) -> Vec<DiffLine> {
+    let mut head = 0;
+    while head < a.len() && head < b.len() && a[head] == b[head] {
+        head += 1;
+    }
+    let mut tail = 0;
+    while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] {
+        tail += 1;
+    }
+    let mid_a = &a[head..a.len() - tail];
+    let mid_b = &b[head..b.len() - tail];
+    let mut out: Vec<DiffLine> = Vec::new();
+    let mut old_no = first_line.unwrap_or(0);
+    let mut new_no = first_line.unwrap_or(0);
+    let number = |n: u32, first: Option<u32>| if first.is_some() { Some(n) } else { None };
+    let mut push_ctx = |out: &mut Vec<DiffLine>, text: &str, old_no: &mut u32, new_no: &mut u32| {
+        out.push(DiffLine {
+            kind: "ctx",
+            text: text.to_string(),
+            line: number(*new_no, first_line),
+        });
+        *old_no += 1;
+        *new_no += 1;
+    };
+    for text in &a[..head] {
+        push_ctx(&mut out, text, &mut old_no, &mut new_no);
+    }
+    let (n, m) = (mid_a.len(), mid_b.len());
+    if n.saturating_mul(m) > MAX_LCS_CELLS {
+        // Too big to align: every old line goes, then every new one.
+        for text in mid_a {
+            out.push(DiffLine {
+                kind: "del",
+                text: text.clone(),
+                line: number(old_no, first_line),
+            });
+            old_no += 1;
+        }
+        for text in mid_b {
+            out.push(DiffLine {
+                kind: "add",
+                text: text.clone(),
+                line: number(new_no, first_line),
+            });
+            new_no += 1;
+        }
+    } else if n > 0 || m > 0 {
+        // Longest common subsequence, walked forward; removals before additions in each run.
+        let w = m + 1;
+        let mut lcs = vec![0u32; (n + 1) * w];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                lcs[i * w + j] = if mid_a[i] == mid_b[j] {
+                    lcs[(i + 1) * w + j + 1] + 1
+                } else {
+                    lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < n || j < m {
+            if i < n && j < m && mid_a[i] == mid_b[j] {
+                push_ctx(&mut out, &mid_a[i], &mut old_no, &mut new_no);
+                i += 1;
+                j += 1;
+            } else if j >= m || (i < n && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
+                out.push(DiffLine {
+                    kind: "del",
+                    text: mid_a[i].clone(),
+                    line: number(old_no, first_line),
+                });
+                old_no += 1;
+                i += 1;
+            } else {
+                out.push(DiffLine {
+                    kind: "add",
+                    text: mid_b[j].clone(),
+                    line: number(new_no, first_line),
+                });
+                new_no += 1;
+                j += 1;
+            }
+        }
+    }
+    for text in &a[a.len() - tail..] {
+        push_ctx(&mut out, text, &mut old_no, &mut new_no);
+    }
+    out
+}
+
+/// Context beyond this many lines either side of a change folds into a gap.
+const CONTEXT: usize = 3;
+
+/// Fold the stretches of unchanged lines a reader does not need into one gap row.
+pub fn fold_context(lines: &[DiffLine]) -> Vec<DiffLine> {
+    let mut near = vec![false; lines.len()];
+    for (i, line) in lines.iter().enumerate() {
+        if line.kind == "ctx" {
+            continue;
+        }
+        let from = i.saturating_sub(CONTEXT);
+        let to = (i + CONTEXT).min(lines.len().saturating_sub(1));
+        for slot in near.iter_mut().take(to + 1).skip(from) {
+            *slot = true;
+        }
+    }
+    let mut out: Vec<DiffLine> = Vec::new();
+    let mut skipped = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        if line.kind != "ctx" || near[i] {
+            if skipped > 0 {
+                out.push(DiffLine {
+                    kind: "gap",
+                    text: format!("{skipped} unchanged line{}", if skipped == 1 { "" } else { "s" }),
+                    line: None,
+                });
+            }
+            skipped = 0;
+            out.push(line.clone());
+        } else {
+            skipped += 1;
+        }
+    }
+    if skipped > 0 && !out.is_empty() {
+        out.push(DiffLine {
+            kind: "gap",
+            text: format!("{skipped} unchanged line{}", if skipped == 1 { "" } else { "s" }),
+            line: None,
+        });
+    }
+    out
+}
+
+/// The diff of one call, bounded, or `None` when nothing changed.
+pub fn diff_of(old: &str, new: &str, first_line: Option<u32>) -> Option<ToolDiff> {
+    finish(line_diff(&split_lines(old), &split_lines(new), first_line))
+}
+
+/// The keys a caller puts the whole new file in, for a write.
+const OLD_KEYS: [&str; 5] = ["oldText", "old_string", "oldString", "oldStr", "original"];
+const NEW_KEYS: [&str; 5] = ["newText", "new_string", "newString", "newStr", "updated"];
+
+fn first_string(args: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| args.get(*key).and_then(Value::as_str).map(str::to_string))
+}
+
+/// Every line is new: a file written whole, or text inserted at an anchor.
+fn all_added(content: &str) -> Option<ToolDiff> {
+    finish(
+        split_lines(content)
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| DiffLine {
+                kind: "add",
+                text,
+                line: Some(i as u32 + 1),
+            })
+            .collect(),
+    )
+}
+
+/// The diff a call's own arguments describe, or `None` when they say nothing changed.
+///
+/// Two shapes are not read here and are left to the caller's text result: a unified patch
+/// body (`diff`/`patch`/`unifiedDiff`) and omp's `*** Begin Patch` block. `parseUnified`
+/// is a separate module in the reference and is not ported yet, so guessing at a patch
+/// here would draw rows a reader cannot trust.
+pub fn args_diff(args: &Value) -> Option<ToolDiff> {
+    if !args.is_object() {
+        return None;
+    }
+    let old_text = first_string(args, &OLD_KEYS);
+    let new_text = first_string(args, &NEW_KEYS);
+    if old_text.is_some() || new_text.is_some() {
+        let old = split_lines(&old_text.unwrap_or_default());
+        let new = split_lines(&new_text.unwrap_or_default());
+        return finish(fold_context(&line_diff(&old, &new, None)));
+    }
+    // Pi's hashline insert: the text arrives beside an anchor line, so it is all new.
+    if args.get("anchor").is_some_and(Value::is_string)
+        && args.get("direction").is_some_and(Value::is_string)
+        && let Some(text) = args.get("text").and_then(Value::as_str)
+    {
+        return all_added(text);
+    }
+    // Pi's hashline replace_match: the match becomes the replacement, so read it as old/new.
+    if let (Some(matched), Some(replacement)) = (
+        args.get("match").and_then(Value::as_str),
+        args.get("replacement").and_then(Value::as_str),
+    ) {
+        return finish(fold_context(&line_diff(
+            &split_lines(matched),
+            &split_lines(replacement),
+            None,
+        )));
+    }
+    // An edit may carry several changes; each becomes its own stretch, told apart by a gap.
+    if let Some(edits) = args.get("edits").and_then(Value::as_array) {
+        let mut lines: Vec<DiffLine> = Vec::new();
+        for entry in edits {
+            let Some(sub) = args_diff(entry) else { continue };
+            if !lines.is_empty() {
+                lines.push(DiffLine {
+                    kind: "gap",
+                    text: String::new(),
+                    line: None,
+                });
+            }
+            lines.extend(sub.lines);
+        }
+        return finish(lines);
+    }
+    // A write: the whole new file.
+    if let Some(content) = args.get("content").and_then(Value::as_str) {
+        return all_added(content);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(a: &str, b: &str) -> Vec<(String, String)> {
+        let old = split_lines(a);
+        let new = split_lines(b);
+        line_diff(&old, &new, None)
+            .into_iter()
+            .map(|line| (line.kind.to_string(), line.text))
+            .collect()
+    }
+
+    #[test]
+    fn a_trailing_newline_ends_the_last_line() {
+        assert_eq!(split_lines("a\nb\n"), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(split_lines("a\nb"), vec!["a".to_string(), "b".to_string()]);
+        assert!(split_lines("").is_empty());
+    }
+
+    #[test]
+    fn an_unchanged_file_has_no_diff() {
+        assert!(diff_of("a\nb\n", "a\nb\n", None).is_none(), "nothing changed, nothing to draw");
+    }
+
+    #[test]
+    fn an_added_line_is_an_add_between_context() {
+        assert_eq!(
+            texts("a\nc", "a\nb\nc"),
+            vec![
+                ("ctx".to_string(), "a".to_string()),
+                ("add".to_string(), "b".to_string()),
+                ("ctx".to_string(), "c".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_removed_line_is_a_del_between_context() {
+        assert_eq!(
+            texts("a\nb\nc", "a\nc"),
+            vec![
+                ("ctx".to_string(), "a".to_string()),
+                ("del".to_string(), "b".to_string()),
+                ("ctx".to_string(), "c".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_replacement_removes_before_it_adds() {
+        assert_eq!(
+            texts("a\nold\nz", "a\nnew\nz"),
+            vec![
+                ("ctx".to_string(), "a".to_string()),
+                ("del".to_string(), "old".to_string()),
+                ("add".to_string(), "new".to_string()),
+                ("ctx".to_string(), "z".to_string()),
+            ],
+            "a reader sees what went before what arrived"
+        );
+    }
+
+    #[test]
+    fn numbering_counts_named_and_unnamed_rows_apart() {
+        let old = split_lines("a\nold");
+        let new = split_lines("a\nnew");
+        // Unnamed: no row carries a line.
+        assert!(line_diff(&old, &new, None).iter().all(|line| line.line.is_none()));
+        // Named: context and adds count the new file, dels the old one.
+        let named = line_diff(&old, &new, Some(10));
+        let numbered: Vec<(String, Option<u32>)> = named
+            .iter()
+            .map(|line| (line.kind.to_string(), line.line))
+            .collect();
+        assert_eq!(
+            numbered,
+            vec![
+                ("ctx".to_string(), Some(10)),
+                ("del".to_string(), Some(11)),
+                ("add".to_string(), Some(11)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_past_the_cell_cap_is_removed_then_added() {
+        // Each side is longer than the cap allows to align, so the middle is not walked.
+        let old: Vec<String> = (0..2_100).map(|n| format!("old-{n}")).collect();
+        let new: Vec<String> = (0..2_100).map(|n| format!("new-{n}")).collect();
+        let diff = line_diff(&old, &new, None);
+        assert_eq!(diff.len(), 4_200, "every line is shown, none aligned");
+        assert!(diff[..2_100].iter().all(|line| line.kind == "del"));
+        assert!(diff[2_100..].iter().all(|line| line.kind == "add"));
+    }
+
+    #[test]
+    fn the_counts_are_of_the_whole_change_even_when_rows_are_dropped() {
+        let old: Vec<String> = (0..1_200).map(|n| format!("old-{n}")).collect();
+        let new: Vec<String> = Vec::new();
+        let diff = finish(line_diff(&old, &new, None)).expect("a diff");
+        assert_eq!(diff.removed, 1_200, "the stat counts them all");
+        assert!(diff.lines.len() <= MAX_DIFF_LINES + 1, "the rows are bounded");
+        assert_eq!(diff.lines.last().map(|line| line.kind), Some("gap"));
+    }
+
+    #[test]
+    fn a_very_long_line_is_cut_and_says_so() {
+        let long = "x".repeat(MAX_LINE_CHARS + 50);
+        let diff = diff_of("a", &format!("a\n{long}"), None).expect("a diff");
+        let added = diff.lines.iter().find(|line| line.kind == "add").unwrap();
+        assert!(added.text.ends_with('…'));
+        assert_eq!(utf16_len(&added.text), MAX_LINE_CHARS + 1);
+    }
+
+    #[test]
+    fn folding_keeps_three_lines_either_side_of_a_change() {
+        let rows: Vec<DiffLine> = (0..20)
+            .map(|n| DiffLine {
+                kind: if n == 10 { "add" } else { "ctx" },
+                text: format!("line {n}"),
+                line: None,
+            })
+            .collect();
+        let folded = fold_context(&rows);
+        let kinds: Vec<&str> = folded.iter().map(|line| line.kind).collect();
+        assert_eq!(kinds.first(), Some(&"gap"), "the head folds");
+        assert_eq!(kinds.last(), Some(&"gap"), "the tail folds");
+        // Six unchanged rows survive: three either side of the change, and it is not one.
+        assert_eq!(folded.iter().filter(|line| line.kind == "ctx").count(), 6);
+        assert!(folded.iter().any(|line| line.kind == "add"));
+    }
+
+    /// The reference's own answers, generated by `tests/unit/tool-diff-fixtures.test.ts` and
+    /// kept in `tests/fixtures/tool-diff/cases.json`. This is the check that the port aligns
+    /// lines the way the TypeScript server does, not merely that it is self-consistent.
+    #[test]
+    fn the_alignment_matches_the_reference_case_for_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests/fixtures/tool-diff/cases.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!("the fixture at {} must be readable: {error}", path.display())
+        });
+        let cases: Vec<Value> = serde_json::from_str(&text).expect("the fixture is JSON");
+        assert!(!cases.is_empty(), "the fixture holds cases");
+        let mut checked = 0;
+        for case in &cases {
+            let name = case["name"].as_str().unwrap_or("?");
+            let first = case["firstLine"].as_u64().map(|n| n as u32);
+            // The same inputs the generator used: the fixture carried the answers, not the
+            // inputs, so they are rebuilt from the name.
+            let (old, new) = inputs_for(name);
+            let rows = line_diff(&split_lines(&old), &split_lines(&new), first);
+            let expected: Vec<Value> = case["rows"].as_array().cloned().unwrap_or_default();
+            assert_eq!(rows.len(), expected.len(), "{name}: row count");
+            for (at, (row, want)) in rows.iter().zip(expected.iter()).enumerate() {
+                assert_eq!(row.kind, want["kind"].as_str().unwrap_or(""), "{name}: kind at {at}");
+                assert_eq!(row.text, want["text"].as_str().unwrap_or(""), "{name}: text at {at}");
+                assert_eq!(
+                    row.line.map(|n| n as u64),
+                    want["line"].as_u64(),
+                    "{name}: line at {at}"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, cases.len());
+    }
+
+    /// The inputs each fixture case was generated from, by name.
+    fn inputs_for(name: &str) -> (String, String) {
+        match name {
+            "identical" => ("a\nb\n".into(), "a\nb\n".into()),
+            "add-middle" => ("a\nc".into(), "a\nb\nc".into()),
+            "del-middle" => ("a\nb\nc".into(), "a\nc".into()),
+            "replace" => ("a\nold\nz".into(), "a\nnew\nz".into()),
+            "add-head" => ("b\nc".into(), "a\nb\nc".into()),
+            "add-tail" => ("a\nb".into(), "a\nb\nc".into()),
+            "del-all" => ("a\nb\nc".into(), String::new()),
+            "add-all" => (String::new(), "a\nb\nc".into()),
+            "interleaved" => ("1\n2\n3\n4\n5".into(), "1\nX\n3\nY\n5".into()),
+            "duplicate-lines" => ("a\na\na".into(), "a\na".into()),
+            "trailing-newline" => ("a\nb".into(), "a\nb\n".into()),
+            "blank-lines" => ("a\n\nb".into(), "a\nb".into()),
+            "long-line" => ("a".into(), format!("a\n{}", "x".repeat(450))),
+            other => panic!("no inputs recorded for fixture case {other}"),
+        }
+    }
+
+    #[test]
+    fn an_edit_argument_becomes_its_diff() {
+        let args = json!({ "path": "src/a.ts", "oldText": "a\nold\nz", "newText": "a\nnew\nz" });
+        let diff = args_diff(&args).expect("a diff");
+        assert_eq!(diff.added, 1);
+        assert_eq!(diff.removed, 1);
+        let kinds: Vec<&str> = diff.lines.iter().map(|line| line.kind).collect();
+        assert_eq!(kinds, vec!["ctx", "del", "add", "ctx"]);
+    }
+
+    #[test]
+    fn a_write_is_every_line_added() {
+        let diff = args_diff(&json!({ "path": "notes.md", "content": "one\ntwo\n" })).expect("a diff");
+        assert_eq!(diff.added, 2);
+        assert_eq!(diff.removed, 0);
+        assert_eq!(diff.lines[0].line, Some(1));
+        assert_eq!(diff.lines[1].line, Some(2));
+    }
+
+    #[test]
+    fn several_edits_are_told_apart_by_a_gap() {
+        let args = json!({ "edits": [
+            { "oldText": "a", "newText": "b" },
+            { "oldText": "c", "newText": "d" },
+        ]});
+        let diff = args_diff(&args).expect("a diff");
+        assert_eq!(diff.added, 2);
+        assert_eq!(diff.removed, 2);
+        assert!(
+            diff.lines.iter().any(|line| line.kind == "gap" && line.text.is_empty()),
+            "the stretches are separated"
+        );
+    }
+
+    #[test]
+    fn a_replace_match_reads_as_old_against_new() {
+        let args = json!({ "match": "old line", "replacement": "new line" });
+        let diff = args_diff(&args).expect("a diff");
+        assert_eq!(diff.removed, 1);
+        assert_eq!(diff.added, 1);
+    }
+
+    #[test]
+    fn a_call_that_changes_nothing_has_no_diff() {
+        assert!(args_diff(&json!({ "path": "a.ts" })).is_none());
+        assert!(args_diff(&json!({ "oldText": "same", "newText": "same" })).is_none());
+        assert!(args_diff(&json!("not an object")).is_none());
+        // A unified patch body is not read yet, and is not guessed at.
+        assert!(args_diff(&json!({ "diff": "--- a\n+++ b\n" })).is_none());
+    }
+
+    /// The reference's answers for whole calls, generated the same way as the alignment
+    /// fixture. This is what makes `args_diff` a port rather than a resemblance.
+    #[test]
+    fn the_argument_shapes_match_the_reference_case_for_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests/fixtures/tool-diff/args.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!("the fixture at {} must be readable: {error}", path.display())
+        });
+        let cases: Vec<Value> = serde_json::from_str(&text).expect("the fixture is JSON");
+        assert!(!cases.is_empty());
+        for case in &cases {
+            let name = case["name"].as_str().unwrap_or("?");
+            let diff = args_diff(&case["args"]);
+            let expected_rows = case["rows"].as_array();
+            match (expected_rows, &diff) {
+                (None, None) => {}
+                (None, Some(found)) => panic!("{name}: the reference has no diff, this has {}", found.lines.len()),
+                (Some(_), None) => panic!("{name}: the reference has a diff, this has none"),
+                (Some(rows), Some(found)) => {
+                    assert_eq!(
+                        found.added,
+                        case["added"].as_u64().unwrap_or(0) as usize,
+                        "{name}: added"
+                    );
+                    assert_eq!(
+                        found.removed,
+                        case["removed"].as_u64().unwrap_or(0) as usize,
+                        "{name}: removed"
+                    );
+                    assert_eq!(found.lines.len(), rows.len(), "{name}: rows");
+                    for (at, (row, want)) in found.lines.iter().zip(rows.iter()).enumerate() {
+                        assert_eq!(row.kind, want["kind"].as_str().unwrap_or(""), "{name}: kind {at}");
+                        assert_eq!(row.text, want["text"].as_str().unwrap_or(""), "{name}: text {at}");
+                        assert_eq!(row.line.map(|n| n as u64), want["line"].as_u64(), "{name}: line {at}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bounded_row_wire_shape_carries_its_numbers() {
+        let diff = diff_of("a", "b", Some(1)).expect("a diff");
+        let json = diff.to_json();
+        assert_eq!(json["added"], 1);
+        assert_eq!(json["removed"], 1);
+        assert_eq!(json["lines"][0]["line"], 1);
+    }
+}
