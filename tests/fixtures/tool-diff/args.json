@@ -1,0 +1,154 @@
+[
+  {
+    "name": "edit-old-new",
+    "args": {
+      "path": "src/a.ts",
+      "oldText": "a\nold\nz",
+      "newText": "a\nnew\nz"
+    },
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "del",
+        "text": "old"
+      },
+      {
+        "kind": "add",
+        "text": "new"
+      },
+      {
+        "kind": "ctx",
+        "text": "z"
+      }
+    ],
+    "added": 1,
+    "removed": 1
+  },
+  {
+    "name": "write-content",
+    "args": {
+      "path": "notes.md",
+      "content": "one\ntwo\n"
+    },
+    "rows": [
+      {
+        "kind": "add",
+        "text": "one",
+        "line": 1
+      },
+      {
+        "kind": "add",
+        "text": "two",
+        "line": 2
+      }
+    ],
+    "added": 2,
+    "removed": 0
+  },
+  {
+    "name": "several-edits",
+    "args": {
+      "edits": [
+        {
+          "oldText": "a",
+          "newText": "b"
+        },
+        {
+          "oldText": "c",
+          "newText": "d"
+        }
+      ]
+    },
+    "rows": [
+      {
+        "kind": "del",
+        "text": "a"
+      },
+      {
+        "kind": "add",
+        "text": "b"
+      },
+      {
+        "kind": "gap",
+        "text": ""
+      },
+      {
+        "kind": "del",
+        "text": "c"
+      },
+      {
+        "kind": "add",
+        "text": "d"
+      }
+    ],
+    "added": 2,
+    "removed": 2
+  },
+  {
+    "name": "replace-match",
+    "args": {
+      "match": "old line",
+      "replacement": "new line"
+    },
+    "rows": [
+      {
+        "kind": "del",
+        "text": "old line"
+      },
+      {
+        "kind": "add",
+        "text": "new line"
+      }
+    ],
+    "added": 1,
+    "removed": 1
+  },
+  {
+    "name": "insert-anchor",
+    "args": {
+      "anchor": "3",
+      "direction": "after",
+      "text": "inserted"
+    },
+    "rows": [
+      {
+        "kind": "add",
+        "text": "inserted",
+        "line": 1
+      }
+    ],
+    "added": 1,
+    "removed": 0
+  },
+  {
+    "name": "nothing-changed",
+    "args": {
+      "path": "a.ts"
+    },
+    "rows": null,
+    "added": null,
+    "removed": null
+  },
+  {
+    "name": "same-text",
+    "args": {
+      "oldText": "same",
+      "newText": "same"
+    },
+    "rows": null,
+    "added": null,
+    "removed": null
+  },
+  {
+    "name": "unified-not-read",
+    "args": {
+      "diff": "--- a\n+++ b\n"
+    },
+    "rows": null,
+    "added": null,
+    "removed": null
+  }
+]

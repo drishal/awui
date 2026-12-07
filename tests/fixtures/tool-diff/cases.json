@@ -1,0 +1,248 @@
+[
+  {
+    "name": "identical",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "ctx",
+        "text": "b"
+      }
+    ]
+  },
+  {
+    "name": "add-middle",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "add",
+        "text": "b"
+      },
+      {
+        "kind": "ctx",
+        "text": "c"
+      }
+    ]
+  },
+  {
+    "name": "del-middle",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "del",
+        "text": "b"
+      },
+      {
+        "kind": "ctx",
+        "text": "c"
+      }
+    ]
+  },
+  {
+    "name": "replace",
+    "firstLine": 10,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a",
+        "line": 10
+      },
+      {
+        "kind": "del",
+        "text": "old",
+        "line": 11
+      },
+      {
+        "kind": "add",
+        "text": "new",
+        "line": 11
+      },
+      {
+        "kind": "ctx",
+        "text": "z",
+        "line": 12
+      }
+    ]
+  },
+  {
+    "name": "add-head",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "add",
+        "text": "a"
+      },
+      {
+        "kind": "ctx",
+        "text": "b"
+      },
+      {
+        "kind": "ctx",
+        "text": "c"
+      }
+    ]
+  },
+  {
+    "name": "add-tail",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "ctx",
+        "text": "b"
+      },
+      {
+        "kind": "add",
+        "text": "c"
+      }
+    ]
+  },
+  {
+    "name": "del-all",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "del",
+        "text": "a"
+      },
+      {
+        "kind": "del",
+        "text": "b"
+      },
+      {
+        "kind": "del",
+        "text": "c"
+      }
+    ]
+  },
+  {
+    "name": "add-all",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "add",
+        "text": "a"
+      },
+      {
+        "kind": "add",
+        "text": "b"
+      },
+      {
+        "kind": "add",
+        "text": "c"
+      }
+    ]
+  },
+  {
+    "name": "interleaved",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "1"
+      },
+      {
+        "kind": "del",
+        "text": "2"
+      },
+      {
+        "kind": "add",
+        "text": "X"
+      },
+      {
+        "kind": "ctx",
+        "text": "3"
+      },
+      {
+        "kind": "del",
+        "text": "4"
+      },
+      {
+        "kind": "add",
+        "text": "Y"
+      },
+      {
+        "kind": "ctx",
+        "text": "5"
+      }
+    ]
+  },
+  {
+    "name": "duplicate-lines",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "del",
+        "text": "a"
+      }
+    ]
+  },
+  {
+    "name": "trailing-newline",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "ctx",
+        "text": "b"
+      }
+    ]
+  },
+  {
+    "name": "blank-lines",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "del",
+        "text": ""
+      },
+      {
+        "kind": "ctx",
+        "text": "b"
+      }
+    ]
+  },
+  {
+    "name": "long-line",
+    "firstLine": null,
+    "rows": [
+      {
+        "kind": "ctx",
+        "text": "a"
+      },
+      {
+        "kind": "add",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    ]
+  }
+]

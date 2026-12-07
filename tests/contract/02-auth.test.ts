@@ -101,8 +101,15 @@ describe("password sessions", () => {
     expect(cookie).toMatch(/Path=\//);
     expect(cookie).toMatch(/Max-Age=2592000/);
     expect(cookie).toMatch(/Secure/);
-    const bytes = Buffer.from(String(/^[^=]+=([^;]+)/.exec(cookie)?.[1] ?? ""), "base64url").toString("utf8");
-    const payload = JSON.parse(bytes.slice(0, bytes.lastIndexOf("}") + 1)) as { v: number; h: string; f: string; n: string };
+    // The cookie value is `<base64url(JSON)>.<signature>`, and base64url holds no
+    // dot, so the last dot is the one delimiter. Decoding the whole value and
+    // searching for the JSON's closing brace let a signature byte that happens to
+    // decode to `}` move the cut, which made this assertion flaky.
+    const value = String(/^[^=]+=([^;]+)/.exec(cookie)?.[1] ?? "");
+    const dot = value.lastIndexOf(".");
+    expect(dot).toBeGreaterThan(0);
+    expect(value.slice(dot + 1)).not.toBe("");
+    const payload = JSON.parse(Buffer.from(value.slice(0, dot), "base64url").toString("utf8")) as { v: number; h: string; f: string; n: string };
     expect(payload.v).toBe(2);
     expect(payload.h).toBe(`${SERVE_HOST}:${remote.port}`);
     expect(payload.n.length).toBeGreaterThan(8);

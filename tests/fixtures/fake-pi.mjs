@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// Scripted `pi --mode rpc` for adapter tests. Every record here is taken from the records the
+// installed Pi documents (`docs/rpc.md`, `docs/json.md`, `docs/rpc-commands.md`) rather than
+// recorded from a live model call: the shapes are the implementation's own, the *answers* are
+// this file's.
+//
+// Prompt text selects behaviour:
+//   "tool"   a bash call, then the answer      "think"  a thought before the text
+//   "fail"   the run ends with an error        "slow"   many small chunks
+// Anything else answers `Echo: <text>`.
+//
+// Every command and every event written is recorded in $FAKE_PI_STATE, so a test can read what
+// went out on the wire.
+import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+
+const argv = process.argv.slice(2);
+const statePath = process.env.FAKE_PI_STATE;
+
+/** One record on stdout: the protocol is strict JSONL, one object per line. */
+const out = (record) => process.stdout.write(`${JSON.stringify(record)}\n`);
+const record = (key, value) => {
+  if (!statePath) return;
+  appendFileSync(statePath, `${JSON.stringify({ [key]: value })}\n`);
+};
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+let sessionId = process.env.FAKE_PI_SESSION ?? "pi-session-1";
+let nextToolCall = 0;
+
+function usage() {
+  return { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+}
+
+/** The tool lifecycle and its result, in the shapes `json.md` documents. */
+async function bashCall(command) {
+  const toolCallId = `call_${++nextToolCall}`;
+  const args = { command };
+  out({ type: "tool_execution_start", toolCallId, toolName: "bash", args });
+  await sleep(2);
+  out({ type: "tool_execution_update", toolCallId, toolName: "bash", args, partialResult: { content: [{ type: "text", text: "partial" }] } });
+  await sleep(2);
+  const result = { content: [{ type: "text", text: "file.txt" }], details: {} };
+  out({ type: "tool_execution_end", toolCallId, toolName: "bash", result, isError: false, durationMs: 4 });
+  return toolCallId;
+}
+
+async function streamText(text, { chunk = text.length, delay = 2 } = {}) {
+  for (let at = 0; at < text.length; at += chunk) {
+    out({
+      type: "message_update",
+      usage: usage(),
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text.slice(at, at + chunk) },
+    });
+    await sleep(delay);
+  }
+  out({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text }], usage: usage() },
+  });
+}
+
+async function run(text) {
+  out({ type: "agent_start" });
+  out({ type: "turn_start" });
+  out({ type: "message_start", message: { role: "assistant", content: [] } });
+  if (text.includes("think")) {
+    out({
+      type: "message_update",
+      usage: usage(),
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "thinking it over" },
+    });
+  }
+  if (text.includes("tool")) await bashCall("ls");
+  if (text.includes("fail")) {
+    out({ type: "agent_end", messages: [], willRetry: false });
+    out({ type: "agent_settled", aborted: false });
+    return;
+  }
+  const answer = text.includes("slow") ? "A slow reply, word by word. ".repeat(4) : `Echo: ${text}`;
+  await streamText(answer, text.includes("slow") ? { chunk: 3, delay: 8 } : {});
+  out({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: answer }] }, toolResults: [] });
+  out({ type: "agent_end", messages: [], willRetry: false });
+  out({ type: "agent_settled", aborted: false });
+}
+
+const commands = {
+  get_state: (id) => ({ id, type: "response", command: "get_state", success: true, data: { sessionId, sessionFile: null, model: "fake-model", thinkingLevel: "medium", isStreaming: false } }),
+  prompt: (id, command) => {
+    // A successful response means the prompt was accepted, queued or handled — not that the
+    // model finished; the events follow.
+    void run(String(command.message ?? ""));
+    return { id, type: "response", command: "prompt", success: true, data: { disposition: "started" } };
+  },
+  abort: (id) => ({ id, type: "response", command: "abort", success: true, data: {} }),
+  set_model: (id, command) => ({ id, type: "response", command: "set_model", success: true, data: { model: command.model ?? null } }),
+};
+
+const lines = readline.createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let command;
+  try {
+    command = JSON.parse(trimmed);
+  } catch {
+    out({ type: "response", command: "parse", success: false, error: "Failed to parse command" });
+    return;
+  }
+  record("commands", command);
+  const handler = commands[command.type];
+  if (!handler) {
+    out({ id: command.id, type: "response", command: command.type, success: false, error: `Unknown command: ${command.type}` });
+    return;
+  }
+  out(handler(command.id, command));
+});
+lines.on("close", () => process.exit(0));

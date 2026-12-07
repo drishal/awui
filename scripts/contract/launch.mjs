@@ -73,12 +73,19 @@ export async function launchServer(options = {}) {
     AWUI_HARNESSES: options.harnesses ?? "fake",
     AWUI_HERDR: "0",
     AWUI_FAKE_DELAY_MS: "0",
+    // A terminal case drives a shell with no client to answer its capability
+    // queries, so an interactive prompt (fish, zsh) buffers the commands it is
+    // sent and the replay stays empty. Pin a plain shell: these cases measure
+    // the stream, not the developer's prompt.
+    SHELL: options.shell ?? "/bin/sh",
     AWUI_HEARTBEAT_MS: String(options.heartbeatMs ?? 150),
     XDG_STATE_HOME: stateHome,
     XDG_CONFIG_HOME: configHome,
     ...(options.env ?? {}),
   };
-  for (const name of ["HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "AWUI_CONTRACT_TARGET", "AWUI_CONTRACT_BASE_URL"]) delete env[name];
+  // A contract server is never under a supervisor: a developer running the suite from a
+  // systemd unit must still see the recorded "no restart supervisor" answer.
+  for (const name of ["HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "INVOCATION_ID", "NOTIFY_SOCKET", "AWUI_CONTRACT_TARGET", "AWUI_CONTRACT_BASE_URL"]) delete env[name];
   const logFile = path.join(tmp, "server.log");
   const logFd = openSync(logFile, "a");
   const child = spawn(command[0], command[1], { cwd: root, env, detached: true, stdio: ["ignore", logFd, logFd] });

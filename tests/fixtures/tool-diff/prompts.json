@@ -1,0 +1,22 @@
+[
+  {
+    "name": "one-add",
+    "prompt": "Review comments on your changes:\n\n1. a.ts:3\n    + const a = 1;\n   please fix\n\n(1 open thread sent)"
+  },
+  {
+    "name": "removed-line",
+    "prompt": "Review comments on your changes:\n\n1. a.ts (removed line 7)\n    - gone\n   please fix\n\n(1 open thread sent)"
+  },
+  {
+    "name": "no-line",
+    "prompt": "Review comments on your changes:\n\n1. a.ts\n      ctx\n   please fix\n\n(1 open thread sent)"
+  },
+  {
+    "name": "stale",
+    "prompt": "Review comments on your changes:\n\n1. a.ts:3 — the line has since changed\n    + const a = 1;\n   please fix\n\n(1 open thread sent)"
+  },
+  {
+    "name": "order-and-counts",
+    "prompt": "Review comments on your changes:\n\n1. a.ts:3\n    + first\n   please fix\n\n2. a.ts:9\n    + later\n   please fix\n\n3. b.ts:2\n    + b\n   please fix\n\n(3 open threads sent; 1 resolved thread not included)"
+  }
+]

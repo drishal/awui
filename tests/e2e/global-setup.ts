@@ -53,10 +53,11 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
     () => JSON.parse(readFileSync(path.join(herdrDir, "agents.json"), "utf8")) as unknown[],
     (call) => appendFileSync(path.join(herdrDir, "calls.jsonl"), `${JSON.stringify(call)}\n`),
   );
-  const server: ChildProcess = spawn(process.execPath, ["dist/server/server/index.js"], {
-    // Inherit neither caller's git workdir nor /tmp used to drive live live.
-    cwd: path.resolve(import.meta.dirname, "..", ".."),
-    env: {
+  // AWUI_E2E_SERVER names another server binary to drive instead of the built
+  // TypeScript one: the Rust port's acceptance run points it at `awui-serve`, and
+  // every spec then exercises the unchanged web bundle against that server.
+  const rustServer = process.env.AWUI_E2E_SERVER;
+  const serverEnv = {
       ...process.env,
       // The terminal panel starts $SHELL; the developer's own (fish, with its prompt and completions) would make
       // terminal.spec.ts depend on whose machine it runs on. Nothing else in the server reads SHELL. PS1 fixes the
@@ -76,9 +77,19 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
       WORKSPACE_ROOTS: root,
       XDG_STATE_HOME: path.join(base, "state"),
       THEME_FILE: themeFile,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  };
+  const server: ChildProcess = rustServer
+    ? spawn(rustServer, [], {
+        cwd: path.resolve(import.meta.dirname, "..", ".."),
+        env: serverEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    : spawn(process.execPath, ["dist/server/server/index.js"], {
+        // Inherit neither caller's git workdir nor /tmp used to drive live live.
+        cwd: path.resolve(import.meta.dirname, "..", ".."),
+        env: serverEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
   let output = "";
   const cleanup = async () => {
     await herdr.close();

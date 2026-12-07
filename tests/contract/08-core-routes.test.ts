@@ -35,7 +35,12 @@ describe("happy paths", () => {
   it("serves settings, theme and the harness catalog", async () => {
     const settings = await api().get("/api/settings");
     expect(settings.status).toBe(200);
-    expect(settings.json<{ launchEditable: boolean }>().launchEditable).toBe(true);
+    // The launch sets PORT and AWUI_HERDR, so both beat config.yml: the dialog names them,
+    // and neither waits for a restart the environment would undo anyway.
+    const view = settings.json<{ launchEditable: boolean; restartPending: string[]; envOverrides: string[] }>();
+    expect(view.launchEditable).toBe(true);
+    expect(view.envOverrides).toEqual(expect.arrayContaining(["port", "herdr"]));
+    expect(view.restartPending).not.toContain("port");
     const theme = await api().get("/api/theme");
     expect(theme.status).toBe(200);
     expect(typeof theme.json<{ source: string }>().source).toBe("string");

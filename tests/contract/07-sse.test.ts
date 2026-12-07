@@ -58,6 +58,22 @@ describe("overview stream", () => {
     clearTimeout(timer);
     cover("GET", "/api/overview/events");
   });
+
+  it("sends a snapshot marker for a stale Last-Event-ID", async () => {
+    // The client answers this marker with a normal list reload. Without it, deltas after an
+    // unrecoverable cursor would be applied to metadata the client never received.
+    const res = await stream(target.baseUrl, "/api/overview/events", {
+      headers: { ...sseHeaders, "Last-Event-ID": "999999999" }, timeout: 4_000, maxEvents: 4,
+      onEvent: (e) => {
+        if (e.event !== "chat") return undefined;
+        return JSON.parse(e.data).type === "snapshot" ? "stop" : undefined;
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(String(res.headers["content-type"])).toMatch(/text\/event-stream/);
+    expect(res.events.some((e) => e.event === "chat" && JSON.parse(e.data).type === "snapshot")).toBe(true);
+    cover("GET", "/api/overview/events");
+  });
 });
 
 describe("chat stream", () => {
@@ -125,6 +141,29 @@ describe("terminal stream", () => {
     expect(replay.reduce((n, e) => n + String((JSON.parse(e.data) as { text: string }).text).length, 0)).toBeGreaterThan(64 * 1024);
     expect(names(res.events)).toContain("heartbeat");
     cover("GET", "/api/workspaces/:id/terminal/:termId/events");
+  });
+
+  it("streams live output as terminal events", async () => {
+    // The frame draws `terminal` and starts over on `replay`; output under any other
+    // event name never reaches its screen. The write waits for the first heartbeat, so
+    // it cannot land in the replay before the stream exists.
+    const liveId = (await client(target.baseUrl).post(`/api/workspaces/${workspaceId}/terminal`, { cols: 80, rows: 24 })).json<{ id: string }>().id;
+    let wrote = false;
+    const res = await stream(target.baseUrl, `/api/workspaces/${workspaceId}/terminal/${liveId}/events`, {
+      headers: sseHeaders, timeout: 5_000, maxEvents: 30,
+      onEvent: (e) => {
+        if (e.event === "heartbeat" && !wrote) {
+          wrote = true;
+          void client(target.baseUrl).post(`/api/workspaces/${workspaceId}/terminal/${liveId}/write`, { data: "printf 'live-marker\\n'\r" }).catch(() => undefined);
+        }
+        // A frame this server wrote: `{ text }`, read only after its type is checked.
+        const frame = JSON.parse(e.data) as { text?: unknown };
+        const text = e.event === "terminal" && typeof frame.text === "string" ? frame.text : "";
+        return text.includes("live-marker") ? "stop" : undefined;
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(names(res.events)).toContain("terminal");
   });
 
   it("ends with an exit event when the shell exits", async () => {
