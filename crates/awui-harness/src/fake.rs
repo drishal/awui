@@ -1519,6 +1519,15 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+            if word(&text, "delegate") {
+                // The fake has no HTTP client: it asks the server through the same event the
+                // orchestration endpoint would answer, and the chat starts the child.
+                let title = "Fake delegated task";
+                let brief = if word(&text, "slow") { "slow work on the parser" } else { "Reply with the word child." };
+                send(HarnessEvent::Delegate { title: title.to_string(), brief: brief.to_string() });
+                send(HarnessEvent::Settled);
+                return;
+            }
             if bloat {
                 bloat_turns.fetch_add(70, std::sync::atomic::Ordering::Relaxed);
             }

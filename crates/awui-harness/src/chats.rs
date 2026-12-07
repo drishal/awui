@@ -101,6 +101,10 @@ struct State {
     /// When the current model step started and when its first token arrived: the panel's timing.
     step_started_at: Option<i64>,
     first_token_at: Option<i64>,
+    /// The tasks this chat delegated, as the composer's panel reads them.
+    delegated: Vec<Value>,
+    /// Set on a delegated child: who started it, so its header says where it came from.
+    lineage: Option<Value>,
     disposed_reason: Option<String>,
 }
 
@@ -602,6 +606,25 @@ impl Chat {
 
     /// A line in this chat's transcript that no harness said: a server-side event the person
     /// must read, worded by whoever knows what happened (a handoff's own account).
+    /// Record a task this chat delegated, newest first and bounded.
+    pub fn add_delegated(&self, task: Value) {
+        if let Ok(mut state) = self.state.lock() {
+            state.delegated.insert(0, task);
+            state.delegated.truncate(20);
+        }
+    }
+
+    /// Mark this chat as another's delegated child.
+    pub fn set_lineage(&self, lineage: Value) {
+        if let Ok(mut state) = self.state.lock() {
+            state.lineage = Some(lineage);
+        }
+    }
+
+    pub fn publish_snapshot(&self) {
+        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+    }
+
     pub fn note(&self, text: &str, chat_id: Option<&str>) {
         let id = {
             let Ok(mut state) = self.state.lock() else {
@@ -1428,6 +1451,7 @@ impl Chat {
                 self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
                 self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
             }
+            HarnessEvent::Delegate { .. } => {}
             HarnessEvent::Compacting { active } => {
                 let mut restored = None;
                 if let Ok(mut state) = self.state.lock() {
@@ -1641,6 +1665,8 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
                 .map(|state| serde_json::to_value(&state.extension_status).unwrap_or_else(|_| json!({})))
                 .unwrap_or_else(|_| json!({})),
             "context": self.state.lock().ok().and_then(|state| state.context.clone()),
+            "delegated": self.state.lock().map(|state| state.delegated.clone()).unwrap_or_default(),
+            "lineage": self.state.lock().ok().and_then(|state| state.lineage.clone()),
             "contextHistory": self.state.lock().map(|state| state.context_history.clone()).unwrap_or_default(),
             "usage": usage,
             // The harness's own list, read from the live chat: a harness without one answers empty.
@@ -1796,6 +1822,9 @@ pub struct Chats {
     pub checkpoint_service: Option<Arc<crate::checkpoints::CheckpointRoot>>,
     by_id: Mutex<Vec<Arc<Chat>>>,
     overview: Arc<OverviewSink>,
+    /// The server's own handle, set once it has one: a chat that delegates starts its child
+    /// through the same service the orchestration endpoint uses.
+    self_ref: std::sync::OnceLock<std::sync::Weak<Chats>>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -1827,6 +1856,7 @@ impl Chats {
                 log: Mutex::new(Vec::new()),
                 next: Mutex::new(0),
             }),
+            self_ref: std::sync::OnceLock::new(),
         }
     }
 
@@ -1842,6 +1872,51 @@ impl Chats {
         last: Option<u64>,
     ) -> (Vec<Frame>, broadcast::Receiver<Frame>, u64) {
         self.overview.subscribe(last)
+    }
+
+    /// Let the chats reach the server's own handle: the fake's delegate script starts its
+    /// child through the same service the orchestration endpoint uses.
+    pub fn set_self(self: &Arc<Self>) {
+        let _ = self.self_ref.set(Arc::downgrade(self));
+    }
+
+    /// Start a delegated child on the parent's harness and record the task on the parent.
+    pub fn delegate(&self, parent: &Arc<Chat>, title: &str, brief: &str) -> Option<Value> {
+        // The in-process stand-ins are the only adapters a chat can start from inside a run
+        // today; a real harness asks the HTTP orchestration endpoint, which shares this shape.
+        let adapter = crate::fake::FakeAdapter::new(Some(&parent.harness_id), None);
+        let child = self.create(&adapter, parent.workspace.clone());
+        let task_id = uuid_v4();
+        let task = json!({
+            "id": task_id,
+            "parentChatId": parent.chat_id,
+            "childChatId": child.chat_id,
+            "title": title,
+            "harnessId": child.harness_id,
+            "model": Value::Null,
+            "role": "test",
+            "profile": Value::Null,
+            "depth": 1,
+            "state": "working",
+            "outcome": Value::Null,
+            "createdAt": now_ms(),
+            "endedAt": Value::Null,
+            "activity": Value::Null,
+            "result": Value::Null,
+            "asking": Value::Null,
+        });
+        child.set_lineage(json!({
+            "kind": "delegate",
+            "taskId": task_id,
+            "parentChatId": parent.chat_id,
+            "parentTitle": parent.title(),
+            "depth": 1,
+        }));
+        parent.add_delegated(task.clone());
+        parent.publish(json!({ "type": "task", "task": task }));
+        child.send(brief);
+        parent.publish_snapshot();
+        Some(task)
     }
 
     pub fn create(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo) -> Arc<Chat> {
@@ -1911,6 +1986,8 @@ impl Chats {
                 ran_before_compact: false,
                 step_started_at: None,
                 first_token_at: None,
+                delegated: Vec::new(),
+                lineage: None,
                 disposed_reason: None,
             }),
             log: Mutex::new(Log {
@@ -1934,8 +2011,15 @@ impl Chats {
             state.session_id = (!native.is_empty()).then(|| format!("{}:{native}", adapter.id()));
         }
         let pump = Arc::clone(&chat);
+        let chats_ref = self.self_ref.get().cloned();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                if let HarnessEvent::Delegate { title, brief } = &event {
+                    if let Some(chats) = chats_ref.as_ref().and_then(std::sync::Weak::upgrade) {
+                        chats.delegate(&pump, title, brief);
+                    }
+                    continue;
+                }
                 if event == HarnessEvent::Settled {
                     // A disposed chat takes no more work.
                     if pump.status() == Status::Disposed {

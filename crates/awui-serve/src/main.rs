@@ -266,6 +266,7 @@ async fn run() -> u8 {
     let mut chats = Chats::new();
     chats.checkpoint_service = Some(Arc::new(awui_harness::checkpoints::CheckpointRoot::new(config.state_dir.join("checkpoints"))));
     let chats = Arc::new(chats);
+    chats.set_self();
     let terminals = Arc::new(Terminals::new());
     let invites = InviteStore::open(Some(invites_file_of(&config.state_dir)));
     let boards = Board::open(Some(config.state_dir.join("boards.json")));
