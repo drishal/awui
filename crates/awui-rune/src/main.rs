@@ -978,6 +978,28 @@ impl State {
         }
     }
 
+    /// Open a chat the Active work panel names (a delegated child, a second opinion's chat): its sidebar row when there is one,
+    /// else the live chat on its own, with no tab of its own.
+    fn open_work_chat(&mut self, chat_id: &str) {
+        if let Some(index) = self.rows.iter().position(|r| r.live_chat.as_deref() == Some(chat_id)) {
+            self.open_row(index);
+            return;
+        }
+        let Some(base) = self.base.clone() else { return };
+        match session::Session::open(&base, chat_id) {
+            Ok(opened) => {
+                self.session = Some(opened);
+                self.open_row = None;
+                self.apply_session();
+                self.reopen_file();
+            }
+            Err(error) => {
+                let now = self.now;
+                self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
+            }
+        }
+    }
+
     /// Seed the chat from a named fixture (`--fixture showcase`).
     fn load_fixture(&mut self, name: &str) -> bool {
         match fixture::named(name) {

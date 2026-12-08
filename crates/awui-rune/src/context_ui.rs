@@ -335,7 +335,13 @@ fn work_card(s: &State, section: &awui_chat::work::WorkSection) -> El {
             Some(note) => format!("{} · {note}", r.meta),
             None => r.meta.clone(),
         };
-        rows = rows.child(context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(status(r.readout.word, ink)), false, t));
+        let mut row = context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(status(r.readout.word, ink)), false, t);
+        // A row that names a live chat opens it; the others (a race, a side chat, a review thread) stay read-only here.
+        if let awui_chat::work::WorkTarget::Chat(chat) = &r.target {
+            let chat = chat.clone();
+            row = row.role("button").label(format!("Open {}", r.title)).focusable(true).on_press(move |s: &mut State| s.open_work_chat(&chat));
+        }
+        rows = rows.child(row);
     }
     if section.count > section.rows.len() {
         rows = rows.child(text(format!("{} more", section.count - section.rows.len())).font(row_meta()).color(t.muted).px(6.0).py(4.0));
