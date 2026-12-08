@@ -2,7 +2,7 @@
 //! module only chooses labels, widths, glyphs and the process ids a key can toggle.
 use std::collections::HashSet;
 use awui_chat::model::{FileChange, Kind, Plan, Request, RequestKind, Step, ToolCall, Turn};
-use crate::text::{Cell, bold, markdown, span, wrap};
+use crate::text::{Cell, bold, markdown, span, wrap, wrap_indented};
 use crate::theme::Role;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,18 +51,35 @@ pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_proces
     if let Some(plan) = &source.plan { plan_rows(&mut rows, plan, width); }
     if !source.answer.is_empty() {
         rows.push(Visible { cells: Vec::new(), process: None });
-        push(&mut rows, &markdown(&source.answer, Role::Text), width);
+        answer_rows(&mut rows, &source.answer, width);
     }
     if !source.files.is_empty() { file_rows(&mut rows, &source.files, width); }
     Layout { rows }
 }
 
+fn answer_rows(rows: &mut Vec<Visible>, answer: &str, width: usize) {
+    for text in answer.split('\n') {
+        let trimmed = text.trim_start();
+        let spaces = text.len().saturating_sub(trimmed.len());
+        let marker = trimmed.starts_with(['-', '*', '•']) && trimmed.chars().nth(1).is_some_and(|ch| ch.is_whitespace());
+        let content = if marker { &trimmed[trimmed.chars().next().map_or(1, char::len_utf8) + 1..] } else { trimmed };
+        let mut cells = if marker { vec![bold(&trimmed[..trimmed.chars().next().map_or(1, char::len_utf8) + 1], Role::Text)] } else { Vec::new() };
+        if spaces > 0 { cells.push(span(&" ".repeat(spaces), Role::Text)); }
+        cells.extend(markdown(content.trim_start(), Role::Text));
+        let indent = spaces + 2;
+        for cells in wrap_indented(&cells, width, indent) {
+            rows.push(Visible { cells, process: None });
+        }
+    }
+}
 fn call_rows(rows: &mut Vec<Visible>, call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>) {
     let role = |role: Role| if selected == Some(&call.id) { Role::Accent } else { role };
     let mut cells = vec![span(&format!("  {} ", kind_mark(call.kind)), role(kind_role(call.kind))), span(&call.verb, role(Role::Muted))];
     if !call.target.is_empty() { cells.push(bold(&format!(" {}", call.target), role(Role::Text))); }
     if !call.tail.is_empty() { cells.push(span(&format!(" {}", call.tail), role(Role::Muted))); }
     if !call.fact.is_empty() { cells.push(span(&format!("  {}", call.fact), role(Role::Muted))); }
+    // A collapsed process must still explain a failed call. The body's full reason stays available on Enter.
+    if call.status == awui_chat::model::Status::Failed && !call.error.is_empty() { cells.push(span(&format!("  {}", call.error.lines().next().unwrap_or("")), role(Role::Danger))); }
     if call.has_body() { cells.push(span(if open.contains(&call.id) { " ▾" } else { " ▸" }, role(Role::Muted))); }
     push_process(rows, cells, width, &call.id);
     if !open.contains(&call.id) { return; }
@@ -139,5 +156,31 @@ mod tests {
         let ids: HashSet<String> = closed.rows.iter().filter_map(|row| row.process.clone()).collect();
         let opened = turn(&folded.turns[0], &ids, 150, None);
         assert!(visible(&opened.rows).contains("Edited src/server.ts"), "{}", visible(&opened.rows));
+    }
+
+    #[test]
+    fn process_rows_expose_kinds_and_a_failed_call_reason() {
+        let source = Turn {
+            id: "turn".into(), prompt: "check the workspace".into(), time: String::new(), files: Vec::new(), plan: None, answer: String::new(), running: false,
+            process: Some(awui_chat::model::Process {
+                id: "process".into(), label: "Worked for 1s".into(), live: false,
+                steps: vec![
+                    Step::Tool(ToolCall::new("read", Kind::Read, "Read", "a.txt")),
+                    Step::Tool(ToolCall::new("edit", Kind::Edit, "Edited", "b.rs")),
+                    Step::Tool(ToolCall::new("search", Kind::Search, "Searched for", "TODO")),
+                    Step::Tool(ToolCall::new("test", Kind::Test, "Ran", "cargo test")),
+                    Step::Tool(ToolCall::new("command", Kind::Command, "Couldn't run", "make build").error("compiler unavailable")),
+                ],
+            }),
+        };
+        let open = HashSet::from(["process".to_string()]);
+        let rows = turn(&source, &open, 120, None).rows;
+        let text = visible(&rows);
+        for glyph in ["▤", "✎", "›", "✓", "⌕"] { assert!(text.contains(glyph), "{text}"); }
+        for path in ["a.txt", "b.rs", "TODO", "cargo test", "make build"] { assert!(text.contains(path), "{text}"); }
+        assert!(text.contains("compiler unavailable"), "reason must be on the closed call row {text}");
+        assert!(!open.contains("command"));
+        let text = visible(&rows);
+        for wrapped in text.lines() { assert!(crate::text::width(wrapped) <= 120, "{wrapped}"); }
     }
 }

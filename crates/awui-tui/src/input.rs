@@ -169,8 +169,8 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
     if focus != Focus::Composer {
         return match ch {
             Some('n') => Action::New,
-            Some('k') => Action::Previous(0),
-            Some('j') => Action::Next(0),
+            Some('k') => action_for("k").unwrap_or(Action::None),
+            Some('j') => action_for("j").unwrap_or(Action::None),
             Some(' ') => Action::Space,
             _ => Action::None,
         };
@@ -198,6 +198,12 @@ mod tests {
         assert!(hint(true).contains("e effort"));
         assert!(!hint(false).contains("e effort"));
         assert!(hint(true).contains("? help"));
+    }
+    #[test]
+    fn process_navigation_uses_process_steps() {
+        let state = KeyState { focus: Focus::Processes, has_chat: true, ..KeyState::default() };
+        assert_eq!(decide(state, "k", Some('k'), false, false).action, Action::ProcessPrevious);
+        assert_eq!(decide(state, "j", Some('j'), false, false).action, Action::ProcessNext);
     }
 
     #[test]

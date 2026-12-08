@@ -101,6 +101,8 @@ impl App {
     }
 
     pub fn action(&mut self, action: Action, _viewport_height: usize) {
+        let scrolling = matches!(&action, Action::Scroll(_));
+        let bottom = matches!(&action, Action::Scroll(_)).then(|| self.visible_scroll(self.viewport.1 as usize, self.viewport.0));
         match action {
             Action::None => {}
             Action::PickerPrevious => if let Some(picker) = &mut self.picker { picker.previous(); },
@@ -126,7 +128,7 @@ impl App {
             Action::Right => self.draft.right(),
             Action::Home => { self.follow = false; self.scroll = 0; },
             Action::Paste(text) => self.draft.paste(&text),
-            Action::Scroll(lines) => { self.follow = false; self.scroll = self.scroll.saturating_add_signed(lines as i16); },
+            Action::Scroll(lines) => { let previous = if self.follow { bottom.unwrap_or(0) } else { self.scroll }; self.follow = false; self.scroll = previous.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16); },
             Action::Bottom => { self.follow = true; self.scroll = 0; },
             Action::Stop => self.stop(),
             Action::Approve => self.answer(Answer::Approve),
@@ -136,7 +138,11 @@ impl App {
                 if let Some(choice) = choices.get(index.saturating_sub(1)).cloned() { self.answer(Answer::Choice(choice)); }
             }
             Action::ProcessPrevious => { self.selected_process = self.selected_process.saturating_sub(1); self.follow = true; }
-            Action::ProcessNext => { self.selected_process = (self.selected_process + 1).min(self.process_ids().len().saturating_sub(1)); self.follow = true; }
+            Action::ProcessNext => { self.selected_process = (self.selected_process + 1).min(self.process_ids().len().saturating_sub(1)); }
+        }
+        if scrolling {
+            // Reaching bottom re-engages follow only after a deliberate scroll.
+            self.follow = self.visible_scroll(self.viewport.1 as usize, self.viewport.0) == self.transcript(self.viewport.0).len().saturating_sub(self.viewport.1 as usize) as u16;
         }
     }
 
@@ -266,7 +272,7 @@ impl App {
         if self.draft.text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
         let text = std::mem::take(&mut self.draft.text);
         match session.send(&text) {
-            Ok(()) => { self.draft = Draft::default(); self.follow = true; self.notice.clear(); },
+            Ok(()) => { self.draft = Draft::default(); self.notice.clear(); },
             Err(error) => { self.draft.cursor = text.len(); self.draft.text = text; self.notice = format!("Could not send: {error}"); },
         }
     }
@@ -423,6 +429,35 @@ mod tests {
         app.action(Action::Bottom, 20);
         assert!(app.visible_scroll(3, 64) > 0);
         app.action(Action::Scroll(10), 20);
-        assert!(app.visible_scroll(3, 64) <= 17);
+        assert_eq!(app.visible_scroll(3, 64), app.transcript(64).len().saturating_sub(3) as u16);
+    }
+
+    #[test]
+    fn paused_transcript_scroll_survives_streaming_growth() {
+        let mut app = App::recorded(serde_json::json!({
+            "items":[{"kind":"user","id":"u1","text":"begin","at":1},{"kind":"tool","id":"t1","category":"command","name":"bash","status":"running"},
+                     {"kind":"assistant","id":"a1","text":"a long line of text repeated many times a long line of text","streaming":true}],"status":"running"
+        }));
+        app.viewport = (48, 3, 20);
+        assert!(app.follow);
+        app.action(Action::Scroll(-2), 3);
+        let offset = app.visible_scroll(3, 48);
+        assert!(!app.follow);
+        app.folded = Some(fold(&serde_json::json!({
+            "items":[{"kind":"user","id":"u1","text":"begin","at":1},
+                     {"kind":"tool","id":"t1","category":"command","name":"bash","status":"running"},
+                     {"kind":"user","id":"u2","text":"new streamed turn much later","at":2},
+                     {"kind":"assistant","id":"a1","text":"another long line of output which wraps with a hanging indent once the row ends","streaming":true}],"status":"running"
+        })));
+        assert!(!app.follow);
+        assert_eq!(app.visible_scroll(3, 48), offset);
+        app.action(Action::Bottom, 3);
+        assert!(app.follow);
+        assert_eq!(app.visible_scroll(3, 48), app.transcript(48).len().saturating_sub(3) as u16);
+        app.action(Action::Scroll(i32::MIN), 3);
+        assert!(app.visible_scroll(3, 48) <= app.transcript(48).len().saturating_sub(3) as u16);
+        app.action(Action::Bottom, 3);
+        app.action(Action::Scroll(i32::MAX), 3);
+        assert!(app.visible_scroll(3, 48) <= app.transcript(48).len().saturating_sub(3) as u16);
     }
 }
