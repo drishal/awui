@@ -239,7 +239,7 @@ fn bytes_with_screen(key: &KeyEvent, screen: Option<&Screen>) -> Option<Vec<u8>>
 pub fn sample(cols: u16, rows: u16) -> (Screen, Grid) {
     let mut screen = Screen::new(cols.max(60), rows.clamp(12, 30)).expect("a sample screen");
     screen.feed(
-        "\x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ ls crates\r\n\x1b[1;34mawui-api\x1b[0m  \x1b[1;34mawui-chat\x1b[0m  \x1b[1;34mawui-client\x1b[0m  \x1b[1;34mawui-rune\x1b[0m  \x1b[1;34mawui-serve\x1b[0m\r\n\
+        "\x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ ls crates\r\n\x1b[1;34mawui-api\x1b[0m  \x1b[1;34mawui-view\x1b[0m  \x1b[1;34mawui-client\x1b[0m  \x1b[1;34mawui-rune\x1b[0m  \x1b[1;34mawui-serve\x1b[0m\r\n\
          \x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ cargo test -p awui-api\r\n   \x1b[1;32mCompiling\x1b[0m awui-api v0.1.0\r\n    \x1b[1;32mFinished\x1b[0m `test` profile in 2.31s\r\n     \x1b[1;32mRunning\x1b[0m unittests src/lib.rs\r\n\r\n\
          running 14 tests\r\ntest sse::tests::arbitrary_chunk_splits_preserve_all_frames ... \x1b[32mok\x1b[0m\r\ntest http::tests::recorded_errors_and_bounds_decode ... \x1b[32mok\x1b[0m\r\ntest stream::tests::cursor_advances_only_for_valid_json ... \x1b[31mFAILED\x1b[0m\r\n\r\n\
          \x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ ",

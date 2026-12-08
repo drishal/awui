@@ -1038,7 +1038,7 @@ mod tests {
             "items": [
                 {"id":"u1","kind":"user","text":"Run the checks"},
                 {"kind":"tool","id":"spawn","name":"bash","category":"command","subagents":{"runs":[]},"status":"done","args":"{}","jobs":[
-                    {"id":"bg_3","kind":"shell","status":"running","label":"cargo test --workspace","title":"Run the Rust checks","startedAt":1700000000000u64,"output":"Compiling awui-chat","widget":{"blocks":[]}},
+                    {"id":"bg_3","kind":"shell","status":"running","label":"cargo test --workspace","title":"Run the Rust checks","startedAt":1700000000000u64,"output":"Compiling awui-view","widget":{"blocks":[]}},
                     {"id":"task_1","kind":"task","status":"running","label":"Inspect the server","title":"Research the event stream","startedAt":1699999999000u64}
                 ]},
                 {"id":"u2","kind":"user","text":"Check the jobs"},

@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::input::KeyState;
-use awui_chat::fold::{Folded, fold};
-use awui_chat::model::{RequestKind, Step};
-use awui_chat::session::{Answer, Session};
+use awui_view::fold::{Folded, fold};
+use awui_view::model::{RequestKind, Step};
+use awui_view::session::{Answer, Session};
 use awui_client::{Client, SessionsOverview};
 use crate::picker::{Picker, PickerKind};
 #[cfg(test)]

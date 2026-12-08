@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-pub use awui_chat::{fold, model, session};
+pub use awui_view::{fold, model, session};
 mod chat_ui;
 mod composer_ui;
 mod context_ui;
@@ -35,7 +35,7 @@ mod toasts;
 mod ui;
 mod term;
 
-use awui_chat::settings::SettingsDraft;
+use awui_view::settings::SettingsDraft;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -167,10 +167,10 @@ struct State {
     stage_hover: bool,
     /// The server-backed Active work sections (tasks, side chats, comparisons, opinions, review comments) for the open chat,
     /// the chat they were read for, when, and the worker reading them now.
-    work: awui_chat::work::WorkView,
+    work: awui_view::work::WorkView,
     work_chat: Option<String>,
     work_at: u64,
-    work_rx: Option<std::sync::mpsc::Receiver<(String, awui_chat::work::WorkView, WorkLinks)>>,
+    work_rx: Option<std::sync::mpsc::Receiver<(String, awui_view::work::WorkView, WorkLinks)>>,
     /// Where an Active-work row that is not a plain chat goes: a side chat's live chat, read with the cards.
     work_links: WorkLinks,
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
@@ -325,7 +325,7 @@ impl State {
             stack_hidden: false,
             chip_hover: false,
             stage_hover: false,
-            work: awui_chat::work::WorkView::default(),
+            work: awui_view::work::WorkView::default(),
             work_chat: None,
             work_at: 0,
             work_rx: None,
@@ -681,7 +681,7 @@ impl State {
         self.github.draft_stop = Some(client.interrupter());
         self.github_pr_call("draft", move || {
             let response = client.pr_draft(&chat, &base);
-            github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::from_response(&response))
+            github_ui::PrReply::Draft(awui_view::pr::PrDraftResult::from_response(&response))
         });
     }
 
@@ -708,7 +708,7 @@ impl State {
         tour.pr = pr;
         tour.error = None;
         let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
-            tour.view = Some(awui_chat::pr::PrTourView::from_guide(&github_ui::sample_tour()));
+            tour.view = Some(awui_view::pr::PrTourView::from_guide(&github_ui::sample_tour()));
             return;
         };
         tour.loading = Some(if regenerate { "rebuild" } else { "read" });
@@ -1365,8 +1365,8 @@ impl State {
     /// else the live chat on its own, with no tab of its own.
     /// Follow an Active-work row: a chat opens; a side chat opens its live chat when it has one (one stopped by a restart has
     /// none, and its row says so); a review comment opens the Review pane. A race has no Rune detail view yet.
-    fn open_work_target(&mut self, target: &awui_chat::work::WorkTarget) {
-        use awui_chat::work::WorkTarget;
+    fn open_work_target(&mut self, target: &awui_view::work::WorkTarget) {
+        use awui_view::work::WorkTarget;
         match target {
             WorkTarget::Chat(chat) => self.open_work_chat(&chat.clone()),
             WorkTarget::SideChat(side) => {
@@ -1618,7 +1618,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     tour.loading = None;
                     match result {
                         Ok(guide) => {
-                            tour.view = Some(awui_chat::pr::PrTourView::from_guide(&guide));
+                            tour.view = Some(awui_view::pr::PrTourView::from_guide(&guide));
                             if regenerate {
                                 tour.position = 0;
                             }
@@ -1640,12 +1640,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.github.draft_stop = None;
                 match reply {
                     github_ui::PrReply::Watch(Ok(watch)) => s.github.watch = watch,
-                    github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::Draft(draft)) => {
+                    github_ui::PrReply::Draft(awui_view::pr::PrDraftResult::Draft(draft)) => {
                         s.github.title = TextEdit::new(&draft.title);
                         s.github.body = TextEdit::new(&draft.body);
                         s.github.written = Some(draft.note);
                     }
-                    github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::Refusal(refusal)) => s.github.error = Some(refusal.message),
+                    github_ui::PrReply::Draft(awui_view::pr::PrDraftResult::Refusal(refusal)) => s.github.error = Some(refusal.message),
                     github_ui::PrReply::Repair(Ok(chat)) => {
                         s.github.repair_open = false;
                         s.open_work_chat(&chat.chat_id);
@@ -1872,7 +1872,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             let fresh = s.work_chat.as_deref() == Some(chat.as_str());
             if !fresh || (s.ctx_open && millis_now().saturating_sub(s.work_at) > 6000) {
                 if !fresh {
-                    s.work = awui_chat::work::WorkView::default();
+                    s.work = awui_view::work::WorkView::default();
                 }
                 s.work_chat = Some(chat.clone());
                 s.work_at = millis_now();
@@ -1885,7 +1885,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     let opinions = client.second_opinions(&chat).unwrap_or_default();
                     let threads = client.review_threads(&chat).unwrap_or_default();
                     let links = WorkLinks { side_chats: sides.iter().filter_map(|side| Some((side.id.clone(), side.chat_id.clone()?))).collect() };
-                    let _ = wtx.send((chat, awui_chat::work::WorkView::from_responses(&tasks, &sides, &races, &workspace, &opinions, &threads), links));
+                    let _ = wtx.send((chat, awui_view::work::WorkView::from_responses(&tasks, &sides, &races, &workspace, &opinions, &threads), links));
                 });
                 tx.wake_after(Duration::from_millis(50));
             }

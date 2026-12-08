@@ -1,4 +1,4 @@
-//! The chat view model, snapshot fold and live session shared by native clients.
+//! The view models every native client draws (`src/web`'s pure modules ported): the chat fold, turns, sessions, work, PRs, races.
 //! This crate owns no drawing or presentation state; clients choose how to render it.
 
 #![forbid(unsafe_code)]

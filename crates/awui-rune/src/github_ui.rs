@@ -16,9 +16,9 @@
 //! on the target, with an explicit push. Neither merges or pushes anything by itself.
 
 use awui_api::{ChatSnapshot, GithubStatus, PrWatch, PullRequestRef};
-use awui_chat::github::{CheckState, GithubView};
+use awui_view::github::{CheckState, GithubView};
 use awui_api::PrTourGuide;
-use awui_chat::pr::{PrDraftResult, PrStackView, PrTourView, PrWatchAction, PrWatchView};
+use awui_view::pr::{PrDraftResult, PrStackView, PrTourView, PrWatchAction, PrWatchView};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextArea, TextInput};
 
@@ -421,7 +421,7 @@ fn tour_card(s: &State, tour: &Tour) -> El {
     }
     let head = row().w_full().px(14.0).pt(12.0).gap(10.0).items_start().child(heading).child(button(s, "tour-back", "Back to pull request", ButtonVariant::Ghost, |s| s.github.tour = None));
     let mut body = col().w_full().px(14.0).pb(14.0).gap(12.0).child(
-        text(tour.view.as_ref().map_or(awui_chat::pr::TOUR_GUIDANCE, |v| v.guidance)).font(theme::small()).color(t.muted).wrap(),
+        text(tour.view.as_ref().map_or(awui_view::pr::TOUR_GUIDANCE, |v| v.guidance)).font(theme::small()).color(t.muted).wrap(),
     );
     if let Some(error) = &tour.error {
         body = body.child(text(error.clone()).key("tour-error").font(theme::small()).color(t.danger).wrap());
@@ -467,7 +467,7 @@ fn tour_card(s: &State, tour: &Tour) -> El {
             // One file's diff at a time, keyed by its place so a step replaces the rows with the arrival fade.
             let shown = match &file.diff {
                 Some(diff) => {
-                    let rows = awui_chat::fold::diff_rows(&serde_json::json!({ "diff": diff }));
+                    let rows = awui_view::fold::diff_rows(&serde_json::json!({ "diff": diff }));
                     crate::chat_ui::diff(t, &rows)
                 }
                 None => text(file.note.clone().unwrap_or_else(|| "No text changes to render for this file. Inspect the full file on GitHub.".into())).font(theme::small()).color(t.muted).wrap(),
@@ -640,7 +640,7 @@ fn watch_card(s: &State, view: &PrWatchView, failing: usize) -> El {
     body = body.child(actions);
     if failing > 0 && g.repair_open {
         let agent = crate::live::harness_name(&facts.harness_id);
-        let offer = awui_chat::pr::PrRepairView::default().offer_description(agent);
+        let offer = awui_view::pr::PrRepairView::default().offer_description(agent);
         let starting = g.pr_busy == Some("repair");
         body = body.child(
             col()

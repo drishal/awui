@@ -23,7 +23,7 @@ opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9
 serde_json = "1"
 awui-api = { path = "../awui-api" }
 awui-client = { path = "../awui-client" }
-awui-chat = { path = "../awui-chat" }
+awui-view = { path = "../awui-view" }
 # Single instance, the in-process server and notifications: the desktop shell's services, toolkit-free.
 awui-desktop = { path = "../awui-desktop" }
 

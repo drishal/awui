@@ -1,7 +1,7 @@
-//! A folded chat as visible rows. `awui-chat` owns the transcript semantics; this
+//! A folded chat as visible rows. `awui-view` owns the transcript semantics; this
 //! module only chooses labels, widths, glyphs and the process ids a key can toggle.
 use std::collections::HashSet;
-use awui_chat::model::{FileChange, Kind, Plan, Request, RequestKind, Step, ToolCall, Turn};
+use awui_view::model::{FileChange, Kind, Plan, Request, RequestKind, Step, ToolCall, Turn};
 use crate::text::{Cell, bold, markdown, span, wrap, wrap_indented};
 use crate::theme::Role;
 
@@ -79,7 +79,7 @@ fn call_rows(rows: &mut Vec<Visible>, call: &ToolCall, open: &HashSet<String>, w
     if !call.tail.is_empty() { cells.push(span(&format!(" {}", call.tail), role(Role::Muted))); }
     if !call.fact.is_empty() { cells.push(span(&format!("  {}", call.fact), role(Role::Muted))); }
     // A collapsed process must still explain a failed call. The body's full reason stays available on Enter.
-    if call.status == awui_chat::model::Status::Failed && !call.error.is_empty() { cells.push(span(&format!("  {}", call.error.lines().next().unwrap_or("")), role(Role::Danger))); }
+    if call.status == awui_view::model::Status::Failed && !call.error.is_empty() { cells.push(span(&format!("  {}", call.error.lines().next().unwrap_or("")), role(Role::Danger))); }
     if call.has_body() { cells.push(span(if open.contains(&call.id) { " ▾" } else { " ▸" }, role(Role::Muted))); }
     push_process(rows, cells, width, &call.id);
     if !open.contains(&call.id) { return; }
@@ -136,7 +136,7 @@ fn push_process(rows: &mut Vec<Visible>, cells: Vec<Cell>, width: usize, id: &st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awui_chat::fold::fold;
+    use awui_view::fold::fold;
     use serde_json::Value;
 
     fn visible(rows: &[Visible]) -> String { rows.iter().map(|row| row.cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n") }
@@ -162,7 +162,7 @@ mod tests {
     fn process_rows_expose_kinds_and_a_failed_call_reason() {
         let source = Turn {
             id: "turn".into(), prompt: "check the workspace".into(), time: String::new(), files: Vec::new(), plan: None, answer: String::new(), running: false,
-            process: Some(awui_chat::model::Process {
+            process: Some(awui_view::model::Process {
                 id: "process".into(), label: "Worked for 1s".into(), live: false,
                 steps: vec![
                     Step::Tool(ToolCall::new("read", Kind::Read, "Read", "a.txt")),

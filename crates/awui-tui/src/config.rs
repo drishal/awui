@@ -1,7 +1,7 @@
 //! Status and draft editing are pure operations. The app keeps only the resulting
 //! value, so caret placement and pasted newlines can be tested without a terminal.
-use awui_chat::model::{Request, RequestKind, RunState};
-use awui_chat::session::Session;
+use awui_view::model::{Request, RequestKind, RunState};
+use awui_view::session::Session;
 use serde_json::Value;
 
 pub fn status(session: Option<&Session>) -> String {

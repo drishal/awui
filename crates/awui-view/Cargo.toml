@@ -1,5 +1,5 @@
 [package]
-name = "awui-chat"
+name = "awui-view"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -100,7 +100,7 @@ pub fn panel(s: &State) -> El {
     let chapters = chapters(s);
     let agents = agent_rows(&s.turns);
     let asking = s.requests.len();
-    let jobs = awui_chat::model::background_jobs(&s.turns);
+    let jobs = awui_view::model::background_jobs(&s.turns);
     // The server's delegated-task card supersedes the transcript-derived one when it has rows (it knows the child chats).
     let agents = if s.work.section("tasks").is_some() { Vec::new() } else { agents };
     let idle = agents.is_empty() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();
@@ -292,8 +292,8 @@ fn agents_card(s: &State, agents: &[AgentRow]) -> El {
 }
 
 /// Background jobs the agent left running: the command or task, how long it has gone or took, and its state at the end.
-fn jobs_card(s: &State, jobs: &[awui_chat::model::BackgroundJob]) -> El {
-    use awui_chat::model::{JobKind, JobStatus};
+fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
+    use awui_view::model::{JobKind, JobStatus};
     let t = &s.theme;
     let mut rows = list();
     for (i, j) in jobs.iter().take(8).enumerate() {
@@ -318,8 +318,8 @@ fn jobs_card(s: &State, jobs: &[awui_chat::model::BackgroundJob]) -> El {
 
 /// One server-backed section (delegated tasks, side chats, comparisons, second opinions, review comments), drawn like the
 /// transcript-derived cards beside it: a lead glyph, the title, a meta line, and the status word with its tone at the end.
-fn work_card(s: &State, section: &awui_chat::work::WorkSection) -> El {
-    use awui_chat::work::StatusTone;
+fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
+    use awui_view::work::StatusTone;
     let t = &s.theme;
     let glyph = match section.id {
         "tasks" => icons::AGENTS,
@@ -346,8 +346,8 @@ fn work_card(s: &State, section: &awui_chat::work::WorkSection) -> El {
         // Review pane), a race (the Races room). A side chat stopped by a restart stays a plain row; there is nowhere honest to go.
         let target = r.target.clone();
         let opens = match &target {
-            awui_chat::work::WorkTarget::Chat(_) | awui_chat::work::WorkTarget::Review(_) | awui_chat::work::WorkTarget::Race(_) => true,
-            awui_chat::work::WorkTarget::SideChat(side) => s.work_links.side_chats.contains_key(side),
+            awui_view::work::WorkTarget::Chat(_) | awui_view::work::WorkTarget::Review(_) | awui_view::work::WorkTarget::Race(_) => true,
+            awui_view::work::WorkTarget::SideChat(side) => s.work_links.side_chats.contains_key(side),
             _ => false,
         };
         if opens {
@@ -362,14 +362,14 @@ fn work_card(s: &State, section: &awui_chat::work::WorkSection) -> El {
 }
 
 /// Recorded responses for the headless `work` scene: the same fixtures the data layer's tests read.
-pub(crate) fn sample_work() -> awui_chat::work::WorkView {
+pub(crate) fn sample_work() -> awui_view::work::WorkView {
     use awui_client::{DelegatedTasks, Races, ReviewThreads, SecondOpinions, SideChats};
     let tasks: DelegatedTasks = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-tasks.json")).unwrap_or_default();
     let sides: SideChats = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-side-chats.json")).unwrap_or_default();
     let races: Races = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-races.json")).unwrap_or_default();
     let opinions: SecondOpinions = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-opinions.json")).unwrap_or_default();
     let threads: ReviewThreads = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-review-threads.json")).unwrap_or_default();
-    awui_chat::work::WorkView::from_responses(&tasks.tasks, &sides.side_chats, &races.races, "ws-alpha", &opinions.opinions, &threads.threads)
+    awui_view::work::WorkView::from_responses(&tasks.tasks, &sides.side_chats, &races.races, "ws-alpha", &opinions.opinions, &threads.threads)
 }
 
 fn questions_card(s: &State, count: usize) -> El {

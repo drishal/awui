@@ -119,7 +119,7 @@ pub fn close(s: &mut State) {
 }
 
 fn status_chip(t: &Theme, member: &RaceMember) -> El {
-    let word = awui_chat::race::status_word(member.status.as_ref());
+    let word = awui_view::race::status_word(member.status.as_ref());
     let ink = match member.status {
         Some(RaceMemberStatus::Running) => t.accent,
         Some(RaceMemberStatus::Settled) => t.ok,
@@ -206,7 +206,7 @@ fn member_card(s: &State, race: &Race, member: &RaceMember) -> El {
         let mut well = col().key(format!("race-diff-{}", member.chat_id)).w_full().px(10.0).pb(10.0).gap(6.0).child(text(path.clone()).font(theme::mono_small()).color(t.muted).truncate());
         well = match diff {
             Some(diff) => {
-                let rows = awui_chat::fold::diff_rows(&serde_json::json!({ "diff": diff }));
+                let rows = awui_view::fold::diff_rows(&serde_json::json!({ "diff": diff }));
                 well.child(crate::chat_ui::diff(t, &rows))
             }
             None => well.child(text("No change in this file now.").font(theme::label()).color(t.muted)),
@@ -236,7 +236,7 @@ fn cleanup_card(s: &State, race: &Race) -> El {
         .child(text("Each worktree goes only when it has nothing left to lose; one whose branch this project does not have is kept, unless you choose to discard it.").font(theme::small()).color(t.muted).wrap());
     for member in &losers {
         let name = display_name(&member.harness_id);
-        let mut line = row().key(format!("race-loser-{}", member.chat_id)).w_full().gap(10.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.text)).child(text(awui_chat::race::loser_state(member)).font(theme::small()).color(t.muted).truncate().grow(1.0).min_w(0.0));
+        let mut line = row().key(format!("race-loser-{}", member.chat_id)).w_full().gap(10.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.text)).child(text(awui_view::race::loser_state(member)).font(theme::small()).color(t.muted).truncate().grow(1.0).min_w(0.0));
         if member.unmerged.unwrap_or(0) > 0 {
             let on = r.discard.contains(&member.chat_id);
             let chat = member.chat_id.clone();
@@ -261,7 +261,7 @@ fn cleanup_card(s: &State, race: &Race) -> El {
         let mut done = col().key("race-cleaned").w_full().gap(4.0);
         for row_ in cleaned {
             let name = race.members.iter().find(|m| m.chat_id == row_.chat_id).map_or(row_.chat_id.as_str(), |m| display_name(&m.harness_id));
-            done = done.child(text(format!("{name}: {}", awui_chat::race::cleanup_word(row_.reason.as_deref()))).font(theme::label()).color(t.text_2).wrap());
+            done = done.child(text(format!("{name}: {}", awui_view::race::cleanup_word(row_.reason.as_deref()))).font(theme::label()).color(t.text_2).wrap());
         }
         body = body.child(done.transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE));
     }
@@ -326,11 +326,11 @@ fn list_view(s: &State) -> El {
                 let id = race.id.clone();
                 let n = race.members.len();
                 let meta = format!("{n} agent{} · {}{}", if n == 1 { "" } else { "s" }, ago(race.created_at), if race.winner_chat_id.is_some() { " · winner picked" } else { "" });
-                let readout = awui_chat::race::RaceReadout::of(race);
+                let readout = awui_view::race::RaceReadout::of(race);
                 let ink = match readout {
-                    awui_chat::race::RaceReadout::Chosen => t.ok,
-                    awui_chat::race::RaceReadout::Working => t.accent,
-                    awui_chat::race::RaceReadout::AwaitingReview => t.warn,
+                    awui_view::race::RaceReadout::Chosen => t.ok,
+                    awui_view::race::RaceReadout::Working => t.accent,
+                    awui_view::race::RaceReadout::AwaitingReview => t.warn,
                 };
                 let line = row()
                     .key(format!("race-row-{}", race.id))

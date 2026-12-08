@@ -8,7 +8,7 @@
 //! the keys that changed; the server's refusal is shown in the Save bar and the draft stays as typed. A window with no server
 //! draws a sample draft, and Save says there is nothing to save to.
 
-use awui_chat::settings::{SettingsDraft, SettingsView};
+use awui_view::settings::{SettingsDraft, SettingsView};
 use awui_client::{ApiError, HarnessStatus, ServerSettings};
 use rune::{Color, El, ScrollSpec, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant};

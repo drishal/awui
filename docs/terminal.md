@@ -74,7 +74,7 @@ and **Enter/Space** folds or opens its details. **PageUp/PageDown** scroll the c
 **Home/End** go to its edges. The mouse selects sessions and scrolls or opens work.
 
 The transcript draws prompts, process summaries, tool kinds, answers, edit summaries,
-and request cards from the shared `awui-chat` view model. Long responses wrap with
+and request cards from the shared `awui-view` view model. Long responses wrap with
 hanging indentation. New output follows the bottom until you scroll up; **End** or
 **G** resumes following. An opened process lists its call rows by kind (read, edit,
 command, test, search) and includes a failed call's reason before expanding it.

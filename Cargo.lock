@@ -66,15 +66,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "awui-chat"
-version = "0.1.0"
-dependencies = [
- "awui-client",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "awui-cli"
 version = "0.1.0"
 dependencies = [
@@ -190,13 +181,22 @@ dependencies = [
 name = "awui-tui"
 version = "0.1.0"
 dependencies = [
- "awui-chat",
  "awui-client",
+ "awui-view",
  "crossterm",
  "ratatui",
  "serde_json",
  "unicode-truncate",
  "unicode-width",
+]
+
+[[package]]
+name = "awui-view"
+version = "0.1.0"
+dependencies = [
+ "awui-client",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
