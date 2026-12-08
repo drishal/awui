@@ -13,6 +13,7 @@ pub mod arrivals;
 pub mod resume_command;
 pub mod selection_mode;
 pub mod palette;
+pub mod sessions;
 pub mod tabs;
 pub mod tab_order;
 pub mod team;
