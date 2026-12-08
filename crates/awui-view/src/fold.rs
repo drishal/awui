@@ -34,6 +34,8 @@ pub struct Folded {
     /// The same items grouped by the web's own turn rules (`turns.ts`), for the ported readers that take them: find in
     /// chat, chapters, the sticky prompt, Copy turn. The drawn turns above take their grouping, answer and liveness from it.
     pub source: Vec<turns::Turn>,
+    /// The items `source` was built from, in order, for the readers that take the whole list (the job strip).
+    pub items: Vec<ChatItem>,
 }
 
 /// Fold one chat record. The server's item cap is repeated here so a direct caller gets the same
@@ -55,7 +57,7 @@ pub fn fold(snapshot: &Value) -> Folded {
         groups.push(&items[start..items.len().min(MAX_ITEMS)]);
     }
 
-    let (source, whole) = web_turns(snapshot, items);
+    let (source, whole, typed) = web_turns(snapshot, items);
     // Both folds split at each prompt, so the web's turn at an index is this group's. An item the typed protocol
     // refuses would leave the two out of step (a missing answer, a shifted group), so then every group keeps its own rules.
     let aligned = whole && source.len() == groups.len();
@@ -100,18 +102,18 @@ pub fn fold(snapshot: &Value) -> Folded {
         .map(pending_request)
         .collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
-    Folded { turns, requests, todos, working, title, source }
+    Folded { turns, requests, todos, working, title, source, items: typed }
 }
 
 /// The snapshot's items as the web groups them. Items are read one by one, so one the typed protocol does not know
 /// (an old record's `thinking` row) is left out rather than costing the whole chat its turns.
-/// Says too whether every item was read.
-fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool) {
+/// Says too whether every item was read, and hands back the typed items.
+fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool, Vec<ChatItem>) {
     let window = &items[..items.len().min(MAX_ITEMS)];
     let typed: Vec<ChatItem> = window.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect();
     let whole = typed.len() == window.len();
     let status = snapshot.get("status").cloned().and_then(|status| serde_json::from_value::<ChatStatus>(status).ok()).unwrap_or(ChatStatus::Idle);
-    (turns::build_turns(typed, status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole)
+    (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
 }
 
 fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, todos: &mut Vec<Todo>) -> Turn {
