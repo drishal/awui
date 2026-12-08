@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+
+pub mod attention;
 pub mod tabs;
 pub mod tab_order;
 pub mod team;

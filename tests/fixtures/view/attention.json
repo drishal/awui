@@ -1,0 +1,23 @@
+{"module":"attention","cases":[
+{"fn":"attentionCount","args":[[],[]],"out":0},
+{"fn":"attentionCount","args":[["a"],[]],"out":1},
+{"fn":"attentionCount","args":[[],["a"]],"out":1},
+{"fn":"attentionCount","args":[["a","b"],["b","c"]],"out":3},
+{"fn":"attentionCount","args":[["a","a"],["a"]],"out":1},
+{"fn":"attentionCount","args":[["","a"],["","b"]],"out":3},
+{"fn":"attentionCount","args":[["chat:1","chat:2"],["chat:2","chat:3","chat:1"]],"out":3},
+{"fn":"attentionCount","args":[["😀","a"],["😀"]],"out":2},
+{"fn":"attentionCount","args":[["A"],["a"]],"out":2},
+{"fn":"attentionCount","args":[["a b","a\n"],["a b","a"]],"out":3},
+{"fn":"titleWith","args":[0,"awui"],"out":"awui"},
+{"fn":"titleWith","args":[1,"awui"],"out":"(1) awui"},
+{"fn":"titleWith","args":[2,"Chat · awui"],"out":"(2) Chat · awui"},
+{"fn":"titleWith","args":[9,"Chat"],"out":"(9) Chat"},
+{"fn":"titleWith","args":[99,"Chat"],"out":"(99) Chat"},
+{"fn":"titleWith","args":[100,"Chat"],"out":"(99+) Chat"},
+{"fn":"titleWith","args":[150,"awui"],"out":"(99+) awui"},
+{"fn":"titleWith","args":[1,""],"out":"(1) "},
+{"fn":"titleWith","args":[1,"已読 😀"],"out":"(1) 已読 😀"},
+{"fn":"titleWith","args":[42,"  padded  "],"out":"(42)   padded  "},
+{"fn":"titleWith","args":[0,""],"out":""}
+]}
