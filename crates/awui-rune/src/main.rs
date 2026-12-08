@@ -47,6 +47,8 @@ use crate::theme::Theme;
 /// Where the transcript last scrolled: a wall-clock instant, since `El::on_scroll_offset`
 /// hands out no app state. The blur gate needs it to drop the blur while a scroll settles.
 static SCROLL_AT_MS: AtomicU64 = AtomicU64::new(0);
+/// How far the transcript is from its end, in points (an `f32`'s bits): the scroll handler has no state, so it leaves this for the tick.
+static FROM_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn millis_now() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
@@ -143,6 +145,8 @@ struct State {
     palette_open: bool,
     shortcuts_open: bool,
     find: find_ui::FindState,
+    /// The transcript is scrolled away from its end: the "Scroll to end" pill shows.
+    scrolled_up: bool,
     rename: rename_ui::RenameState,
     rename_rx: Option<std::sync::mpsc::Receiver<rename_ui::Reply>>,
     palette: TextEdit,
@@ -279,6 +283,7 @@ impl State {
             palette_open: false,
             shortcuts_open: false,
             find: find_ui::FindState::default(),
+            scrolled_up: false,
             rename: rename_ui::RenameState::default(),
             rename_rx: None,
             palette: TextEdit::new(""),
@@ -1270,6 +1275,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.github_refresh();
         changed = true;
     }
+    // The transcript's distance from its end, read once a frame from what the scroll handler left.
+    let up = f32::from_bits(FROM_END.load(Ordering::Relaxed)) > 160.0;
+    if up != s.scrolled_up {
+        s.scrolled_up = up;
+        changed = true;
+    }
     // Press ripples: the frame clock they read, and a frame every 16 ms while one is spreading.
     ripple::set_now(t);
     if ripple::tick(t) {
@@ -1546,6 +1557,11 @@ fn main() {
                 find_ui::open(s);
                 s.find.text = rune::TextEdit::new("session");
                 s.find.text.focused = false;
+            }),
+            ("end-pill", |s| {
+                s.load_fixture("rich");
+                FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
+                s.scrolled_up = true;
             }),
             ("rename", |s| {
                 s.load_fixture("showcase");

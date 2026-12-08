@@ -167,6 +167,31 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .child(stage(s, layer))
 }
 
+/// "Scroll to end": a small card in the scrim, above the composer, shown while the transcript is scrolled away from its end.
+fn end_pill(s: &State, y: f32) -> El {
+    let t = &s.theme;
+    let pill = row()
+        .key("end-pill")
+        .role("button")
+        .label("Scroll to end")
+        .focusable(true)
+        .h(28.0)
+        .px(12.0)
+        .gap(6.0)
+        .radius(14.0)
+        .center_y()
+        .fill(t.card())
+        .border(1.0, t.hairline_strong())
+        .shadow(4.0, 14.0, Color::p3(0.0, 0.0, 0.0).alpha(0.35))
+        .hover(t.raised())
+        .transition(Transition::opacity())
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .on_press_tx(|_s: &mut State, tx: &mut rune::Tx| tx.scroll_to_bottom("transcript"))
+        .child(icon("end-arrow", icons::CHEVRON_DOWN, 12.0, t.text_2))
+        .child(text("Scroll to end").font(theme::small()).color(t.text_2));
+    col().key("end-pill-wrap").absolute(0.0, y).w_full().items_center().child(crate::ripple::on(pill, "end-pill", 14.0, t.text, 0.12))
+}
+
 /// What the dock is assumed to measure until the first layout has told us (the composer with nothing above it).
 const DOCK_H_GUESS: f32 = 150.0;
 
@@ -182,6 +207,9 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
     let mut stage = col().key("stage").w_full().grow(1.0).min_h(0.0).child(transcript(s, dock_h)).child(dock.absolute(0.0, top));
     if let Some(find) = crate::find_ui::bar(s) {
         stage = stage.child(find);
+    }
+    if s.scrolled_up {
+        stage = stage.child(end_pill(s, top + crate::composer_ui::SCRIM_H - 36.0));
     }
     stage
 }
@@ -487,8 +515,9 @@ fn transcript(s: &State, reserve: f32) -> El {
         .pt(24.0)
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
-        .on_scroll_offset(|_pos| {
+        .on_scroll_offset(|pos| {
             SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
+            crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
         })
         .child(turns);
 
@@ -521,8 +550,9 @@ fn real_transcript(s: &State, reserve: f32) -> El {
         .pb(reserve + 8.0)
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
-        .on_scroll_offset(|_pos| {
+        .on_scroll_offset(|pos| {
             SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
+            crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
         })
         .child(crate::chat_ui::turns(s));
     // A column, so the scroller's `grow` is a share of a bounded height and it clips to it.
