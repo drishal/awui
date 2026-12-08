@@ -142,3 +142,4 @@ pub mod git_words;
 pub mod github_words;
 pub mod limit_stop;
 pub mod model_policy;
+pub mod chat_width;
