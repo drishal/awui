@@ -132,6 +132,8 @@ struct State {
     source: Vec<awui_view::turns::Turn>,
     /// Delegated runs the chat drives right now (`job-progress.ts`), for the status stack's job row.
     jobs: Option<awui_view::job_progress::JobProgress>,
+    /// The record's items as the typed protocol reads them (`fold::Folded::items`), for the ported selectors.
+    chat_items: Vec<awui_view::turns::ChatItem>,
     /// What the cold-resume hint reads from the open chat (`cold-resume.ts`); the clock is applied when it is drawn.
     cold: Option<awui_view::cold_resume::ColdResumeInput>,
     /// This device's own choices ("Don't ask again"), kept beside the client rather than in the server's config.
@@ -334,6 +336,7 @@ impl State {
             turns: Vec::new(),
             source: Vec::new(),
             jobs: None,
+            chat_items: Vec::new(),
             cold: None,
             prefs: prefs::Prefs::load(),
             requests: Vec::new(),
@@ -1250,6 +1253,7 @@ impl State {
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.cold = Some(cold_input(&session.value, &folded.items));
+        self.chat_items = folded.items;
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -1377,6 +1381,7 @@ impl State {
             self.source.clear();
             self.jobs = None;
             self.cold = None;
+            self.chat_items.clear();
             self.requests.clear();
             self.todos.clear();
             self.working = false;
@@ -1499,6 +1504,7 @@ impl State {
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
+        self.chat_items = folded.items;
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -2332,6 +2338,9 @@ fn main() {
                     }
                 }
                 s.turns = turns;
+                // The extra prompts exist only in the drawn turns, so the scene is a demo: no record stands behind it.
+                s.source.clear();
+                s.chat_items.clear();
                 s.requests.push(Request {
                     id: "r1".into(),
                     kind: model::RequestKind::Approval,

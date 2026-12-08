@@ -12,7 +12,7 @@ use awui_view::chapters::{Chapter, ChapterMark};
 use rune::{Color, El, GrowthSpec, LineCap, Path, ScrollSpec, Shape, TextStyle, Transition, col, el, row, text};
 
 use crate::icons::Glyph;
-use crate::model::{Step, Turn};
+use crate::model::Step;
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
 use crate::State;
@@ -72,34 +72,54 @@ fn chapters(s: &State) -> Vec<Chapter> {
         .collect()
 }
 
-/// A delegated run: its name and task, what it has used, and whether it has finished.
+/// A delegated run as its row says it: the label (else the agent), the agent and what it is doing, and its status readout.
 struct AgentRow {
-    name: String,
-    task: String,
+    title: String,
     meta: String,
-    done: bool,
+    tone: String,
+    word: String,
 }
 
-fn agent_rows(turns: &[Turn]) -> Vec<AgentRow> {
+impl AgentRow {
+    fn active(&self) -> bool {
+        matches!(self.tone.as_str(), "working" | "waiting")
+    }
+}
+
+/// The chat's delegated runs, deduplicated by their reported run reference (`context-panel.ts`'s `runEntries`), every
+/// one counted and the latest eight drawn. A demo scene has no record behind it, so its drawn agent steps stand in.
+fn agent_rows(s: &State) -> Vec<AgentRow> {
+    use awui_view::context_panel::{run_entries, run_readout};
+    if !s.chat_items.is_empty() {
+        return run_entries(&s.chat_items).into_iter().map(|run| {
+            let readout = run_readout(&run.status);
+            let title = if run.label.is_empty() { run.agent.clone() } else { run.label.clone() };
+            let meta = format!("Agent · {}{}", run.agent, run.activity.as_ref().map(|activity| format!(" · {activity}")).unwrap_or_default());
+            AgentRow { title, meta, tone: readout.tone, word: readout.word }
+        }).collect();
+    }
     let mut rows = Vec::new();
-    for turn in turns {
+    for turn in &s.turns {
         let Some(p) = &turn.process else { continue };
         for step in &p.steps {
             if let Step::Agents { runs, .. } = step {
-                rows.extend(runs.iter().map(|r| AgentRow { name: r.name.clone(), task: r.task.clone(), meta: r.meta.clone(), done: r.done }));
+                rows.extend(runs.iter().map(|r| AgentRow {
+                    title: if r.task.is_empty() { r.name.clone() } else { r.task.clone() },
+                    meta: format!("Agent · {}{}", r.name, if r.meta.is_empty() { String::new() } else { format!(" · {}", r.meta) }),
+                    tone: if r.done { "done".into() } else { "working".into() },
+                    word: if r.done { "Done".into() } else { "Working".into() },
+                }));
             }
         }
     }
-    // The web lists the latest eight.
-    let skip = rows.len().saturating_sub(8);
-    rows.split_off(skip)
+    rows
 }
 
 /// The whole column: its header, then the stack of cards in a scroller.
 pub fn panel(s: &State) -> El {
     let t = &s.theme;
     let chapters = chapters(s);
-    let agents = agent_rows(&s.turns);
+    let agents = agent_rows(s);
     let asking = s.requests.len();
     let jobs = awui_view::model::background_jobs(&s.turns);
     // The server's delegated-task card supersedes the transcript-derived one when it has rows (it knows the child chats).
@@ -257,12 +277,21 @@ fn context_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Op
 }
 
 /// A status at a row's end: a 5 px dot and a word, nudged to share the first line.
-fn status(word: &str, ink: Color) -> El {
+/// A status readout as the web's `.context-status` draws it by tone: working in the accent, waiting amber, failed red,
+/// and done or quiet in the muted voice, done keeping only its dot green (a finished row is not news).
+fn readout(tone: &str, word: &str, t: &Theme) -> El {
+    let (ink, dot) = match tone {
+        "working" => (t.accent, t.accent),
+        "waiting" => (t.warn, t.warn),
+        "failed" => (t.danger, t.danger),
+        "done" => (t.muted, t.ok),
+        _ => (t.muted, t.muted),
+    };
     row()
         .gap(4.0)
         .center_y()
         .mt(1.0)
-        .child(el().size(5.0, 5.0).radius(2.5).fill(ink))
+        .child(el().size(5.0, 5.0).radius(2.5).fill(dot))
         .child(text(word.to_string()).font(TextStyle::new(11.0, 400.0).lh(16.0)).color(ink))
 }
 
@@ -290,14 +319,12 @@ fn chapters_card(s: &State, chapters: &[Chapter]) -> El {
 fn agents_card(s: &State, agents: &[AgentRow]) -> El {
     let t = &s.theme;
     let mut rows = list();
-    for (i, a) in agents.iter().enumerate() {
-        let (word, ink) = if a.done { ("Done", t.ok) } else { ("Working", t.accent) };
-        let title = if a.task.is_empty() { a.name.clone() } else { a.task.clone() };
-        let meta = format!("Agent · {}{}", a.name, if a.meta.is_empty() { String::new() } else { format!(" · {}", a.meta) });
-        rows = rows.child(context_row(format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &title, Some(&meta), Some(status(word, ink)), false, t));
+    let shown = &agents[agents.len().saturating_sub(8)..];
+    for (i, a) in shown.iter().enumerate() {
+        rows = rows.child(context_row(format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &a.title, Some(&a.meta), Some(readout(&a.tone, &a.word, t)), false, t));
     }
-    let working = agents.iter().any(|a| !a.done);
-    card(s, "agents", "Agents and lineage", Some(agents.len()), working.then_some(t.accent), rows)
+    // The web's agents group never calls for attention: a run that needs the person raises its own request.
+    card(s, "agents", "Agents and lineage", Some(agents.len()), None, rows)
 }
 
 /// Background jobs the agent left running: the command or task, how long it has gone or took, and its state at the end.
@@ -306,11 +333,11 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
     let t = &s.theme;
     let mut rows = list();
     for (i, j) in jobs.iter().take(8).enumerate() {
-        let (word, ink) = match j.status {
-            JobStatus::Running => ("Running", t.accent),
-            JobStatus::Done => ("Done", t.ok),
-            JobStatus::Failed => ("Failed", t.danger),
-            JobStatus::Stopped => ("Stopped", t.muted),
+        let (tone, word) = match j.status {
+            JobStatus::Running => ("working", "Running"),
+            JobStatus::Done => ("done", "Done"),
+            JobStatus::Failed => ("failed", "Failed"),
+            JobStatus::Stopped => ("quiet", "Stopped"),
         };
         let title = j.title.as_deref().filter(|x| !x.is_empty()).unwrap_or(&j.label);
         let kind = if j.kind == JobKind::Task { "Task" } else { "Command" };
@@ -319,7 +346,7 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
             None => kind.to_string(),
         };
         let glyph = if j.kind == JobKind::Task { icons::AGENTS } else { icons::TERMINAL };
-        rows = rows.child(context_row(format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(status(word, ink)), false, t));
+        rows = rows.child(context_row(format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(readout(tone, word, t)), false, t));
     }
     let running = jobs.iter().any(|j| j.status == JobStatus::Running);
     card(s, "jobs", "Background jobs", Some(jobs.len()), running.then_some(t.accent), rows)
@@ -339,18 +366,18 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
     };
     let mut rows = list();
     for (i, r) in section.rows.iter().enumerate() {
-        let ink = match r.readout.tone {
-            StatusTone::Working => t.accent,
-            StatusTone::Waiting => t.warn,
-            StatusTone::Done => t.ok,
-            StatusTone::Failed => t.danger,
-            StatusTone::Quiet => t.muted,
+        let tone = match r.readout.tone {
+            StatusTone::Working => "working",
+            StatusTone::Waiting => "waiting",
+            StatusTone::Done => "done",
+            StatusTone::Failed => "failed",
+            StatusTone::Quiet => "quiet",
         };
         let meta = match &r.note {
             Some(note) => format!("{} · {note}", r.meta),
             None => r.meta.clone(),
         };
-        let mut row = context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(status(r.readout.word, ink)), false, t);
+        let mut row = context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(readout(tone, r.readout.word, t)), false, t);
         // A row that leads somewhere is a button: a chat, a side chat that still has its live chat, a review comment (the
         // Review pane), a race (the Races room). A side chat stopped by a restart stays a plain row; there is nowhere honest to go.
         let target = r.target.clone();
@@ -473,7 +500,7 @@ fn usage_card(s: &State) -> El {
 pub fn rail(s: &State) -> El {
     let t = &s.theme;
     let chapters = chapters(s);
-    let waiting = agent_rows(&s.turns).iter().filter(|a| !a.done).count() + s.requests.len() + crate::composer_ui::panel_status_count(s);
+    let waiting = agent_rows(s).iter().filter(|a| a.active()).count() + s.requests.len() + crate::composer_ui::panel_status_count(s);
     let mut buttons = col().key("context-rails").gap(4.0).items_center();
     if chapters.len() >= 3 {
         buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State| s.open_context()));
