@@ -1316,6 +1316,7 @@ mod tests {
             allowed_tailscale_users: vec!["me@example.com".to_string()],
             harnesses: vec!["fake".to_string()],
             launch: Vec::new(), acp_agents: Vec::new(),
+            instances: Vec::new(),
             config_dir: Some(PathBuf::from("/home/me/.config/awui")),
             theme_file: PathBuf::from("/home/me/.config/awui/theme.yml"),
             theme_file_explicit: false,

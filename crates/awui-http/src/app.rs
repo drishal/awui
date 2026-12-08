@@ -2362,6 +2362,9 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     };
+    if let Some(status) = state.harnesses().iter().find(|status| status.id == harness_id && !status.available) {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", status.reason.as_deref().unwrap_or("The selected harness is not available"), None);
+    }
     let Some(adapter) = state.adapter_for(&harness_id) else {
         return error_response(
             StatusCode::NOT_FOUND,

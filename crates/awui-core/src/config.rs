@@ -113,6 +113,8 @@ pub struct ServerConfig {
     pub launch: Vec<(String, crate::user_config::LaunchSetting)>,
     /// The ACP agents `config.yml` defines: each one is a harness this server starts itself.
     pub acp_agents: Vec<crate::user_config::AcpAgentDef>,
+    /// Built-ins started again under their own ids and launches.
+    pub instances: Vec<crate::user_config::HarnessInstance>,
     /// ~/.config/awui (config.yml, theme.yml), or None when ignored.
     pub config_dir: Option<PathBuf>,
     pub theme_file: PathBuf,
@@ -416,6 +418,7 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
             .collect(),
         launch: crate::user_config::all_launch_settings(file, env, &home),
         acp_agents: file.map(|config| config.acp_agents.clone()).unwrap_or_default(),
+        instances: file.map(|config| config.instances.clone()).unwrap_or_default(),
         harnesses: {
             let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
             let chosen = if named.is_empty() {

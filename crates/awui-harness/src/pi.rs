@@ -123,7 +123,7 @@ impl PiAdapter {
     /// The session store an own variable selects; without one, the server's environment applies.
     fn session_root(&self) -> Option<std::path::PathBuf> {
         let own = |name: &str| self.own(name).or_else(|| std::env::var(name).ok()).filter(|value| !value.is_empty());
-        if self.id == "omp" {
+        if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" {
             if let Some(dir) = own("OMP_SESSION_DIR") {
                 return Some(std::path::PathBuf::from(dir));
             }
@@ -163,15 +163,15 @@ impl PiAdapter {
     fn session_override(&self, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
         if let Some(dir) = self.own("PI_CODING_AGENT_SESSION_DIR").or_else(|| self.own("OMP_SESSION_DIR")) { return Some(std::path::PathBuf::from(dir)); }
         let agent = self.own("PI_CODING_AGENT_DIR").or_else(|| self.own("OMP_AGENT_DIR")).unwrap_or_else(|| {
-            if self.id == "omp" { "~/.omp/agent".to_string() } else { "~/.pi/agent".to_string() }
+            if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" { "~/.omp/agent".to_string() } else { "~/.pi/agent".to_string() }
         });
         crate::launch::session_dir(cwd, Some(&agent))
     }
 
     /// Environment adjustments that omp makes beyond the saved map are for its children alone.
     fn spawn_env(&self, cwd: &std::path::Path) -> Vec<(String, String)> {
-        let mut own: Vec<(String, String)> = self.env.0.clone().into_iter().filter(|(name, _)| if self.id == "omp" { !matches!(name.as_str(), "OMP_AGENT_DIR" | "OMP_SESSION_DIR") } else { name != "PI_CODING_AGENT_SESSION_DIR" }).collect();
-        if self.id == "omp" {
+        let mut own: Vec<(String, String)> = self.env.0.clone().into_iter().filter(|(name, _)| if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" { !matches!(name.as_str(), "OMP_AGENT_DIR" | "OMP_SESSION_DIR") } else { name != "PI_CODING_AGENT_SESSION_DIR" }).collect();
+        if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" {
             for (omp, pi) in [("OMP_AGENT_DIR", "PI_CODING_AGENT_DIR"), ("OMP_SESSION_DIR", "PI_CODING_AGENT_SESSION_DIR")] {
                 if let Some(value) = self.own(omp) { own.push((pi.to_string(), value)); }
             }

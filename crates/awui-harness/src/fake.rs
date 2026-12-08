@@ -99,6 +99,7 @@ impl FakeAdapter {
         HarnessStatus {
             id: self.id.clone(),
             display_name: self.display_name.clone(),
+            base_id: awui_core::user_config::instance_base_of(&self.id).map(str::to_string),
             available: true,
             version: Some("fake-1".to_string()),
             version_detail: None,

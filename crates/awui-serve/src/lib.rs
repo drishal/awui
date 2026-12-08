@@ -16,11 +16,7 @@ use awui_core::user_config::ReadUserConfig;
 use awui_core::workspaces::Workspaces;
 use awui_harness::acp::AcpAdapter;
 use awui_harness::chats::Chats;
-use awui_harness::claude::ClaudeAdapter;
-use awui_harness::codex::CodexAdapter;
 use awui_harness::fake::FakeAdapter;
-use awui_harness::hermes::HermesAdapter;
-use awui_harness::pi::PiAdapter;
 use awui_harness::types::{Adapter, Capabilities, HarnessStatus};
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
@@ -29,6 +25,7 @@ use awui_http::invites::{InviteStore, invites_file_of};
 use awui_http::terminal::Terminals;
 use awui_proto::desktop::{parse_endpoint, parse_health};
 
+mod registry;
 /// The release version, baked from package.json at build time.
 pub const VERSION: &str = match option_env!("AWUI_VERSION") {
     Some(version) => version,
@@ -134,52 +131,10 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         return Err(ServeError::config("awui: no usable WORKSPACE_ROOTS"));
     }
 
-    // One stand-in per configured id the fake family names (`fake`, `fake-b`): the suite
-    // drives two so a cross-harness flow has somewhere to go, and the page offers a handoff
-    // only when a second harness exists. Every other configured id gets a real adapter where
-    // one exists, or a row that says it is not ported yet.
-    let mut adapters: Vec<Arc<dyn Adapter>> = config.harnesses.iter().filter_map(|id| -> Option<Arc<dyn Adapter>> {
-        if id.starts_with("fake") {
-            return Some(Arc::new(FakeAdapter::new(Some(id), Some(id))));
-        }
-        let launch = config.launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch);
-        if id == "claude" {
-            return Some(Arc::new(ClaudeAdapter::with_launch(launch)));
-        }
-        if id == "codex" {
-            return Some(Arc::new(CodexAdapter::with_launch(launch)));
-        }
-        if id == "pi" || id == "omp" {
-            // `omp` speaks Pi's own RPC; the id is what a chat and its session are filed under.
-            return Some(Arc::new(PiAdapter::with_launch(id, launch)));
-        }
-        if id == "hermes" {
-            return Some(Arc::new(HermesAdapter::with_launch(launch)));
-        }
-        if id == "dsh" {
-            let program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| "dsh".to_string());
-            let mut args = vec!["--profile".to_string(), "acp".to_string()];
-            args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
-            return Some(Arc::new(AcpAdapter { id: "dsh".to_string(), display_name: "DeepSeek Harness".to_string(), program, args, env: launch.map(|launch| launch.env.0.clone()).unwrap_or_default() }));
-        }
-        if id == "grok" {
-            let program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| "grok".to_string());
-            // The agent and leader choices frame the user's arguments; stdio remains the final mode.
-            let mut args = vec!["agent".to_string(), "--no-leader".to_string()];
-            args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
-            args.push("stdio".to_string());
-            let mut env = vec![("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())];
-            if let Some(launch) = launch {
-                for (name, value) in &launch.env.0 {
-                    if let Some(existing) = env.iter_mut().find(|(own, _)| own == name) { existing.1 = value.clone(); } else { env.push((name.clone(), value.clone())); }
-                }
-            }
-            return Some(Arc::new(AcpAdapter { id: "grok".to_string(), display_name: "Grok Build".to_string(), program, args, env }));
-        }
-        if id == "opencode" {
-            return Some(Arc::new(awui_harness::opencode::OpenCodeAdapter::with_launch(launch)));
-        }
-        None
+    // One fake per id for the suite; real built-ins and instances share this construction path.
+    let mut adapters: Vec<Arc<dyn Adapter>> = config.harnesses.iter().filter_map(|id| {
+        if id.starts_with("fake") { return Some(Arc::new(FakeAdapter::new(Some(id), Some(id))) as Arc<dyn Adapter>); }
+        registry::build(id, &config, &startup_env)
     }).collect();
     // A configured ACP agent is available even when AWUI_HARNESSES does not name it.
     let mut harness_ids = config.harnesses.clone();
@@ -366,6 +321,7 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
         rows.push(HarnessStatus {
             id: id.clone(),
             display_name: display_name_of(id).to_string(),
+            base_id: awui_core::user_config::instance_base_of(id).map(str::to_string),
             available: false,
             version: None,
             version_detail: None,

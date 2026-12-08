@@ -118,6 +118,8 @@ pub struct HarnessStatus {
     pub id: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
+    #[serde(rename = "baseId", skip_serializing_if = "Option::is_none")]
+    pub base_id: Option<String>,
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -332,6 +334,7 @@ pub trait Adapter: Send + Sync {
         HarnessStatus {
             id: self.id().to_string(),
             display_name: self.display_name().to_string(),
+            base_id: awui_core::user_config::instance_base_of(self.id()).map(str::to_string),
             available: true,
             version: None,
             version_detail: None,

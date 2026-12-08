@@ -177,6 +177,7 @@ impl Adapter for OpenCodeAdapter {
         HarnessStatus {
             id: self.id.clone(),
             display_name: self.display_name.clone(),
+            base_id: None,
             available: true,
             version: Some("opencode".to_string()),
             version_detail: None,

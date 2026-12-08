@@ -356,7 +356,7 @@ mod tests {
         ServerConfig {
             port: 4910, host: BindHost::Loopback, credentials_file: PathBuf::from("/tmp/missing-credentials"),
             login: None, workspace_roots: vec![PathBuf::from("/tmp")], allowed_hosts: Vec::new(), allowed_tailscale_users: Vec::new(),
-            harnesses: vec!["fake".into()], launch: Vec::new(), acp_agents: Vec::new(), config_dir: None, theme_file: PathBuf::from("/tmp/theme.yml"), theme_file_explicit: false,
+            harnesses: vec!["fake".into()], launch: Vec::new(), acp_agents: Vec::new(), instances: Vec::new(), config_dir: None, theme_file: PathBuf::from("/tmp/theme.yml"), theme_file_explicit: false,
             state_dir: PathBuf::from("/tmp"), home: PathBuf::from("/tmp"),
         }
     }
