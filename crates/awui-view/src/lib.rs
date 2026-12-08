@@ -52,6 +52,7 @@ pub mod usage;
 pub mod forecast;
 pub mod chapters;
 pub mod code_blocks;
+pub mod cold_resume;
 
 pub mod paste_ranges;
 pub mod composer_fold;
