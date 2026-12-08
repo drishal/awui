@@ -12,6 +12,7 @@ pub mod starter_team;
 pub mod mesh;
 pub mod chat_state;
 pub mod chat_actions;
+pub mod session_selection;
 pub mod breakdown;
 pub mod dashboard;
 pub mod context_panel;
