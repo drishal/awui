@@ -3,9 +3,9 @@
 //! The optional credential header is shared with streaming but never printed or returned.
 use awui_api::{
     self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, GithubCheck, GithubChecks, GithubPrResponse, GithubStatus,
-    DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PrDraft, PrDraftRequest, PrRepairRequest, PrSnapshot, PrTourGuide,
-    PrStack, PrStackCreateRequest, PrStackCreated, PrStackMergeRequest, PrStackMerged, PrWatch, PrWatchRequest, PullRequestRef, Race, Response, ResumeOptions,
-    ReviewThread, SecondOpinion,
+    CompareRequest, CompareResponse, DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PrDraft, PrDraftRequest, PrRepairRequest, PrSnapshot,
+    PrStack, PrStackCreateRequest, PrStackCreated, PrStackMergeRequest, PrStackMerged, PrTourGuide, PrWatch, PrWatchRequest, PullRequestRef, Race,
+    RaceCleanupRequest, RaceCleanupResult, RaceWinnerRequest, RaceWinnerResult, Response, ResumeOptions, ReviewThread, SecondOpinion,
     ServerTheme, SessionsOverview, SideChat, Workspace,
 };
 use serde::de::DeserializeOwned;
@@ -176,6 +176,30 @@ impl Client {
     pub fn races(&self) -> Result<Vec<Race>, ClientError> {
         let response: api::Races = self.decode(self.execute(api::endpoints::races(), None))?;
         Ok(response.races)
+    }
+
+    /// Read one comparison as the panel draws it: each member's status, counts and answer.
+    pub fn race(&self, id: &str) -> Result<Race, ClientError> {
+        self.decode(self.execute(api::endpoints::race(id), None))
+    }
+
+    /// Start one prompt in one isolated worktree per chosen harness. The Idempotency-Key is
+    /// stable for the same body, so a retried press cannot create a second set of worktrees.
+    pub fn compare(&self, request: &CompareRequest) -> Result<CompareResponse, ClientError> {
+        let body = serde_json::to_value(request).map_err(|error| ClientError::Decode(format!("compare request could not be encoded: {error}")))?;
+        // The receipt derives from the complete serialized body, so a retried press with the
+        // same inputs reuses it and any change of them is a new attempt, as the web dialog does.
+        let key = self.idempotency_key("POST", "/api/compare", &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::compare(request)?, &self.inner.base, Some(&key), &body))
+    }
+    /// Mark the member kept, or also apply its change into the project's working tree.
+    pub fn race_winner(&self, id: &str, request: &RaceWinnerRequest) -> Result<RaceWinnerResult, ClientError> {
+        self.decode(self.execute(api::endpoints::race_winner(id, request)?, None))
+    }
+
+    /// Remove the losers git agrees to drop; anything with uncommitted work is kept and said so.
+    pub fn race_cleanup(&self, id: &str, request: &RaceCleanupRequest) -> Result<RaceCleanupResult, ClientError> {
+        self.decode(self.execute(api::endpoints::race_cleanup(id, request)?, None))
     }
 
     /// Read the chat's second opinions and the bounded reply each currently reports.
@@ -466,6 +490,14 @@ impl Client {
         self.execute_at(request, &self.inner.base, key)
     }
 
+    /// Send one request whose exact body bytes the caller already encoded, so an
+    /// Idempotency-Key derives from the same Value the receipt hashed.
+    fn execute_at_with_body(&self, request: api::Req, base: &str, key: Option<&str>, body: &Value) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+        let mut exact = request;
+        exact.body = Some(serde_json::to_string(body).map_err(|error| ClientError::Decode(format!("request could not be encoded: {error}")))?);
+        self.execute_at(exact, base, key)
+    }
+
     fn execute_at(&self, request: api::Req, base: &str, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
         let mut url = format!("{base}{}", request.path);
         for (index, (name, value)) in request.query.iter().enumerate() {
@@ -605,6 +637,7 @@ fn read_response(mut response: ureq::http::Response<ureq::Body>) -> Result<(u16,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awui_api::{CompareChoice, CompareRequest, RaceCleanupRequest, RaceWinnerRequest};
 
     #[test]
     fn header_values_never_appear_in_debug_or_refusals() {
@@ -859,6 +892,84 @@ mod tests {
         assert_eq!(client.second_opinions("chat/one?#").expect("opinions")[0].to, "fake-b");
         assert_eq!(client.review_threads("chat/one?#").expect("review threads")[0].anchor.line, Some(12));
         receive.join().expect("all five GET requests checked");
+    }
+
+    #[test]
+    fn compare_and_race_actions_use_the_typed_routes_bodies_and_recorded_responses() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let cases: [(&str, &str, Option<serde_json::Value>, &str); 4] = [
+                ("GET", "/api/races/66666666-6666-4666-8666-666666666666", None, include_str!("../../awui-api/tests/fixtures/race.json")),
+                ("POST", "/api/compare", Some(serde_json::json!({"workspaceId":"ws-alpha","name":"compare","base":"HEAD","prompt":"edit","choices":[{"harnessId":"fake","model":"fake/echo"},{"harnessId":"fake-b","model":null}]})), include_str!("../../awui-api/tests/fixtures/compare.json")),
+                ("POST", "/api/races/66666666-6666-4666-8666-666666666666/winner", Some(serde_json::json!({"chatId":"77777777-7777-4777-8777-777777777777","mode":"apply"})), include_str!("../../awui-api/tests/fixtures/race-winner.json")),
+                ("POST", "/api/races/66666666-6666-4666-8666-666666666666/cleanup", Some(serde_json::json!({"discard":["88888888-8888-4888-8888-888888888888"]})), include_str!("../../awui-api/tests/fixtures/race-cleanup.json")),
+            ];
+            for (method, path, expected, body) in cases {
+                let (mut socket, _) = server.accept().expect("request");
+                let mut data = Vec::new();
+                let mut chunk = [0; 1024];
+                let expected_bytes = loop {
+                    let n = socket.read(&mut chunk).expect("request bytes");
+                    assert!(n > 0, "request ended before its headers");
+                    data.extend_from_slice(&chunk[..n]);
+                    let Some(header_end) = data.windows(4).position(|bytes| bytes == b"\r\n\r\n").map(|at| at + 4) else { continue };
+                    let headers = String::from_utf8_lossy(&data[..header_end]);
+                    let length = headers.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().expect("content length"))
+                    }).unwrap_or(0);
+                    break header_end + length;
+                };
+                while data.len() < expected_bytes {
+                    let n = socket.read(&mut chunk).expect("request body bytes");
+                    assert!(n > 0, "request ended before its declared body");
+                    data.extend_from_slice(&chunk[..n]);
+                }
+                let text = String::from_utf8_lossy(&data[..expected_bytes]);
+                assert!(text.starts_with(&format!("{method} {path} ")), "actual HTTP route: {text}");
+                if let Some(expected) = expected {
+                    let actual = text.split("\r\n\r\n").last().expect("request body");
+                    assert_eq!(serde_json::from_str::<Value>(actual).unwrap(), expected, "JSON body: {text}");
+                    assert!(text.contains("\r\ncontent-type: application/json\r\n"), "typed JSON request: {text}");
+                } else {
+                    assert!(!text.contains("\r\ncontent-length:"), "GET has no body: {text}");
+                }
+                let status = if method == "POST" && path.ends_with("/compare") { "201 Created" } else { "200 OK" };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        let race = client.race("66666666-6666-4666-8666-666666666666").expect("race");
+        assert_eq!(race.winner_chat_id.as_deref(), Some("77777777-7777-4777-8777-777777777777"));
+        let request = CompareRequest {
+            workspace_id: "ws-alpha".into(),
+            name: "compare".into(),
+            base: "HEAD".into(),
+            prompt: "edit".into(),
+            choices: vec![
+                CompareChoice { harness_id: "fake".into(), model: Some("fake/echo".into()), extra: Default::default() },
+                CompareChoice { harness_id: "fake-b".into(), model: None, extra: Default::default() },
+            ],
+            extra: Default::default(),
+        };
+        let started = client.compare(&request).expect("compare");
+        assert_eq!(started.race_id.as_deref(), Some("66666666-6666-4666-8666-666666666666"));
+        assert!(started.results[0].snapshot.is_some());
+        assert_eq!(started.results[1].error.as_deref(), Some("fatal: invalid reference: no-such-ref"));
+        // The same receipt the request stored: a retried press reuses it; a changed body
+        // derives a different key.
+        let key = client.idempotency_key("POST", "/api/compare", &serde_json::to_value(&request).unwrap()).expect("receipt");
+        assert!(!key.is_empty());
+        let winner = client.race_winner("66666666-6666-4666-8666-666666666666", &RaceWinnerRequest { chat_id: "77777777-7777-4777-8777-777777777777".into(), mode: Some("apply".into()), extra: Default::default() }).expect("winner");
+        assert_eq!(winner.mode, "keep");
+        assert!(!winner.applied);
+        let cleanup = client.race_cleanup("66666666-6666-4666-8666-666666666666", &RaceCleanupRequest { discard: vec!["88888888-8888-4888-8888-888888888888".into()], extra: Default::default() }).expect("cleanup");
+        assert!(cleanup.results[0].removed);
+        receive.join().expect("all compare HTTP requests checked");
     }
 
     #[test]
