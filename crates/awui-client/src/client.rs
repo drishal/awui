@@ -5,7 +5,7 @@ use awui_api::{
     self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, GithubCheck, GithubChecks, GithubPrResponse, GithubStatus,
     CompareRequest, CompareResponse, DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PrDraft, PrDraftRequest, PrRepairRequest, PrSnapshot,
     PrStack, PrStackCreateRequest, PrStackCreated, PrStackMergeRequest, PrStackMerged, PrTourGuide, PrWatch, PrWatchRequest, PullRequestRef, Race,
-    RaceCleanupRequest, RaceCleanupResult, RaceWinnerRequest, RaceWinnerResult, Response, ResumeOptions, ReviewThread, SecondOpinion,
+    RaceCleanupRequest, RaceCleanupResult, RaceMemberDiff, RaceWinnerRequest, RaceWinnerResult, Response, ResumeOptions, ReviewThread, SecondOpinion,
     ServerTheme, SessionsOverview, SideChat, Workspace,
 };
 use serde::de::DeserializeOwned;
@@ -211,6 +211,11 @@ impl Client {
     /// Remove the losers git agrees to drop; anything with uncommitted work is kept and said so.
     pub fn race_cleanup(&self, id: &str, request: &RaceCleanupRequest) -> Result<RaceCleanupResult, ClientError> {
         self.decode(self.execute(api::endpoints::race_cleanup(id, request)?, None))
+    }
+
+    /// Read one member's change to a file against the race's fork point, bounded by the server.
+    pub fn race_member_diff(&self, id: &str, chat_id: &str, path: &str) -> Result<RaceMemberDiff, ClientError> {
+        self.decode(self.execute(api::endpoints::race_member_diff(id, chat_id, path), None))
     }
 
     /// Read the chat's second opinions and the bounded reply each currently reports.
@@ -920,11 +925,12 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
         let addr = server.local_addr().expect("test address");
         let receive = std::thread::spawn(move || {
-            let cases: [(&str, &str, Option<serde_json::Value>, &str); 4] = [
+            let cases: [(&str, &str, Option<serde_json::Value>, &str); 5] = [
                 ("GET", "/api/races/66666666-6666-4666-8666-666666666666", None, include_str!("../../awui-api/tests/fixtures/race.json")),
                 ("POST", "/api/compare", Some(serde_json::json!({"workspaceId":"ws-alpha","name":"compare","base":"HEAD","prompt":"edit","choices":[{"harnessId":"fake","model":"fake/echo"},{"harnessId":"fake-b","model":null}]})), include_str!("../../awui-api/tests/fixtures/compare.json")),
                 ("POST", "/api/races/66666666-6666-4666-8666-666666666666/winner", Some(serde_json::json!({"chatId":"77777777-7777-4777-8777-777777777777","mode":"apply"})), include_str!("../../awui-api/tests/fixtures/race-winner.json")),
                 ("POST", "/api/races/66666666-6666-4666-8666-666666666666/cleanup", Some(serde_json::json!({"discard":["88888888-8888-4888-8888-888888888888"]})), include_str!("../../awui-api/tests/fixtures/race-cleanup.json")),
+                ("GET", "/api/races/66666666-6666-4666-8666-666666666666/members/77777777-7777-4777-8777-777777777777/diff?path=src%2Fa.ts", None, include_str!("../../awui-api/tests/fixtures/race-member-diff.json")),
             ];
             for (method, path, expected, body) in cases {
                 let (mut socket, _) = server.accept().expect("request");
@@ -987,6 +993,10 @@ mod tests {
         assert!(!winner.applied);
         let cleanup = client.race_cleanup("66666666-6666-4666-8666-666666666666", &RaceCleanupRequest { discard: vec!["88888888-8888-4888-8888-888888888888".into()], extra: Default::default() }).expect("cleanup");
         assert!(cleanup.results[0].removed);
+        // The escaped query the endpoint builds: the file path reaches the server as one word.
+        let diff = client.race_member_diff("66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777", "src/a.ts").expect("member diff");
+        assert_eq!(diff.path, "src/a.ts");
+        assert_eq!(diff.diff.as_ref().unwrap().added, 2);
         receive.join().expect("all compare HTTP requests checked");
     }
 
