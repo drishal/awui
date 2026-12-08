@@ -318,6 +318,38 @@ fn replace_launch_blocks(lines: &mut Vec<String>, launch: &[(String, crate::user
     }
     Ok(())
 }
+/// Replace `harnesses.instances` without disturbing its siblings, and render the list
+/// exactly as config.yml holds it, without disturbing the other members of `harnesses:`.
+fn replace_instances(lines: &mut Vec<String>, entries: &[crate::user_config::HarnessInstance]) -> Result<(), SettingsError> {
+    let Some(section) = block_range(lines, "harnesses") else {
+        if entries.is_empty() { return Ok(()); }
+        let rendered = rendered_key("harnesses", serde_json::json!({"instances": entries}))?;
+        lines.extend(rendered.lines().map(str::to_string));
+        return Ok(());
+    };
+    let (section_start, section_end) = section;
+    let target = (section_start + 1..section_end).find_map(|at| {
+        (lines[at].trim_end() == "  instances:" || lines[at].starts_with("  instances: ")).then_some((at, {
+            let mut end = at + 1;
+            while end < section_end && (lines[end].starts_with("    ") || lines[end].trim().is_empty()) { end += 1; }
+            end
+        }))
+    });
+    if let Some((from, to)) = target { lines.drain(from..to); }
+    if !entries.is_empty() {
+        let rendered = rendered_key("instances", serde_json::to_value(entries).map_err(|error| SettingsError::schema(error.to_string()))?)?;
+        let added: Vec<String> = rendered.lines().map(|line| {
+            let nested = line.starts_with("- ") || line.starts_with("  ") || ["instances:", "id:", "of:", "name:", "command:", "args:", "env:"].iter().all(|key| !line.starts_with(key));
+            if nested { format!("    {line}") } else { format!("  {line}") }
+        }).collect();
+        let at = block_range(lines, "harnesses").map(|(_, to)| to).unwrap_or(lines.len());
+        lines.splice(at..at, added);
+    }
+    if let Some((from, to)) = block_range(lines, "harnesses")
+        && !lines[from + 1..to].iter().any(|line| !line.trim().is_empty())
+    { lines.drain(from..to); }
+    Ok(())
+}
 
 fn model_keys_patch(
     value: Option<&serde_json::Value>,
@@ -623,11 +655,26 @@ pub fn write_patch(
         .map_err(|error| SettingsError::schema(error.0))?
         .map(|read| read.config)
         .unwrap_or_default();
+    let yaml_text = text.clone();
+    let yaml_doc: serde_norway::Value = serde_norway::from_str(&yaml_text).unwrap_or_default();
+    let acp_ids = crate::user_config::reference_acp_ids(&yaml_doc);
+    let mut working = existing.clone();
+    if let Some(value) = patch.get("harnessInstances") {
+        working.instances = crate::user_config::instance_entries_patch(value, &existing, &acp_ids).map_err(SettingsError::schema)?;
+    }
+    if patch.contains_key("harnessInstances") { replace_instances(&mut lines, &working.instances)?; }
     let mut models = existing.models.clone();
     for (name, value) in patch {
+        if name == "harnessInstances" { continue; }
         if name == "harnessLaunch" {
-            let launch = crate::user_config::launch_entries_patch(value, existing.launch.clone()).map_err(SettingsError::schema)?;
-            replace_launch_blocks(&mut lines, &launch)?;
+            let launch = crate::user_config::launch_entries_patch(value, &working).map_err(SettingsError::schema)?;
+            working.launch = launch.iter().filter(|(id, _)| crate::user_config::LAUNCH_HARNESS_IDS.contains(&id.as_str())).cloned().collect();
+            working.instances = working.instances.iter().map(|entry| crate::user_config::HarnessInstance {
+                id: entry.id.clone(), of: entry.of.clone(), name: entry.name.clone(),
+                launch: launch.iter().find(|(id, _)| id == &entry.id).map(|(_, launch)| launch.clone()).unwrap_or_default(),
+            }).collect();
+            replace_launch_blocks(&mut lines, &working.launch)?;
+            replace_instances(&mut lines, &working.instances)?;
             continue;
         }
         if name == "modelPrefs" {
@@ -765,6 +812,8 @@ pub struct RunningSettings {
     pub allowed_tailscale_users: Vec<String>,
     /// The effective launch at startup, including its private environment values (server-side only).
     pub harness_launch: Vec<(String, crate::user_config::LaunchSetting)>,
+    /// The public instance entries at startup; an id, base, or name change rebuilds an adapter on restart.
+    pub harness_instances: Vec<serde_json::Value>,
 }
 
 impl RunningSettings {
@@ -781,6 +830,7 @@ impl RunningSettings {
             allowed_hosts: config.allowed_hosts.clone(),
             allowed_tailscale_users: config.allowed_tailscale_users.clone(),
             harness_launch: config.launch.clone(),
+            harness_instances: crate::user_config::instance_settings(startup.unwrap_or(&UserConfig::default())),
         }
     }
 }
@@ -869,9 +919,10 @@ pub fn needs_restart(
     }
     // Adapters are built once: even a command whose environment override hides it waits,
     // because its own arguments and variables still change a child after restart.
-    if crate::user_config::launch_settings(Some(after), env, home) != running.harness_launch {
+    if crate::user_config::all_launch_settings(Some(after), env, home) != running.harness_launch {
         out.push("harnessLaunch");
     }
+    if crate::user_config::instance_settings(after) != running.harness_instances { out.push("harnessInstances"); }
     out
 }
 
@@ -922,6 +973,7 @@ mod tests {
             allowed_hosts: Vec::new(),
             allowed_tailscale_users: Vec::new(),
             harness_launch: Vec::new(),
+            harness_instances: Vec::new(),
         }
     }
 
@@ -967,6 +1019,39 @@ mod tests {
         assert!(text.contains("custom"));
         assert!(text.contains("theme: \"dark\""));
     }
+    #[test]
+    fn instances_add_keep_hidden_launches_on_rename_and_remove_together() {
+        let file = scratch("instances");
+        std::fs::write(&file, "theme: dark\nharnesses:\n  acp:\n    - id: custom\n      command: custom\n").unwrap();
+        let saved = write_patch(&file, serde_json::json!({
+            "harnessInstances": [{"id":"codex-side","of":"codex","name":"Codex (side)"}],
+            "harnessLaunch": [{"id":"codex-side","env":{"CODEX_HOME":"~/.codex-side","PRIVATE_KEY":"do-not-echo"},"args":["--own"]}]
+        }).as_object().unwrap()).unwrap();
+        assert_eq!(saved.instances.len(), 1);
+        assert_eq!(saved.instances[0].launch.args.as_deref(), Some(&["--own".to_string()][..]));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("command: custom"));
+        assert!(!text.contains("\n  codex-side:"));
+        assert_eq!(crate::user_config::instance_settings(&saved), vec![serde_json::json!({"id":"codex-side","of":"codex","name":"Codex (side)"})]);
+        let rows = crate::user_config::launch_settings_values(&saved, &Env::default());
+        let launch = rows.iter().find(|row| row["id"] == "codex-side").unwrap();
+        assert_eq!(launch["takesArgs"], true);
+        assert_eq!(launch["takesEnv"], true);
+        assert!(!serde_json::to_string(&rows).unwrap().contains("do-not-echo"));
+
+        let saved = write_patch(&file, serde_json::json!({"harnessInstances":[{"id":"codex-side","of":"codex","name":"Codex (spare)"}]}).as_object().unwrap()).unwrap();
+        assert_eq!(saved.instances[0].name, "Codex (spare)");
+        assert_eq!(saved.instances[0].launch.env.as_ref().unwrap().len(), 2);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("do-not-echo"));
+        write_patch(&file, serde_json::json!({"harnessInstances":[]}).as_object().unwrap()).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("theme: dark\n"));
+        assert!(!text.contains("do-not-echo"));
+        assert!(!text.contains("codex-side"));
+        assert!(text.contains("command: custom"));
+        let error = write_patch(&file, serde_json::json!({"harnessLaunch":[{"id":"claude-ghost","command":"ghost"}]}).as_object().unwrap()).unwrap_err();
+        assert!(error.message.contains("not a harness that takes a launch"));
+    }
 
     #[test]
     fn a_launch_change_waits_for_a_restart_with_the_same_effective_baseline() {
@@ -975,10 +1060,23 @@ mod tests {
         let before = check_user_config(&serde_norway::from_str(text).unwrap(), Path::new("config.yml")).unwrap();
         let mut running = running();
         running.workspace_roots = vec![dir.clone()];
-        running.harness_launch = crate::user_config::launch_settings(Some(&before), &Env::default(), &dir);
+        running.harness_launch = crate::user_config::all_launch_settings(Some(&before), &Env::default(), &dir);
         let after = check_user_config(&serde_norway::from_str(&text.replace("--verbose", "--quiet")).unwrap(), Path::new("config.yml")).unwrap();
         assert_eq!(needs_restart(&running, &after, &Env::default(), &dir), vec!["harnessLaunch"]);
         assert!(needs_restart(&running, &before, &Env::default(), &dir).is_empty());
+    }
+    #[test]
+    fn instance_identity_and_launch_have_their_own_restart_reasons() {
+        let home = PathBuf::from("/home/me");
+        let before = check_user_config(&serde_norway::from_str("harnesses:\n  instances:\n    - id: claude-work\n      of: claude\n      name: Work\n      env: {CLAUDE_CONFIG_DIR: ~/.claude-work}\n").unwrap(), Path::new("config.yml")).unwrap();
+        let mut running = running();
+        running.harness_launch = crate::user_config::all_launch_settings(Some(&before), &Env::default(), &home);
+        running.harness_instances = crate::user_config::instance_settings(&before);
+        assert!(needs_restart(&running, &before, &Env::default(), &home).is_empty());
+        let after = check_user_config(&serde_norway::from_str("harnesses:\n  instances:\n    - id: claude-work\n      of: claude\n      name: Spare\n      env: {CLAUDE_CONFIG_DIR: ~/.claude-work}\n").unwrap(), Path::new("config.yml")).unwrap();
+        assert!(needs_restart(&running, &after, &Env::default(), &home).contains(&"harnessInstances"));
+        let after = check_user_config(&serde_norway::from_str("harnesses:\n  instances:\n    - id: claude-work\n      of: claude\n      name: Work\n      args: [--new]\n      env: {CLAUDE_CONFIG_DIR: ~/.claude-work}\n").unwrap(), Path::new("config.yml")).unwrap();
+        assert!(needs_restart(&running, &after, &Env::default(), &home).contains(&"harnessLaunch"));
     }
 
     fn a_scalar_is_set_and_removed_in_place() {

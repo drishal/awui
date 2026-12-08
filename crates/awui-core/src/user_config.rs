@@ -57,6 +57,30 @@ pub fn bin_env_of(id: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// The built-ins an instance may copy. Each keeps its account and sessions in a folder a variable moves.
+pub const INSTANCE_BASE_IDS: [&str; 6] = ["pi", "omp", "claude", "codex", "grok", "dsh"];
+/// Each instance is another harness in every picker. Keep the list bounded as the schema does.
+pub const MAX_INSTANCES: usize = 16;
+
+/// The base an instance id names, e.g. `claude-work`. Its suffix is 1-25 lowercase letters, digits or dashes.
+pub fn instance_base_of(id: &str) -> Option<&'static str> {
+    INSTANCE_BASE_IDS.iter().find_map(|base| id.strip_prefix(&format!("{base}-")).and_then(|suffix| {
+        (!suffix.is_empty() && suffix.len() <= 25 && suffix.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') && !suffix.starts_with('-')).then_some(*base)
+    }))
+}
+
+/// The variable that moves this base's account and sessions into an instance's own folder.
+pub fn instance_folder_var(base: &str) -> Option<&'static str> {
+    Some(match base {
+        "pi" => "PI_CODING_AGENT_DIR",
+        "omp" => "OMP_AGENT_DIR",
+        "claude" => "CLAUDE_CONFIG_DIR",
+        "codex" => "CODEX_HOME",
+        "grok" => "GROK_HOME",
+        "dsh" => "DSH_HOME",
+        _ => return None,
+    })
+}
 
 /// One launch block exactly as the file states it. Environment order matters only to the JSON comparison used by restart detection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -67,6 +91,21 @@ pub struct HarnessLaunchFile {
     pub args: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<EnvMap>,
+}
+/// One built-in run again under its own id and name, with a launch of its own.
+/// Its command falls back to its base's; its arguments and environment never merge with the base's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct HarnessInstance {
+    pub id: String,
+    pub of: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub launch: HarnessLaunchFile,
+}
+
+/// The public part of an instance, in the file's order. Its variable values stay private.
+pub fn instance_settings(config: &UserConfig) -> Vec<serde_json::Value> {
+    config.instances.iter().map(|entry| serde_json::json!({"id": entry.id, "of": entry.of, "name": entry.name})).collect()
 }
 /// Insertion-ordered variables serialized as a mapping, never as a sequence of pairs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -211,6 +250,8 @@ pub struct UserConfig {
     /// A built-in's `harnesses.<id>` launch, in the order the settings API lists them.
     pub launch: Vec<(String, HarnessLaunchFile)>,
     /// The ACP agents under `harnesses.acp`, in the file's own order.
+    /// The built-ins run again under their own ids, in config.yml's order.
+    pub instances: Vec<HarnessInstance>,
     pub acp_agents: Vec<AcpAgentDef>,
     /// `models:`: each harness's model prefs, by harness id.
     pub models: std::collections::BTreeMap<String, ModelPrefs>,
@@ -390,6 +431,9 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
     config.acp_agents = acp_agents(file, doc)?;
     config.launch = launch(file, doc)?;
+    config.launch.retain(|(id, _)| LAUNCH_HARNESS_IDS.contains(&id.as_str()));
+    let acp_ids = acp_ids(doc);
+    config.instances = instances(file, doc, &acp_ids)?;
     config.models = models(file, doc)?;
     config.agent_profiles = agent_profiles(file, doc)?;
     config.normalizer = normalizer(file, doc)?;
@@ -444,77 +488,110 @@ fn launch(file: &Path, doc: &Value) -> Result<Vec<(String, HarnessLaunchFile)>, 
     for id in LAUNCH_HARNESS_IDS {
         let Some(value) = map.get(id) else { continue };
         let where_ = format!("harnesses.{id}");
-        let Some(block) = value.as_mapping() else { return Err(type_error(file, &where_, "Expected object")) };
-        for key in block.keys().filter_map(Value::as_str) {
-            let allowed = key == "command" || (id != "hermes" && key == "env") || (id != "hermes" && id != "opencode" && key == "args");
-            if !allowed {
-                return Err(type_error(file, &format!("{where_}.{key}"), "Unrecognized key"));
-            }
-        }
-        let command = match block.get("command") {
-            None | Some(Value::Null) => None,
-            Some(value) => Some(launch_command(file, value, &format!("{where_}.command"))?),
-        };
-        let args = if id == "hermes" || id == "opencode" {
-            None
-        } else {
-            match block.get("args") {
-                None | Some(Value::Null) => None,
-                Some(Value::Sequence(items)) => {
-                    if items.len() > 64 {
-                        return Err(type_error(file, &format!("{where_}.args"), "Array must contain at most 64 element(s)"));
-                    }
-                    let mut args = Vec::with_capacity(items.len());
-                    for (index, item) in items.iter().enumerate() {
-                        let where_ = format!("{where_}.args.{index}");
-                        let arg = string_at(file, item, &where_)?;
-                        if arg.chars().count() > 4096 {
-                            return Err(type_error(file, &where_, "String must contain at most 4096 character(s)"));
-                        }
-                        if arg.contains('\0') {
-                            return Err(type_error(file, &where_, "must not hold a NUL"));
-                        }
-                        args.push(arg);
-                    }
-                    Some(args)
-                }
-                Some(_) => return Err(type_error(file, &format!("{where_}.args"), "Expected array")),
-            }
-        };
-        let env = if id == "hermes" {
-            None
-        } else {
-            match block.get("env") {
-                None | Some(Value::Null) => None,
-                Some(Value::Mapping(items)) => {
-                    let mut env = EnvMap::default();
-                    for (name, value) in items {
-                        let Some(name) = name.as_str() else { return Err(type_error(file, &format!("{where_}.env"), "Expected string keys")) };
-                        let where_ = format!("{where_}.env.{name}");
-                        if let Err(message) = valid_harness_env_name(name) {
-                            return Err(type_error(file, &where_, message));
-                        }
-                        let value = string_at(file, value, &where_)?;
-                        if value.chars().count() > 8192 {
-                            return Err(type_error(file, &where_, "String must contain at most 8192 character(s)"));
-                        }
-                        if value.contains('\0') {
-                            return Err(type_error(file, &where_, "must not hold a NUL"));
-                        }
-                        env.0.push((name.to_string(), value));
-                    }
-                    Some(env)
-                }
-                Some(_) => return Err(type_error(file, &format!("{where_}.env"), "Expected object")),
-            }
-        };
-        out.push((id.to_string(), HarnessLaunchFile { command, args, env }));
+        out.push((id.to_string(), launch_block(file, value, &where_, id)?));
     }
     Ok(out)
 }
+/// Validate one launch mapping. The caller supplies its precise schema path.
+fn launch_block(file: &Path, value: &Value, where_: &str, id: &str) -> Result<HarnessLaunchFile, UserConfigError> {
+    let Some(block) = value.as_mapping() else { return Err(type_error(file, where_, "Expected object")) };
+    for key in block.keys().filter_map(Value::as_str) {
+        let allowed = matches!(key, "id" | "of" | "name") && instance_base_of(id).is_some() || key == "command" || (id != "hermes" && key == "env") || (id != "hermes" && id != "opencode" && key == "args");
+        if !allowed { return Err(type_error(file, &format!("{where_}.{key}"), "Unrecognized key")); }
+    }
+    let command = match block.get("command") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(launch_command(file, value, &format!("{where_}.command"))?),
+    };
+    let args = if id == "hermes" || id == "opencode" {
+        None
+    } else {
+        match block.get("args") {
+            None | Some(Value::Null) => None,
+            Some(Value::Sequence(items)) => {
+                if items.len() > 64 { return Err(type_error(file, &format!("{where_}.args"), "Array must contain at most 64 element(s)")); }
+                let mut args = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let where_ = format!("{where_}.args.{index}");
+                    let arg = string_at(file, item, &where_)?;
+                    if arg.chars().count() > 4096 { return Err(type_error(file, &where_, "String must contain at most 4096 character(s)")); }
+                    if arg.contains('\0') { return Err(type_error(file, &where_, "must not hold a NUL")); }
+                    args.push(arg);
+                }
+                Some(args)
+            }
+            Some(_) => return Err(type_error(file, &format!("{where_}.args"), "Expected array")),
+        }
+    };
+    let env = if id == "hermes" {
+        None
+    } else {
+        match block.get("env") {
+            None | Some(Value::Null) => None,
+            Some(Value::Mapping(items)) => {
+                let mut env = EnvMap::default();
+                for (name, value) in items {
+                    let Some(name) = name.as_str() else { return Err(type_error(file, &format!("{where_}.env"), "Expected string keys")) };
+                    let where_ = format!("{where_}.env.{name}");
+                    if let Err(message) = valid_harness_env_name(name) { return Err(type_error(file, &where_, message)); }
+                    let value = string_at(file, value, &where_)?;
+                    if value.chars().count() > 8192 { return Err(type_error(file, &where_, "String must contain at most 8192 character(s)")); }
+                    if value.contains('\0') { return Err(type_error(file, &where_, "must not hold a NUL")); }
+                    env.0.push((name.to_string(), value));
+                }
+                Some(env)
+            }
+            Some(_) => return Err(type_error(file, &format!("{where_}.env"), "Expected object")),
+        }
+    };
+    Ok(HarnessLaunchFile { command, args, env })
+}
+/// `harnesses.instances`, each an ordinary launch plus its fixed id, base and displayed name.
+fn instances(file: &Path, doc: &Value, acp_ids: &[String]) -> Result<Vec<HarnessInstance>, UserConfigError> {
+    let Some(harnesses) = doc.get("harnesses") else { return Ok(Vec::new()) };
+    let Some(Value::Sequence(items)) = harnesses.get("instances") else {
+        return match harnesses.get("instances") {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(_) => Err(type_error(file, "harnesses.instances", "Expected array")),
+        };
+    };
+    if items.len() > MAX_INSTANCES { return Err(type_error(file, "harnesses.instances", "Array must contain at most 16 element(s)")); }
+    let mut out: Vec<HarnessInstance> = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let where_ = format!("harnesses.instances.{index}");
+        let Some(block) = item.as_mapping() else { return Err(type_error(file, &where_, "Expected object")) };
+        for key in block.keys().filter_map(Value::as_str) {
+            if !matches!(key, "id" | "of" | "name" | "command" | "args" | "env") {
+                return Err(type_error(file, &format!("{where_}.{key}"), "Unrecognized key"));
+            }
+        }
+        let id = string_at(file, block.get("id").unwrap_or(&Value::Null), &format!("{where_}.id"))?.trim().to_string();
+        if instance_base_of(&id).is_none() { return Err(type_error(file, &format!("{where_}.id"), "must be the harness it copies, a dash, and a slug (claude-work)")); }
+        let of = string_at(file, block.get("of").unwrap_or(&Value::Null), &format!("{where_}.of"))?;
+        if !INSTANCE_BASE_IDS.contains(&of.as_str()) { return Err(type_error(file, &format!("{where_}.of"), "must be a harness that takes an instance")); }
+        if instance_base_of(&id) != Some(of.as_str()) { return Err(type_error(file, &format!("{where_}.id"), format!("\"{id}\" must start with \"{of}-\", the harness it copies").as_str())); }
+        if out.iter().any(|seen| seen.id == id) { return Err(type_error(file, &format!("{where_}.id"), format!("\"{id}\" is already defined").as_str())); }
+        if acp_ids.contains(&id) { return Err(type_error(file, &format!("{where_}.id"), format!("\"{id}\" is already an ACP agent's id").as_str())); }
+        let name = string_at(file, block.get("name").unwrap_or(&Value::Null), &format!("{where_}.name"))?.trim().to_string();
+        if name.is_empty() || name.chars().count() > 48 { return Err(type_error(file, &format!("{where_}.name"), "Expected 1-48 characters")); }
+        let launch_block = Value::Mapping(block.clone());
+        let launch = crate::user_config::launch_block(file, &launch_block, &where_, &id)?;
+        out.push(HarnessInstance { id, of, name, launch });
+    }
+    Ok(out)
+}
+/// Read the reference's ACP ids as data, without porting the ACP editor as part of instances.
+fn acp_ids(doc: &Value) -> Vec<String> {
+    let Some(acp) = doc.get("harnesses").and_then(|harnesses| harnesses.get("acp")) else { return Vec::new() };
+    match acp {
+        Value::Mapping(map) => map.keys().filter_map(Value::as_str).filter(|id| instance_base_of(id).is_some()).map(str::to_string).collect(),
+        Value::Sequence(items) => items.iter().filter_map(|agent| agent.get("id")).filter_map(Value::as_str).filter(|id| instance_base_of(id).is_some()).map(str::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
 
 /// Resolve all launch blocks: `~/` expands in commands and own variables, and a `<ID>_BIN` override wins.
-pub fn launch_settings(config: Option<&UserConfig>, env: &Env, home: &Path) -> Vec<(String, LaunchSetting)> {
+fn launch_settings(config: Option<&UserConfig>, env: &Env, home: &Path) -> Vec<(String, LaunchSetting)> {
     let mut out = Vec::new();
     for id in LAUNCH_HARNESS_IDS {
         let file = config.and_then(|config| config.launch.iter().find(|(name, _)| name == id)).map(|(_, launch)| launch);
@@ -530,21 +607,39 @@ pub fn launch_settings(config: Option<&UserConfig>, env: &Env, home: &Path) -> V
     }
     out
 }
+/// Resolve every built-in and instance launch. An instance's command, not its arguments
+/// or variables, falls back to its base's effective command.
+pub fn all_launch_settings(config: Option<&UserConfig>, env: &Env, home: &Path) -> Vec<(String, LaunchSetting)> {
+    let mut out = launch_settings(config, env, home);
+    for entry in config.map(|config| &config.instances).into_iter().flatten() {
+        let base = config.and_then(|config| config.launch.iter().find(|(id, _)| id == &entry.of)).map(|(_, launch)| launch);
+        let command = entry.launch.command.clone().or_else(|| env.get(bin_env_of(&entry.of).unwrap_or("")).map(str::trim).filter(|value| !value.is_empty()).map(str::to_string))
+            .or_else(|| base.and_then(|launch| launch.command.clone()));
+        let args = entry.launch.args.clone().unwrap_or_default();
+        let own = entry.launch.env.clone().unwrap_or_default();
+        if command.is_none() && args.is_empty() && own.is_empty() { continue; }
+        let command = command.map(|command| crate::platform::expand_home(&command, home).to_string_lossy().to_string());
+        let env = own.0.into_iter().map(|(name, value)| (name, crate::platform::expand_home(&value, home).to_string_lossy().to_string())).collect();
+        out.push((entry.id.clone(), LaunchSetting { command, args, env }));
+    }
+    out
+}
 
 /// A block from a settings patch: strings stay strings, and env remains ordered. The strictness checks above run after a save too.
-fn launch_patch(value: &serde_json::Value, stored: Vec<(String, HarnessLaunchFile)>) -> Result<Vec<(String, HarnessLaunchFile)>, String> {
+fn launch_patch(value: &serde_json::Value, stored: Vec<(String, HarnessLaunchFile)>, instances: &[&str]) -> Result<Vec<(String, HarnessLaunchFile)>, String> {
     let Some(items) = value.as_array() else { return Err("harnessLaunch: must be a list".to_string()) };
     if items.len() > 24 {
         return Err("harnessLaunch: at most 24 entries".to_string());
     }
+    let allowed: std::collections::HashSet<&str> = LAUNCH_HARNESS_IDS.into_iter().chain(instances.iter().copied()).collect();
     let mut out = stored;
     for entry in items {
         let Some(entry) = entry.as_object() else { return Err("harnessLaunch: each entry must be an object".to_string()) };
         if entry.keys().any(|key| !matches!(key.as_str(), "id" | "command" | "args" | "env")) {
             return Err("harnessLaunch: unrecognized key".to_string());
         }
-        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str).map(str::trim).filter(|id| LAUNCH_HARNESS_IDS.contains(id)) else {
-            return Err("harnessLaunch: every entry must name a built-in harness".to_string());
+        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str).map(str::trim).filter(|id| allowed.contains(id)) else {
+            return Err(format!("harnessLaunch: {} is not a harness that takes a launch", entry.get("id").and_then(serde_json::Value::as_str).unwrap_or("")));
         };
         let command = match entry.get("command") {
             None | Some(serde_json::Value::Null) => None,
@@ -600,9 +695,36 @@ pub fn launch_yaml(launch: &[(String, HarnessLaunchFile)]) -> Result<serde_json:
     Ok(serde_json::Value::Object(harnesses))
 }
 
-/// Apply built-in launches without touching another member of `harnesses:` (ACP, instances, ordering).
-pub fn launch_entries_patch(value: &serde_json::Value, stored: Vec<(String, HarnessLaunchFile)>) -> Result<Vec<(String, HarnessLaunchFile)>, String> {
-    launch_patch(value, stored)
+/// The whole instance list in a Settings patch: a matching id and base keeps its launch,
+/// an omitted id drops both. The launch patch in the same save is applied afterwards.
+pub fn instance_entries_patch(value: &serde_json::Value, stored: &UserConfig, acp_ids: &[String]) -> Result<Vec<HarnessInstance>, String> {
+    let Some(items) = value.as_array() else { return Err("harnessInstances: must be a list".to_string()) };
+    if items.len() > MAX_INSTANCES { return Err("harnessInstances: at most 16 entries".to_string()) }
+    let mut out: Vec<HarnessInstance> = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(entry) = item.as_object() else { return Err("harnessInstances: each entry must be an object".to_string()) };
+        if entry.keys().any(|key| !matches!(key.as_str(), "id" | "of" | "name")) { return Err("harnessInstances: unrecognized key".to_string()) }
+        let id = entry.get("id").and_then(serde_json::Value::as_str).map(str::trim).unwrap_or("").to_string();
+        if instance_base_of(&id).is_none() { return Err("harnessInstances: id must be the harness it copies, a dash, and a slug".to_string()) }
+        let of = entry.get("of").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        if !INSTANCE_BASE_IDS.contains(&of.as_str()) { return Err("harnessInstances: of must name a harness that takes an instance".to_string()) }
+        if instance_base_of(&id) != Some(of.as_str()) { return Err(format!("\"{id}\" must start with \"{of}-\", the harness it copies")) }
+        if out.iter().any(|seen| seen.id == id) { return Err("Two instances have the same id".to_string()) }
+        if acp_ids.contains(&id) { return Err(format!("\"{id}\" is already an ACP agent's id")) }
+        let name = entry.get("name").and_then(serde_json::Value::as_str).map(str::trim).unwrap_or("").to_string();
+        if name.is_empty() || name.chars().count() > 48 { return Err("harnessInstances: name must contain 1-48 characters".to_string()) }
+        let launch = stored.instances.iter().find(|old| old.id == id && old.of == of).map(|old| old.launch.clone()).unwrap_or_default();
+        out.push(HarnessInstance { id, of, name, launch });
+    }
+    Ok(out)
+}
+
+/// A reference ACP id read from either the current list form or the older map this crate reads.
+pub fn reference_acp_ids(doc: &Value) -> Vec<String> { acp_ids(doc) }
+/// Apply built-in and instance launches to their existing entries. Only the ids supplied change.
+pub fn launch_entries_patch(value: &serde_json::Value, stored: &UserConfig) -> Result<Vec<(String, HarnessLaunchFile)>, String> {
+    let stored_launch = stored.launch.iter().filter(|(id, _)| LAUNCH_HARNESS_IDS.contains(&id.as_str())).cloned().chain(stored.instances.iter().map(|entry| (entry.id.clone(), entry.launch.clone()))).collect();
+    launch_patch(value, stored_launch, &stored.instances.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>())
 }
 /// The launch rows Settings exposes. No environment values are included.
 pub fn launch_settings_values(config: &UserConfig, env: &Env) -> Vec<serde_json::Value> {
@@ -617,12 +739,26 @@ pub fn launch_settings_values(config: &UserConfig, env: &Env) -> Vec<serde_json:
             "takesArgs": *id != "hermes" && *id != "opencode",
             "takesEnv": *id != "hermes",
         })
-    }).collect()
+    }).collect::<Vec<_>>()
+    .into_iter().chain(config.instances.iter().map(|entry| {
+        let launch = &entry.launch;
+        serde_json::json!({
+            "id": entry.id,
+            "command": launch.command.clone().unwrap_or_default(),
+            "args": launch.args.clone().unwrap_or_default(),
+            "envNames": launch.env.as_ref().map(|env| env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+            "commandFromEnv": null,
+            "takesArgs": true,
+            "takesEnv": true,
+        })
+    })).collect()
 }
 /// `harnesses.acp`: custom agents' existing shape stays untouched by this launch port.
 fn acp_agents(file: &Path, doc: &Value) -> Result<Vec<AcpAgentDef>, UserConfigError> {
     let Some(harnesses) = doc.get("harnesses") else { return Ok(Vec::new()) };
     let Some(acp) = harnesses.get("acp") else { return Ok(Vec::new()) };
+    // The reference's list form belongs to the unported ACP editor. Preserve it without failing this reader.
+    if acp.as_sequence().is_some() { return Ok(Vec::new()); }
     let Some(agents) = acp.as_mapping() else {
         return Err(type_error(file, "harnesses.acp", "Expected object"));
     };
@@ -927,7 +1063,7 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
         .as_ref()
         .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()))
         || config.normalizer.as_ref().is_some_and(NormalizerFileConfig::has_key)
-        || config.launch.iter().any(|(_, launch)| launch.env.as_ref().is_some_and(|env| !env.is_empty()));
+        || config.launch.iter().any(|(_, launch)| launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.instances.iter().any(|entry| entry.launch.env.as_ref().is_some_and(|env| !env.is_empty()));
     if holds_secret {
         #[cfg(unix)]
         {
@@ -1063,7 +1199,7 @@ mod tests {
     fn launch_blocks_expand_and_honor_the_executable_override() {
         let doc: Value = serde_norway::from_str("harnesses:\n  claude:\n    command: ~/bin/claude\n    env:\n      CLAUDE_CONFIG_DIR: ~/.claude-work\n  opencode:\n    env:\n      OPENCODE_CONFIG: /etc/oc.json\n  hermes:\n    command: hermes-dev\n").unwrap();
         let config = check_user_config(&doc, &file()).unwrap();
-        let values = launch_settings(Some(&config), &Env::from_pairs(&[("CLAUDE_BIN", " /opt/claude ")]), Path::new("/home/x"));
+        let values = all_launch_settings(Some(&config), &Env::from_pairs(&[("CLAUDE_BIN", " /opt/claude ")]), Path::new("/home/x"));
         let claude = &values.iter().find(|(id, _)| id == "claude").unwrap().1;
         assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
         assert_eq!(claude.env.0, vec![("CLAUDE_CONFIG_DIR".to_string(), "/home/x/.claude-work".to_string())]);
@@ -1077,7 +1213,6 @@ mod tests {
         assert_eq!(rows.iter().find(|row| row["id"] == "opencode").unwrap()["takesArgs"], false);
         assert!(!serde_json::Value::Array(rows).to_string().contains("/home/x/.claude-work"));
     }
-
     #[test]
     fn launch_validation_refuses_its_own_variables_and_unsupported_fields() {
         let doc: Value = serde_norway::from_str("harnesses:\n  claude:\n    env:\n      AWUI_RENDER_TOKEN: x\n").unwrap();
@@ -1088,6 +1223,30 @@ mod tests {
         assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("Unrecognized key"));
         let doc: Value = serde_norway::from_str("harnesses:\n  pi:\n    command: \"\"\n").unwrap();
         assert!(check_user_config(&doc, &file()).is_err());
+    }
+    #[test]
+    fn instances_validate_identity_and_resolve_only_their_base_command() {
+        let text = "harnesses:\n  claude:\n    command: ~/bin/claude\n    args: [--base]\n    env:\n      BASE_SECRET: hidden\n  instances:\n    - {id: claude-work, of: claude, name: Work, args: [--own], env: {CLAUDE_CONFIG_DIR: ~/.claude-work}}\n";
+        let config = check_user_config(&serde_norway::from_str(text).unwrap(), &file()).unwrap();
+        let values = all_launch_settings(Some(&config), &Env::from_pairs(&[("CLAUDE_BIN", "/opt/claude")]), Path::new("/home/x"));
+        let own = values.iter().find(|(id, _)| id == "claude-work").unwrap();
+        assert_eq!(own.1.command.as_deref(), Some("/opt/claude"));
+        assert_eq!(own.1.args, vec!["--own"]);
+        assert_eq!(own.1.env.0, vec![("CLAUDE_CONFIG_DIR".to_string(), "/home/x/.claude-work".to_string())]);
+        assert_eq!(instance_settings(&config), vec![serde_json::json!({"id":"claude-work","of":"claude","name":"Work"})]);
+        assert!(!serde_json::to_string(&launch_settings_values(&config, &Env::default())).unwrap().contains("~/.claude-work"));
+        assert!(!serde_json::to_string(&instance_settings(&config)).unwrap().contains("~/.claude-work"));
+        assert_eq!(instance_base_of("claude-work"), Some("claude"));
+        assert_eq!(instance_base_of("hermes-work"), None);
+        for invalid in [
+            "harnesses: {instances: [{id: work, of: claude, name: Work}]}",
+            "harnesses: {instances: [{id: codex-work, of: claude, name: Work}]}",
+            "harnesses: {instances: [{id: claude-work, of: claude, name: Work}, {id: claude-work, of: claude, name: Twin}]}",
+            "harnesses: {instances: [{id: claude-work, of: claude, name: Work}], acp: [{id: claude-work, command: claude}]}",
+        ] {
+            let doc: Value = serde_norway::from_str(invalid).unwrap();
+            assert!(check_user_config(&doc, &file()).is_err(), "accepted {invalid}");
+        }
     }
 
     fn a_wrong_type_names_its_key() {

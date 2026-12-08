@@ -414,15 +414,17 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
             .into_iter()
             .map(|u| u.to_lowercase())
             .collect(),
-        launch: crate::user_config::launch_settings(file, env, &home),
+        launch: crate::user_config::all_launch_settings(file, env, &home),
         acp_agents: file.map(|config| config.acp_agents.clone()).unwrap_or_default(),
         harnesses: {
             let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
-            if named.is_empty() {
+            let chosen = if named.is_empty() {
                 DEFAULT_HARNESSES.iter().map(|id| id.to_string()).collect()
             } else {
                 named
-            }
+            };
+            let instances = file.map(|config| &config.instances).into_iter().flatten();
+            chosen.iter().flat_map(|id| std::iter::once(id.clone()).chain(instances.clone().filter(|entry| entry.of == *id && !chosen.contains(&entry.id)).map(|entry| entry.id.clone()))).collect()
         },
         theme_file_explicit: explicit_theme.is_some(),
         theme_file,
