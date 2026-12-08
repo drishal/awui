@@ -4,7 +4,8 @@
 use awui_api::{
     self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, GithubCheck, GithubChecks, GithubPrResponse, GithubStatus,
     DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PrDraft, PrDraftRequest, PrRepairRequest, PrSnapshot, PrTourGuide,
-    PrWatch, PrWatchRequest, PullRequestRef, Race, Response, ResumeOptions, ReviewThread, SecondOpinion,
+    PrStack, PrStackCreateRequest, PrStackCreated, PrStackMergeRequest, PrStackMerged, PrWatch, PrWatchRequest, PullRequestRef, Race, Response, ResumeOptions,
+    ReviewThread, SecondOpinion,
     ServerTheme, SessionsOverview, SideChat, Workspace,
 };
 use serde::de::DeserializeOwned;
@@ -217,6 +218,28 @@ impl Client {
         let request = PrCreateRequest { title: title.to_string(), base: base.to_string(), body: body.to_string() };
         self.decode(self.execute(api::endpoints::github_create_pr(workspace_id, &request)?, None))
     }
+    /// Read saved stacks in the server's order, preserving each stack's layer order.
+    pub fn pr_stacks(&self, workspace_id: &str) -> Result<Vec<PrStack>, ClientError> {
+        let response: api::PrStacks = self.decode(self.execute(api::endpoints::pr_stacks(workspace_id), None))?;
+        Ok(response.stacks)
+    }
+
+    /// Create one layer and return both the refreshed stack and the server's new layer record.
+    pub fn pr_stack_create(&self, workspace_id: &str, request: &PrStackCreateRequest) -> Result<PrStackCreated, ClientError> {
+        self.decode(self.execute(api::endpoints::pr_stack_create(workspace_id, request)?, None))
+    }
+
+    /// Forget awui's own record only. Git and pull requests are untouched by this route.
+    pub fn pr_stack_delete(&self, workspace_id: &str, stack_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::pr_stack_delete(workspace_id, stack_id), None))
+    }
+
+    /// Merge bottom-up. A per-layer refusal is data in the returned envelope, not discarded as an error.
+    pub fn pr_stack_merge(&self, workspace_id: &str, stack_id: &str, archive: bool) -> Result<PrStackMerged, ClientError> {
+        let request = PrStackMergeRequest { archive };
+        self.decode(self.execute(api::endpoints::pr_stack_merge(workspace_id, stack_id, &request)?, None))
+    }
+
 /// Read the saved guide; only `regenerate: true` replaces its recorded diff.
     pub fn pr_tour(&self, workspace_id: &str, pr: u32, regenerate: bool) -> Result<PrTourGuide, ClientError> {
         self.decode(self.execute(api::endpoints::pr_tour(workspace_id, pr, regenerate), None))
@@ -454,6 +477,18 @@ impl Client {
                 let mut outgoing = self.inner.agent.get(&url).header("Accept", "application/json");
                 if let Some(header) = &self.inner.header {
                     outgoing = outgoing.header(&header.name, &header.value);
+                }
+                outgoing.call().map_err(|error| ClientError::Transport(error.to_string()))
+            }
+            // A bodyless DELETE is not a bodyless GET, and must not gain an invented `{}` JSON body.
+            api::Method::Delete if request.body.is_none() => {
+                let mut outgoing = self.inner.agent.delete(&url).header("Accept", "application/json");
+                if let Some(header) = &self.inner.header {
+                    outgoing = outgoing.header(&header.name, &header.value);
+                }
+                if let Some(key) = key {
+                    api::validate_header(api::IDEMPOTENCY_HEADER, key)?;
+                    outgoing = outgoing.header(api::IDEMPOTENCY_HEADER, key);
                 }
                 outgoing.call().map_err(|error| ClientError::Transport(error.to_string()))
             }
@@ -727,6 +762,68 @@ mod tests {
         assert!(client.pr_unwatch("chat/one?#", url).expect("unwatch"));
         assert_eq!(client.pr_repair("proj/one?#", url, "fake").expect("repair").chat_id, "22222222-2222-4222-8222-222222222222");
         receive.join().expect("all PR HTTP requests checked");
+    }
+
+    #[test]
+    fn pr_stack_methods_use_typed_routes_and_preserve_bodyless_delete() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let list: Value = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/pr-stack.json")).unwrap();
+            let stack = list["stacks"][0].clone();
+            let cases = [
+                ("GET", "/api/workspaces/proj%2Fone%3F%23/pr-stack", include_str!("../../awui-api/tests/fixtures/pr-stack.json").to_string(), None),
+                ("POST", "/api/workspaces/proj%2Fone%3F%23/pr-stack", serde_json::json!({"stack":stack,"layer":stack["layers"][0]}).to_string(), Some(serde_json::json!({"above":105,"title":"Top","body":"Why","push":true}))),
+                ("DELETE", "/api/workspaces/proj%2Fone%3F%23/pr-stack/stack%2Fone%3F%23", r#"{"ok":true}"#.to_string(), None),
+                ("POST", "/api/workspaces/proj%2Fone%3F%23/pr-stack/stack%2Fone%3F%23/merge", serde_json::json!({"stack":stack,"mergedThrough":null,"refusal":{"pr":105,"message":"not mergeable"},"archiveRefusals":[{"pr":103,"message":"dirty tree"}]}).to_string(), Some(serde_json::json!({"archive":false}))),
+            ];
+            for (method, path, body, expected) in cases {
+                let (mut socket, _) = server.accept().expect("request");
+                let mut data = Vec::new();
+                let mut chunk = [0; 1024];
+                let expected_bytes = loop {
+                    let n = socket.read(&mut chunk).expect("request bytes");
+                    assert!(n > 0, "request ended before its headers");
+                    data.extend_from_slice(&chunk[..n]);
+                    let Some(header_end) = data.windows(4).position(|bytes| bytes == b"\r\n\r\n").map(|at| at + 4) else { continue };
+                    let headers = String::from_utf8_lossy(&data[..header_end]);
+                    let length = headers.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().expect("content length"))
+                    }).unwrap_or(0);
+                    break header_end + length;
+                };
+                while data.len() < expected_bytes {
+                    let n = socket.read(&mut chunk).expect("request body bytes");
+                    assert!(n > 0, "request ended before its declared body");
+                    data.extend_from_slice(&chunk[..n]);
+                }
+                let text = String::from_utf8_lossy(&data[..expected_bytes]);
+                assert!(text.starts_with(&format!("{method} {path} ")), "actual HTTP route: {text}");
+                if let Some(expected) = expected {
+                    let actual = text.split("\r\n\r\n").last().expect("request body");
+                    assert_eq!(serde_json::from_str::<Value>(actual).unwrap(), expected, "JSON body: {text}");
+                    assert!(text.contains("\r\ncontent-type: application/json\r\n"), "typed JSON request: {text}");
+                } else {
+                    assert!(!text.to_ascii_lowercase().contains("\r\ncontent-length:"), "read and stack delete carry no body: {text}");
+                    assert!(!text.to_ascii_lowercase().contains("\r\ncontent-type:"), "no body content type is invented: {text}");
+                }
+                let status = if method == "POST" && path.ends_with("/pr-stack") { "201 Created" } else { "200 OK" };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        assert_eq!(client.pr_stacks("proj/one?#").expect("stack list")[0].layers.len(), 3);
+        let request = PrStackCreateRequest { above: Some(105), base: None, title: "Top".into(), body: "Why".into(), push: true };
+        assert_eq!(client.pr_stack_create("proj/one?#", &request).expect("create").layer.pr, 105);
+        client.pr_stack_delete("proj/one?#", "stack/one?#").expect("delete");
+        let merged = client.pr_stack_merge("proj/one?#", "stack/one?#", false).expect("merge");
+        assert_eq!(merged.refusal.expect("refusal").pr, 105);
+        assert_eq!(merged.archive_refusals[0].pr, 103);
+        receive.join().expect("all stack HTTP requests checked");
     }
 
     #[test]
