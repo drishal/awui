@@ -10,6 +10,7 @@ pub mod session;
 pub mod settings;
 pub mod agent_status;
 pub mod recent_view;
+pub mod session_state;
 pub mod plain_title;
 pub mod session_groups;
 pub mod words;
