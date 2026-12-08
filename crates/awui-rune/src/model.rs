@@ -151,6 +151,8 @@ pub enum Step {
     Tool(ToolCall),
     /// A thought between calls: a one-line preview, the whole text when opened.
     Thought { id: String, text: String, secs: f32 },
+    /// A request still waiting on the person: an amber dot and what it asks ("Approval · read").
+    Waiting { id: String, text: String },
     /// A request that was settled inside the run ("Approved: read README.md").
     Settled { id: String, text: String, approved: bool },
 }
@@ -193,9 +195,14 @@ impl Process {
     /// The kinds the run used, in first-use order, for the head's icon stack.
     pub fn kinds(&self) -> Vec<Kind> {
         let mut seen = Vec::new();
-        for call in self.tools() {
-            if !seen.contains(&call.kind) {
-                seen.push(call.kind);
+        for step in &self.steps {
+            let kind = match step {
+                Step::Tool(call) => call.kind,
+                Step::Agents { .. } => Kind::Agent,
+                _ => continue,
+            };
+            if !seen.contains(&kind) {
+                seen.push(kind);
             }
         }
         if self.steps.iter().any(|s| matches!(s, Step::Thought { .. })) {

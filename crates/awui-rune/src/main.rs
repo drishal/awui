@@ -325,6 +325,17 @@ impl State {
         }
     }
 
+    /// Show a chat the server recorded: the snapshot folded into turns, requests and the checklist, exactly the
+    /// path a live chat takes. Stills use this to check the fold against the web's own screen of the same chat.
+    fn load_record(&mut self, json: &str) {
+        let folded = fold::fold(&serde_json::from_str(json).expect("a recorded chat is JSON"));
+        self.turns = folded.turns;
+        self.requests = folded.requests;
+        self.todos = folded.todos;
+        self.working = folded.working;
+        self.player.no_stream = true;
+    }
+
     fn streaming(&self) -> bool {
         // A paused run draws nothing new, so it does not hold the blur off.
         self.player.typing()
@@ -561,6 +572,14 @@ fn main() {
         fonts: FONTS,
         families: ("Inter", "JetBrains Mono"),
         scenes: &[
+            ("rec-showcase", |s| s.load_record(include_str!("../tests/fixtures/chats/showcase.json"))),
+            ("rec-toolfail", |s| s.load_record(include_str!("../tests/fixtures/chats/toolfail.json"))),
+            ("rec-subagents", |s| s.load_record(include_str!("../tests/fixtures/chats/subagents.json"))),
+            ("rec-planned", |s| s.load_record(include_str!("../tests/fixtures/chats/planned.json"))),
+            ("rec-quiz", |s| s.load_record(include_str!("../tests/fixtures/chats/quiz.json"))),
+            ("rec-ask", |s| s.load_record(include_str!("../tests/fixtures/chats/ask.json"))),
+            ("rec-testrun", |s| s.load_record(include_str!("../tests/fixtures/chats/testrun.json"))),
+            ("rec-todo", |s| s.load_record(include_str!("../tests/fixtures/chats/todo.json"))),
             ("showcase", |s| {
                 s.load_fixture("showcase");
             }),

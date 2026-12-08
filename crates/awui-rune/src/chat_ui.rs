@@ -152,9 +152,10 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     if !open {
         head = head.child(kind_stack(p, th));
     }
-    head = head
-        .child(text(p.label.as_str()).font(theme::heading()).color(th.text))
-        .child(text(format!("·  Used {} {}", p.tool_count(), if p.tool_count() == 1 { "tool" } else { "tools" })).font(theme::small()).color(th.muted));
+    head = head.child(text(p.label.as_str()).font(theme::heading()).color(th.text));
+    if p.tool_count() > 0 {
+        head = head.child(text(format!("·  Used {} {}", p.tool_count(), if p.tool_count() == 1 { "tool" } else { "tools" })).font(theme::small()).color(th.muted));
+    }
     head = head.child(el().grow(1.0));
     if p.live {
         // The run's one sign of life sits at the head's end, beside the chevron (the rows carry their own).
@@ -222,6 +223,7 @@ fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
         Step::Tool(call) => tool_row(s, t, p, call),
         Step::Thought { id, text: body, secs } => thought_row(s, id, body, *secs),
         Step::Agents { id, title, runs } => agents_block(s, id, title, runs),
+        Step::Waiting { id, text: body } => waiting_row(s, id, body),
         Step::Settled { id, text: body, approved } => settled_row(s, id, body, *approved, i),
     }
 }
@@ -519,6 +521,21 @@ fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) -> El {
         r = r.child(group);
     }
     r
+}
+
+fn waiting_row(s: &State, id: &str, body: &str) -> El {
+    let th = &s.theme;
+    row()
+        .key(format!("waiting-{id}"))
+        .w_full()
+        .min_h(33.0)
+        .pl(10.0)
+        .pr(12.0)
+        .py(5.0)
+        .gap(10.0)
+        .center_y()
+        .child(el().w(14.0).h(14.0).center().child(el().size(7.0, 7.0).radius(3.5).fill(th.warn).looping(crate::pulse())))
+        .child(text(body).font(theme::small()).color(th.text_2).truncate())
 }
 
 fn settled_row(s: &State, id: &str, body: &str, approved: bool, _i: usize) -> El {

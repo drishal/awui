@@ -121,9 +121,14 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, todos: &m
                 }
             }
             "request" => {
-                if let Some(request) = item.get("request") {
+                // A request without an outcome is still waiting: the dock card shows it, the run has nothing to say yet.
+                if let Some(request) = item.get("request").filter(|_| item.get("outcome").is_none()) {
+                    let what = if string_at(request, "kind") == "confirm" || request.get("options").is_none() { "Approval" } else { "Question" };
+                    let detail = Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("");
+                    steps.push(Step::Waiting { id: text_at(item, "id").to_string(), text: format!("{what} · {detail}") });
+                } else if let Some(request) = item.get("request") {
                     let approved = item.get("outcome").and_then(Value::as_str).map(|outcome| outcome.to_ascii_lowercase().contains("approv")).unwrap_or(false);
-                    steps.push(Step::Settled { id: text_at(item, "id").to_string(), text: format!("{}: {}", if approved { "Approved" } else { "Answered" }, subject(request).to_string()), approved });
+                    steps.push(Step::Settled { id: text_at(item, "id").to_string(), text: format!("{}: {}", if approved { "Approved" } else { "Answered" }, Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("")), approved });
                 }
             }
             _ => {}
@@ -153,9 +158,10 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, todos: &m
         None
     } else {
         let seconds = started.and_then(|start| ended.map(|end| end.saturating_sub(start) as f64 / 1000.0)).unwrap_or(0.0);
+        let waiting = compact.iter().any(|step| matches!(step, Step::Waiting { .. }));
         Some(Process {
             id: format!("process-{id}-{index}"),
-            label: if running { "Working".to_string() } else { format!("Worked for {}", duration(seconds * 1000.0)) },
+            label: if running && waiting { "Waiting for you".to_string() } else if running { "Working".to_string() } else { format!("Worked for {}", duration(seconds * 1000.0)) },
             steps: compact,
             live: running,
         })
@@ -939,7 +945,7 @@ mod tests {
         assert_eq!(quiz.requests[0].kind, RequestKind::Question { choices: vec!["Both shared (Recommended)".to_string(), "Only text size shared, theme stays per-device".to_string(), "Other (type your own)".to_string()] });
         assert!(ask.working);
         assert!(ask.turns[0].running);
-        assert_eq!(ask.turns[0].process.as_ref().unwrap().label, "Working");
+        assert_eq!(ask.turns[0].process.as_ref().unwrap().label, "Waiting for you");
         let select = fold(&json!({"items":[],"pending":[{"id":"yes-no","kind":"select","title":"Save?","options":["Approve","Deny"]}],"status":"idle","title":""}));
         assert_eq!(select.requests[0].kind, RequestKind::Approval);
     }
