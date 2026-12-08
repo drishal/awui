@@ -14,6 +14,7 @@ mod palette_ui;
 mod controls;
 mod find_ui;
 mod rename_ui;
+mod compare_ui;
 mod ripple;
 mod settings_ui;
 mod shortcuts_ui;
@@ -172,6 +173,8 @@ struct State {
     scrolled_up: bool,
     rename: rename_ui::RenameState,
     rename_rx: Option<std::sync::mpsc::Receiver<rename_ui::Reply>>,
+    compare: compare_ui::CompareState,
+    compare_rx: Option<std::sync::mpsc::Receiver<compare_ui::Reply>>,
     palette: TextEdit,
     palette_sel: usize,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
@@ -322,6 +325,8 @@ impl State {
             scrolled_up: false,
             rename: rename_ui::RenameState::default(),
             rename_rx: None,
+            compare: compare_ui::CompareState::default(),
+            compare_rx: None,
             palette: TextEdit::new(""),
             palette_sel: 0,
             settings: settings_ui::SettingsState::default(),
@@ -916,6 +921,57 @@ impl State {
     }
 
     /// Send the new title. A live chat asks the server and shows the title it kept; a demo window renames its tab.
+    /// Open Compare agents: the chat's own harness and the other available ones are offered, read from the server's
+    /// bootstrap on a worker (a window with no server offers the sample's).
+    fn open_compare(&mut self) {
+        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string);
+        self.compare = compare_ui::CompareState { open: true, ..Default::default() };
+        self.compare.prompt.focused = true;
+        let Some((client, _)) = self.session.as_ref().and_then(|x| x.file_client()) else {
+            self.compare.agents = compare_ui::sample_agents();
+            self.compare.chosen = compare_ui::first_choices(&self.compare.agents, own.as_deref().or(Some("pi")));
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.compare_rx = Some(rx);
+        std::thread::spawn(move || {
+            let agents = client.bootstrap().map(|b| b.harnesses.into_iter().filter(|h| h.available).map(|h| compare_ui::Agent { id: h.id, name: h.display_name }).collect()).unwrap_or_default();
+            let _ = tx.send(compare_ui::Reply::Agents(agents));
+        });
+    }
+
+    /// Start the comparison: one request for every chosen agent. The started chats open (the first in view), and the
+    /// dialog closes unless an agent failed to start, when it stays to say which and why.
+    fn start_compare(&mut self) {
+        if !compare_ui::ready(&self.compare) {
+            return;
+        }
+        let Some((client, workspace)) = self.session.as_ref().and_then(|x| x.file_client()) else { return };
+        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string);
+        let request = compare_ui::request(&self.compare, &workspace, own.as_deref(), &self.model);
+        self.compare.busy = true;
+        self.compare.error = None;
+        self.compare.failures.clear();
+        let names: std::collections::HashMap<String, String> = self.compare.agents.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.compare_rx = Some(rx);
+        std::thread::spawn(move || {
+            let reply = client.compare(&request).map_err(|e| e.to_string()).and_then(|response| {
+                if response.results.is_empty() {
+                    return Err("No worktrees were created".to_string());
+                }
+                let started = response.results.iter().filter_map(|r| r.snapshot.as_ref().map(|chat| chat.chat_id.clone())).collect();
+                let failed = response
+                    .results
+                    .iter()
+                    .filter_map(|r| r.error.as_ref().map(|why| format!("{}: {why}", r.tree.as_ref().map(|t| t.path.clone()).unwrap_or_else(|| names.get(&r.harness_id).cloned().unwrap_or_else(|| r.harness_id.clone())))))
+                    .collect();
+                Ok((started, failed))
+            });
+            let _ = tx.send(compare_ui::Reply::Started(reply));
+        });
+    }
+
     fn rename_chat(&mut self) {
         let title = self.rename.text.text.trim().to_string();
         if title.is_empty() || self.rename.busy {
@@ -1445,6 +1501,38 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
+    if let Some(rx) = &s.compare_rx {
+        match rx.try_recv() {
+            Ok(reply) => {
+                s.compare_rx = None;
+                match reply {
+                    compare_ui::Reply::Agents(agents) => {
+                        let own = s.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string);
+                        s.compare.chosen = compare_ui::first_choices(&agents, own.as_deref());
+                        s.compare.agents = agents;
+                    }
+                    compare_ui::Reply::Started(Ok((started, failed))) => {
+                        s.compare.busy = false;
+                        if let Some(first) = started.first().cloned() {
+                            s.open_work_chat(&first);
+                        }
+                        if failed.is_empty() {
+                            s.compare.open = false;
+                        } else {
+                            s.compare.failures = failed;
+                        }
+                    }
+                    compare_ui::Reply::Started(Err(error)) => {
+                        s.compare.busy = false;
+                        s.compare.error = Some(error);
+                    }
+                }
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
+            Err(_) => s.compare_rx = None,
+        }
+    }
     if let Some(rx) = &s.rename_rx {
         match rx.try_recv() {
             Ok(result) => {
@@ -1930,6 +2018,7 @@ fn main() {
                 s.load_fixture("rich");
                 s.sidebar_pref = Some(true);
             }),
+            ("compare", |s| s.open_compare()),
             ("rename", |s| {
                 s.load_fixture("showcase");
                 rename_ui::open(s);
