@@ -362,3 +362,67 @@ fn usage_card(s: &State) -> El {
     );
     card(s, "usage", "Context and usage", None, (share >= 0.8).then_some(t.warn), rows)
 }
+
+/// The folded panel: a 40 px rail with the fold control, a jump to the chapters, one to the work, one to the
+/// project's races, each badged with what waits (`.context-rail-button`: 34 px, `--r-sm`, a 14 px accent pill).
+pub fn rail(s: &State) -> El {
+    let t = &s.theme;
+    let chapters = chapters(s);
+    let waiting = agent_rows(&s.turns).iter().filter(|a| !a.done).count() + s.requests.len();
+    let mut buttons = col().key("context-rails").gap(4.0).items_center();
+    if chapters.len() >= 3 {
+        buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State| s.ctx_open = true));
+    }
+    buttons = buttons
+        .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State| s.ctx_open = true))
+        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", 0, false, t, |s: &mut State| s.ctx_open = true));
+    row()
+        .key("context-rail")
+        .w(40.0)
+        .h_full()
+        .fill(well(t))
+        .child(el().w(1.0).h_full().fill(t.hairline()))
+        .child(
+            col()
+                .grow(1.0)
+                .h_full()
+                .items_center()
+                .pt(10.0)
+                .gap(6.0)
+                .child(icon_button("expand-context", toggle_glyph(), "Expand context panel", t.muted, t).size(34.0, 34.0).on_press(|s: &mut State| s.ctx_open = true))
+                .child(buttons),
+        )
+}
+
+/// One rail button: a 16 px glyph in a 34 px square, and a badge at its corner when something is counted
+/// (position badges are the muted face, attention badges the accent; "9+" past nine).
+fn rail_button(key: &str, glyph: Glyph, label: &str, badge: usize, position: bool, t: &Theme, on_press: impl Fn(&mut State) + 'static) -> El {
+    let mut b = el()
+        .key(key.to_string())
+        .role("button")
+        .label(label.to_string())
+        .focusable(true)
+        .size(34.0, 34.0)
+        .radius(6.0)
+        .hover(t.hover())
+        .center()
+        .on_press(on_press)
+        .child(icon("g", glyph, 16.0, t.muted));
+    if badge > 0 {
+        let (fill, ink) = if position { (crate::theme::srgb_mix(face(t), t.text, 0.12), t.text_2) } else { (t.accent, t.accent_fg) };
+        let word = if badge > 9 { "9+".to_string() } else { badge.to_string() };
+        b = b.child(
+            el()
+                .key("badge")
+                .absolute(19.0, 1.0)
+                .min_w(14.0)
+                .h(14.0)
+                .px(3.0)
+                .radius(7.0)
+                .fill(fill)
+                .center()
+                .child(text(word).font(TextStyle::new(9.5, 600.0).lh(14.0)).color(ink)),
+        );
+    }
+    b
+}

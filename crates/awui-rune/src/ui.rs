@@ -44,9 +44,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .fill(t.bg)
         .child(crate::sidebar_ui::sidebar(s))
         .child(centre(s, &mut layer));
-    if s.ctx_open {
-        body = body.child(crate::context_ui::panel(s));
-    }
+    body = body.child(if s.ctx_open { crate::context_ui::panel(s) } else { crate::context_ui::rail(s) });
     if s.spike_open {
         body = body.child(spike_panel(s));
     }
@@ -286,10 +284,6 @@ fn chat_header(s: &State) -> El {
         .child(icon_button("git", icons::BRANCH, "Git", t.muted, t))
         .child(icon_button("find", icons::SEARCH, "Find in chat", t.muted, t))
         .child(icon_button("more", icons::MORE, "More", t.muted, t))
-        .child(
-            icon_button("context", crate::context_ui::toggle_glyph(), if s.ctx_open { "Hide active work" } else { "Open active work" }, if s.ctx_open { t.accent } else { t.muted }, t)
-                .on_press(|s: &mut State| s.ctx_open = !s.ctx_open),
-        )
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }
 
@@ -1354,7 +1348,7 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
         .key("overlay")
         // Below the tab strip and the chat header, over the transcript's top-right corner: the
         // header's own toolbar stays reachable while the HUD is on.
-        .absolute((w - if s.spike_open { SPIKE_W } else { 0.0 } - if s.ctx_open { crate::context_ui::PANEL_W } else { 0.0 } - 244.0).max(8.0), HEADER_H + TAB_H + 8.0)
+        .absolute((w - if s.spike_open { SPIKE_W } else { 0.0 } - if s.ctx_open { crate::context_ui::PANEL_W } else { 40.0 } - 244.0).max(8.0), HEADER_H + TAB_H + 8.0)
         .w(236.0)
         .padding(8.0)
         .gap(2.0)
