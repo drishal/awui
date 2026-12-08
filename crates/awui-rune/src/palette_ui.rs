@@ -94,7 +94,7 @@ pub fn run(s: &mut State, index: usize) {
             Act::Stop => s.stop_run(),
             Act::Review => s.open_review(),
             Act::Usage => s.open_usage(),
-            Act::Settings => s.settings.open = true,
+            Act::Settings => s.open_settings(),
             Act::Scheme => {
                 let light = !s.settings.light;
                 s.settings.light = light;

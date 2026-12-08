@@ -38,11 +38,36 @@ pub struct SettingsState {
     /// The Save bar's answer: set when Save is pressed, cleared by the next change.
     pub saved: bool,
     pub light: bool,
+    /// The harnesses the server reports (name, found or not, and the line under it); `None` until read or with no server.
+    pub agents: Option<Vec<AgentLine>>,
+}
+
+/// One harness as the Agents section lists it: the server's own words for where it was found.
+#[derive(Clone, Debug)]
+pub struct AgentLine {
+    pub name: String,
+    pub enabled: bool,
+    pub detail: String,
+}
+
+impl AgentLine {
+    pub fn from_status(h: &awui_api::HarnessStatus) -> Self {
+        let detail = if h.available {
+            match (&h.version, &h.base_id) {
+                (Some(v), _) => format!("{} · {v}", h.id),
+                (None, Some(base)) => format!("{} · an instance of {base}", h.id),
+                (None, None) => format!("{} · found", h.id),
+            }
+        } else {
+            format!("{} · {}", h.id, h.reason.as_deref().unwrap_or("not installed"))
+        };
+        AgentLine { name: h.display_name.clone(), enabled: h.enabled.unwrap_or(h.available) && h.available, detail }
+    }
 }
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, flags: [true, true, false, true, true, true, false, true, true, true, false, false], saved: false, light: false }
+        SettingsState { open: false, section: 0, flags: [true, true, false, true, true, true, false, true, true, true, false, false], saved: false, light: false, agents: None }
     }
 }
 
@@ -167,6 +192,21 @@ fn section(s: &State) -> El {
             ),
             setting_row(t, "density".into(), "Density", "How much air the sidebar and the tool rows keep.", segmented(t, "density-pick", &["Comfortable", "Compact"], 0, |_s, _i| {}), true),
         ],
+        "agents" if s.settings.agents.is_some() => {
+            let list = s.settings.agents.as_deref().unwrap_or(&[]);
+            list.iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let control = Switch::new(a.enabled).label(a.name.clone()).hide_label().web().control_size(ControlSize::Regular).on_toggle(move |s: &mut State| {
+                        if let Some(a) = s.settings.agents.as_mut().and_then(|l| l.get_mut(i)) {
+                            a.enabled = !a.enabled;
+                            s.settings.saved = false;
+                        }
+                    });
+                    setting_row(t, format!("agent-live-{i}"), &a.name, &a.detail, control.build(&s.kit), i + 1 == list.len())
+                })
+                .collect()
+        }
         "agents" => AGENTS.iter().enumerate().map(|(i, (slot, label, hint))| setting_row(t, format!("agent-{slot}"), label, hint, switch(s, *slot, label), i + 1 == AGENTS.len())).collect(),
         "tools" => vec![
             setting_row(t, "normalizer".into(), "Tool-card decisions", "Ask a small model to name what a command's output means. Off by default; spends a little.", switch(s, 11, "Tool-card decisions"), true),
@@ -325,4 +365,24 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.30))
         .on_press(|s: &mut State| s.settings.open = false)
         .child(room)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(json: serde_json::Value) -> awui_api::HarnessStatus {
+        let mut base = serde_json::json!({ "id": "pi", "displayName": "Pi", "available": true, "capabilities": {}, "accent": "#fff" });
+        base.as_object_mut().unwrap().extend(json.as_object().unwrap().clone());
+        serde_json::from_value(base).expect("a harness status")
+    }
+
+    #[test]
+    fn an_agent_line_says_where_the_server_found_it() {
+        let found = AgentLine::from_status(&status(serde_json::json!({ "version": "1.2.3" })));
+        assert_eq!((found.name.as_str(), found.enabled, found.detail.as_str()), ("Pi", true, "pi · 1.2.3"));
+        let missing = AgentLine::from_status(&status(serde_json::json!({ "available": false, "reason": "pi is not on PATH" })));
+        assert!(!missing.enabled);
+        assert_eq!(missing.detail, "pi · pi is not on PATH");
+    }
 }

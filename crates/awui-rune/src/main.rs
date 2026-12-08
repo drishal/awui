@@ -143,6 +143,7 @@ struct State {
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
     usage: usage_ui::UsageState,
+    settings_rx: Option<std::sync::mpsc::Receiver<Result<Vec<settings_ui::AgentLine>, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
@@ -270,6 +271,7 @@ impl State {
             palette_sel: 0,
             settings: settings_ui::SettingsState::default(),
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
+            settings_rx: None,
             usage_rx: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
@@ -396,6 +398,17 @@ impl State {
             _ => return,
         };
         self.read_file(&path);
+    }
+
+    /// Open Settings and read the harnesses the server found; a window with no server keeps the sample lines.
+    fn open_settings(&mut self) {
+        self.settings.open = true;
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.settings_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(client.bootstrap().map(|b| b.harnesses.iter().map(settings_ui::AgentLine::from_status).collect()).map_err(|e| e.to_string()));
+        });
     }
 
     /// Open the Usage dialog and read the report for its range; a window with no server draws the sample.
@@ -896,6 +909,18 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    if let Some(rx) = &s.settings_rx {
+        match rx.try_recv() {
+            Ok(result) => {
+                s.settings_rx = None;
+                if let Ok(list) = result {
+                    s.settings.agents = Some(list);
+                }
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
     if let Some(rx) = &s.usage_rx {
         match rx.try_recv() {
             Ok((days, result)) => {

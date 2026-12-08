@@ -458,6 +458,7 @@ dependencies = [
 name = "awui-rune"
 version = "0.0.1"
 dependencies = [
+ "awui-api",
  "awui-chat",
  "awui-client",
  "opencode-code-view",
