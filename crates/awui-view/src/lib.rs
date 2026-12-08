@@ -8,6 +8,7 @@ pub mod tab_order;
 pub mod team;
 pub mod room_state;
 pub mod room_mentions;
+pub mod starter_team;
 pub mod breakdown;
 pub mod dashboard;
 pub mod context_panel;

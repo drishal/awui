@@ -21,12 +21,12 @@ const writing = process.env.AWUI_GOLDEN === "write";
 describe("the view modules' golden answers", () => {
   it("finds the modules", () => expect(modules.length).toBeGreaterThan(0));
   for (const module of modules) {
-    it(`${module.name} answers as its golden file says`, () => {
-      const cases = module.cases.map(([fn, args]) => {
+    it(`${module.name} answers as its golden file says`, async () => {
+      const cases = await Promise.all(module.cases.map(async ([fn, args]) => {
         const call = module.fns[fn];
         if (!call) throw new Error(`${module.name} has no export ${fn}`);
-        return { fn, args, out: call(...(args as never[])) };
-      });
+        return { fn, args, out: await call(...(args as never[])) };
+      }));
       // One case per line, so a changed answer is a one-line diff.
       const text = `{"module":${JSON.stringify(module.name)},"cases":[\n${cases.map((c) => JSON.stringify(c)).join(",\n")}\n]}\n`;
       const file = join(folder, `${module.name}.json`);
