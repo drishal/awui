@@ -6,9 +6,11 @@
 //! so the shell follows light and dark and any base16 scheme. `bytes_for` uses Ghostty with its legacy fallback; the pane owns focus while open,
 //! so Ctrl+C reaches the shell, never the window.
 
+use libghostty_vt::key::Mods as GhosttyMods;
+use libghostty_vt::mouse;
 use rune::{Color, Drag, El, Key, KeyEvent, Phase, TextStyle, WheelEvent, WheelHandler, col, el, row, text};
 
-use crate::term::screen::{Cell, Grid, Rgb, Screen, selected_text};
+use crate::term::screen::{Cell, Grid, Rgb, Screen, selected_text, word_bounds};
 use crate::term::transport::{TermEvent, TermHandle};
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
@@ -20,6 +22,9 @@ pub const CELL_H: f32 = 17.0;
 const PAD: f32 = 14.0;
 const HEAD_H: f32 = 52.0;
 
+/// The double-click interval: a press within this of the last one, in the same cell, carries
+/// the click run on (2, then 3), as every terminal's word and line click does.
+const DOUBLE_CLICK_MS: u64 = 400;
 /// What the pane keeps: the shell, its screen, and why it stopped.
 #[derive(Default)]
 pub struct TermState {
@@ -37,6 +42,13 @@ pub struct TermState {
     pub scrolled_back: bool,
     /// Wheel travel not yet worth a whole row.
     pub wheel_rest: f32,
+    /// The last mouse press: its cell, when it went down, and which click of the run it was
+    /// (1, then 2 and 3). A press within DOUBLE_CLICK_MS of it in the same cell carries the
+    /// run on; a press elsewhere or a drag ends it.
+    pub click: Option<((u16, u16), std::time::Instant, u32)>,
+    /// The running gesture's press went to the program (mouse mode on, no Shift), so its
+    /// motion and release go there too: a release the program never paired hangs some apps.
+    pub press_forwarded: bool,
 }
 
 impl TermState {
@@ -93,6 +105,20 @@ impl TermState {
         self.scrolled_back = false;
     }
 
+
+    /// Encode one mouse event for the running program and send it as input. Returns whether
+    /// the program took the event (a mouse mode is on): the caller leaves the press to its
+    /// local selection or scrolling when it did not.
+    fn forward_mouse(&mut self, action: mouse::Action, button: Option<mouse::Button>, mods: GhosttyMods, x: f32, y: f32) -> bool {
+        let (Some(screen), Some(handle)) = (self.screen.as_mut(), self.handle.as_ref()) else { return false };
+        match screen.report_mouse(action, button, mods, x, y) {
+            Some(bytes) => {
+                let _ = handle.send_input(&bytes);
+                true
+            }
+            None => false,
+        }
+    }
     /// The selection's text, when there is one with more than a single empty cell.
     pub fn selection_text(&self) -> Option<String> {
         let (grid, (a, b)) = (self.grid.as_ref()?, self.selection?);
@@ -123,6 +149,25 @@ fn cell_at(grid: &Grid, x: f32, y: f32) -> (u16, u16) {
     let col = (x / CELL_W).floor().clamp(0.0, f32::from(grid.cols.saturating_sub(1)));
     let row = (y / CELL_H).floor().clamp(0.0, f32::from(grid.rows.saturating_sub(1)));
     (row as u16, col as u16)
+}
+
+/// The pane's modifiers as the Ghostty mouse encoder reports them: Control and Alt change the
+/// event code, Shift is carried too so programs can extend a selection with it.
+fn ghostty_mods(m: rune::Mods) -> GhosttyMods {
+    let mut mods = GhosttyMods::empty();
+    if m.shift {
+        mods |= GhosttyMods::SHIFT;
+    }
+    if m.ctrl {
+        mods |= GhosttyMods::CTRL;
+    }
+    if m.alt {
+        mods |= GhosttyMods::ALT;
+    }
+    if m.logo {
+        mods |= GhosttyMods::SUPER;
+    }
+    mods
 }
 
 /// The pane's own chords, before a key goes to the shell: Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes,
@@ -326,16 +371,72 @@ pub fn panel(s: &State, width: f32) -> El {
             .key("term-screen")
             .px(PAD)
             .py(PAD)
-            // A drag selects cells (the anchor is where it began); the wheel walks the scrollback a row per cell height.
-            .on_drag(|s: &mut State, d: &mut Drag, _tx: &mut rune::Tx| {
-                let Some(grid) = s.term.grid.as_ref() else { return };
-                let (a, b) = (cell_at(grid, d.start_x - PAD, d.start_y - PAD), cell_at(grid, d.x - PAD, d.y - PAD));
+            // When the program enabled a mouse mode and Shift is not held, a press goes to it
+            // as encoded bytes (its motion and release follow); Shift keeps the gesture local,
+            // as every terminal does. Otherwise a drag selects cells (the anchor is where the
+            // press began, carried on `start_x`/`start_y`).
+            .on_drag(|s: &mut State, d: &mut Drag, tx: &mut rune::Tx| {
+                let mods = ghostty_mods(tx.mods());
+                let shift = d.press_mods().shift;
+                // The cells under the gesture, and what a second or third click takes locally;
+                // the grid borrow ends here, before anything below mutates the pane's state.
+                let (a, b, click_take) = {
+                    let Some(grid) = s.term.grid.as_ref() else { return };
+                    let a = cell_at(grid, d.start_x - PAD, d.start_y - PAD);
+                    let b = cell_at(grid, d.x - PAD, d.y - PAD);
+                    let take = match (d.phase, s.term.click.as_ref()) {
+                        // Same cell within the double-click interval: the word on the second
+                        // click, the whole line on the third.
+                        (Phase::Down, Some(((cr, cc), at, count))) if (*cr, *cc) == a && at.elapsed() <= std::time::Duration::from_millis(DOUBLE_CLICK_MS) => {
+                            let (from, to) = if *count >= 2 { (0, grid.cols.saturating_sub(1)) } else { word_bounds(grid, a.0, a.1) };
+                            Some(((a.0, from), (a.0, to)))
+                        }
+                        _ => None,
+                    };
+                    (a, b, take)
+                };
+                if d.phase == Phase::Down {
+                    let program_takes = !shift && s.term.forward_mouse(mouse::Action::Press, Some(mouse::Button::Left), mods, d.x - PAD + 0.5, d.y - PAD + 0.5);
+                    s.term.press_forwarded = program_takes;
+                    s.term.click = Some(match (&s.term.click, program_takes) {
+                        (Some(((cr, cc), at, count)), false) if (*cr, *cc) == a && at.elapsed() <= std::time::Duration::from_millis(DOUBLE_CLICK_MS) => (a, std::time::Instant::now(), (*count).min(2) + 1),
+                        _ => (a, std::time::Instant::now(), 1),
+                    });
+                    if !program_takes {
+                        s.term.selection = click_take;
+                    }
+                    return;
+                }
+                if s.term.press_forwarded {
+                    let action = if d.phase == Phase::Move { mouse::Action::Motion } else { mouse::Action::Release };
+                    let button = if d.phase == Phase::Up { None } else { Some(mouse::Button::Left) };
+                    s.term.forward_mouse(action, button, mods, d.x - PAD + 0.5, d.y - PAD + 0.5);
+                    if d.phase == Phase::Up {
+                        s.term.press_forwarded = false;
+                    }
+                    return;
+                }
+                // Local selection: a drag extends it from its anchor; a release with no move
+                // keeps the word or line the click took.
                 s.term.selection = match d.phase {
                     Phase::Down => None,
-                    _ => Some((a, b)),
+                    Phase::Move => Some((a, b)),
+                    Phase::Up => s.term.selection,
                 };
             })
             .on_wheel_handler(WheelHandler::new(|s: &mut State, w: WheelEvent, _tx: &mut rune::Tx| {
+                // A program with a mouse mode takes the wheel as button 4/5 presses (Shift keeps
+                // it local): one press per notch, so its own scroll moves at the wheel's pace.
+                if !w.mods.shift {
+                    let wheel = if w.dy < 0.0 { Some(mouse::Button::Four) } else if w.dy > 0.0 { Some(mouse::Button::Five) } else { None };
+                    if let Some(button) = wheel {
+                        if s.term.forward_mouse(mouse::Action::Press, Some(button), ghostty_mods(w.mods), w.x - PAD + 0.5, w.y - PAD + 0.5)
+                            && s.term.forward_mouse(mouse::Action::Release, None, ghostty_mods(w.mods), w.x - PAD + 0.5, w.y - PAD + 0.5)
+                        {
+                            return true;
+                        }
+                    }
+                }
                 // Content moves with the fingers: a positive dy pulls older lines down into view.
                 let travel = s.term.wheel_rest - w.dy / CELL_H;
                 let rows = travel.trunc();
