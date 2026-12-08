@@ -16,6 +16,7 @@ mod feed;
 mod frames;
 mod icons;
 mod theme;
+mod toasts;
 mod ui;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,6 +84,8 @@ struct State {
     todos: Vec<Todo>,
     /// A run is going: the composer offers Steer, Follow-up and Stop.
     working: bool,
+    /// Background notices, newest in front.
+    toasts: toasts::Stack,
     /// Set by `--live`: the server this screen reads and the one chat it draws, so a send
     /// goes to the real chat instead of the demo's own stream.
     live: Option<(String, String)>,
@@ -181,6 +184,7 @@ impl State {
             queued: Vec::new(),
             todos: Vec::new(),
             working: false,
+            toasts: toasts::Stack::default(),
             draft,
             player: feed::Player::new(),
             card_open: false,
@@ -422,6 +426,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    // Notices: a card whose time is up leaves; the loop wakes at the next deadline.
+    changed |= s.toasts.sweep(t);
+    if let Some(d) = s.toasts.next_deadline() {
+        tx.wake_after(Duration::from_secs_f64((d - t).max(0.016)));
+    }
+
     // The effort sim: fixed 1/120 s steps while the bead is moving.
     let steps = ((dt / f64::from(effort::STEP)).round() as usize).clamp(1, 8);
     if !effort::rested(&s.effort) {
@@ -601,6 +611,12 @@ fn main() {
                     Queued { id: "u2".into(), text: "then update the docs too".into() },
                     Queued { id: "u3".into(), text: "and run the full test suite afterwards".into() },
                 ];
+            }),
+            ("toasts", |s| {
+                s.load_fixture("showcase");
+                s.toasts.push("c1", "Restyle an empty state finished", toasts::Kind::Ok, 0.0);
+                s.toasts.push("c2", "Fix the approval card needs you", toasts::Kind::Warn, 0.0);
+                s.toasts.push("c3", "Session search failed to start", toasts::Kind::Danger, 0.0);
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),
