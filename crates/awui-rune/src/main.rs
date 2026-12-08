@@ -200,6 +200,8 @@ struct State {
     github_pr_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
     github_tour_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
     settings_rx: Option<std::sync::mpsc::Receiver<settings_ui::SettingsMsg>>,
+    /// The tool-card Test's answer, while one is out.
+    probe_rx: Option<std::sync::mpsc::Receiver<Result<awui_api::NormalizerProbe, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
@@ -347,6 +349,7 @@ impl State {
             settings: settings_ui::SettingsState::default(),
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
             settings_rx: None,
+            probe_rx: None,
             github: github_ui::GithubState::default(),
             github_rx: None,
             github_pr_rx: None,
@@ -766,6 +769,24 @@ impl State {
                 .and_then(|b| client.settings().map(|server| SettingsDraft::from_responses(server, &b.harnesses)))
                 .map_err(|e| e.to_string());
             let _ = tx.send(settings_ui::SettingsMsg::Loaded(draft));
+        });
+    }
+
+    /// Run the saved tool-card backend once (Settings → Tool cards → Test). It reads what config.yml holds now.
+    fn test_normalizer(&mut self) {
+        if self.settings.probing {
+            return;
+        }
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings.probe = Some(Err("This window has no server to test.".into()));
+            return;
+        };
+        self.settings.probing = true;
+        self.settings.probe = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.probe_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(client.normalizer_test().map_err(|e| e.to_string()));
         });
     }
 
@@ -1814,6 +1835,21 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
+    if let Some(rx) = &s.probe_rx {
+        match rx.try_recv() {
+            Ok(answer) => {
+                s.probe_rx = None;
+                s.settings.probing = false;
+                s.settings.probe = Some(answer);
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                s.probe_rx = None;
+                s.settings.probing = false;
+            }
+        }
+    }
     if let Some(rx) = &s.usage_rx {
         match rx.try_recv() {
             Ok((days, result)) => {
@@ -2407,6 +2443,23 @@ fn main() {
                 s.settings.section = 3;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
+            }),
+            ("settings-probe", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 3;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+                s.settings.probe = Some(Ok(awui_api::NormalizerProbe {
+                    ok: true,
+                    backend: "local-clef-flash".into(),
+                    model: "clef-flash-0.3".into(),
+                    latency_ms: 212,
+                    input_tokens: 278,
+                    answers_seen: vec!["pass".into(), "fail".into()],
+                    error: None,
+                    status: Some(awui_api::NormalizerStatus { backend: "local-clef-flash".into(), last_error: None, cache_hits: 4, cache_misses: 9, decisions: 7, spent_input_tokens: 2502 }),
+                }));
             }),
             ("settings-tools-jev", |s| {
                 s.load_fixture("showcase");

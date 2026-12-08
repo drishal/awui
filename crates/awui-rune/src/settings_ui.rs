@@ -60,6 +60,9 @@ pub struct SettingsState {
     pub launch_open: Option<String>,
     /// A buffer for a keystroke that arrives after its field went away.
     pub spare: TextEdit,
+    /// The tool-card Test: running, and its last answer (or why it could not ask).
+    pub probing: bool,
+    pub probe: Option<Result<awui_client::NormalizerProbe, String>>,
 }
 
 /// The draft's text values as the fields hold them. A list is one entry per line, as the web's textareas take it.
@@ -158,7 +161,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, spare: TextEdit::default() }
+        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, spare: TextEdit::default(), probing: false, probe: None }
     }
 }
 
@@ -294,6 +297,40 @@ fn list(s: &State, key: &str, edit: &TextEdit, label: &str, placeholder: &str, g
         .on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
         .build(&s.kit)
         .key(key.to_string())
+}
+
+/// The Test button and, once it has answered, its line and the counters under it.
+fn probe_control(s: &State) -> El {
+    let t = &s.theme;
+    let st = &s.settings;
+    let mut button = Button::new(if st.probing { "Testing…" } else { "Test" }).variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small);
+    if !st.probing {
+        button = button.on_press(|s: &mut State| s.test_normalizer());
+    }
+    let mut out = col().key("probe").w_full().gap(6.0).child(row().child(button.build(&s.kit).key("probe-button")));
+    // The web's line opens with ✓ or ✗; the embedded mono face has neither, so the mark is drawn as an icon.
+    let mut lines: Vec<(Option<(Glyph, Color)>, String, Color)> = Vec::new();
+    match &st.probe {
+        None => {}
+        Some(Err(error)) => lines.push((Some((icons::X, t.danger)), error.clone(), t.danger)),
+        Some(Ok(probe)) => {
+            let line = awui_view::settings::probe_line(probe);
+            let words = line.trim_start_matches(['✓', '✗']).trim_start().to_string();
+            let (mark, tint) = if probe.ok { (icons::CHECK, t.ok) } else { (icons::X, t.danger) };
+            lines.push((Some((mark, tint)), words, tint));
+            if let Some(status) = &probe.status {
+                lines.push((None, awui_view::settings::status_line(status), t.muted));
+            }
+        }
+    }
+    for (i, (mark, words, tint)) in lines.into_iter().enumerate() {
+        let mut line = row().key(format!("probe-line-{i}")).w_full().gap(6.0).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
+        if let Some((glyph, ink)) = mark {
+            line = line.child(el().pt(2.0).child(icon("mark", glyph, 13.0, ink)));
+        }
+        out = out.child(line.child(text(words).font(theme::mono_small()).color(tint).wrap().grow(1.0).min_w(0.0)));
+    }
+    out
 }
 
 /// What each backend does with the output, in the web's words (`NORMALIZER_EGRESS`).
@@ -581,6 +618,14 @@ fn section(s: &State) -> El {
                     "Give up after",
                     "Milliseconds (100–5000). Empty uses the backend's own default. Past it the row keeps its ordinary look.",
                     input(&f.timeout, "Timeout in milliseconds", "backend default", 120.0, |s| &mut s.settings.fields.timeout).build(&s.kit).key("field-timeout"),
+                    false,
+                ),
+                stack_row(
+                    t,
+                    "normalizer-test".into(),
+                    "Test the saved settings",
+                    "Runs one tiny canned request through the selected backend (a fixed two-line example, never your tool output) and reports latency, tokens and what it answered. Save first: it reads what config.yml holds now.",
+                    probe_control(s),
                     true,
                 ),
             ]);
