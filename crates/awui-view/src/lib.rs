@@ -15,6 +15,7 @@ pub mod words;
 pub mod limit_words;
 pub mod usage;
 pub mod forecast;
+pub mod chapters;
 
 pub mod turns;
 pub mod working_phase;
