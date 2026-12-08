@@ -1,0 +1,13 @@
+{"module":"acp-agent-rows","cases":[
+{"fn":"settingsToAcpRow","args":[{"id":"gemini","name":"Gemini CLI","command":"gemini","args":["--acp"],"envNames":["GEMINI_API_KEY"],"authMethod":null}],"out":{"id":"gemini","name":"Gemini CLI","command":"gemini","args":"--acp","env":"GEMINI_API_KEY=","authMethod":""}},
+{"fn":"settingsToAcpRow","args":[{"id":"gemini","name":"Gemini CLI","command":"gemini","args":[],"envNames":[],"authMethod":null}],"out":{"id":"gemini","name":"Gemini CLI","command":"gemini","args":"","env":"","authMethod":""}},
+{"fn":"settingsToAcpRow","args":[{"id":"gemini","name":"Gemini CLI","command":"gemini","args":["--acp"],"envNames":["GEMINI_API_KEY","GOOGLE_CLOUD_PROJECT"],"authMethod":"api-key"}],"out":{"id":"gemini","name":"Gemini CLI","command":"gemini","args":"--acp","env":"GEMINI_API_KEY=\nGOOGLE_CLOUD_PROJECT=","authMethod":"api-key"}},
+{"fn":"patchToAcpRow","args":[{"id":"amp","command":"amp"}],"out":{"id":"amp","name":"","command":"amp","args":"","env":"","authMethod":""}},
+{"fn":"patchToAcpRow","args":[{"id":"amp","command":"amp","name":"Amp","args":["--acp"],"env":{"AMP_API_KEY":"x"},"authMethod":"api-key"}],"out":{"id":"amp","name":"Amp","command":"amp","args":"--acp","env":"AMP_API_KEY=","authMethod":"api-key"}},
+{"fn":"patchToAcpRow","args":[{"id":"amp","command":"amp","args":null,"env":null,"authMethod":null,"name":null}],"out":{"id":"amp","name":"","command":"amp","args":"","env":"","authMethod":""}},
+{"fn":"acpRowToPatch","args":[{"id":"x","name":"","command":"x","args":"","env":"","authMethod":""}],"out":{"id":"x","command":"x","authMethod":null}},
+{"fn":"acpRowToPatch","args":[{"id":" gemini ","name":" Gemini CLI ","command":" gemini ","args":" --acp \n--yolo ","env":"GEMINI_API_KEY=abc\n \n=x\nBARE","authMethod":" api-key "}],"out":{"id":"gemini","name":"Gemini CLI","command":"gemini","args":[" --acp ","--yolo "],"env":{"GEMINI_API_KEY":"abc","BARE":""},"authMethod":"api-key"}},
+{"fn":"acpRowToPatch","args":[{"id":"x","name":"","command":"x","args":"\n\n","env":"A=1\nB=","authMethod":""}],"out":{"id":"x","command":"x","env":{"A":"1","B":""},"authMethod":null}},
+{"fn":"acpRowToPatch","args":[{"id":"x","name":"","command":"x","args":"","env":"A=1","authMethod":""}],"out":{"id":"x","command":"x","env":{"A":"1"},"authMethod":null}},
+{"fn":"acpRowToPatch","args":[{"id":"ünïcode","name":"日本語","command":"x","args":"","env":"工程=漢字","authMethod":""}],"out":{"id":"ünïcode","name":"日本語","command":"x","env":{"工程":"漢字"},"authMethod":null}}
+]}
