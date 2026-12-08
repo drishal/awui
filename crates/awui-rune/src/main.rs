@@ -7,6 +7,7 @@ mod chat_ui;
 mod composer_ui;
 mod effort;
 mod fixture;
+mod menus_ui;
 mod model;
 mod sidebar_ui;
 mod find;
@@ -119,6 +120,10 @@ struct State {
     flown: bool,
     /// The model menu is open.
     menu_open: bool,
+    /// The effort and permission popovers, each anchored to its chip (one open at a time).
+    effort_open: bool,
+    perm_open: bool,
+    permission: &'static str,
     model: &'static str,
     /// The frame overlay is visible.
     overlay: bool,
@@ -190,6 +195,9 @@ impl State {
             approvals: demo_approvals(),
             flown: false,
             menu_open: false,
+            effort_open: false,
+            perm_open: false,
+            permission: "Ask first",
             model: "deepseek-v4.1-flash",
             overlay: false,
             reduced: false,
@@ -249,6 +257,20 @@ impl State {
     /// The inbox row whose chat is on screen: the first live row, or the demo's own first.
     fn active_tab_row(&self) -> usize {
         self.rows.iter().position(|r| r.state == feed::RowState::Working).unwrap_or(0)
+    }
+
+    /// Open one popover and close the others; opening the open one closes it.
+    fn pop(&mut self, which: u8) {
+        let was = [self.menu_open, self.effort_open, self.perm_open];
+        self.menu_open = which == 0 && !was[0];
+        self.effort_open = which == 1 && !was[1];
+        self.perm_open = which == 2 && !was[2];
+    }
+
+    fn close_pops(&mut self) {
+        self.menu_open = false;
+        self.effort_open = false;
+        self.perm_open = false;
     }
 
     /// Whether the fold with this key is open.
@@ -552,6 +574,14 @@ fn main() {
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),
+            ("effort-menu", |s| {
+                s.load_fixture("showcase");
+                s.effort_open = true;
+            }),
+            ("perm-menu", |s| {
+                s.load_fixture("showcase");
+                s.perm_open = true;
+            }),
             ("reduced", |s| {
                 s.reduced = true;
                 s.card_open = true;

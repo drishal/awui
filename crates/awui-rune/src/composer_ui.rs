@@ -191,7 +191,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         actions = actions.child(ui::ripple_dot(s));
     }
     layer.push(actions);
-    let menu_anchor = ui::model_menu(s, layer);
+    let menu_anchor = crate::menus_ui::menus(s, layer);
 
     col()
         .key("composer-card")
@@ -240,8 +240,8 @@ fn chip_group(s: &State) -> El {
         .clip_rounded(10.0)
         .fill(t.hover())
         .child(seg("agent-chip", "Agent for this chat", "awui", t.text, false, Some(icons::SPARK)).on_press(|_: &mut State| {}))
-        .child(seg("model-chip", "Model", s.model, t.muted, s.menu_open, None).on_press(|s: &mut State| s.menu_open = !s.menu_open))
-        .child(seg("effort-chip", "Effort", "Max", t.text, false, None).on_press(|_: &mut State| {}))
+        .child(seg("model-chip", "Model", s.model, t.muted, s.menu_open, None).on_press(|s: &mut State| s.pop(0)))
+        .child(seg("effort-chip", "Effort", crate::EFFORT_LABELS[s.effort_last_stop.min(4)], t.text, s.effort_open, None).on_press(|s: &mut State| s.pop(1)))
 }
 
 fn permission_pill(s: &State) -> El {
@@ -250,6 +250,8 @@ fn permission_pill(s: &State) -> El {
         .key("permission-chip")
         .role("button")
         .label("Permission mode")
+        .expanded(s.perm_open)
+        .on_press(|s: &mut State| s.pop(2))
         .focusable(true)
         .h(36.0)
         .px(10.0)
@@ -259,7 +261,7 @@ fn permission_pill(s: &State) -> El {
         .fill(t.hover())
         .hover(t.active())
         .child(icon("shield", icons::SHIELD, 14.0, t.ok))
-        .child(text("Ask first").font(theme::body_medium_13()).color(t.text))
+        .child(text(s.permission).font(theme::body_medium_13()).color(t.text))
         .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
 }
 

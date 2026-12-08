@@ -822,62 +822,6 @@ pub(crate) fn ripple_dot(s: &State) -> El {
         .fill(t.accent.alpha(0.28 * (1.0 - p)))
 }
 
-/// The model menu, anchored above its pill. Only the pill's own press opens it; Escape closes it.
-pub(crate) fn model_menu(s: &State, layer: &mut Vec<El>) -> El {
-    let t = &s.theme;
-    if !s.menu_open {
-        return el().key("model-anchor");
-    }
-    let mut menu = col()
-        .key("model-menu")
-        .anchored("model-chip", Side::Top, Align::End, 6.0)
-        .w(220.0)
-        .padding(6.0)
-        .gap(2.0)
-        .radius(12.0)
-        .fill(t.raised())
-        .border(1.0, t.hairline())
-        .shadow(16.0, 24.0, t.bg.alpha(0.5))
-        .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.menu_open = false)
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
-    for (i, (id, note)) in [
-        ("deepseek-v4.1-flash", "fast, cheap"),
-        ("opus-4.6", "deep reasoning"),
-        ("sonnet-4.6", "balanced"),
-        ("local-qwen", "on device"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let current = *id == s.model;
-        menu = menu.child(
-            row()
-                .key(format!("model-{i}"))
-                .w_full()
-                .px(9.0)
-                .py(6.0)
-                .gap(8.0)
-                .radius(8.0)
-                .center_y()
-                .justify_between()
-                .fill(if current { t.accent.alpha(0.16) } else { Color::TRANSPARENT })
-                .hover(t.hover())
-                .role("menuitem")
-                .label(*id)
-                .focusable(true)
-                .on_press(move |s: &mut State| {
-                    s.model = id;
-                    s.menu_open = false;
-                })
-                .child(text(*id).font(theme::body_medium()).color(if current { t.accent } else { t.text }))
-                .child(text(*note).font(theme::label()).color(t.muted)),
-        );
-    }
-    layer.push(menu);
-    el().key("model-menu-anchor")
-}
-
 pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
     let draft = s.draft.text.trim().to_string();
     if draft.is_empty() {
@@ -1121,9 +1065,9 @@ fn ring_view(s: &State, size: f32, share: f32) -> El {
 }
 
 /// The effort slider: the ported liquid engine, five stops, drag or click to move.
-const TRACK_W: f32 = 264.0;
+pub(crate) const TRACK_W: f32 = 264.0;
 
-fn effort_card(s: &State) -> El {
+pub(crate) fn effort_track(s: &State) -> El {
     let t = &s.theme;
     let width = TRACK_W;
     let cy = 15.0;
@@ -1232,6 +1176,11 @@ fn effort_card(s: &State) -> El {
         .child(liquid)
         .child(opacity_label(t, label, width));
 
+    el().w_full().h(34.0).child(hit)
+}
+
+fn effort_card(s: &State) -> El {
+    let t = &s.theme;
     col()
         .key("effort-card")
         .w_full()
@@ -1240,8 +1189,8 @@ fn effort_card(s: &State) -> El {
         .gap(10.0)
         .fill(t.card())
         .border(1.0, t.hairline())
-        .child(card_head(t, "Effort", label))
-        .child(el().w_full().h(34.0).child(hit))
+        .child(card_head(t, "Effort", EFFORT_LABELS[s.effort_last_stop.min(4)]))
+        .child(effort_track(s))
 }
 
 fn opacity_label(t: &Theme, label: &str, width: f32) -> El {
