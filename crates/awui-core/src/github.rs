@@ -4,7 +4,7 @@
 //! HTTP test can use its own stand-in without changing the process's PATH.
 
 use crate::workspaces::WorkspaceInfo;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,7 +23,7 @@ pub struct Status {
 }
 
 /// One check state as `gh pr checks --json` reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub name: String,
     pub state: String,
@@ -38,6 +38,21 @@ pub struct PullRequest {
     pub state: String,
     #[serde(rename = "isDraft")]
     pub is_draft: bool,
+}
+/// One PR's live branches and head commit, as the checkout and stack flows act on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PullRequestDetail {
+    pub url: String,
+    pub title: String,
+    pub state: String,
+    #[serde(rename = "isDraft")]
+    pub is_draft: bool,
+    #[serde(rename = "baseRefName")]
+    pub base_ref_name: String,
+    #[serde(rename = "headRefName")]
+    pub head_ref_name: String,
+    #[serde(rename = "headRefOid")]
+    pub head_ref_oid: String,
 }
 
 /// The confirmation a successful `gh pr create` returned.
@@ -95,7 +110,7 @@ impl Runner {
 
     /// Run gh without prompting, within 30 seconds and a 4 MiB output bound.
     /// Exit 8 from `pr checks` means no reported checks, not a credential fault.
-    async fn gh(&self, cwd: &Path, args: &[&str]) -> Result<String, crate::git::Error> {
+    pub(crate) async fn gh(&self, cwd: &Path, args: &[&str]) -> Result<String, crate::git::Error> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
         let output = crate::git::run_gh(
             &self.gh,
@@ -107,12 +122,12 @@ impl Runner {
         Ok(crate::git::text(&output))
     }
 
-    async fn git(&self, cwd: &Path, args: &[&str], options: crate::git::Options<'_>) -> Result<String, crate::git::Error> {
+    pub(crate) async fn git(&self, cwd: &Path, args: &[&str], options: crate::git::Options<'_>) -> Result<String, crate::git::Error> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
         crate::git::run(&self.git, cwd, &args, options).await.map(|output| crate::git::text(&output))
     }
 
-    async fn git_read(&self, cwd: &Path, args: &[&str], ok_exit: &[i32]) -> Result<String, crate::git::Error> {
+    pub(crate) async fn git_read(&self, cwd: &Path, args: &[&str], ok_exit: &[i32]) -> Result<String, crate::git::Error> {
         self.git(cwd, args, crate::git::Options { timeout: Duration::from_secs(5), ok_exit, ..Default::default() }).await
     }
 
@@ -184,6 +199,28 @@ impl Runner {
         parse_current(&output)
     }
 
+    /// One numbered PR, not the checkout's possibly different branch. A missing or
+    /// malformed answer is no PR: an archive or merge must never guess its identity.
+    pub async fn detail(&self, workspace: &WorkspaceInfo, pr: u32) -> Option<PullRequestDetail> {
+        let number = pr.to_string();
+        let output = self.gh(Path::new(&workspace.path), &["pr", "view", &number, "--json", "url,title,state,isDraft,baseRefName,headRefName,headRefOid"]).await.ok()?;
+        parse_detail(&output)
+    }
+
+    /// A numbered PR's checks. No reported checks is an empty list, not an invented state.
+    pub async fn checks_for(&self, workspace: &WorkspaceInfo, pr: u32) -> Vec<Check> {
+        let number = pr.to_string();
+        self.gh(Path::new(&workspace.path), &["pr", "checks", &number, "--json", "name,state,link,bucket"])
+            .await.map(|raw| parse_checks(&raw)).unwrap_or_default()
+    }
+
+    /// gh's merge command, naming the exact head just read. Never squash, rebase,
+    /// delete a branch, or let a later unseen commit join the reviewed merge.
+    pub async fn merge_at(&self, workspace: &WorkspaceInfo, pr: u32, head: &str) -> Result<(), String> {
+        let number = pr.to_string();
+        self.gh(Path::new(&workspace.path), &["pr", "merge", &number, "--merge", "--match-head-commit", head]).await.map(|_| ()).map_err(|error| error.message)
+    }
+
     /// Checks of the checked-out branch's PR. Absence is an empty list, while a
     /// remote outside GitHub is the refusal the panel turns into explanatory text.
     pub async fn checks(&self, workspace: &WorkspaceInfo) -> Result<Vec<Check>, Error> {
@@ -229,6 +266,27 @@ pub fn parse_current(raw: &str) -> Option<PullRequest> {
     })
 }
 
+/// Keep the exact commit alongside the branch names. Losing the commit would leave
+/// checkout-pr unable to distinguish a fork's same-named branch from the PR itself.
+pub fn parse_detail(raw: &str) -> Option<PullRequestDetail> {
+    let doc: Value = serde_json::from_str(raw).ok()?;
+    let url = doc.get("url")?.as_str().filter(|url| https(url))?;
+    let base = doc.get("baseRefName")?.as_str()?;
+    let head = doc.get("headRefName")?.as_str()?;
+    let oid = doc.get("headRefOid")?.as_str()?;
+    if oid.len() != 40 || !oid.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(PullRequestDetail {
+        url: url.to_string(),
+        title: doc.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+        state: doc.get("state").and_then(Value::as_str).unwrap_or("UNKNOWN").to_string(),
+        is_draft: doc.get("isDraft").and_then(Value::as_bool) == Some(true),
+        base_ref_name: base.to_string(),
+        head_ref_name: head.to_string(),
+        head_ref_oid: oid.to_string(),
+    })
+}
 /// Normalize both gh's recent `bucket` and its older `state` spelling. Never
 /// invent a name or a link; names are clipped to the same 120 UTF-16 code units.
 pub fn parse_checks(raw: &str) -> Vec<Check> {

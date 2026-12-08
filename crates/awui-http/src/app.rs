@@ -70,6 +70,9 @@ pub struct AppOptions {
     pub adapters: Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>,
     /// The externally configured tools, so an isolated HTTP test can use its own gh and git.
     pub github: awui_core::github::Runner,
+    /// Managed project checkouts and PR stacks; both use this same isolated runner.
+    pub trees: std::sync::Arc<awui_core::worktrees::ManagedWorktrees>,
+    pub stacks: std::sync::Arc<awui_core::stacks::PrStacks>,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -237,6 +240,10 @@ impl AppState {
     pub fn github(&self) -> &awui_core::github::Runner {
         &self.inner.options.github
     }
+
+    pub fn trees(&self) -> &std::sync::Arc<awui_core::worktrees::ManagedWorktrees> { &self.inner.options.trees }
+    pub fn stacks(&self) -> &std::sync::Arc<awui_core::stacks::PrStacks> { &self.inner.options.stacks }
+
     pub fn compression(&self) -> &CompressionCache {
         &self.inner.compression
     }
@@ -4032,47 +4039,90 @@ async fn github_pr_open(State(state): State<AppState>, axum::extract::Path(id): 
     }
 }
 
-async fn pr_stack_create(State(state): State<AppState>, req: Request) -> Response {
+/// Stacking a layer targets the PR below's head branch. Nothing pushes unless asked.
+async fn pr_stack_create(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     let trusted = trusted_of(&req);
     if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
+    let body = match object_body(req, 256 * 1024).await { Ok(body) => body, Err(response) => return response };
     if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
-    not_ported("Stacking pull requests")
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    let above = match optional_positive_pr(&body, "above") { Ok(value) => value, Err(response) => return response };
+    let base = match optional_trimmed(&body, "base", 120) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let Some(title) = body.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.encode_utf16().count() <= 200) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "title: 1-200 characters are required", None);
+    };
+    let Some(text) = body.get("body").map_or(Some(""), Value::as_str).filter(|s| s.encode_utf16().count() <= 20_000) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "body: at most 20000 characters", None);
+    };
+    if above.is_none() && base.is_none() { return error_response(StatusCode::BAD_REQUEST, "invalid_request", "A stacked pull request needs the PR to stack above, or an explicit base branch", None); }
+    let push = boolean_field(&body, "push");
+    let result = state.stacks().add_layer(&ws, state.stacks().list(&ws.id).into_iter().next(), above, base, title, text, match push { Ok(push) => push, Err(response) => return response }).await;
+    let result = match result { Ok(result) => result, Err(error) => return stack_refusal(error) };
+    match state.stacks().view(&ws, &result.stack).await {
+        Ok(stack) => (StatusCode::CREATED, Json(json!({ "stack": stack, "layer": result.layer }))).into_response(),
+        Err(error) => stack_refusal(error),
+    }
 }
 
-async fn pr_stack_merge(State(state): State<AppState>, req: Request) -> Response {
+/// Merge genuinely open layers only. The fresh detail decides what can be touched.
+async fn pr_stack_merge(State(state): State<AppState>, axum::extract::Path((id, stack_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     let trusted = trusted_of(&req);
     if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
+    let body = match object_body(req, 256 * 1024).await { Ok(body) => body, Err(response) => return response };
     if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
-    not_ported("Merging a pull-request stack")
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    let archive = match boolean_field(&body, "archive") { Ok(value) => value, Err(response) => return response };
+    let result = match state.stacks().merge(&ws, &stack_id, archive.then_some(state.trees().as_ref())).await { Ok(result) => result, Err(error) => return stack_refusal(error) };
+    match state.stacks().view(&ws, &result.stack).await {
+        Ok(stack) => Json(json!({ "stack": stack, "mergedThrough": result.merged_through, "refusal": result.refusal, "archiveRefusals": result.archive_refusals })).into_response(),
+        Err(error) => stack_refusal(error),
+    }
 }
 
-async fn worktree_checkout_pr(State(state): State<AppState>, req: Request) -> Response {
+/// Only a PR number and a task name travel from the client; the exact head is read here.
+async fn worktree_checkout_pr(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     let trusted = trusted_of(&req);
     if let Some(refusal) = require_grant(&state, trusted.as_ref(), "workspaces.manage") {
         return refusal;
     }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
+    let body = match object_body(req, 256 * 1024).await { Ok(body) => body, Err(response) => return response };
     if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
-    not_ported("Checking out a pull request")
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    let Some(pr) = body.get("pr").and_then(Value::as_u64).filter(|pr| (1..=99_999).contains(pr)).map(|pr| pr as u32) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "pr: an integer from 1 to 99999 is required", None);
+    };
+    let Some(name) = body.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 64) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "name: 1-64 characters are required", None);
+    };
+    let Some(detail) = state.github().detail(&ws, pr).await else {
+        return error_response(StatusCode::NOT_FOUND, "bad_pr", &format!("GitHub has no pull request #{pr} in this repository"), None);
+    };
+    let shared = project_shared(&ws);
+    match state.trees().checkout_pr(&ws, name, pr, &detail.head_ref_oid, &shared).await {
+        Ok(created) => {
+            let mut answer = serde_json::to_value(&created).unwrap_or(Value::Null);
+            match state.workspaces().open(&created.info.path).await {
+                Ok(opened) => { answer["workspace"] = serde_json::to_value(opened).unwrap_or(Value::Null); (StatusCode::CREATED, Json(answer)).into_response() },
+                Err(error) => workspace_refusal(error),
+            }
+        },
+        Err(error) => worktree_refusal(error),
+    }
 }
+
 
 /// Run a mutating request with an `Idempotency-Key`, or answer its repeat: a stored
 /// answer replayed (with `Idempotent-Replay: true`), a key spent on another request
@@ -5727,87 +5777,23 @@ async fn create_worktree(
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "name: 1-64 characters are required", None);
     };
     let base = body.get("base").and_then(Value::as_str).unwrap_or("HEAD");
-    let slug: String = name
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string();
-    let slug = if slug.is_empty() { "tree".to_string() } else { slug };
-    let suffix: u32 = rand::random();
-    let tree_id = format!("{slug}-{suffix:04x}");
-    let path = std::path::Path::new(&ws.path).join(".awui").join("worktrees").join(&tree_id);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let branch = format!("awui/{tree_id}");
-    let output = tokio::process::Command::new("git")
-        .arg("worktree")
-        .arg("add")
-        .arg("-b")
-        .arg(&branch)
-        .arg(&path)
-        .arg(base)
-        .current_dir(&ws.path)
-        .output()
-        .await;
-    match output {
-        Ok(done) if done.status.success() => {}
-        Ok(done) => {
-            let why = String::from_utf8_lossy(&done.stderr).trim().to_string();
-            return error_response(StatusCode::UNPROCESSABLE_ENTITY, "worktree_failed", &why, None);
-        }
-        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "worktree_failed", &error.to_string(), None),
-    }
-    let opened = match state.workspaces().open(&path.to_string_lossy()).await {
-        Ok(opened) => opened,
-        Err(error) => return workspace_refusal(error),
-    };
-    // The file's setup command runs only after the person ticked it and this exact file is
-    // trusted; it runs in the new tree, never in the project.
-    let mut setup_result = None;
-    if body.get("setup").and_then(Value::as_bool) == Some(true)
-        && let Some(read) = awui_core::project_config::read(std::path::Path::new(&ws.path))
-    {
-        if let Some(problem) = read.problem {
-            return error_response(StatusCode::UNPROCESSABLE_ENTITY, "bad_config", &problem, None);
-        }
-        let Some(setup) = read.config.get("setup").and_then(Value::as_str) else {
-            return error_response(StatusCode::NOT_FOUND, "no_setup", "This project's awui.yml has no setup command", None);
-        };
-        if !state.project_config_trust().is_trusted(&ws.path, &read.hash) {
-            return error_response(StatusCode::CONFLICT, "untrusted", "Trust this awui.yml before running its setup command", None);
-        }
-        let started = std::time::Instant::now();
-        let output = tokio::process::Command::new("/bin/sh").arg("-c").arg(setup).current_dir(&path).output().await;
-        setup_result = Some(match output {
-            Ok(done) => {
-                let mut text = String::from_utf8_lossy(&done.stdout).to_string();
-                text.push_str(&String::from_utf8_lossy(&done.stderr));
-                json!({
-                    "exitCode": done.status.code(),
-                    "output": text.chars().take(20_000).collect::<String>(),
-                    "truncated": text.chars().count() > 20_000,
-                    "timedOut": false,
-                    "durationMs": started.elapsed().as_millis() as i64,
-                })
-            }
-            Err(error) => json!({ "exitCode": Value::Null, "output": error.to_string(), "truncated": false, "timedOut": false, "durationMs": started.elapsed().as_millis() as i64 }),
-        });
-    }
-    let mut answer = json!({
-        "id": tree_id,
-        "name": name,
-        "branch": branch,
-        "base": base,
-        "path": path.to_string_lossy(),
-        "workspace": opened,
-        "seeded": { "copied": [], "linked": [], "skipped": [], "more": 0 },
-    });
-    if let Some(setup) = setup_result {
-        answer["setup"] = setup;
-    }
+    let setup = match boolean_field(&body, "setup") { Ok(value) => value, Err(response) => return response };
+    // Consent and trust precede any create. The config can offer shared paths only.
+    let read = awui_core::project_config::read(std::path::Path::new(&ws.path));
+    let setup_command = if setup {
+        let Some(read) = read.as_ref() else { return error_response(StatusCode::NOT_FOUND, "no_setup", "This project's awui.yml has no setup command", None); };
+        if let Some(problem) = read.problem.as_ref() { return error_response(StatusCode::UNPROCESSABLE_ENTITY, "bad_config", problem, None); }
+        let Some(command) = read.config.get("setup").and_then(Value::as_str) else { return error_response(StatusCode::NOT_FOUND, "no_setup", "This project's awui.yml has no setup command", None); };
+        if !state.project_config_trust().is_trusted(&ws.path, &read.hash) { return error_response(StatusCode::CONFLICT, "untrusted", "Trust this awui.yml before running its setup command", None); }
+        Some(command.to_string())
+    } else { None };
+    let shared = read.as_ref().filter(|read| read.problem.is_none()).map(|read| shared_from(&read.config)).unwrap_or_default();
+    let created = match state.trees().create(&ws, name, base, &shared).await { Ok(created) => created, Err(error) => return worktree_refusal(error) };
+    let opened = match state.workspaces().open(&created.info.path).await { Ok(opened) => opened, Err(error) => return workspace_refusal(error) };
+    let setup_result = match setup_command { Some(command) => Some(run_worktree_setup(&command, &created.info.path).await), None => None };
+    let mut answer = serde_json::to_value(created).unwrap_or(Value::Null);
+    answer["workspace"] = serde_json::to_value(opened).unwrap_or(Value::Null);
+    if let Some(setup) = setup_result { answer["setup"] = setup; }
     (StatusCode::CREATED, Json(answer)).into_response()
 }
 
@@ -5819,10 +5805,8 @@ async fn worktrees(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
-    }
-    Json(json!({ "worktrees": [] })).into_response()
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    Json(json!({ "worktrees": state.trees().list(&ws).await })).into_response()
 }
 
 async fn github_status(
@@ -5880,6 +5864,62 @@ fn github_refusal(error: awui_core::github::Error) -> Response {
     error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.code, &error.message, None)
 }
 
+/// A valid optional PR number; a supplied malformed value is not silently ignored.
+fn optional_positive_pr(body: &Value, field: &str) -> Result<Option<u32>, Response> {
+    let Some(value) = body.get(field) else { return Ok(None); };
+    match value.as_u64().filter(|number| (1..=99_999).contains(number)).map(|number| number as u32) {
+        Some(number) => Ok(Some(number)),
+        None => Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", &format!("{field}: an integer from 1 to 99999 is required"), None)),
+    }
+}
+
+/// A defaulted boolean still has to be boolean when supplied (Zod's default, not coercion).
+fn boolean_field(body: &Value, field: &str) -> Result<bool, Response> {
+    match body.get(field) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", &format!("{field}: expected a boolean"), None)),
+    }
+}
+
+/// Optional means absent, not invalid. The route's `above` alternative decides the default.
+fn optional_trimmed<'a>(body: &'a Value, field: &str, limit: usize) -> Result<Option<&'a str>, Response> {
+    let Some(text) = body.get(field) else { return Ok(None); };
+    let Some(text) = text.as_str().map(str::trim).filter(|text| !text.is_empty() && text.encode_utf16().count() <= limit) else {
+        return Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", &format!("{field}: 1-{limit} characters are required"), None));
+    };
+    Ok(Some(text))
+}
+
+fn stack_refusal(error: awui_core::stacks::Error) -> Response {
+    error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.code, &error.message, None)
+}
+
+fn worktree_refusal(error: awui_core::worktrees::Error) -> Response {
+    error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY), error.code, &error.message, None)
+}
+
+fn shared_from(config: &Value) -> Vec<String> {
+    config.get("shared").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+fn project_shared(ws: &WorkspaceInfo) -> Vec<String> {
+    awui_core::project_config::read(std::path::Path::new(&ws.path)).filter(|read| read.problem.is_none()).map(|read| shared_from(&read.config)).unwrap_or_default()
+}
+
+/// The command is trusted before this runs, and runs only in the newly created tree.
+async fn run_worktree_setup(command: &str, path: &str) -> Value {
+    let started = std::time::Instant::now();
+    match tokio::process::Command::new("/bin/sh").arg("-c").arg(command).current_dir(path).output().await {
+        Ok(done) => {
+            let mut text = String::from_utf8_lossy(&done.stdout).to_string();
+            text.push_str(&String::from_utf8_lossy(&done.stderr));
+            json!({ "exitCode": done.status.code(), "output": text.chars().take(20_000).collect::<String>(), "truncated": text.chars().count() > 20_000, "timedOut": false, "durationMs": started.elapsed().as_millis() as i64 })
+        }
+        Err(error) => json!({ "exitCode": Value::Null, "output": error.to_string(), "truncated": false, "timedOut": false, "durationMs": started.elapsed().as_millis() as i64 }),
+    }
+}
+
 /// JSON fields after `gitHubPrSchema`: trimmed bounded base and title, default empty description.
 fn github_pr_body(body: &Value) -> Option<(String, String, String)> {
     let base = body.get("base").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty() && text.encode_utf16().count() <= 120)?;
@@ -5896,10 +5936,12 @@ async fn pr_stack(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    let mut stacks = Vec::new();
+    for stack in state.stacks().list(&ws.id) {
+        match state.stacks().view(&ws, &stack).await { Ok(stack) => stacks.push(stack), Err(error) => return stack_refusal(error) }
     }
-    Json(json!({ "stacks": [] })).into_response()
+    Json(json!({ "stacks": stacks })).into_response()
 }
 
 /// A chat's project as its git row reads it: the branch and the changed paths.
@@ -8086,52 +8128,56 @@ async fn harness_mark_settings(State(state): State<AppState>, req: Request) -> R
     )
 }
 
-async fn pr_stack_delete(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
+/// Delete awui's own record only; deleting a stack never changes a pull request or git.
+async fn pr_stack_delete(State(state): State<AppState>, axum::extract::Path((id, stack_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    if let Err(response) = workspace_of(&state, &id).await { return response; }
+    match state.stacks().forget(&stack_id).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => stack_refusal(error),
     }
-    error_response(
-        StatusCode::NOT_FOUND,
-        "no_stack",
-        "No such pull-request stack",
-        None,
-    )
 }
 
-async fn worktree_delete(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
-        return refusal;
+async fn worktree_delete(State(state): State<AppState>, axum::extract::Path((id, tree_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") { return refusal; }
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    match state.trees().prune(&ws, &tree_id).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => worktree_refusal(error),
     }
-    error_response(
-        StatusCode::NOT_FOUND,
-        "unknown_id",
-        "No such worktree",
-        None,
-    )
 }
 
-async fn worktree_archive(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
-        return refusal;
+/// GitHub must say MERGED before the managed tree's own clean/branch checks run.
+async fn worktree_archive(State(state): State<AppState>, axum::extract::Path((id, tree_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") { return refusal; }
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    let Some(pr) = query_param(&req, "pr").and_then(|pr| pr.parse::<u32>().ok()).filter(|pr| *pr > 0) else {
+        return error_response(StatusCode::BAD_REQUEST, "bad_pr", "A pull request number is required", None);
+    };
+    let Some(detail) = state.github().detail(&ws, pr).await else { return error_response(StatusCode::NOT_FOUND, "bad_pr", "GitHub has no pull request like that in this repository", None); };
+    if detail.state != "MERGED" { return error_response(StatusCode::CONFLICT, "not_merged", &format!("#{pr} is {}, not MERGED; archive only runs on a merged pull request", detail.state), None); }
+    match state.trees().archive_merged(&ws, &tree_id, pr).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => worktree_refusal(error),
     }
-    error_response(
-        StatusCode::NOT_FOUND,
-        "bad_pr",
-        "No pull request for that worktree",
-        None,
-    )
 }
 
-async fn worktree_setup(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
-        return refusal;
+/// A setup rerun finds its tree only through this project's own records.
+async fn worktree_setup(State(state): State<AppState>, axum::extract::Path((id, tree_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") { return refusal; }
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    let read = awui_core::project_config::read(std::path::Path::new(&ws.path));
+    if let Some(read) = &read && let Some(problem) = &read.problem { return error_response(StatusCode::UNPROCESSABLE_ENTITY, "bad_config", problem, None); }
+    let Some(command) = read.as_ref().and_then(|read| read.config.get("setup")).and_then(Value::as_str) else {
+        return error_response(StatusCode::NOT_FOUND, "no_setup", "This project's awui.yml has no setup command", None);
+    };
+    if let Some(read) = &read && !state.project_config_trust().is_trusted(&ws.path, &read.hash) {
+        return error_response(StatusCode::CONFLICT, "untrusted", "Trust this awui.yml before running its setup command", None);
     }
-    error_response(
-        StatusCode::NOT_FOUND,
-        "no_setup",
-        "This project has no setup command",
-        None,
-    )
+    let Some(tree) = state.trees().list(&ws).await.into_iter().find(|tree| tree.id == tree_id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_id", "That managed worktree is not in this project", None);
+    };
+    Json(run_worktree_setup(command, &tree.path).await).into_response()
 }
 
 /// `GET /api/orchestration/prompts`: the catalogue a harness child reads with its own token.

@@ -14,7 +14,7 @@ pub async fn read_json<T: DeserializeOwned>(file: Option<&Path>) -> Option<T> {
 }
 
 /// Write a file whole: a temp file beside it, then a rename over the target.
-pub async fn write_json<T: Serialize>(file: &Path, data: &T) -> std::io::Result<()> {
+pub async fn write_json<T: Serialize + ?Sized>(file: &Path, data: &T) -> std::io::Result<()> {
     if let Some(parent) = file.parent() {
         tokio::fs::create_dir_all(parent).await?;
         set_dir_private(parent).await;

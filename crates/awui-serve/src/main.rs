@@ -284,6 +284,10 @@ async fn run() -> u8 {
     let web = web_assets();
     let log: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(|message: &str| eprintln!("awui: {message}"));
+    let tool_runner = || awui_core::github::Runner::new(
+        std::env::var("GH_BIN").unwrap_or_else(|_| "gh".to_string()),
+        std::env::var("GIT_BIN").unwrap_or_else(|_| "git".to_string()),
+    );
     let options = AppOptions {
         config: config.clone(),
         web: web.clone(),
@@ -297,10 +301,9 @@ async fn run() -> u8 {
         chats,
         harnesses,
         adapters,
-        github: awui_core::github::Runner::new(
-            std::env::var("GH_BIN").unwrap_or_else(|_| "gh".to_string()),
-            std::env::var("GIT_BIN").unwrap_or_else(|_| "git".to_string()),
-        ),
+        github: tool_runner(),
+        trees: std::sync::Arc::new(awui_core::worktrees::ManagedWorktrees::new(tool_runner())),
+        stacks: std::sync::Arc::new(awui_core::stacks::PrStacks::open(tool_runner(), &config.state_dir.join("pr-stacks.json"))),
         log,
     };
     let (router, app_state) = build_app(options, invites, boards, prompts);
