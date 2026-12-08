@@ -22,61 +22,31 @@ pub struct UsageState {
     pub loading: bool,
 }
 
-/// 1_234 -> "1.2k", 1_234_567 -> "1.2M": `shortTokens` of `usage.ts`.
-pub fn short_tokens(n: f64) -> String {
-    if n >= 1e9 {
-        format!("{:.1}B", n / 1e9)
-    } else if n >= 1e6 {
-        format!("{:.1}M", n / 1e6)
-    } else if n >= 1e3 {
-        format!("{:.1}k", n / 1e3)
-    } else {
-        format!("{}", n as u64)
-    }
-}
-
-/// Dollars as the web words them: nothing priced is a dash, under a cent "<$0.01".
-pub fn dollars(cost: f64, priced: bool) -> String {
-    if !priced {
-        "—".into()
-    } else if cost > 0.0 && cost < 0.01 {
-        "<$0.01".into()
-    } else {
-        format!("${cost:.2}")
-    }
-}
-
-/// "850ms", "12s", "3m 5s", "1h 2m": a job's span as the web's `duration` words it.
-pub fn duration_words(ms: u64) -> String {
-    let secs = ms / 1000;
-    if ms < 1000 {
-        format!("{ms}ms")
-    } else if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m {}s", secs / 60, secs % 60)
-    } else {
-        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
-    }
-}
+use awui_view::usage::{UsageTotals, cache_share as share_of, tokens_of};
+pub use awui_view::usage::{dollars, short_tokens};
 
 fn num(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-/// Every token a totals object counts.
-fn tokens(totals: &Value) -> f64 {
-    num(totals, "input") + num(totals, "cachedInput") + num(totals, "cacheWrite") + num(totals, "output")
+/// A report's totals object as the ported module reads it; a field it lacks counts as zero.
+fn totals_of(v: &Value) -> UsageTotals {
+    serde_json::from_value(v.clone()).unwrap_or_default()
 }
 
+/// Every token a totals object counts (`tokensOf`).
+fn tokens(totals: &Value) -> f64 {
+    tokens_of(&totals_of(totals))
+}
+
+/// A sum is priced when some call in it was (`UsageDialog.tsx`'s `t.calls > t.unpriced`).
 fn priced(totals: &Value) -> bool {
     num(totals, "calls") > num(totals, "unpriced")
 }
 
-/// The share of input served from the cache, as a percentage.
+/// The share of input served from the cache, as a percentage (`cacheShare`, which reads 0 to 1).
 fn cache_share(totals: &Value) -> Option<f64> {
-    let input = num(totals, "input") + num(totals, "cachedInput") + num(totals, "cacheWrite");
-    (input > 0.0).then(|| num(totals, "cachedInput") / input * 100.0)
+    share_of(&totals_of(totals)).map(|share| share * 100.0)
 }
 
 /// A harness's colour in the bars: the theme's own hues, picked by the harness id so a harness keeps its colour.
@@ -336,16 +306,14 @@ mod tests {
         assert_eq!(dollars(0.004, true), "<$0.01");
         assert_eq!(dollars(3.4, true), "$3.40");
         assert_eq!(dollars(3.4, false), "—");
-    }
-
-    #[test]
-    fn spans_read_in_the_largest_unit_two_deep() {
-        assert_eq!((duration_words(850), duration_words(12_000), duration_words(185_000), duration_words(3_720_000)), ("850ms".into(), "12s".into(), "3m 5s".into(), "1h 2m".into()));
+        assert_eq!(short_tokens(12_400.0), "12k", "past ten thousand the web drops the tenth");
+        assert_eq!(dollars(1_204.4, true), "$1,204");
     }
 
     #[test]
     fn the_cache_share_counts_cached_input_over_all_input() {
-        let totals = serde_json::json!({ "input": 50.0, "cachedInput": 50.0, "cacheWrite": 0.0 });
+        // A cache write is not a read from the cache, so it stays out of the share, as the web counts it.
+        let totals = serde_json::json!({ "input": 50.0, "cachedInput": 50.0, "cacheWrite": 100.0 });
         assert_eq!(cache_share(&totals), Some(50.0));
         assert_eq!(cache_share(&serde_json::json!({})), None);
     }

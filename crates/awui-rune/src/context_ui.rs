@@ -306,7 +306,7 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
         let title = j.title.as_deref().filter(|x| !x.is_empty()).unwrap_or(&j.label);
         let kind = if j.kind == JobKind::Task { "Task" } else { "Command" };
         let meta = match j.duration_ms {
-            Some(ms) => format!("{kind} · {}", crate::usage_ui::duration_words(ms)),
+            Some(ms) => format!("{kind} · {}", awui_view::words::format_duration(ms as f64)),
             None => kind.to_string(),
         };
         let glyph = if j.kind == JobKind::Task { icons::AGENTS } else { icons::TERMINAL };
