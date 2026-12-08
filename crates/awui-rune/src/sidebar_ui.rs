@@ -213,12 +213,7 @@ fn session_row(s: &State, i: usize, index: usize) -> El {
             .key("end")
             .gap(5.0)
             .center_y()
-            .child(
-                el()
-                    .size(12.0, 12.0)
-                    .child(el().shape(crate::ui::glyph_shape(icons::RAYS, t.accent)))
-                    .looping(rune::LoopSpec::rotation(2.6)),
-            )
+            .child(icon("rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6)))
             .child(text("Working").font(theme::label()).color(t.accent)),
         RowState::Asking => row()
             .key("end")

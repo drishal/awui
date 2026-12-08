@@ -216,7 +216,7 @@ fn kind_stack(p: &Process, t: &Theme) -> El {
 
 /// The run's sign of life: eight rays that turn slowly (`rays`), still when motion is reduced.
 fn working_rays(t: &Theme, spinning: bool) -> El {
-    let mark = el().key("rays").size(16.0, 16.0).child(el().shape(crate::ui::glyph_shape(icons::RAYS, t.accent)));
+    let mark = crate::ui::icon("rays", icons::RAYS, 16.0, t.accent);
     if spinning { mark.looping(LoopSpec::rotation(2.6)) } else { mark }
 }
 

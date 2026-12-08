@@ -55,20 +55,28 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     rune_kit::root(frame, layer)
 }
 
-/// A stroked vector icon in awui's 16px grid: the path is drawn, never a glyph that may be missing.
+/// A stroked vector icon in awui's 16px grid, scaled to `size`: the path is drawn, never a glyph that may be missing.
+/// The shape's element is given the icon's own box and a 16-unit view box, so a 12 or 14 px icon is the 16 px drawing
+/// shrunk about its centre, not the 16 px drawing hung from the box's top-left corner (which made every spinner droop).
 pub fn icon(key: impl Into<String>, glyph: Glyph, size: f32, color: Color) -> El {
-    el().key(key).size(size, size).child(el().shape(glyph_shape(glyph, color)))
+    el().key(key).size(size, size).child(el().size(size, size).shape(glyph_shape_at(glyph, color, size)))
 }
 
 /// The icon as a shape on the 16 px grid: its strokes at 1.5 with round caps, and any part the web fills
 /// (the dots of "more", the stop square) filled with the same colour.
 pub fn glyph_shape(glyph: Glyph, color: Color) -> Shape {
-    let mut shape = Shape::new();
+    glyph_shape_at(glyph, color, 16.0)
+}
+
+/// The same shape stretched to a `size` px element: the view box is the 16 px grid and the stroke scales with it,
+/// as an SVG's does in the web UI.
+pub fn glyph_shape_at(glyph: Glyph, color: Color, size: f32) -> Shape {
+    let mut shape = Shape::new().view_box(16.0, 16.0);
     if !glyph.fill.is_empty() {
         shape = shape.fill_svg(glyph.fill, color);
     }
-    if !glyph.stroke.is_empty() && glyph.fill.is_empty() || !glyph.stroke.is_empty() {
-        shape = shape.stroke_svg(glyph.stroke, 1.5, LineCap::Round, color);
+    if !glyph.stroke.is_empty() {
+        shape = shape.stroke_svg(glyph.stroke, 1.5 * size / 16.0, LineCap::Round, color);
     }
     shape
 }
@@ -222,10 +230,7 @@ fn chat_header(s: &State) -> El {
     };
     // A working chat turns the run's rays; an asking one holds the amber dot still (the card is what moves).
     let mark = match state {
-        RunState::Working => el()
-            .size(12.0, 12.0)
-            .child(el().shape(glyph_shape(icons::RAYS, t.accent)))
-            .looping(rune::LoopSpec::rotation(2.6)),
+        RunState::Working => icon("rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6)),
         _ => el().size(6.0, 6.0).radius(3.0).fill(dot),
     };
     let crumb = row()
