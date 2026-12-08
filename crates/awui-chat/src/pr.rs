@@ -681,6 +681,92 @@ mod tests {
         assert_eq!(empty.failing_count, 0);
     }
 }
+
+/// The Stack card's own wording, kept equal to GitHubPanel's explanation.
+pub const PR_STACK_GUIDANCE: &str = "Merged bottom-up: each layer goes in after the one below it. Creating a stacked PR does not push or merge anything by itself.";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrStackLayerView {
+    pub pr: u32,
+    pub number: String,
+    pub url: String,
+    pub title: String,
+    pub state: String,
+    pub base_branch: String,
+    pub target: String,
+    pub checks: Option<String>,
+}
+
+/// Drawable stack facts only. Merge and archive remain deliberate client actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrStackView {
+    pub id: String,
+    pub layers: Vec<PrStackLayerView>,
+    pub guidance: &'static str,
+    pub can_merge: bool,
+}
+
+impl PrStackView {
+    /// The server sends newest first, which is the Stack card's row order. Do not reverse for merging here.
+    pub fn from_stack(stack: &awui_client::PrStack) -> Self {
+        Self {
+            id: stack.id.clone(),
+            layers: stack.layers.iter().map(|layer| {
+                let passed = layer.checks.iter().filter(|check| pr_check_state(&check.state) == "pass").count();
+                PrStackLayerView {
+                    pr: layer.pr,
+                    number: format!("#{}", layer.pr),
+                    url: layer.url.clone(),
+                    title: layer.title.clone(),
+                    state: layer.state.to_lowercase(),
+                    base_branch: layer.base_branch.clone(),
+                    target: format!("→ {}", layer.base_branch),
+                    checks: (!layer.checks.is_empty()).then(|| format!("{passed}/{} checks", layer.checks.len())),
+                }
+            }).collect(),
+            guidance: PR_STACK_GUIDANCE,
+            can_merge: stack.layers.iter().any(|layer| matches!(layer.state.as_str(), "OPEN" | "DRAFT")),
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod stack_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stack_preserves_server_order_and_derives_only_the_panels_facts() {
+        let stacks: awui_client::PrStacks = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/pr-stack.json")).unwrap();
+        let mut stack = stacks.stacks.into_iter().next().unwrap();
+        stack.layers[0].state = "DRAFT".into();
+        stack.layers[0].checks[0].state = awui_client::GithubCheckState::Other("FAILURE".into());
+        stack.layers[0].checks.push(serde_json::from_value(json!({"name":"lint","state":"pass","link":null})).unwrap());
+        stack.layers[1].state = "MERGED".into();
+        stack.layers[1].checks.clear();
+        stack.layers[2].state = "CLOSED".into();
+
+        let view = PrStackView::from_stack(&stack);
+        assert_eq!(view.guidance, PR_STACK_GUIDANCE);
+        assert!(view.can_merge);
+        assert_eq!(view.layers.iter().map(|layer| layer.number.as_str()).collect::<Vec<_>>(), ["#105", "#104", "#103"]);
+        assert_eq!(view.layers[0].state, "draft");
+        assert_eq!(view.layers[0].title, "PR 105");
+        assert_eq!(view.layers[0].url, "https://github.com/example/repo/pull/105");
+        assert_eq!(view.layers[0].target, "→ layer-2");
+        assert_eq!(view.layers[0].checks.as_deref(), Some("1/2 checks"));
+        assert_eq!(view.layers[1].state, "merged");
+        assert_eq!(view.layers[1].checks, None);
+
+        stack.layers[0].state = "BLOCKED".into();
+        assert!(!PrStackView::from_stack(&stack).can_merge);
+        stack.layers[0].state = "draft".into();
+        assert!(!PrStackView::from_stack(&stack).can_merge, "GitHub lifecycle words are uppercase on the wire");
+        assert!(!PrStackView::from_stack(&awui_client::PrStack::default()).can_merge);
+    }
+}
+
 /// The server's refusal when no snapshot row qualifies for a repair offer.
 pub fn pr_no_repair_reason() -> &'static str {
     "This PR has no reported failing checks right now"

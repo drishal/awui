@@ -12,6 +12,6 @@ pub mod pr;
 
 pub use pr::{
     PrDraftError, PrDraftResult, PrDraftView, PrRepairCheck, PrRepairView, PrTourFileView, PrTourPile, PrTourPileView, PrTourView, PrWatchAction,
-    PrWatchView,
+    PR_STACK_GUIDANCE, PrStackLayerView, PrStackView, PrWatchView,
 };
 pub mod work;
