@@ -1,0 +1,4 @@
+[
+  {"t": 0.3, "type": "drag", "key": "effort-hit", "dx": 112, "dur": 0.35},
+  {"t": 0.9, "type": "drag", "key": "effort-hit", "dx": -230, "dur": 0.3}
+]

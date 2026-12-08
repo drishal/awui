@@ -1,0 +1,652 @@
+//! The Phase 0 demo screen for the Rune kit: a left inbox, a streaming chat, and a right column
+//! of motion demos. See README.md for the inventory and the measured verdicts.
+
+#![forbid(unsafe_code)]
+
+mod chat_ui;
+mod effort;
+mod fixture;
+mod model;
+mod find;
+mod live;
+mod feed;
+mod frames;
+mod theme;
+mod ui;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use rune::{AppSpec, Cx, El, Key, KeyEvent, LoopSpec, TextEdit, Tx, Waker};
+use rune_kit::{Kit, PaletteSeed};
+
+use crate::feed::{Message, Row};
+use crate::model::{Request, Turn};
+use crate::theme::Theme;
+
+/// Where the transcript last scrolled: a wall-clock instant, since `El::on_scroll_offset`
+/// hands out no app state. The blur gate needs it to drop the blur while a scroll settles.
+static SCROLL_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+fn millis_now() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// The effort track's five stop centres, in points, for a 260 pt-wide curve.
+const EFFORT_STOPS: [f32; 5] = [8.0, 69.0, 130.0, 191.0, 252.0];
+const EFFORT_LABELS: [&str; 5] = ["none", "low", "medium", "high", "max"];
+
+/// One approval card in the stack.
+#[derive(Clone, Debug)]
+struct Approval {
+    id: u32,
+    title: String,
+    detail: String,
+    /// Set when the request came from a server: its id and the two bodies the buttons post.
+    live: Option<(String, String, String)>,
+}
+
+/// A press ripple: where it started and when, in seconds on the frame clock.
+#[derive(Clone, Copy, Debug)]
+struct Ripple {
+    x: f32,
+    y: f32,
+    at: f64,
+}
+
+struct State {
+    theme: Theme,
+    kit: Kit,
+    rows: Vec<Row>,
+    messages: Vec<Message>,
+    /// The chat as the real transcript draws it (`chat_ui`): turns, and what waits on a person.
+    turns: Vec<Turn>,
+    requests: Vec<Request>,
+    /// Which folds are open, by key: a process card, a call, a thought.
+    open: std::collections::HashSet<String>,
+    /// Set by `--live`: the server this screen reads and the one chat it draws, so a send
+    /// goes to the real chat instead of the demo's own stream.
+    live: Option<(String, String)>,
+    /// The open chats the tab strip names: the server's sessions when live, the demo's own
+    /// three otherwise.
+    tabs: Vec<String>,
+    /// The live chat's event stream, when `--live` opened one: the transcript follows the
+    /// server instead of the demo's own clock.
+    stream: Option<live::Stream>,
+    draft: TextEdit,
+    /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
+    player: feed::Player,
+    /// The tool card's body is open.
+    card_open: bool,
+    /// The chat's tool row is open (the transcript's own spring disclosure).
+    tool_open: bool,
+    /// The spike panel on the right (F9): every spike-only demo lives there, closed by default.
+    spike_open: bool,
+    /// The sidebar's three session groups, folded by their own heads, and the list they make.
+    folded: [bool; 3],
+    items: Vec<feed::SidebarItem>,
+    /// Which of the demo's open tabs is shown.
+    active_tab: usize,
+    /// The liquid bar's fill target (springs to it), and when it steps.
+    progress: f32,
+    progress_up: bool,
+    progress_at: f64,
+    /// The context ring's share, retargeted every couple of seconds.
+    context: f32,
+    context_at: f64,
+    /// The effort slider's liquid engine.
+    effort: effort::LiquidState,
+    effort_dragging: bool,
+    effort_last_stop: usize,
+    /// Remaining approval cards, newest last.
+    approvals: Vec<Approval>,
+    /// The queued prompt has flown to the transcript.
+    flown: bool,
+    /// The model menu is open.
+    menu_open: bool,
+    model: &'static str,
+    /// The frame overlay is visible.
+    overlay: bool,
+    /// Reduced motion, toggled with F11 (the system setting is ORed in).
+    reduced: bool,
+    ripple: Option<Ripple>,
+    /// The last frame-time summary copied for drawing.
+    stats: frames::Snapshot,
+    stats_at: f64,
+    now: f64,
+    /// The device scale the window reports, copied from `Tx::scale` in `poll`.
+    scale_hint: f32,
+}
+
+impl State {
+    fn new() -> State {
+        let theme = Theme::dark();
+        let kit = Kit::from_palette(PaletteSeed {
+            bg: theme.bg,
+            fg: theme.text,
+            accent: theme.accent,
+        });
+        // The kit's own ramp is 13/14; awui's chat is 14.5 on a 1.62 line and its code 12.5.
+        let mut kit = kit;
+        kit.ty.body = theme::body();
+        kit.ty.body_medium = theme::body_medium();
+        kit.ty.ui = theme::small();
+        kit.ty.ui_medium = theme::small();
+        kit.ty.mono = theme::mono();
+        kit.ty.small = theme::label();
+        let mut draft = TextEdit::new("");
+        draft.focused = true;
+        let effort = effort::initial_state(EFFORT_STOPS[2], &EFFORT_STOPS);
+        let rows = feed::inbox(300);
+        let folded = [false; 3];
+        State {
+            theme,
+            kit,
+            items: feed::sidebar_items(&rows, folded),
+            rows,
+            live: None,
+            stream: None,
+            tabs: vec![
+                "Rewrite the sidebar filters".to_string(),
+                "Gate the composer blur".to_string(),
+                "Session search".to_string(),
+            ],
+            messages: feed::seed_transcript(),
+            turns: Vec::new(),
+            requests: Vec::new(),
+            open: std::collections::HashSet::new(),
+            draft,
+            player: feed::Player::new(),
+            card_open: false,
+            tool_open: false,
+            spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
+            folded,
+            active_tab: 0,
+            progress: 0.12,
+            progress_up: true,
+            progress_at: 0.0,
+            context: 0.61,
+            context_at: 0.0,
+            effort,
+            effort_dragging: false,
+            effort_last_stop: 2,
+            approvals: demo_approvals(),
+            flown: false,
+            menu_open: false,
+            model: "deepseek-v4.1-flash",
+            overlay: false,
+            reduced: false,
+            ripple: None,
+            stats: frames::Snapshot::default(),
+            stats_at: -1.0,
+            now: 0.0,
+            scale_hint: 1.0,
+        }
+    }
+
+    /// Whether the fold with this key is open.
+    fn is_open(&self, key: &str) -> bool {
+        self.open.contains(key)
+    }
+
+    /// Open or fold one card, call or thought.
+    fn toggle(&mut self, key: &str) {
+        if !self.open.remove(key) {
+            self.open.insert(key.to_string());
+        }
+    }
+
+    /// Settle a request: the card leaves on its exit curve. A request from a server is answered there
+    /// first (`awui-client`), and the stream's next snapshot is what removes it for good.
+    fn answer_request(&mut self, id: &str, _approve: bool) {
+        self.requests.retain(|r| r.id != id);
+    }
+
+    /// Seed the chat from a named fixture (`--fixture showcase`).
+    fn load_fixture(&mut self, name: &str) -> bool {
+        match fixture::named(name) {
+            Some((turns, requests)) => {
+                self.turns = turns;
+                self.requests = requests;
+                self.player.no_stream = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn streaming(&self) -> bool {
+        // A paused run draws nothing new, so it does not hold the blur off.
+        self.player.typing()
+    }
+
+    /// Seconds since the transcript last scrolled (wall clock: the scroll handler has no state).
+    fn since_scroll(&self) -> f64 {
+        let at = SCROLL_AT_MS.load(Ordering::Relaxed);
+        if at == 0 {
+            return f64::INFINITY;
+        }
+        (millis_now() as f64 - at as f64) / 1000.0
+    }
+
+    /// Fold or unfold one of the sidebar's groups.
+    fn toggle_fold(&mut self, group: usize) {
+        if let Some(folded) = self.folded.get_mut(group) {
+            *folded = !*folded;
+        }
+        self.items = feed::sidebar_items(&self.rows, self.folded);
+    }
+
+    /// The glass gate: no blur while a run streams or a scroll is settling (600 ms), as
+    /// `backdrop-live.ts` does.
+    fn blur_sigma(&self) -> f32 {
+        // A still page (`--no-stream`, or a paused run) never needs the gate: nothing moves.
+        let moving = self.streaming() || (!self.player.no_stream && !self.player.paused && self.since_scroll() < 0.6);
+        if moving { 0.0 } else { 6.0 }
+    }
+}
+
+fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let dt = (t - s.now).max(0.0).min(0.25);
+    s.now = t;
+    s.scale_hint = tx.scale();
+    let mut changed = false;
+
+    // Stream: one frame of the demo clock. It lands this frame's tokens in the answer's own
+    // message, and the next turn starts only after that answer settled plus the pause.
+    if !s.player.no_stream && !s.player.paused {
+        changed |= s.player.tick(&mut s.messages, t, dt as f32);
+        if s.player.typing() {
+            tx.wake_after(Duration::from_millis(16));
+        } else {
+            let left = (s.player.next_turn_at - t).max(0.016);
+            tx.wake_after(Duration::from_secs_f64(left));
+        }
+    }
+
+    // A live stream: what the server sent since the last frame, drawn once per frame.
+    let mut streaming = false;
+    if let Some(stream) = &s.stream {
+        if let Some(items) = stream.drain() {
+            s.messages = live::messages_from_items(&items);
+            // The open requests the record holds: the card is the server's, not the demo's.
+            s.approvals = live::approvals(&items)
+                .into_iter()
+                .enumerate()
+                .map(|(at, request)| Approval {
+                    id: at as u32 + 1,
+                    title: request.title,
+                    detail: request.detail,
+                    live: Some((request.request_id, request.approve, request.deny)),
+                })
+                .collect();
+            changed = true;
+        }
+        if let Some(reason) = stream.ended() {
+            eprintln!("awui: stream: {reason}");
+            s.stream = None;
+            changed = true;
+        } else {
+            streaming = true;
+        }
+    }
+
+    // The liquid bar steps 0 -> 100 % and back every 2.4 s; the fill springs to each step.
+    if t - s.progress_at > 2.4 {
+        s.progress_at = t;
+        s.progress = if s.progress_up { 1.0 } else { 0.0 };
+        s.progress_up = !s.progress_up;
+        changed = true;
+        if s.player.no_stream {
+            tx.wake_after(Duration::from_secs_f64(2.4));
+        }
+    }
+    // A watcher this process cannot wake: poll instead, one frame at a time, so an answer
+    // arrives as it streams rather than at the bar's next step.
+    if streaming {
+        tx.wake_after(Duration::from_millis(16));
+    }
+    // The context ring drifts between 52 % and 78 %.
+    if t - s.context_at > 1.8 {
+        s.context_at = t;
+        let phase = (t * 0.21).sin() as f32;
+        s.context = 0.65 + 0.13 * phase;
+        changed = true;
+        if s.player.no_stream {
+            tx.wake_after(Duration::from_millis(900));
+        }
+    }
+
+    // The effort sim: fixed 1/120 s steps while the bead is moving.
+    let steps = ((dt / f64::from(effort::STEP)).round() as usize).clamp(1, 8);
+    if !effort::rested(&s.effort) {
+        for _ in 0..steps {
+            effort::simulate(&mut s.effort, &EFFORT_STOPS, effort::STEP);
+        }
+        changed = true;
+        tx.wake_after(Duration::from_millis(8));
+    }
+
+    if let Some(r) = s.ripple {
+        if t - r.at > 0.45 {
+            s.ripple = None;
+            changed = true;
+        } else {
+            changed = true;
+            tx.wake_after(Duration::from_millis(16));
+        }
+    }
+
+    if s.overlay && t - s.stats_at > 0.2 {
+        s.stats = frames::snapshot();
+        s.stats_at = t;
+        changed = true;
+    }
+    if s.overlay && !s.streaming() {
+        tx.wake_after(Duration::from_millis(200));
+    }
+    changed
+}
+
+fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    match key.key {
+        Key::Function(9) => {
+            s.spike_open = !s.spike_open;
+            true
+        }
+        Key::Function(12) => {
+            s.overlay = !s.overlay;
+            true
+        }
+        Key::Function(11) => {
+            s.reduced = !s.reduced;
+            true
+        }
+        Key::Function(10) => {
+            s.player.paused = !s.player.paused;
+            tx.request_poll();
+            true
+        }
+        _ => {
+            if key.is_command('f') && key.mods.shift {
+                s.overlay = !s.overlay;
+                return true;
+            }
+            false
+        }
+    }
+}
+
+fn setup(_s: &mut State, _waker: Waker) {}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // `AWUI_SPIKE_DEBUG=1` prints what the view was handed, once: the only way to tell a
+    // live row from a seeded one in a headless tree, and how the `--live` transcript was
+    // shown to render what the server sent rather than the demo's own seed.
+    if std::env::var("AWUI_SPIKE_DEBUG").is_ok() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            eprintln!(
+                "spike: rows={} messages={} first={:?}",
+                s.rows.len(),
+                s.messages.len(),
+                s.messages.first().map(|m| m.parts.len())
+            );
+        });
+    }
+    // The system preference and F11 both turn motion off.
+    cx.reduced_motion(s.reduced || cx.system_reduced_motion());
+    ui::view(s, cx)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let no_stream = args.iter().any(|a| a == "--no-stream");
+    // `--live <url>` reads the sidebar from a running server instead of the invented inbox.
+    let live_base = args
+        .iter()
+        .position(|a| a == "--live")
+        .and_then(|at| args.get(at + 1).cloned());
+    let _ = LIVE.set(live_base);
+    let reduced = args.iter().any(|a| a == "--reduced-motion");
+    SPIKE_OPEN.store(args.iter().any(|a| a == "--spike-panel"), Ordering::Relaxed);
+    NO_STREAM.store(no_stream, Ordering::Relaxed);
+    REDUCED.store(reduced, Ordering::Relaxed);
+    if let Some(secs) = bench_request(&args) {
+        bench(secs, reduced);
+        return;
+    }
+    // Rune's own `--snap`/`--tree`/`--script` machinery is the headless path; `--shot` is our
+    // alias for `--snap` plus `--shot-after`, translated before Rune sees the arguments.
+    let mut rune_args = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--shot" => {
+                if let Some(path) = it.next() {
+                    rune_args.push("--snap".to_string());
+                    rune_args.push(path.clone());
+                }
+            }
+            "--shot-after" => {
+                if let Some(ms) = it.next() {
+                    let secs = ms.parse::<f64>().unwrap_or(800.0) / 1000.0;
+                    rune_args.push("--at".to_string());
+                    rune_args.push(format!("{secs:.3}"));
+                }
+            }
+            "--no-stream" | "--reduced-motion" | "--spike-panel" => {}
+            _ => rune_args.push(a.clone()),
+        }
+    }
+    // One UI font and one mono font, the same files in both spikes, so the comparison is of
+    // renderers and not of typefaces. `include_bytes!` keeps the binary self-contained.
+    rune::App::new(AppSpec::<State> {
+        fonts: FONTS,
+        families: ("Inter", "JetBrains Mono"),
+        scenes: &[
+            ("showcase", |s| {
+                s.load_fixture("showcase");
+            }),
+            ("showcase-open", |s| {
+                s.load_fixture("showcase");
+                s.open.insert("proc-p1".to_string());
+            }),
+            ("tools-open", |s| {
+                s.load_fixture("showcase");
+                s.open.insert("proc-p1".to_string());
+                s.open.insert("call-t1".to_string());
+                s.open.insert("call-t3".to_string());
+            }),
+            ("ask", |s| {
+                s.load_fixture("ask");
+            }),
+            ("quiz", |s| {
+                s.load_fixture("quiz");
+            }),
+            ("running", |s| {
+                s.load_fixture("running");
+            }),
+            ("failed", |s| {
+                s.load_fixture("failed");
+                s.open.insert("proc-p1".to_string());
+                s.open.insert("call-t2".to_string());
+            }),
+            ("all", |s| {
+                s.load_fixture("all");
+            }),
+            ("card", |s| s.card_open = true),
+            ("menu", |s| s.menu_open = true),
+            ("reduced", |s| {
+                s.reduced = true;
+                s.card_open = true;
+            }),
+            ("empty", |s| {
+                s.approvals.clear();
+                s.flown = true;
+            }),
+            ("spike", |s| {
+                s.spike_open = true;
+                s.card_open = true;
+            }),
+            // A short turn with the tool row open, so the spring disclosure is in the still's view.
+            ("tool", |s| {
+                s.tool_open = true;
+                s.player.no_stream = true;
+                s.messages = vec![
+                    Message::prompt("Gate the composer blur the way backdrop-live does?"),
+                    Message::assistant("The gate is a live read of two booleans plus a 600 ms settle timer, so a scroll never re-renders the draft."),
+                ];
+            }),
+        ],
+        poll: Some(poll),
+        on_key: Some(on_key),
+        setup: Some(setup),
+        ..AppSpec::new("awui spike (rune)", (1280.0, 800.0), start_state, view)
+    })
+    .args(rune_args)
+    .on_frame_encoded(|f| {
+        let at = f.at().duration_since(process_start()).as_secs_f64();
+        frames::record(at, f.refresh_hz());
+    })
+    .run();
+}
+
+/// The bundled faces (`assets/fonts`, SIL OFL 1.1; see the licence files beside them).
+static FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Inter.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono.ttf"),
+];
+
+/// Flags `main` parsed, since `AppSpec::init` takes a plain fn and cannot capture them.
+static NO_STREAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REDUCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SPIKE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The server a `--live <url>` run reads, if one was named.
+static LIVE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn start_state() -> State {
+    let mut s = State::new();
+    s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
+    s.reduced = REDUCED.load(Ordering::Relaxed);
+    // The first view backed by a real server: the sidebar's rows come from `--live`, and a
+    // failure leaves the invented inbox in place with the reason on stderr, never a blank list.
+    if let Some(Some(base)) = LIVE.get() {
+        match live::sessions(base) {
+            Ok((rows, live_chat)) => {
+                eprintln!("awui: --live {base}: {} sessions", rows.len());
+                s.live = live_chat.clone().map(|chat| (base.clone(), chat));
+                let titles: Vec<String> = rows.iter().take(3).map(|row| row.title.clone()).collect();
+                if !titles.is_empty() {
+                    s.tabs = titles;
+                }
+                s.items = feed::sidebar_items(&rows, s.folded);
+                s.rows = rows;
+                // The transcript reads the newest live chat: a session on disk has no chat to
+                // open here, and the synthetic transcript stays if there is none.
+                if let Some(chat_id) = live_chat.clone() {
+                    let mut record = Vec::new();
+                    match live::transcript(base, &chat_id) {
+                        Ok((items, messages)) => {
+                            eprintln!("awui: --live {base} {chat_id}: {} messages", messages.len());
+                            record = items;
+                            s.messages = messages;
+                        }
+                        Err(error) => eprintln!("awui: --live {base} {chat_id}: {error}"),
+                    }
+                    // Follow the chat: an accepted prompt, a streamed answer and a status
+                    // change all arrive here, and the frame loop drains them.
+                    match live::Stream::open(base, &chat_id, record) {
+                        Ok(stream) => s.stream = Some(stream),
+                        Err(error) => eprintln!("awui: --live {base} {chat_id}: {error}"),
+                    }
+                }
+                s.player.no_stream = true;
+            }
+            Err(error) => eprintln!("awui: --live {base}: {error}"),
+        }
+    }
+    s
+}
+
+fn process_start() -> std::time::Instant {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    *START.get_or_init(std::time::Instant::now)
+}
+
+/// `--bench <seconds>`: run the demo headless on a fixed 60 Hz virtual clock, then print JSON.
+///
+/// This measures the app's own build/layout/paint-instance work on the CPU with the same runtime
+/// the window uses. It excludes GPU upload and presentation, which a headless run cannot show.
+fn bench(secs: f64, reduced: bool) {
+    use std::fmt::Write as _;
+    let mut state = State::new();
+    state.reduced = reduced;
+    state.overlay = false;
+    frames::reset();
+    let mut rt = rune::Runtime::new(state, view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    let dt = 1.0 / 60.0;
+    rt.frame(0.0);
+    let budget_ms = 1000.0 / 60.0;
+    let mut times: Vec<f64> = Vec::with_capacity((secs * 60.0) as usize);
+    let mut missed = 0u64;
+    let frames = (secs * 60.0).round() as usize;
+    for _ in 0..frames {
+        // `Runtime::frame` takes the delta since the last frame; the runtime keeps the clock
+        // that `poll` receives.
+        let start = std::time::Instant::now();
+        rt.frame(dt);
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        if ms > budget_ms {
+            missed += 1;
+        }
+        times.push(ms);
+    }
+    if times.is_empty() {
+        println!("{}", feed::bench_line(0.0, 0.0, 0.0, 0.0, 0, 0.0));
+        return;
+    }
+    let mut sorted = times.clone();
+    sorted.sort_by(f64::total_cmp);
+    let pick = |q: f64| sorted[(((sorted.len() - 1) as f64) * q).round() as usize];
+    let sum: f64 = sorted.iter().sum();
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"profile\":\"headless runtime, fixed 60 Hz virtual clock, software rendering\",\"seconds\":{secs:.1},\"frames\":{},\"frame_ms\":{{\"p50\":{:.3},\"p95\":{:.3},\"p99\":{:.3},\"max\":{:.3}}},\"missed_frames\":{missed},\"avg_fps\":{:.2}}}",
+        sorted.len(),
+        pick(0.50),
+        pick(0.95),
+        pick(0.99),
+        sorted[sorted.len() - 1],
+        1000.0 * sorted.len() as f64 / sum,
+    );
+    println!("{out}");
+}
+
+/// `--bench <seconds>` is consumed here; everything else goes to Rune.
+fn bench_request(args: &[String]) -> Option<f64> {
+    let i = args.iter().position(|a| a == "--bench")?;
+    let secs = args.get(i + 1).and_then(|v| v.parse::<f64>().ok()).unwrap_or(10.0);
+    Some(secs.clamp(1.0, 600.0))
+}
+
+
+/// The approval stack's three cards, used at start and by the reset button.
+fn demo_approvals() -> Vec<Approval> {
+    vec![
+        Approval { id: 1, title: "Run the test suite".into(), detail: "npm test · 1 212 tests, 4 workers".into(), live: None },
+        Approval { id: 2, title: "Write thread.ts".into(), detail: "outside the project root: /tmp/scratch".into(), live: None },
+        Approval { id: 3, title: "Push the branch".into(), detail: "git push origin rust-spike-rune".into(), live: None },
+    ]
+}
+
+
+/// awui's working pulse on a status dot (`--dur-pulse` 2.6 s, opacity 1 -> 0.55 -> 1).
+fn pulse() -> LoopSpec {
+    LoopSpec::opacity(theme::PULSE_SECONDS, 0.0, 0.55, 1.0)
+}
