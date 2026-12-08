@@ -1,0 +1,538 @@
+//! Device-independent Settings data and the local draft behind a native Save action.
+//!
+//! `/api/settings` owns config.yml and every validation decision. This model owns no IO or
+//! terminal state: it joins the saved document with bootstrap's harness availability,
+//! keeps textual form fields as typed, and emits only changed keys in the web dialog's wire shape.
+//! Passwords and provider keys remain write-only; a blank replacement is omitted, never a deletion.
+
+use awui_client::{ApiError, HarnessStatus, NormalizerBackend, RestartSetting, ServerSettings, SettingsValues};
+use serde_json::{Map, Number, Value, json};
+
+/// The normalizer fields a native Tool cards section can draw without knowing response envelopes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NormalizerView {
+    pub enabled: bool,
+    pub backend: NormalizerBackend,
+    pub endpoint: String,
+    pub jev_base_url: String,
+    pub jev_model: String,
+    pub cloudflare_account_id: String,
+    pub min_choice_probability: f64,
+    pub min_noul: f64,
+    pub cache: bool,
+    pub timeout_ms: Option<u32>,
+    pub allow_free_text: bool,
+    pub has_jev_key: bool,
+    pub has_command_code_key: bool,
+    pub has_cloudflare_token: bool,
+}
+
+/// One harness in Settings → Agents. `detail` is a display hint, not an inferred availability flag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub available: bool,
+    pub detail: String,
+}
+
+/// Only sign-in state crosses this boundary. Neither the stored password nor its hash is returned.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteSignInView {
+    pub username: String,
+    pub has_password: bool,
+}
+
+/// The server's part of Settings. Device-local scheme, motion and notification choices stay out.
+/// `state_folder` is optional because neither current Settings response reports it; callers can
+/// supply it from a trusted environment, never infer it from workspace roots or this machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsView {
+    pub editable: bool,
+    pub writable: bool,
+    pub can_restart: bool,
+    pub needs_restart: bool,
+    pub restart_pending: Vec<RestartSetting>,
+    pub env_overrides: Vec<String>,
+    pub normalizer: NormalizerView,
+    pub harnesses: Vec<HarnessView>,
+    pub listen_address: String,
+    pub remote_sign_in: RemoteSignInView,
+    pub workspace_roots: Vec<String>,
+    pub allowed_hosts: Vec<String>,
+    pub allowed_tailscale_users: Vec<String>,
+    pub state_folder: Option<String>,
+    /// `server.values` holds draft values after `SettingsDraft::view`; `values()` reads them without duplication.
+    pub server: ServerSettings,
+    /// Bootstrap's original rows, retained so creating a draft cannot degrade availability to placeholders.
+    harness_statuses: Vec<HarnessStatus>,
+}
+
+impl SettingsView {
+    /// The complete server values, including appearance fields without a separate section.
+    pub fn values(&self) -> &SettingsValues { &self.server.values }
+
+    /// Join the two real server reads. Bootstrap supplies executable status; Settings supplies enabled flags and order.
+    pub fn from_responses(server: ServerSettings, harnesses: &[HarnessStatus]) -> Self {
+        let mut view = view_of(&server, harnesses, None);
+        view.harness_statuses = harnesses.to_vec();
+        view
+    }
+
+    /// Attach an explicitly known state folder. This is optional data, not a filesystem lookup.
+    pub fn with_state_folder(mut self, state_folder: impl Into<String>) -> Self {
+        self.state_folder = Some(state_folder.into());
+        self
+    }
+
+    /// Match the web Save bar's wording while retaining future restart keys verbatim.
+    pub fn restart_message(&self) -> Option<String> {
+        if self.restart_pending.is_empty() {
+            return None;
+        }
+        let fields = self.restart_pending.iter().map(|setting| restart_label(setting)).collect::<Vec<_>>().join(", ");
+        Some(format!("Saved; takes effect after a restart: {fields}."))
+    }
+}
+
+/// A changed Settings form. Public typed values let a native control edit one field directly;
+/// the port and three normalizer numeric fields stay strings so an invalid draft is not silently
+/// rounded or replaced by a plausible value before the server gets to refuse it.
+#[derive(Clone, Debug)]
+pub struct SettingsDraft {
+    baseline: ServerSettings,
+    harnesses: Vec<HarnessStatus>,
+    state_folder: Option<String>,
+    pub values: SettingsValues,
+    pub port: String,
+    pub password: String,
+    pub remove_password: bool,
+    pub normalizer_min_choice_probability: String,
+    pub normalizer_min_noul: String,
+    pub normalizer_timeout_ms: String,
+}
+
+impl SettingsDraft {
+    pub fn new(view: &SettingsView) -> Self {
+        let values = view.values().clone();
+        Self {
+            baseline: view.server.clone(),
+            harnesses: view.harness_statuses.clone(),
+            state_folder: view.state_folder.clone(),
+            port: values.port.to_string(),
+            normalizer_min_choice_probability: values.normalizer_min_choice_probability.to_string(),
+            normalizer_min_noul: values.normalizer_min_noul.to_string(),
+            normalizer_timeout_ms: values.normalizer_timeout_ms.map_or_else(String::new, |value| value.to_string()),
+            password: String::new(),
+            remove_password: false,
+            values,
+        }
+    }
+
+    /// Preserve the actual availability and detail fields, not only the tiny joined rows a view exposes.
+    pub fn from_responses(server: ServerSettings, harnesses: &[HarnessStatus]) -> Self {
+        let mut draft = Self::new(&SettingsView::from_responses(server, harnesses));
+        draft.harnesses = harnesses.to_vec();
+        draft
+    }
+
+    /// A readable projection after a local edit. No save is claimed by this method.
+    pub fn view(&self) -> SettingsView {
+        let mut server = self.baseline.clone();
+        server.values = self.values.clone();
+        let mut view = view_of(&server, &self.harnesses, self.state_folder.clone());
+        view.harness_statuses = self.harnesses.clone();
+        view.remote_sign_in.username = self.values.username.trim().to_string();
+        view.remote_sign_in.has_password = if self.remove_password { false } else { self.values.has_password || !self.password.is_empty() };
+        view.listen_address = format!("{}:{}", self.values.host.as_str(), self.port.trim());
+        view
+    }
+
+    /// The baseline's pending values, not unsaved edits. A refused save never claims a restart itself.
+    pub fn needs_restart(&self) -> bool { !self.baseline.restart_pending.is_empty() }
+
+    pub fn dirty(&self) -> bool { !self.patch().as_object().is_some_and(Map::is_empty) }
+
+    /// Only changed keys, as `SettingsDialog.tsx`'s `patchOf` sends them. The server remains the
+    /// authority on schema validation: malformed numeric text stays a string for it to reject.
+    pub fn patch(&self) -> Value {
+        let current = serde_json::to_value(&self.values).unwrap_or(Value::Null);
+        let saved = serde_json::to_value(&self.baseline.values).unwrap_or(Value::Null);
+        let empty = Map::new();
+        let current = current.as_object().unwrap_or(&empty);
+        let saved = saved.as_object().unwrap_or(&empty);
+        let mut patch = Map::new();
+        for key in SCALAR_PATCH_FIELDS {
+            let now = match *key {
+                "port" => number(self.port.trim()),
+                "normalizerMinChoiceProbability" => number(self.normalizer_min_choice_probability.trim()),
+                "normalizerMinNoul" => number(self.normalizer_min_noul.trim()),
+                "normalizerTimeoutMs" if self.normalizer_timeout_ms.trim().is_empty() => Value::Null,
+                "normalizerTimeoutMs" => number(self.normalizer_timeout_ms.trim()),
+                "username" => json!(self.values.username.trim()),
+                "normalizerEndpoint" | "normalizerJevBaseUrl" | "normalizerJevModel" | "normalizerCloudflareAccountId" => {
+                    json!(current.get(*key).and_then(Value::as_str).map(str::trim).unwrap_or_default())
+                }
+                _ => current.get(*key).cloned().unwrap_or(Value::Null),
+            };
+            if now != saved.get(*key).cloned().unwrap_or(Value::Null) {
+                patch.insert((*key).to_string(), now);
+            }
+        }
+        if self.remove_password {
+            patch.insert("password".into(), Value::Null);
+        } else if !self.password.is_empty() {
+            patch.insert("password".into(), json!(self.password));
+        }
+        Value::Object(patch)
+    }
+
+    /// Match the web guard: a page must retain one enabled agent. Unknown ids change nothing.
+    /// The returned bool says whether this edit was accepted and is now part of the draft.
+    pub fn set_harness_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        if !self.harnesses.iter().any(|harness| harness.id == id) {
+            return false;
+        }
+        let rows = harness_rows(&self.harnesses, &self.values, &self.baseline.harness_default_order);
+        if !enabled && rows.iter().filter(|row| row.enabled).count() == 1 && rows.iter().any(|row| row.id == id && row.enabled) {
+            return false;
+        }
+        self.values.harnesses_off.retain(|off| off != id);
+        if !enabled && !self.values.harnesses_off.iter().any(|off| off == id) {
+            self.values.harnesses_off.push(id.to_string());
+        }
+        true
+    }
+
+    /// Arrange by the same stable saved order as the web: named rows first, the rest in server order.
+    /// This stores the complete visible order, which is the `harnessOrder` patch's whole-list shape.
+    pub fn move_harness(&mut self, from: usize, to: usize) -> bool {
+        let mut ids = harness_rows(&self.harnesses, &self.values, &self.baseline.harness_default_order).into_iter().map(|row| row.id).collect::<Vec<_>>();
+        if from >= ids.len() || from == to.min(ids.len().saturating_sub(1)) {
+            return false;
+        }
+        let id = ids.remove(from);
+        ids.insert(to.min(ids.len()), id);
+        if ids == self.values.harness_order {
+            return false;
+        }
+        self.values.harness_order = ids;
+        true
+    }
+
+    /// Return to the last loaded or accepted server values, discarding write-only input too.
+    pub fn discard(&mut self) {
+        *self = Self { harnesses: self.harnesses.clone(), ..Self::new(&SettingsView::from_responses(self.baseline.clone(), &self.harnesses)) };
+    }
+
+    /// A successful PUT is the new baseline. Harness status is not guessed from Settings alone:
+    /// either pass a freshly read list or retain the prior rows with their enabled display refreshed.
+    pub fn saved(&mut self, response: ServerSettings, harnesses: Option<&[HarnessStatus]>) {
+        if let Some(harnesses) = harnesses {
+            self.harnesses = harnesses.to_vec();
+        }
+        self.baseline = response;
+        self.discard();
+    }
+
+    /// Keep an HTTP refusal as readable UI state, and only inherited restart pending as its restart flag.
+    /// The caller owns the draft independently, so the failed edit remains present for correction/retry.
+    pub fn refusal(&self, error: &ApiError) -> SettingsSaveRefusal {
+        SettingsSaveRefusal::from_error(error, &self.baseline)
+    }
+}
+
+/// A save refusal for the footer. `needs_restart` describes an earlier accepted save still in the
+/// loaded response; a rejection has not written the current edit, so it cannot create that state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsSaveRefusal {
+    pub message: String,
+    pub needs_restart: bool,
+}
+
+impl SettingsSaveRefusal {
+    pub fn from_error(error: &ApiError, current: &ServerSettings) -> Self {
+        let message = match error {
+            ApiError::Http { code, message, .. } if code == "no_settings_folder" => {
+                "This server runs without a settings folder, so there is nothing to save to.".to_string()
+            }
+            ApiError::Http { message, .. } if !message.trim().is_empty() => message.clone(),
+            ApiError::Transport(message) if !message.trim().is_empty() => message.clone(),
+            ApiError::Decode(message) => format!("The server's Settings answer could not be read: {message}"),
+            _ => "Settings could not be saved.".to_string(),
+        };
+        Self { message, needs_restart: !current.restart_pending.is_empty() }
+    }
+}
+
+fn number(text: &str) -> Value {
+    // JavaScript Number("") is zero. Preserve that corner instead of changing what the web would send.
+    if text.is_empty() {
+        return json!(0);
+    }
+    if let Ok(integer) = text.parse::<i64>() {
+        return json!(integer);
+    }
+    let Some(float) = text.parse::<f64>().ok().filter(|value| value.is_finite()) else { return json!(text) };
+    // serde_json distinguishes integral and floating representations; JSON.stringify(Number("4800.0")) does not.
+    // Do not emit an unchanged integer port merely because the user typed its decimal spelling.
+    if float.fract() == 0.0 && (-9_007_199_254_740_992.0..=9_007_199_254_740_992.0).contains(&float) {
+        return json!(float as i64);
+    }
+    Number::from_f64(float).map_or_else(|| json!(text), Value::Number)
+}
+
+fn normalizer_of(values: &SettingsValues) -> NormalizerView {
+    NormalizerView {
+        enabled: values.normalizer_enabled,
+        backend: values.normalizer_backend.clone(),
+        endpoint: values.normalizer_endpoint.clone(),
+        jev_base_url: values.normalizer_jev_base_url.clone(),
+        jev_model: values.normalizer_jev_model.clone(),
+        cloudflare_account_id: values.normalizer_cloudflare_account_id.clone(),
+        min_choice_probability: values.normalizer_min_choice_probability,
+        min_noul: values.normalizer_min_noul,
+        cache: values.normalizer_cache,
+        timeout_ms: values.normalizer_timeout_ms,
+        allow_free_text: values.normalizer_allow_free_text,
+        has_jev_key: values.has_jev_key,
+        has_command_code_key: values.has_command_code_key,
+        has_cloudflare_token: values.has_cloudflare_token,
+    }
+}
+
+fn view_of(server: &ServerSettings, harnesses: &[HarnessStatus], state_folder: Option<String>) -> SettingsView {
+    SettingsView {
+        editable: server.editable,
+        writable: server.writable,
+        can_restart: server.can_restart,
+        needs_restart: !server.restart_pending.is_empty(),
+        restart_pending: server.restart_pending.clone(),
+        env_overrides: server.env_overrides.clone(),
+        normalizer: normalizer_of(&server.values),
+        harnesses: harness_rows(harnesses, &server.values, &server.harness_default_order),
+        listen_address: format!("{}:{}", server.values.host.as_str(), server.values.port),
+        remote_sign_in: RemoteSignInView { username: server.values.username.clone(), has_password: server.values.has_password },
+        workspace_roots: server.values.workspace_roots.clone(),
+        allowed_hosts: server.values.allowed_hosts.clone(),
+        allowed_tailscale_users: server.values.allowed_tailscale_users.clone(),
+        state_folder,
+        harness_statuses: Vec::new(),
+        server: server.clone(),
+    }
+}
+
+fn arrange(mut rows: Vec<HarnessStatus>, default_order: &[String], order: &[String]) -> Vec<HarnessStatus> {
+    let default_order: Vec<String> = if default_order.is_empty() { rows.iter().map(|row| row.id.clone()).collect() } else { default_order.to_vec() };
+    let mut arranged: Vec<(usize, usize, HarnessStatus)> = rows.drain(..).enumerate().map(|(index, row)| {
+        let default_at = default_order.iter().position(|id| id == &row.id).unwrap_or(default_order.len() + index);
+        (default_at, index, row)
+    }).collect();
+    arranged.sort_by_key(|(at, index, _)| (*at, *index));
+    let mut arranged: Vec<(usize, usize, HarnessStatus)> = arranged.into_iter().enumerate().map(|(index, (_, _, row))| {
+        // A missing saved order is the bootstrap/default order, not a user change to emit on Save.
+        let at = order.iter().position(|id| id == &row.id).unwrap_or(order.len() + index);
+        (at, index, row)
+    }).collect();
+    // The secondary index makes duplicate future saved ids stable rather than dependent on sort internals.
+    arranged.sort_by_key(|(at, index, _)| (*at, *index));
+    arranged.into_iter().map(|(_, _, row)| row).collect()
+}
+
+fn harness_rows(harnesses: &[HarnessStatus], values: &SettingsValues, default_order: &[String]) -> Vec<HarnessView> {
+    let ordered = arrange(harnesses.to_vec(), default_order, &values.harness_order);
+    ordered.into_iter().map(|harness| {
+        let enabled = !values.harnesses_off.contains(&harness.id);
+        let detail = if !enabled {
+            harness.version.as_ref().map_or_else(|| "Off".to_string(), |version| format!("Off · {version}"))
+        } else if !harness.available {
+            harness.reason.clone().unwrap_or_else(|| "Not available".to_string())
+        } else {
+            harness.version.clone().unwrap_or_else(|| "Ready".to_string())
+        };
+        HarnessView { id: harness.id, name: harness.display_name, enabled, available: harness.available, detail }
+    }).collect()
+}
+
+fn restart_label(setting: &RestartSetting) -> &str {
+    match setting {
+        RestartSetting::Port => "port",
+        RestartSetting::Host => "listening address",
+        RestartSetting::Username => "username",
+        RestartSetting::Password => "password",
+        RestartSetting::WorkspaceRoots => "workspace roots",
+        RestartSetting::AllowedHosts => "allowed hosts",
+        RestartSetting::AllowedTailscaleUsers => "Tailscale users",
+        RestartSetting::AcpAgents => "ACP agents",
+        RestartSetting::HarnessLaunch => "agent commands and environments",
+        RestartSetting::HarnessInstances => "agent instances",
+        RestartSetting::Other(value) => value,
+    }
+}
+
+/// These keys use the same value shape in the read and write document. Structured command entries
+/// are intentionally absent: their read form has `envNames`, whereas a write takes secret env values,
+/// so a generic diff must never turn those redacted names into a command or credential write.
+const SCALAR_PATCH_FIELDS: &[&str] = &[
+    "port", "host", "username", "workspaceRoots", "allowedHosts", "allowedTailscaleUsers",
+    "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "font",
+    "autocollapseSidebar", "showStatusBar", "herdr", "desktopBackground",
+    "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels",
+    "harnessOrder", "harnessesOff", "harnessCheckMinutes",
+    "normalizerEnabled", "normalizerBackend", "normalizerEndpoint", "normalizerJevBaseUrl", "normalizerJevModel", "normalizerCloudflareAccountId",
+    "normalizerMinChoiceProbability", "normalizerMinNoul", "normalizerCache", "normalizerTimeoutMs", "normalizerAllowFreeText",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn settings(port: u16) -> ServerSettings {
+        serde_json::from_str(&format!(r#"{{
+            "editable": true, "writable": true, "canRestart": false, "launchEditable": true,
+            "restartPending": [], "envOverrides": [], "harnessDefaultOrder": ["pi", "claude"], "futureServer": 1,
+            "values": {{
+                "port": {port}, "host": "127.0.0.1", "username": "", "hasPassword": false,
+                "workspaceRoots": [], "allowedHosts": [], "allowedTailscaleUsers": [],
+                "theme": "base16", "themeScheme": null, "textScale": null, "chatWidth": null, "density": null,
+                "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
+                "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
+                "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
+                "acpAgents": [], "harnessLaunch": [], "harnessInstances": [], "modelPrefs": {{}}, "agentProfiles": [],
+                "harnessOrder": ["claude", "pi"], "harnessesOff": [], "harnessCheckMinutes": 0,
+                "normalizerEnabled": false, "normalizerBackend": "local-clef-flash", "normalizerEndpoint": "",
+                "normalizerJevBaseUrl": "https://api.typesafe.ai/v1/systemone", "normalizerJevModel": "jev-latest", "normalizerCloudflareAccountId": "",
+                "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true, "normalizerTimeoutMs": null, "normalizerAllowFreeText": false,
+                "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false, "futureValue": {{"kept":true}}
+            }}
+        }}"#)).unwrap()
+    }
+
+    fn harness(id: &str, name: &str, available: bool, version: Option<&str>) -> HarnessStatus {
+        serde_json::from_value(json!({
+            "id": id, "displayName": name, "available": available, "version": version,
+            "reason": (!available).then_some("Install it on the server"), "capabilities": {}, "accent": "#808080"
+        })).unwrap()
+    }
+
+    fn harnesses() -> Vec<HarnessStatus> { vec![harness("pi", "Pi", true, Some("1.8.0")), harness("claude", "Claude", false, Some("2.0.0"))] }
+
+    #[test]
+    fn the_view_joins_saved_preferences_with_bootstrap_availability() {
+        let mut settings = settings(4783);
+        settings.values.harnesses_off.push("claude".into());
+        let view = SettingsView::from_responses(settings, &harnesses()).with_state_folder("/home/me/.local/state/awui");
+        assert_eq!(view.listen_address, "127.0.0.1:4783");
+        assert!(!view.needs_restart);
+        assert_eq!(view.harnesses.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["claude", "pi"]);
+        assert_eq!(view.harnesses[0], HarnessView { id: "claude".into(), name: "Claude".into(), enabled: false, available: false, detail: "Off · 2.0.0".into() });
+        assert_eq!(view.harnesses[1].detail, "1.8.0");
+        assert_eq!(view.normalizer.backend, NormalizerBackend::LocalClefFlash);
+        assert!(!view.normalizer.enabled);
+        assert_eq!(view.state_folder.as_deref(), Some("/home/me/.local/state/awui"));
+        let round_trip = SettingsDraft::new(&view);
+        assert_eq!(round_trip.view().harnesses, view.harnesses, "new(view) keeps availability, names and display details");
+        assert_eq!(round_trip.view().state_folder, view.state_folder);
+    }
+
+    #[test]
+    fn the_patch_contains_only_changed_server_keys_and_uses_textarea_list_shape() {
+        let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        assert!(!draft.dirty());
+        assert_eq!(draft.patch(), json!({}));
+        draft.port = "4800".into();
+        draft.values.username = " me \n".into();
+        draft.values.workspace_roots = vec!["/home/me/code".into()];
+        draft.values.allowed_tailscale_users = vec!["Me@Example.com".into()];
+        draft.values.normalizer_enabled = true;
+        draft.values.normalizer_endpoint = "  http://127.0.0.1:8080/systemone  ".into();
+        draft.normalizer_timeout_ms = "1200.0".into();
+        let patch = draft.patch();
+        assert_eq!(patch, json!({
+            "port": 4800, "username": "me", "workspaceRoots": ["/home/me/code"], "allowedTailscaleUsers": ["Me@Example.com"],
+            "normalizerEnabled": true, "normalizerEndpoint": "http://127.0.0.1:8080/systemone", "normalizerTimeoutMs": 1200
+        }));
+        assert!(draft.dirty());
+        assert!(draft.patch().get("harnessesOff").is_none());
+        assert!(draft.patch().get("hasJevKey").is_none());
+    }
+
+    #[test]
+    fn normalizer_numeric_drafts_and_passwords_follow_write_only_semantics() {
+        let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        draft.normalizer_timeout_ms.clear();
+        draft.normalizer_timeout_ms = "1000".into();
+        draft.normalizer_min_choice_probability.clear();
+        let patch = draft.patch();
+        assert_eq!(patch["normalizerTimeoutMs"].as_i64(), Some(1000));
+        assert_eq!(patch["normalizerMinChoiceProbability"].as_f64(), Some(0.0));
+        assert_eq!(patch.as_object().unwrap().len(), 2);
+        draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        draft.values.has_jev_key = true; // A server-only flag never becomes a replacement credential.
+        assert_eq!(draft.patch(), json!({}));
+        draft.password = "new pass".into();
+        assert_eq!(draft.patch(), json!({"password":"new pass"}));
+        draft.password.clear();
+        draft.remove_password = true;
+        assert_eq!(draft.patch(), json!({"password":null}));
+        draft.values.extra.insert("futureValue".into(), json!({"changed":true}));
+        assert_eq!(draft.patch(), json!({"password":null}), "unknown future wire keys remain data, not guessed writes");
+        let mut invalid = SettingsDraft::from_responses(settings(4783), &harnesses());
+        invalid.port = "no port".into();
+        invalid.normalizer_timeout_ms = "never".into();
+        assert_eq!(invalid.patch(), json!({"port":"no port","normalizerTimeoutMs":"never"}), "invalid text is refused as a value, never null that deletes a setting");
+        invalid.discard();
+        assert_eq!(invalid.patch(), json!({}));
+    }
+
+    #[test]
+    fn agent_toggles_keep_one_enabled_and_moving_updates_the_whole_order() {
+        let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        assert!(!draft.set_harness_enabled("missing", false));
+        assert!(draft.set_harness_enabled("claude", false));
+        assert_eq!(draft.patch(), json!({"harnessesOff":["claude"]}));
+        assert!(!draft.set_harness_enabled("pi", false), "the last enabled agent stays on");
+        assert_eq!(draft.patch(), json!({"harnessesOff":["claude"]}));
+        assert!(draft.set_harness_enabled("claude", true));
+        assert!(draft.move_harness(0, 1));
+        assert_eq!(draft.view().harnesses.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["pi", "claude"]);
+        assert_eq!(draft.patch(), json!({"harnessOrder":["pi","claude"]}));
+    }
+
+    #[test]
+    fn a_saved_response_rebases_the_form_and_reports_restart_without_clearing_it() {
+        let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        draft.port = "4800".into();
+        draft.password = "not saved again".into();
+        draft.values.workspace_roots = vec!["/home/me/code".into()];
+        draft.values.has_password = true;
+        let mut accepted = settings(4800);
+        accepted.values.workspace_roots = vec!["/home/me/code".into()];
+        accepted.values.has_password = true;
+        accepted.restart_pending = vec![RestartSetting::Port, RestartSetting::WorkspaceRoots, RestartSetting::Other("futureRestart".into())];
+        draft.saved(accepted, None);
+        assert!(draft.needs_restart());
+        assert!(!draft.dirty());
+        assert_eq!(draft.view().restart_message().unwrap(), "Saved; takes effect after a restart: port, workspace roots, futureRestart.");
+        assert_eq!(draft.patch(), json!({}), "the write-only password is not repeated after success");
+        assert_eq!(draft.view().remote_sign_in.has_password, true);
+    }
+
+    #[test]
+    fn refusals_remain_readable_and_do_not_claim_a_restart_or_destroy_edits() {
+        let reason = "The local Clef-flash backend needs an endpoint before the tool-card normalizer can be turned on";
+        let error = ApiError::Http { status: 422, code: "invalid_settings".into(), message: reason.into() };
+        let draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        assert_eq!(draft.refusal(&error), SettingsSaveRefusal { message: reason.into(), needs_restart: false });
+        let missing = ApiError::Http { status: 409, code: "no_settings_folder".into(), message: "AWUI_CONFIG_DIR is empty".into() };
+        assert_eq!(draft.refusal(&missing).message, "This server runs without a settings folder, so there is nothing to save to.");
+        let mut pending = settings(4783);
+        pending.restart_pending.push(RestartSetting::Host);
+        let pending = SettingsDraft::from_responses(pending, &harnesses());
+        assert!(pending.refusal(&error).needs_restart, "an earlier accepted host change remains visible after a later failure");
+        let changed = pending.clone();
+        assert!(!changed.dirty(), "the fixture started clean; edit tracking is separate from the server refusal");
+    }
+}

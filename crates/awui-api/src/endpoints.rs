@@ -7,6 +7,11 @@ use serde_json::{Value, json};
 pub fn health() -> Req { Req::get("/api/health") }
 pub fn sessions() -> Req { Req::get("/api/sessions") }
 pub fn bootstrap() -> Req { Req::get("/api/bootstrap") }
+
+/// Read the server's saved Settings document; device-local switches are not in this route.
+pub fn settings_get() -> Req { Req::get("/api/settings") }
+/// Save only the keys a draft changed. Both servers use PUT, not PATCH, for this partial document.
+pub fn settings_save(patch: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/settings", patch) }
 pub fn theme() -> Req { Req::get("/api/theme") }
 pub fn open_workspace(path: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/workspaces/open", &json!({ "path": path })) }
 pub fn create_chat(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/chats", body) }
@@ -126,5 +131,16 @@ mod tests {
         assert_eq!(terminal_resize("w", "t", 120, 40).unwrap().path, "/api/workspaces/w/terminal/t/resize");
         assert_eq!(terminal_events("w", "t").path, "/api/workspaces/w/terminal/t/events");
         assert_eq!(terminal_close("w", "t").unwrap().method, Method::Delete);
+    }
+
+    #[test]
+    fn settings_uses_get_and_put_with_only_the_given_patch() {
+        assert_eq!(settings_get().method, Method::Get);
+        assert_eq!(settings_get().path, "/api/settings");
+        assert!(settings_get().body.is_none());
+        let request = settings_save(&json!({"normalizerEnabled": true, "harnessesOff": ["grok"]})).unwrap();
+        assert_eq!(request.method, Method::Put);
+        assert_eq!(request.path, "/api/settings");
+        assert_eq!(serde_json::from_str::<Value>(&request.body.unwrap()).unwrap(), json!({"normalizerEnabled":true,"harnessesOff":["grok"]}));
     }
 }

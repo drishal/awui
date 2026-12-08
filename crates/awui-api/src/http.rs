@@ -9,11 +9,11 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const IDEMPOTENCY_HEADER: &str = "Idempotency-Key";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Method { Get, Post, Patch, Delete }
+pub enum Method { Get, Post, Put, Patch, Delete }
 
 impl std::fmt::Display for Method {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self { Self::Get => "GET", Self::Post => "POST", Self::Patch => "PATCH", Self::Delete => "DELETE" })
+        f.write_str(match self { Self::Get => "GET", Self::Post => "POST", Self::Put => "PUT", Self::Patch => "PATCH", Self::Delete => "DELETE" })
     }
 }
 

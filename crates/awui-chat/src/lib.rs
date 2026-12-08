@@ -7,3 +7,4 @@ pub mod github;
 pub mod fold;
 pub mod model;
 pub mod session;
+pub mod settings;

@@ -133,6 +133,16 @@ impl Client {
         self.decode(self.execute(api::endpoints::health(), None))
     }
 
+    /// The server-scoped Settings document. A native window supplies harness rows separately from bootstrap.
+    pub fn settings(&self) -> Result<api::ServerSettings, ClientError> {
+        self.decode(self.execute(api::endpoints::settings_get(), None))
+    }
+
+    /// Save only changed Settings keys. The complete returned document is the next draft baseline.
+    pub fn save_settings(&self, patch: &Value) -> Result<api::ServerSettings, ClientError> {
+        self.decode(self.execute(api::endpoints::settings_save(patch)?, None))
+    }
+
     /// Project-relative source paths for a file picker, bounded by the server's own file query.
     pub fn project_files(&self, workspace_id: &str, query: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))
@@ -366,6 +376,7 @@ impl Client {
             method => {
                 let mut outgoing = match method {
                     api::Method::Post => self.inner.agent.post(&url),
+                    api::Method::Put => self.inner.agent.put(&url),
                     api::Method::Patch => self.inner.agent.patch(&url),
                     api::Method::Get => unreachable!("the GET branch is above"),
                     api::Method::Delete => self.inner.agent.delete(&url).force_send_body(),

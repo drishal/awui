@@ -6,9 +6,11 @@
 pub mod endpoints;
 mod http;
 mod sse;
+mod settings;
 mod stream;
 mod types;
 
+pub use settings::*;
 pub use http::{ApiError, IDEMPOTENCY_HEADER, MAX_BODY_BYTES, Method, Req, Response, ResponseBounds, decode, json_body, path_segment, read_bounded, server_error, validate_header};
 pub use sse::{FrameParser, MAX_FRAME_BYTES, ParseOutcome, SseFrame};
 pub use stream::{HEARTBEAT_DEAD_MS, Reconnect, StreamEvent, StreamRequest};
