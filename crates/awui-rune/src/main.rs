@@ -12,6 +12,7 @@ mod fixture;
 mod menus_ui;
 mod palette_ui;
 mod settings_ui;
+mod shortcuts_ui;
 mod usage_ui;
 mod github_ui;
 mod terminal_ui;
@@ -144,6 +145,7 @@ struct State {
     ctx_open: bool,
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
+    shortcuts_open: bool,
     palette: TextEdit,
     palette_sel: usize,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
@@ -277,6 +279,7 @@ impl State {
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
             ctx_open: false,
             palette_open: false,
+            shortcuts_open: false,
             palette: TextEdit::new(""),
             palette_sel: 0,
             settings: settings_ui::SettingsState::default(),
@@ -1249,6 +1252,18 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             if s.palette_open && palette_ui::key(s, &key.key) {
                 return true;
             }
+            if key.is_command('n') {
+                s.new_chat();
+                return true;
+            }
+            if key.is_command(',') {
+                s.open_settings();
+                return true;
+            }
+            if key.is_command('/') {
+                s.shortcuts_open = !s.shortcuts_open;
+                return true;
+            }
             if key.is_command('f') && key.mods.shift {
                 s.overlay = !s.overlay;
                 return true;
@@ -1446,6 +1461,10 @@ fn main() {
                 s.settings.draft = Some(settings_ui::sample_draft());
             }),
             ("usage", |s| s.open_usage()),
+            ("shortcuts", |s| {
+                s.load_fixture("showcase");
+                s.shortcuts_open = true;
+            }),
             ("github", |s| s.open_github()),
             ("terminal", |s| s.open_terminal()),
             ("settings-agents", |s| {

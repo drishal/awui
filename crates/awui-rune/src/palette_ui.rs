@@ -25,6 +25,7 @@ pub enum Act {
     GitHub,
     Terminal,
     Settings,
+    Shortcuts,
     /// Flip between the light and dark scheme.
     Scheme,
     /// Not wired to a pane yet: the row exists so the list reads as the web's, and running it only closes the palette.
@@ -55,7 +56,7 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Active work", glyph: icons::SIDEBAR, detail: "Fold or open the context panel", keys: &[], section: "The app", act: Act::ToggleContext },
     Item { label: "Usage", glyph: icons::GAUGE, detail: "Inspect context and model usage", keys: &[], section: "The app", act: Act::Usage },
     Item { label: "Settings", glyph: icons::SETTINGS, detail: "Edit server and device settings", keys: &["Ctrl", ","], section: "The app", act: Act::Settings },
-    Item { label: "Shortcuts", glyph: icons::MENU, detail: "Show every keyboard shortcut", keys: &["?"], section: "The app", act: Act::Nothing },
+    Item { label: "Shortcuts", glyph: icons::MENU, detail: "Show every keyboard shortcut", keys: &["Ctrl", "/"], section: "The app", act: Act::Shortcuts },
     Item { label: "Themes", glyph: icons::PALETTE, detail: "Switch between the light and dark scheme", keys: &[], section: "The app", act: Act::Scheme },
 ];
 
@@ -99,6 +100,7 @@ pub fn run(s: &mut State, index: usize) {
             Act::GitHub => s.open_github(),
             Act::Terminal => s.open_terminal(),
             Act::Settings => s.open_settings(),
+            Act::Shortcuts => crate::shortcuts_ui::open(s),
             Act::Scheme => {
                 let light = !s.settings.light;
                 s.settings.light = light;
@@ -136,7 +138,7 @@ pub fn key(s: &mut State, key: &rune::Key) -> bool {
     true
 }
 
-fn keycap(label: &str, t: &Theme) -> El {
+pub(crate) fn keycap(label: &str, t: &Theme) -> El {
     // `kbd`: 20 px min, a strong hairline with a 2 px floor, a whisper of fill, 11 / 16 medium.
     row()
         .key(format!("key-{label}"))
