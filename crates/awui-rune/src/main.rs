@@ -11,6 +11,7 @@ mod effort;
 mod fixture;
 mod menus_ui;
 mod palette_ui;
+mod settings_ui;
 mod sidebar_ui;
 mod find;
 mod code_ui;
@@ -138,6 +139,8 @@ struct State {
     palette_open: bool,
     palette: TextEdit,
     palette_sel: usize,
+    /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
+    settings: settings_ui::SettingsState,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
     review_pane: code_ui::ReviewPane,
@@ -194,7 +197,26 @@ struct State {
     scale_hint: f32,
 }
 
+/// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
+/// (awui's chat is 14.5 on a 1.62 line, its code 12.5).
+fn kit_for(theme: &Theme) -> Kit {
+    let mut kit = Kit::from_palette(PaletteSeed { bg: theme.bg, fg: theme.text, accent: theme.accent });
+    kit.ty.body = theme::body();
+    kit.ty.body_medium = theme::body_medium();
+    kit.ty.ui = theme::small();
+    kit.ty.ui_medium = theme::small();
+    kit.ty.mono = theme::mono();
+    kit.ty.small = theme::label();
+    kit
+}
+
 impl State {
+    /// Settings, Appearance: swap the built-in pair at run time (a server scheme, when one was read, is not on offer here).
+    fn set_scheme(&mut self, light: bool) {
+        self.theme = if light { Theme::light() } else { Theme::dark() };
+        self.kit = kit_for(&self.theme);
+    }
+
     fn new() -> State {
         let mut theme = if std::env::args().any(|a| a == "--light") { Theme::light() } else { Theme::dark() };
         // A server's own scheme (config.yml's `theme_scheme`, a base16 file) wins over the built-in pair, so the
@@ -205,19 +227,7 @@ impl State {
                 Err(e) => eprintln!("awui: no theme from {base}: {e}"),
             }
         }
-        let kit = Kit::from_palette(PaletteSeed {
-            bg: theme.bg,
-            fg: theme.text,
-            accent: theme.accent,
-        });
-        // The kit's own ramp is 13/14; awui's chat is 14.5 on a 1.62 line and its code 12.5.
-        let mut kit = kit;
-        kit.ty.body = theme::body();
-        kit.ty.body_medium = theme::body_medium();
-        kit.ty.ui = theme::small();
-        kit.ty.ui_medium = theme::small();
-        kit.ty.mono = theme::mono();
-        kit.ty.small = theme::label();
+        let kit = kit_for(&theme);
         let mut draft = TextEdit::new("");
         draft.focused = true;
         let effort = effort::initial_state(EFFORT_STOPS[2], &EFFORT_STOPS);
@@ -255,6 +265,7 @@ impl State {
             palette_open: false,
             palette: TextEdit::new(""),
             palette_sel: 0,
+            settings: settings_ui::SettingsState::default(),
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
@@ -1139,6 +1150,15 @@ fn main() {
             ("palette", |s| {
                 s.load_fixture("showcase");
                 palette_ui::open(s);
+            }),
+            ("settings", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+            }),
+            ("settings-agents", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 2;
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),

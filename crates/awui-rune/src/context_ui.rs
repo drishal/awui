@@ -27,7 +27,7 @@ fn well(t: &Theme) -> Color {
 }
 
 /// A card's face (`--inset-face`).
-fn face(t: &Theme) -> Color {
+pub(crate) fn face(t: &Theme) -> Color {
     if t.raise_mix > 0.0 { t.dock() } else { t.surface }
 }
 

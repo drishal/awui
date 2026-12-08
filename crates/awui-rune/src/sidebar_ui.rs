@@ -113,7 +113,7 @@ pub fn sidebar(s: &State) -> El {
         )
         .child(el().grow(1.0))
         .child(icon_button("themes", icons::PALETTE, "Theme", t.muted, t))
-        .child(icon_button("settings", icons::SETTINGS, "Settings", t.muted, t));
+        .child(icon_button("settings", icons::SETTINGS, "Settings", t.muted, t).on_press(|s: &mut State| s.settings.open = true));
 
     col()
         .key("sidebar")
