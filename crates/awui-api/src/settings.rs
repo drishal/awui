@@ -112,6 +112,8 @@ pub struct HarnessInstanceSettings {
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
+/// TypeScript shares the public response shape with the strict create/edit shape.
+pub type HarnessInstancePatch = HarnessInstanceSettings;
 
 /// The normalizer's counters (`NormalizerStatus`): what a Test shows under its line.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -272,6 +274,12 @@ mod tests {
         assert_eq!(settings.extra["futureServer"], json!({"kept":true}));
         assert_eq!(settings.values.extra["futureValue"], json!([1,2]));
         assert_eq!(settings.values.acp_agents[0].extra["futureAgent"], json!(1));
+        let instance: HarnessInstancePatch = serde_json::from_value(json!({"id":"claude-work", "of":"claude", "name":"Work"})).unwrap();
+        assert_eq!(instance, HarnessInstanceSettings { id: "claude-work".into(), of: "claude".into(), name: "Work".into(), extra: Default::default() });
+        assert_eq!(serde_json::to_value(instance).unwrap(), json!({"id":"claude-work", "of":"claude", "name":"Work"}));
+        let complete: HarnessInstanceSettings = serde_json::from_value(json!({"id":"claude-work", "of":"claude", "name":"Work", "env":{"HIDDEN":"value"}})).unwrap();
+        // Older clients retain an unrecognized field instead of rejecting the whole document.
+        assert_eq!(complete.extra.get("env").and_then(|field| field.get("HIDDEN")), Some(&json!("value")));
         let back = serde_json::to_value(settings).unwrap();
         assert_eq!(back["values"]["normalizerBackend"], "workers-ai-clef-flash");
         assert_eq!(back["restartPending"][1], "futureRestart");

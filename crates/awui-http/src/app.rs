@@ -1557,6 +1557,7 @@ async fn get_settings(State(state): State<AppState>, req: Request) -> Response {
         "envOverrides": env_overrides,
         "canRestart": std::env::var_os("INVOCATION_ID").is_some(),
         "launchEditable": launch_editable,
+        "harnessDefaultOrder": state.harnesses().iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
     }))
     .into_response()
 }
@@ -1645,7 +1646,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "orchestrationDeniedModels": c.orchestration.as_ref().and_then(|o| o.denied_models.clone()).unwrap_or_default(),
         "acpAgents": [],
         "harnessLaunch": awui_core::user_config::launch_settings_values(&c, &state.inner.options.env),
-        "harnessInstances": [],
+        "harnessInstances": awui_core::user_config::instance_settings(&c),
         "modelPrefs": model_prefs_json(&c.models),
         "agentProfiles": agent_profiles_json(&c.agent_profiles),
         "harnessOrder": [],
@@ -3352,6 +3353,8 @@ async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
         "restartPending": restart_pending,
         "envOverrides": env_overrides,
         "canRestart": std::env::var_os("INVOCATION_ID").is_some(),
+        "harnessDefaultOrder": state.harnesses().iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+        "launchEditable": trusted.as_ref().is_some_and(|t| t.trust.local && t.trust.kind != HostKind::Remote && !t.headers.contains_key("tailscale-user-login")),
     }))
     .into_response()
 }

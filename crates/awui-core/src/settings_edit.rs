@@ -776,8 +776,10 @@ pub fn write_patch(
     body.push('\n');
     // Checked in memory first, the way startup checks it, so a save the schema would refuse
     // never reaches the file.
-    let document: serde_norway::Value = serde_norway::from_str(&body)
+    let mut document: serde_norway::Value = serde_norway::from_str(&body)
         .map_err(|error| SettingsError::schema(format!("config.yml: {error}")))?;
+    // Removing the last settings block leaves an empty document, which starts as an empty map.
+    if document.is_null() { document = serde_norway::Value::Mapping(Default::default()); }
     let next = crate::user_config::check_user_config(&document, file)
         .map_err(|error| SettingsError::schema(error.0))?;
     if let Some(problem) = normalizer_problem(&next) {
