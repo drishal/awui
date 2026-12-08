@@ -20,7 +20,7 @@ export const golden: GoldenModule = {
     ["delegatedUsage", [[child("first", "result_available"), child("working", "working", null), child("no-stats", "result_available", null)]]],
     ["delegatedUsage", [[child("working", "working", null), child("zero", "result_available", usage({ steps: 0, input: 0, cacheWrite: 0, cachedInput: 0, output: 0 }))]]],
     ["delegatedUsage", [[child("first", "working", null)]]],
-    ["delegatedUsage", [[child("first", "result_available", usage({ childChatId: undefined })), child("second", "result_available", usage({}))]]],
+    ["delegatedUsage", [[child("first", "result_available", usage({ childChatId: undefined } as never)), child("second", "result_available", usage({}))]]],
     ["delegatedUsage", [[child("empty", "result_available", usage({})).result === undefined ? child("empty", "result_available") : { ...child("empty", "result_available"), childChatId: null }]]],
   ],
 };

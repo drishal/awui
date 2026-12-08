@@ -19,7 +19,7 @@ export const golden: GoldenModule = {
     ["settingsToAcpRow", [settings({ envNames: ["GEMINI_API_KEY", "GOOGLE_CLOUD_PROJECT"], authMethod: "api-key" })]],
     ["patchToAcpRow", [saved({})]],
     ["patchToAcpRow", [saved({ name: "Amp", args: ["--acp"], env: { AMP_API_KEY: "x" }, authMethod: "api-key" })]],
-    ["patchToAcpRow", [saved({ args: null, env: null, authMethod: null, name: null })]],
+    ["patchToAcpRow", [saved({ args: null, env: null, authMethod: null, name: null } as never)]],
     ["acpRowToPatch", [row({})]],
     ["acpRowToPatch", [row({ id: " gemini ", name: " Gemini CLI ", command: " gemini ", args: " --acp \n--yolo ", env: "GEMINI_API_KEY=abc\n \n=x\nBARE", authMethod: " api-key " })]],
     ["acpRowToPatch", [row({ args: "\n\n", env: "A=1\nB=" })]],
