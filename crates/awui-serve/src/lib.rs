@@ -142,34 +142,42 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         if id.starts_with("fake") {
             return Some(Arc::new(FakeAdapter::new(Some(id), Some(id))));
         }
+        let launch = config.launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch);
         if id == "claude" {
-            return Some(Arc::new(ClaudeAdapter::new()));
+            return Some(Arc::new(ClaudeAdapter::with_launch(launch)));
         }
         if id == "codex" {
-            return Some(Arc::new(CodexAdapter::new()));
+            return Some(Arc::new(CodexAdapter::with_launch(launch)));
         }
         if id == "pi" || id == "omp" {
             // `omp` speaks Pi's own RPC; the id is what a chat and its session are filed under.
-            let program = std::env::var("PI_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| id.to_string());
-            let mut adapter = PiAdapter::new();
-            adapter.id = id.to_string();
-            adapter.display_name = if id == "pi" { "Pi".to_string() } else { "omp".to_string() };
-            adapter.program = program;
-            return Some(Arc::new(adapter));
+            return Some(Arc::new(PiAdapter::with_launch(id, launch)));
         }
         if id == "hermes" {
-            return Some(Arc::new(HermesAdapter::new()));
+            return Some(Arc::new(HermesAdapter::with_launch(launch)));
         }
         if id == "dsh" {
-            let program = std::env::var("DSH_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "dsh".to_string());
-            return Some(Arc::new(AcpAdapter { id: "dsh".to_string(), display_name: "DeepSeek Harness".to_string(), program, args: vec!["--profile".to_string(), "acp".to_string()], env: Vec::new() }));
+            let program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| "dsh".to_string());
+            let mut args = vec!["--profile".to_string(), "acp".to_string()];
+            args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
+            return Some(Arc::new(AcpAdapter { id: "dsh".to_string(), display_name: "DeepSeek Harness".to_string(), program, args, env: launch.map(|launch| launch.env.0.clone()).unwrap_or_default() }));
         }
         if id == "grok" {
-            let program = std::env::var("GROK_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "grok".to_string());
-            return Some(Arc::new(AcpAdapter { id: "grok".to_string(), display_name: "Grok Build".to_string(), program, args: vec!["agent".to_string(), "--no-leader".to_string(), "stdio".to_string()], env: vec![("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())] }));
+            let program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| "grok".to_string());
+            // The agent and leader choices frame the user's arguments; stdio remains the final mode.
+            let mut args = vec!["agent".to_string(), "--no-leader".to_string()];
+            args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
+            args.push("stdio".to_string());
+            let mut env = vec![("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())];
+            if let Some(launch) = launch {
+                for (name, value) in &launch.env.0 {
+                    if let Some(existing) = env.iter_mut().find(|(own, _)| own == name) { existing.1 = value.clone(); } else { env.push((name.clone(), value.clone())); }
+                }
+            }
+            return Some(Arc::new(AcpAdapter { id: "grok".to_string(), display_name: "Grok Build".to_string(), program, args, env }));
         }
         if id == "opencode" {
-            return Some(Arc::new(awui_harness::opencode::OpenCodeAdapter::new()));
+            return Some(Arc::new(awui_harness::opencode::OpenCodeAdapter::with_launch(launch)));
         }
         None
     }).collect();

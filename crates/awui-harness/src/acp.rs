@@ -238,7 +238,7 @@ impl Adapter for AcpAdapter {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cwd_owned = cwd.to_string_lossy().to_string();
         let resume_owned = resume.map(str::to_string);
-        match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &self.env) {
+        match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &crate::launch::child_env(&self.env)) {
             Ok((client, mut updates)) => {
                 let chat = AcpChat {
                     client: Arc::clone(&client),

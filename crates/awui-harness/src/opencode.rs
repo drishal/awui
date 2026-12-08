@@ -64,11 +64,21 @@ pub struct OpenCodeAdapter {
     pub display_name: String,
     pub program: String,
     connection: Arc<Mutex<Option<Connection>>>,
+    env: awui_core::user_config::EnvMap,
 }
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         let program = std::env::var("OPENCODE_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "opencode".to_string());
-        Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, connection: Arc::new(Mutex::new(None)) }
+        Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, connection: Arc::new(Mutex::new(None)), env: Default::default() }
+    }
+    /// One shared server takes command and environment, but no per-chat argument list.
+    pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> Self {
+        let mut adapter = Self::new();
+        if let Some(launch) = launch {
+            if let Some(command) = &launch.command { adapter.program = command.clone(); }
+            adapter.env = launch.env.clone();
+        }
+        adapter
     }
     /// The one OpenCode server, attached or started once. A blank server never
     /// hides the error: it refuses catalogs and no chat pretends to be working.
@@ -85,10 +95,11 @@ impl OpenCodeAdapter {
         // OpenCode reports its bound address on stdout. `--port 0` lets the OS
         // choose it; the fixture also ignores arbitrary numeric port arguments.
         let password = format!("awui-{}",std::process::id());
-        let mut child = Command::new(&self.program)
-            .args(["serve","--hostname","127.0.0.1","--port","0"])
-            .current_dir(cwd).env("OPENCODE_SERVER_PASSWORD",&password)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut command = Command::new(&self.program);
+        command.args(["serve","--hostname","127.0.0.1","--port","0"])
+            .current_dir(cwd).env_clear().envs(crate::launch::child_env(&self.env.0)).env("OPENCODE_SERVER_PASSWORD",&password)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().ok()?;
         let mut stdout = child.stdout.take()?;
         let (reported, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

@@ -77,19 +77,20 @@ pub struct DoctorInput {
     pub port: PortProbe,
 }
 
-/// Environment-selected harness executables match the Rust adapters' launch paths.
-fn harness_probes(config: &ServerConfig, env: &Env) -> Vec<HarnessProbe> {
-    let variable = |name: &str| env.get(name).map(str::to_string).filter(|value| !value.is_empty());
-
+/// The same effective programs the resolved adapters use, including config.yml's launch blocks.
+fn harness_probes(config: &ServerConfig, _env: &Env) -> Vec<HarnessProbe> {
+    let program = |id: &str, fallback: &str| {
+        config.launch.iter().find(|(name, _)| name == id).and_then(|(_, launch)| launch.command.clone()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(fallback))
+    };
     let mut probes = Vec::new();
     for id in &config.harnesses {
         let (display_name, program, args, directory) = match id.as_str() {
             "pi" | "omp" => {
-                let program = variable("PI_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(id));
+                let program = program(id, id);
                 (if id == "pi" { "Pi" } else { "omp" }, program, vec!["--version".to_string()], None)
             }
             "hermes" => {
-                let program = variable("HERMES_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("hermes"));
+                let program = program("hermes", "hermes");
                 if program.file_name().is_some_and(|name| name == "hermes") {
                     ("Hermes", program, vec!["--version".to_string()], None)
                 } else {
@@ -98,26 +99,11 @@ fn harness_probes(config: &ServerConfig, env: &Env) -> Vec<HarnessProbe> {
                     ("Hermes", program, vec!["-c".to_string(), "import importlib.metadata; print(importlib.metadata.version('hermes-agent'))".to_string()], Some(directory))
                 }
             }
-            "claude" => {
-                let program = env.get("CLAUDE_BIN").map(str::to_string).filter(|value| !value.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("claude"));
-                ("Claude Code", program, vec!["--version".to_string()], None)
-            }
-            "codex" => {
-                let program = variable("CODEX_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("codex"));
-                ("Codex", program, vec!["--version".to_string()], None)
-            }
-            "opencode" => {
-                let program = variable("OPENCODE_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("opencode"));
-                ("OpenCode", program, vec!["--version".to_string()], None)
-            }
-            "grok" => {
-                let program = variable("GROK_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("grok"));
-                ("Grok Build", program, vec!["--version".to_string()], None)
-            }
-            "dsh" => {
-                let program = variable("DSH_BIN").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dsh"));
-                ("DeepSeek Harness", program, vec!["--version".to_string()], None)
-            }
+            "claude" => ("Claude Code", program("claude", "claude"), vec!["--version".to_string()], None),
+            "codex" => ("Codex", program("codex", "codex"), vec!["--version".to_string()], None),
+            "opencode" => ("OpenCode", program("opencode", "opencode"), vec!["--version".to_string()], None),
+            "grok" => ("Grok Build", program("grok", "grok"), vec!["--version".to_string()], None),
+            "dsh" => ("DeepSeek Harness", program("dsh", "dsh"), vec!["--version".to_string()], None),
             "awui" => ("Awui (read-only chat harness)", PathBuf::from("pi"), vec!["--version".to_string()], None),
             // Selected stand-ins need no executable, model, or subprocess.
             _ if id.starts_with("fake") => ("Fake harness", PathBuf::new(), Vec::new(), None),

@@ -87,6 +87,9 @@ pub struct HermesAdapter {
     pub display_name: String,
     pub program: String,
     pub args: Vec<String>,
+    env: awui_core::user_config::EnvMap,
+    /// Test parity with TS's `options.command`: a full child argv, not a launcher lookup.
+    direct: bool,
 }
 
 impl HermesAdapter {
@@ -98,7 +101,22 @@ impl HermesAdapter {
             display_name: "Hermes".to_string(),
             program,
             args: vec!["-m".to_string(), "tui_gateway.entry".to_string()],
+            env: Default::default(),
+            direct: false,
         }
+    }
+    /// HERMES_PYTHON remains an explicit interpreter override; otherwise config.yml's or
+    /// HERMES_BIN's launcher is used, while Python's flag belongs only to that fallback.
+    pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> HermesAdapter {
+        let mut adapter = HermesAdapter::new();
+        if std::env::var("HERMES_PYTHON").ok().filter(|value| !value.trim().is_empty()).is_none()
+            && let Some(command) = launch.and_then(|launch| launch.command.clone())
+        {
+            // `HermesAdapter`'s saved launcher is the actual command file, not a Python flag consumer.
+            if !adapter.direct { adapter.args.clear(); }
+            adapter.program = command;
+        }
+        adapter
     }
 }
 
@@ -143,7 +161,7 @@ impl Adapter for HermesAdapter {
     fn open(&self, _resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
         let cwd_owned = cwd.to_string_lossy().to_string();
-        match RpcClient::spawn(&self.program, &self.args, cwd) {
+        match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &crate::launch::child_env(&self.env.0)) {
             Ok((client, mut incoming)) => {
                 let chat = HermesChat {
                     client: Arc::clone(&client),
@@ -372,6 +390,37 @@ mod tests {
             vec![HarnessEvent::Settled]
         );
     }
+    #[tokio::test]
+    async fn the_saved_launcher_does_not_receive_the_python_module_flag() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = scratch();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-hermes.mjs");
+        if !fixture.exists() { return; }
+        let capture = scratch.path.join("hermes-launcher.mjs");
+        std::fs::copy(&fixture, &capture).unwrap();
+        std::fs::set_permissions(&capture, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let state = scratch.path.join("state.json");
+        let launch = awui_core::user_config::LaunchSetting {
+            command: Some(capture.to_string_lossy().to_string()),
+            args: vec!["forbidden".to_string()],
+            env: awui_core::user_config::EnvMap(vec![("FAKE_HERMES_STATE".to_string(), state.to_string_lossy().to_string())]),
+        };
+        let mut adapter = HermesAdapter::with_launch(Some(&launch));
+        // Hermes takes no launch env; this fixture's recorder is configured as it is elsewhere.
+        adapter.env = launch.env.clone();
+        let (chat, mut events) = adapter.open(None, &scratch.path);
+        let deadline = std::time::Duration::from_secs(5);
+        tokio::time::timeout(deadline, async {
+            while let Some(event) = events.recv().await {
+                if matches!(event, HarnessEvent::Session { .. }) { break; }
+            }
+        }).await.expect("launcher did not create a session");
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        let args = &parsed["spawns"][0]["args"];
+        assert!(args.as_array().unwrap().is_empty(), "a saved launcher never gets Python's or config's arguments: {args}");
+        chat.stop();
+    }
+
 
     /// The stand-in the reference's own tests use, driven through the registry.
     #[tokio::test]
@@ -387,7 +436,7 @@ mod tests {
             id: "hermes".to_string(),
             display_name: "Hermes".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string()],
+            args: vec![fixture.to_string_lossy().to_string()], env: Default::default(), direct: true,
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {

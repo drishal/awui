@@ -93,6 +93,7 @@ pub struct CodexAdapter {
     pub display_name: String,
     pub program: String,
     pub args: Vec<String>,
+    env: awui_core::user_config::EnvMap,
 }
 
 impl CodexAdapter {
@@ -104,7 +105,19 @@ impl CodexAdapter {
             display_name: "Codex".to_string(),
             program,
             args: vec!["app-server".to_string()],
+            env: Default::default(),
         }
+    }
+
+    /// `app-server` is fixed; the configured arguments follow it, as the reference's do.
+    pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> CodexAdapter {
+        let mut adapter = CodexAdapter::new();
+        if let Some(launch) = launch {
+            if let Some(command) = &launch.command { adapter.program = command.clone(); }
+            adapter.args.extend(launch.args.clone());
+            adapter.env = launch.env.clone();
+        }
+        adapter
     }
 }
 
@@ -149,7 +162,7 @@ impl Adapter for CodexAdapter {
     fn open(&self, _resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cwd_owned = cwd.to_string_lossy().to_string();
-        match RpcClient::spawn(&self.program, &self.args, cwd) {
+        match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &crate::launch::child_env(&self.env.0)) {
             Ok((client, mut incoming)) => {
                 let chat = CodexChat {
                     client: Arc::clone(&client),
@@ -461,7 +474,7 @@ mod tests {
             id: "codex".to_string(),
             display_name: "Codex".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()],
+            args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: Default::default(),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {

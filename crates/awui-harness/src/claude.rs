@@ -33,6 +33,10 @@ pub fn projects_root() -> Option<std::path::PathBuf> {
         .map(|dir| std::path::PathBuf::from(dir).join("projects"))
         .or_else(|| std::env::var("HOME").ok().map(|home| std::path::PathBuf::from(home).join(".claude/projects")))
 }
+/// The configured account wins for this adapter's reads, not only for its spawned children.
+fn projects_root_with(own: &awui_core::user_config::EnvMap) -> Option<std::path::PathBuf> {
+    own.0.iter().find(|(name, _)| name == "CLAUDE_CONFIG_DIR").map(|(_, dir)| std::path::PathBuf::from(dir).join("projects")).or_else(projects_root)
+}
 
 /// The Claude Code adapter, as far as a chat can use it: it spawns the CLI (or a stand-in that
 /// speaks its protocol) and hands its frames to the registry.
@@ -46,6 +50,7 @@ pub struct ClaudeAdapter {
     pub program: String,
     /// What goes before the per-chat arguments (a script path, for that test).
     pub prefix: Vec<String>,
+    env: awui_core::user_config::EnvMap,
 }
 
 impl ClaudeAdapter {
@@ -56,7 +61,18 @@ impl ClaudeAdapter {
             display_name: "Claude Code".to_string(),
             program: "claude".to_string(),
             prefix: Vec::new(),
+            env: Default::default(),
         }
+    }
+    /// Keep the fixture's prefix at the front; configured arguments precede the per-chat protocol arguments.
+    pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> ClaudeAdapter {
+        let mut adapter = ClaudeAdapter::new();
+        if let Some(launch) = launch {
+            if let Some(command) = &launch.command { adapter.program = command.clone(); }
+            adapter.prefix.extend(launch.args.clone());
+            adapter.env = launch.env.clone();
+        }
+        adapter
     }
 }
 
@@ -103,7 +119,7 @@ impl Adapter for ClaudeAdapter {
     }
     /// Claude Code keeps its sessions under `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`.
     fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
-        let Some(root) = projects_root() else { return Vec::new() };
+        let Some(root) = projects_root_with(&self.env) else { return Vec::new() };
         crate::claude_sessions::list_recent_sessions(&root, roots, limit)
             .into_iter()
             .map(|session| crate::types::SessionRow {
@@ -116,7 +132,7 @@ impl Adapter for ClaudeAdapter {
     }
     /// The session's own file, folded into items.
     fn history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
-        let Some(root) = projects_root() else { return Vec::new() };
+        let Some(root) = projects_root_with(&self.env) else { return Vec::new() };
         // The store's folder for a cwd; a session that ran elsewhere is not this folder's.
         let file = root
             .join(crate::claude_sessions::project_dir_name(&cwd.to_string_lossy()))
@@ -141,7 +157,14 @@ impl Adapter for ClaudeAdapter {
         } else {
             argv.extend(args(&session, "default"));
         }
-        match ClaudeChild::spawn(&self.program, &argv, cwd) {
+        let mut env = crate::launch::child_env(&self.env.0);
+        // A parent Claude session's markers are not this child's identity. Own variables still win.
+        env.retain(|(name, _)| !matches!(name.as_str(), "CLAUDECODE" | "CLAUDE_CODE_ENTRYPOINT"));
+        env.push(("CLAUDE_CODE_ENTRYPOINT".to_string(), "awui".to_string()));
+        if !env.iter().any(|(name, value)| name == "ENABLE_TOOL_SEARCH" && !value.trim().is_empty()) {
+            env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
+        }
+        match ClaudeChild::spawn_with_env(&self.program, &argv, cwd, &env) {
             Ok(child) => {
                 let (io, lines) = child.split();
                 let events = tx.clone();
@@ -670,9 +693,16 @@ impl Drop for ClaudeIo {
 impl ClaudeChild {
     /// Spawn the CLI (or a stand-in that speaks its protocol) in `cwd`.
     pub fn spawn(program: &str, program_args: &[String], cwd: &std::path::Path) -> std::io::Result<ClaudeChild> {
+        Self::spawn_with_env(program, program_args, cwd, &[])
+    }
+
+    /// The same child with the harness's configured variables laid over the server's inherited environment.
+    pub fn spawn_with_env(program: &str, program_args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> std::io::Result<ClaudeChild> {
         let mut child = Command::new(program)
             .args(program_args)
             .current_dir(cwd)
+            .env_clear()
+            .envs(crate::launch::child_env(env))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -828,7 +858,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()],
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&dir));
@@ -905,7 +935,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()],
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&scratch.path));
@@ -943,7 +973,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()],
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&dir));
@@ -984,7 +1014,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()],
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&dir));

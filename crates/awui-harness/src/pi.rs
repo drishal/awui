@@ -92,6 +92,7 @@ pub struct PiAdapter {
     pub display_name: String,
     pub program: String,
     pub args: Vec<String>,
+    env: awui_core::user_config::EnvMap,
 }
 
 impl PiAdapter {
@@ -103,7 +104,82 @@ impl PiAdapter {
             display_name: "Pi".to_string(),
             program,
             args: vec!["--mode".to_string(), "rpc".to_string()],
+            env: Default::default(),
         }
+    }
+
+    /// Build an adapter from the resolved `harnesses.<id>` launch. Env overrides have already won.
+    pub fn with_launch(id: &str, launch: Option<&awui_core::user_config::LaunchSetting>) -> PiAdapter {
+        let mut adapter = PiAdapter::new();
+        adapter.id = id.to_string();
+        adapter.display_name = if id == "pi" { "Pi".to_string() } else { "omp".to_string() };
+        adapter.program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| id.to_string());
+        // Configured arguments follow the mode Pi requires; later resume arguments still belong to the session.
+        adapter.env = launch.map(|launch| launch.env.clone()).unwrap_or_default();
+        adapter.args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
+        adapter
+    }
+
+    /// The session store an own variable selects; without one, the server's environment applies.
+    fn session_root(&self) -> Option<std::path::PathBuf> {
+        let own = |name: &str| self.own(name).or_else(|| std::env::var(name).ok()).filter(|value| !value.is_empty());
+        if self.id == "omp" {
+            if let Some(dir) = own("OMP_SESSION_DIR") {
+                return Some(std::path::PathBuf::from(dir));
+            }
+            if let Some(dir) = own("OMP_AGENT_DIR") {
+                return Some(std::path::PathBuf::from(dir).join("sessions"));
+            }
+            // The server's Pi directories never select an OMP account.
+            return std::env::var("HOME").ok().map(|home| std::path::PathBuf::from(home).join(".omp/agent/sessions"));
+        }
+        if let Some(dir) = own("PI_CODING_AGENT_SESSION_DIR") {
+            return Some(std::path::PathBuf::from(dir));
+        }
+        if let Some(dir) = own("PI_CODING_AGENT_DIR") {
+            return Some(std::path::PathBuf::from(dir).join("sessions"));
+        }
+        std::env::var("HOME").ok().map(|home| std::path::PathBuf::from(home).join(".pi/agent/sessions"))
+    }
+
+    /// A launch's own arguments precede the server's session choice. Tools are always last, too.
+    fn spawn_args(&self, cwd: &std::path::Path) -> Vec<String> {
+        let (mut args, mut tools) = (self.args.clone(), Vec::new());
+        if let Some(at) = args.iter().position(|arg| matches!(arg.as_str(), "--tools" | "--session-dir")) {
+            tools.extend(args.drain(at..));
+        }
+        if let Some(dir) = self.session_override(cwd) {
+            args.push("--session-dir".to_string());
+            args.push(dir.to_string_lossy().to_string());
+        }
+        args.extend(tools);
+        args
+    }
+
+    fn own(&self, name: &str) -> Option<String> {
+        self.env.0.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()).filter(|value| !value.is_empty())
+    }
+
+    fn session_override(&self, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
+        if let Some(dir) = self.own("PI_CODING_AGENT_SESSION_DIR").or_else(|| self.own("OMP_SESSION_DIR")) { return Some(std::path::PathBuf::from(dir)); }
+        let agent = self.own("PI_CODING_AGENT_DIR").or_else(|| self.own("OMP_AGENT_DIR")).unwrap_or_else(|| {
+            if self.id == "omp" { "~/.omp/agent".to_string() } else { "~/.pi/agent".to_string() }
+        });
+        crate::launch::session_dir(cwd, Some(&agent))
+    }
+
+    /// Environment adjustments that omp makes beyond the saved map are for its children alone.
+    fn spawn_env(&self, cwd: &std::path::Path) -> Vec<(String, String)> {
+        let mut own: Vec<(String, String)> = self.env.0.clone().into_iter().filter(|(name, _)| if self.id == "omp" { !matches!(name.as_str(), "OMP_AGENT_DIR" | "OMP_SESSION_DIR") } else { name != "PI_CODING_AGENT_SESSION_DIR" }).collect();
+        if self.id == "omp" {
+            for (omp, pi) in [("OMP_AGENT_DIR", "PI_CODING_AGENT_DIR"), ("OMP_SESSION_DIR", "PI_CODING_AGENT_SESSION_DIR")] {
+                if let Some(value) = self.own(omp) { own.push((pi.to_string(), value)); }
+            }
+        }
+        if let Some(dir) = self.session_override(cwd) {
+            own.push(("PI_CODING_AGENT_SESSION_DIR".to_string(), dir.to_string_lossy().to_string()));
+        }
+        crate::launch::child_env(&own)
     }
 }
 
@@ -144,8 +220,7 @@ impl Adapter for PiAdapter {
     }
     /// One session's own file, folded into items, so opening it shows its conversation.
     fn history(&self, _cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
-        let Some(home) = std::env::var("HOME").ok() else { return Vec::new() };
-        let root = std::path::PathBuf::from(home).join(".pi/agent/sessions");
+        let Some(root) = self.session_root() else { return Vec::new() };
         let Some(file) = crate::pi_sessions::session_file(&root, native_id) else { return Vec::new() };
         match std::fs::read_to_string(&file) {
             Ok(text) => crate::pi_sessions::session_items(&text),
@@ -154,8 +229,7 @@ impl Adapter for PiAdapter {
     }
     /// Pi keeps its sessions under `~/.pi/agent/sessions/--<dashed cwd>--/`.
     fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
-        let Some(home) = std::env::var("HOME").ok() else { return Vec::new() };
-        let root = std::path::PathBuf::from(home).join(".pi/agent/sessions");
+        let Some(root) = self.session_root() else { return Vec::new() };
         crate::pi_sessions::list_recent_sessions(&root, roots, limit)
             .into_iter()
             .map(|session| SessionRow {
@@ -170,10 +244,9 @@ impl Adapter for PiAdapter {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
         // A resumed session is named to the CLI, so the chat continues that conversation rather
         // than starting a new one beside it.
-        let mut args = self.args.clone();
+        let mut args = self.spawn_args(cwd);
         if let Some(id) = resume {
-            let home = std::env::var("HOME").unwrap_or_default();
-            let root = std::path::PathBuf::from(&home).join(".pi/agent/sessions");
+            let root = self.session_root().unwrap_or_default();
             let file = crate::pi_sessions::session_file(&root, id);
             args.push("--session".to_string());
             args.push(match file {
@@ -181,10 +254,9 @@ impl Adapter for PiAdapter {
                 None => id.to_string(),
             });
         }
-        let mut child = match Command::new(&self.program)
-            .args(&args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
+        let mut command = Command::new(&self.program);
+        command.args(&args).current_dir(cwd).env_clear().envs(self.spawn_env(cwd));
+        let mut child = match command.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -447,7 +519,60 @@ mod tests {
         assert_eq!(fold_record(&serde_json::json!({ "type": "agent_settled", "aborted": false }), &session, &streamed), vec![HarnessEvent::Settled]);
     }
 
+    #[test]
+    fn an_omp_launch_maps_only_its_directories_and_session_args_come_last() {
+        let launch = awui_core::user_config::LaunchSetting {
+            command: Some("node".to_string()),
+            args: vec!["fake-pi.mjs".to_string(), "--extra".to_string(), "--tools".to_string(), "test-only".to_string()],
+            env: awui_core::user_config::EnvMap(vec![
+                ("OMP_AGENT_DIR".to_string(), "/test/agent".to_string()),
+                ("OMP_SESSION_DIR".to_string(), "/test/omp-sessions".to_string()),
+                ("FAKE_CAPTURE".to_string(), "ok".to_string()),
+                ("AWUI_RENDER_TOKEN".to_string(), "server-only".to_string()),
+            ]),
+        };
+        let adapter = PiAdapter::with_launch("omp", Some(&launch));
+        let dir = adapter.session_override(std::path::Path::new("/test/project")).unwrap();
+        assert_eq!(dir, std::path::PathBuf::from("/test/omp-sessions"));
+        let args = adapter.spawn_args(std::path::Path::new("/test/project"));
+        assert!(args.starts_with(&["--mode".to_string(), "rpc".to_string(), "fake-pi.mjs".to_string(), "--extra".to_string()]));
+        assert!(args.ends_with(&["--tools".to_string(), "test-only".to_string()]));
+        let at = args.iter().position(|arg| arg == "--session-dir").unwrap();
+        assert_eq!(args[at - 1], "--extra");
+        assert_eq!(args[at + 1], "/test/omp-sessions");
+        let env = adapter.spawn_env(std::path::Path::new("/test/project"));
+        assert!(env.iter().any(|(name, value)| name == "FAKE_CAPTURE" && value == "ok"));
+        assert!(!env.iter().any(|(name, _)| name == "AWUI_RENDER_TOKEN"));
+        assert!(env.iter().any(|(name, value)| name == "PI_CODING_AGENT_DIR" && value == "/test/agent"));
+        assert!(!env.iter().any(|(name, _)| matches!(name.as_str(), "OMP_AGENT_DIR" | "OMP_SESSION_DIR")));
+    }
+
     /// The real wire shape, against the stand-in: a whole run through the registry.
+    #[tokio::test]
+    async fn the_resolved_launch_reaches_a_real_pi_child() {
+        let scratch = scratch();
+        use std::os::unix::fs::PermissionsExt;
+        let capture = scratch.path.join("capture.sh");
+        let record = scratch.path.join("capture.json");
+        std::fs::write(&capture, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_OUT\"\nprintf '%s' \"$AWUI_LAUNCH_TEST\" >> \"$CAPTURE_OUT\"\n").unwrap();
+        std::fs::set_permissions(&capture, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let launch = awui_core::user_config::LaunchSetting {
+            command: Some(capture.to_string_lossy().to_string()),
+            args: vec!["--extra".to_string(), "two words".to_string()],
+            env: awui_core::user_config::EnvMap(vec![("CAPTURE_OUT".to_string(), record.to_string_lossy().to_string()), ("AWUI_LAUNCH_TEST".to_string(), "configured".to_string())]),
+        };
+        let adapter = PiAdapter::with_launch("pi", Some(&launch));
+        let (_chat, _events) = adapter.open(None, &scratch.path);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !record.exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let captured = std::fs::read_to_string(&record).unwrap();
+        assert!(captured.contains("--extra"));
+        assert!(captured.contains("two words"));
+        assert!(captured.contains("configured"));
+    }
+
     #[tokio::test]
     async fn the_scripted_cli_answers_a_run_through_the_chat() {
         use crate::chats::Chats;
@@ -461,7 +586,7 @@ mod tests {
             id: "pi".to_string(),
             display_name: "Pi".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string(), "--mode".to_string(), "rpc".to_string()],
+            args: vec![fixture.to_string_lossy().to_string(), "--mode".to_string(), "rpc".to_string()], env: Default::default(),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
@@ -501,7 +626,7 @@ mod tests {
             id: "pi".to_string(),
             display_name: "Pi".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string()],
+            args: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
