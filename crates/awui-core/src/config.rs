@@ -279,9 +279,10 @@ fn parse_port(raw: &str) -> Result<u16, ConfigError> {
         .trim()
         .parse()
         .map_err(|_| ConfigError("PORT must be an integer".to_string()))?;
-    if !(1024..=65535).contains(&number) {
+    // Zero is the embedding API's OS-assigned port; every public port keeps the schema's range.
+    if number != 0 && !(1024..=65535).contains(&number) {
         return Err(ConfigError(
-            "PORT must be between 1024 and 65535".to_string(),
+            "PORT must be 0 (OS-assigned) or between 1024 and 65535".to_string(),
         ));
     }
     Ok(number as u16)
@@ -471,16 +472,11 @@ mod tests {
     #[test]
     fn ports_are_checked_like_the_schema() {
         assert_eq!(parse_port("4783").unwrap(), 4783);
+        assert_eq!(parse_port("0").unwrap(), 0);
         assert_eq!(parse_port("x").unwrap_err().0, "PORT must be an integer");
         assert_eq!(parse_port("1.5").unwrap_err().0, "PORT must be an integer");
-        assert_eq!(
-            parse_port("70000").unwrap_err().0,
-            "PORT must be between 1024 and 65535"
-        );
-        assert_eq!(
-            parse_port("80").unwrap_err().0,
-            "PORT must be between 1024 and 65535"
-        );
+        assert_eq!(parse_port("70000").unwrap_err().0, "PORT must be 0 (OS-assigned) or between 1024 and 65535");
+        assert_eq!(parse_port("80").unwrap_err().0, "PORT must be 0 (OS-assigned) or between 1024 and 65535");
     }
 
     #[test]
