@@ -2287,7 +2287,7 @@ fn main() {
                     id: "r1".into(),
                     kind: model::RequestKind::Approval,
                     title: "Allow tool: read".into(),
-                    detail: "Reads files in this project".into(),
+                    detail: String::new(),
                     subject: "The fake agent wants to read README.md".into(),
                     waited: 2,
                     details: Vec::new(),

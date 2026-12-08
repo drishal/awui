@@ -763,6 +763,11 @@ pub fn request_card(s: &State, r: &Request) -> El {
         .gap(6.0)
         .child(head)
         .child(text(split.text.as_str()).font(theme::request_title()).color(th.text).wrap());
+    // What approving does, in one plain sentence under the headline (`.approval-consequence`); absent when the title
+    // does not name it, so a guess never stands in for the payload below.
+    if let (RequestKind::Approval, Some(said)) = (&r.kind, awui_view::approval_consequence::approval_consequence(r.title.lines().next().unwrap_or(""))) {
+        body = body.child(text(said).font(rune::TextStyle::new(12.5, 400.0).lh(18.0)).color(th.text_2).wrap());
+    }
     if !r.detail.is_empty() {
         body = body.child(text(r.detail.as_str()).font(theme::small()).color(th.muted).wrap());
     }
