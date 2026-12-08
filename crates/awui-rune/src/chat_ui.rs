@@ -224,7 +224,7 @@ fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
     match step {
         Step::Tool(call) => tool_row(s, t, p, call),
         Step::Thought { id, text: body, secs } => thought_row(s, id, body, *secs),
-        Step::Agents { id, title, runs } => agents_block(s, id, title, runs),
+        Step::Agents { id, title, runs, .. } => agents_block(s, id, title, runs),
         Step::Waiting { id, text: body } => waiting_row(s, id, body),
         Step::Settled { id, text: body, approved } => settled_row(s, id, body, *approved, i),
     }

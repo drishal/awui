@@ -100,7 +100,8 @@ pub fn panel(s: &State) -> El {
     let chapters = chapters(s);
     let agents = agent_rows(&s.turns);
     let asking = s.requests.len();
-    let idle = agents.is_empty() && asking == 0;
+    let jobs = awui_chat::model::background_jobs(&s.turns);
+    let idle = agents.is_empty() && asking == 0 && jobs.is_empty();
 
     let mut cards = col().key("context-cards").w_full().gap(6.0).growth(GrowthSpec::default());
     if chapters.len() >= 3 {
@@ -111,6 +112,9 @@ pub fn panel(s: &State) -> El {
     }
     if !agents.is_empty() {
         cards = cards.child(agents_card(s, &agents));
+    }
+    if !jobs.is_empty() {
+        cards = cards.child(jobs_card(s, &jobs));
     }
     if asking > 0 {
         cards = cards.child(questions_card(s, asking));
@@ -274,6 +278,31 @@ fn agents_card(s: &State, agents: &[AgentRow]) -> El {
     }
     let working = agents.iter().any(|a| !a.done);
     card(s, "agents", "Agents and lineage", Some(agents.len()), working.then_some(t.accent), rows)
+}
+
+/// Background jobs the agent left running: the command or task, how long it has gone or took, and its state at the end.
+fn jobs_card(s: &State, jobs: &[awui_chat::model::BackgroundJob]) -> El {
+    use awui_chat::model::{JobKind, JobStatus};
+    let t = &s.theme;
+    let mut rows = list();
+    for (i, j) in jobs.iter().take(8).enumerate() {
+        let (word, ink) = match j.status {
+            JobStatus::Running => ("Running", t.accent),
+            JobStatus::Done => ("Done", t.ok),
+            JobStatus::Failed => ("Failed", t.danger),
+            JobStatus::Stopped => ("Stopped", t.muted),
+        };
+        let title = j.title.as_deref().filter(|x| !x.is_empty()).unwrap_or(&j.label);
+        let kind = if j.kind == JobKind::Task { "Task" } else { "Command" };
+        let meta = match j.duration_ms {
+            Some(ms) => format!("{kind} · {}", crate::usage_ui::duration_words(ms)),
+            None => kind.to_string(),
+        };
+        let glyph = if j.kind == JobKind::Task { icons::AGENTS } else { icons::TERMINAL };
+        rows = rows.child(context_row(format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(status(word, ink)), false, t));
+    }
+    let running = jobs.iter().any(|j| j.status == JobStatus::Running);
+    card(s, "jobs", "Background jobs", Some(jobs.len()), running.then_some(t.accent), rows)
 }
 
 fn questions_card(s: &State, count: usize) -> El {

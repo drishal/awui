@@ -1209,6 +1209,11 @@ fn main() {
                         turns.insert(0, t);
                     }
                 }
+                for step in turns.iter_mut().filter_map(|t| t.process.as_mut()).flat_map(|p| p.steps.iter_mut()) {
+                    if let model::Step::Agents { jobs, .. } = step {
+                        *jobs = fixture::jobs();
+                    }
+                }
                 s.turns = turns;
                 s.requests.push(Request {
                     id: "r1".into(),

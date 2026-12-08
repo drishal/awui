@@ -46,6 +46,20 @@ pub fn dollars(cost: f64, priced: bool) -> String {
     }
 }
 
+/// "850ms", "12s", "3m 5s", "1h 2m": a job's span as the web's `duration` words it.
+pub fn duration_words(ms: u64) -> String {
+    let secs = ms / 1000;
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
 fn num(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
@@ -322,6 +336,11 @@ mod tests {
         assert_eq!(dollars(0.004, true), "<$0.01");
         assert_eq!(dollars(3.4, true), "$3.40");
         assert_eq!(dollars(3.4, false), "—");
+    }
+
+    #[test]
+    fn spans_read_in_the_largest_unit_two_deep() {
+        assert_eq!((duration_words(850), duration_words(12_000), duration_words(185_000), duration_words(3_720_000)), ("850ms".into(), "12s".into(), "3m 5s".into(), "1h 2m".into()));
     }
 
     #[test]

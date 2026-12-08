@@ -144,6 +144,28 @@ pub fn plain() -> Turn {
     }
 }
 
+/// Two background jobs the agent left running, and one that finished.
+pub fn jobs() -> Vec<crate::model::BackgroundJob> {
+    use crate::model::{BackgroundJob, JobKind, JobStatus};
+    let job = |id: &str, kind, status, label: &str, title: Option<&str>, ms| BackgroundJob {
+        id: id.into(),
+        kind,
+        status,
+        label: label.into(),
+        title: title.map(Into::into),
+        started_at: None,
+        ended_at: None,
+        duration_ms: ms,
+        exit_code: None,
+        output: None,
+    };
+    vec![
+        job("bg_1", JobKind::Shell, JobStatus::Running, "npm run dev", Some("Dev server"), Some(184_000)),
+        job("bg_2", JobKind::Task, JobStatus::Running, "scout", Some("Find where the server starts"), None),
+        job("bg_3", JobKind::Shell, JobStatus::Done, "cargo test --workspace", None, Some(41_000)),
+    ]
+}
+
 /// A delegation: two agents ran in parallel and both finished.
 pub fn agents() -> Turn {
     let steps = vec![
