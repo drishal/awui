@@ -61,7 +61,7 @@ pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
 pub const LEAVE: Curve = Curve::tween(0.16, EXIT);
 
 macro_rules! tokens {
-    ($($name:ident: $hex:literal,)*) => {
+    ($($name:ident: $hex:literal / $light:literal,)*) => {
         /// awui's dark palette, decoded once at startup. It is the whole documented token
         /// table; a screen uses a subset, so some fields are unread here.
         #[derive(Clone, Copy, Debug)]
@@ -75,32 +75,37 @@ macro_rules! tokens {
             pub fn dark() -> Theme {
                 Theme { $($name: hex_or($hex),)* }
             }
+
+            /// awui's light scheme (the `:root` base of `tokens.css`).
+            pub fn light() -> Theme {
+                Theme { $($name: hex_or($light),)* }
+            }
         }
     };
 }
 
 tokens! {
-    bg: "#0e1014",
-    surface: "#171a20",
-    surface_2: "#22262e",
-    border: "#313137",
-    control_border: "#67707a",
-    text: "#f5f6f7",
-    text_2: "#cfd3d6",
-    muted: "#979da6",
-    accent: "#7aaaff",
-    accent_fg: "#0f1115",
-    accent_hover: "#a3c4ff",
-    link: "#8ab6ff",
-    danger: "#f87171",
-    warn: "#f7ad31",
-    ok: "#4ed17e",
-    info: "#5ccfe6",
-    thinking: "#b69cff",
-    orange: "#fb923c",
-    selection: "#34415b",
-    inverse_bg: "#f5f6f7",
-    inverse_fg: "#141416",
+    bg: "#0e1014" / "#f2f3f6",
+    surface: "#171a20" / "#ffffff",
+    surface_2: "#22262e" / "#e8ecf1",
+    border: "#313137" / "#cfd6df",
+    control_border: "#67707a" / "#8a9099",
+    text: "#f5f6f7" / "#0f1115",
+    text_2: "#cfd3d6" / "#43454a",
+    muted: "#979da6" / "#61666b",
+    accent: "#7aaaff" / "#4176e6",
+    accent_fg: "#0f1115" / "#ffffff",
+    accent_hover: "#a3c4ff" / "#2f5fcc",
+    link: "#8ab6ff" / "#2f5fcc",
+    danger: "#f87171" / "#c81e1e",
+    warn: "#f7ad31" / "#b45309",
+    ok: "#4ed17e" / "#15803d",
+    info: "#5ccfe6" / "#0e7490",
+    thinking: "#b69cff" / "#6d4fc2",
+    orange: "#fb923c" / "#c2410c",
+    selection: "#34415b" / "#dbe7fd",
+    inverse_bg: "#f5f6f7" / "#141416",
+    inverse_fg: "#141416" / "#f5f6f7",
 }
 
 /// A token's sRGB hex, decoded. A malformed token is a programming error, so it panics loudly

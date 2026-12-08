@@ -142,7 +142,7 @@ struct State {
 
 impl State {
     fn new() -> State {
-        let theme = Theme::dark();
+        let theme = if std::env::args().any(|a| a == "--light") { Theme::light() } else { Theme::dark() };
         let kit = Kit::from_palette(PaletteSeed {
             bg: theme.bg,
             fg: theme.text,
@@ -539,7 +539,7 @@ fn main() {
                     rune_args.push(format!("{secs:.3}"));
                 }
             }
-            "--no-stream" | "--reduced-motion" | "--spike-panel" => {}
+            "--no-stream" | "--reduced-motion" | "--spike-panel" | "--light" => {}
             _ => rune_args.push(a.clone()),
         }
     }
