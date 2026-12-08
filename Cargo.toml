@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/awui-proto", "crates/awui-client", "crates/awui-chat", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-serve", "crates/awui-tui"]
+members = ["crates/awui-proto", "crates/awui-client", "crates/awui-chat", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-cli", "crates/awui-serve", "crates/awui-tui"]
 exclude = ["crates/spike-rune", "crates/spike-gpui"]
 
 [workspace.package]
@@ -16,6 +16,7 @@ awui-chat = { path = "crates/awui-chat" }
 awui-core = { path = "crates/awui-core" }
 awui-harness = { path = "crates/awui-harness" }
 awui-http = { path = "crates/awui-http" }
+awui-cli = { path = "crates/awui-cli" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path", "original-uri", "macros"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "time", "sync", "io-util", "process"] }
 tokio-stream = "0.1"

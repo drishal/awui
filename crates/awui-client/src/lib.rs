@@ -12,7 +12,7 @@ pub use stream::{
 };
 pub use types::{
     AgentInfo, AssistantItem, Bootstrap, BootstrapAuth, ChatConfig, ChatEvent, ChatItem,
-    ChatSnapshot, ChatStatus, ContextCategory, ContextPoint, ContextUsage, DiffLine, DiffStat,
+    ChatSnapshot, ChatStatus, Health, ResumeOptions, ContextCategory, ContextPoint, ContextUsage, DiffLine, DiffStat,
     HarnessCapabilities, HarnessStatus, ImageRef, InteractionAnswer, InteractionRequest, ModelInfo,
     NoticeItem, PermissionMode, QueueState, RequestItem, SessionSummary, SessionUsage,
     ServerTheme, SessionsOverview, Timestamp, TodoItem, ToolDiff, ToolItem, ToolResultFacts, ToolStatus,

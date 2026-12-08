@@ -3,6 +3,21 @@
 //! while tolerant scalars use defaults or `Value` for harness-specific extensions.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// The health response is identified by a present build field; it may be null without a built UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    pub ok: bool,
+    pub build: Option<String>,
+}
+
+/// The flags the server accepts when a native session becomes a live chat again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeOptions {
+    pub reclaim: bool,
+    pub ignore_herdr: bool,
+}
 use std::collections::BTreeMap;
 
 /// An epoch timestamp in milliseconds, or the time of an item's completion.

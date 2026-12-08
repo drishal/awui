@@ -1,3 +1,4 @@
+# Native blocking HTTP/SSE client shared by terminal and headless command surfaces.
 [package]
 name = "awui-client"
 version.workspace = true
@@ -10,3 +11,4 @@ ureq = { version = "3", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
+rand = "0.9"

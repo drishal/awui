@@ -38,6 +38,12 @@ const HELP: &str = "awui-serve — the awui web UI and API server
 
 Usage:
   awui-serve [flags]
+  awui-serve run|send|wait|chats|inspect|logs|attach [args]
+  awui-serve doctor [--json]
+  awui-serve install service [--print] [--force]
+  awui-serve uninstall service [--print] [--force]
+
+Maintenance commands drive no new server. `--help` after a headless command shows its grammar.
 
 Flags:
   --port <n>             Listen port (default 4783; env PORT)
@@ -52,6 +58,10 @@ mod embedded {
 }
 
 fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| awui_cli::is_subcommand(arg)) {
+        return std::process::ExitCode::from(awui_cli::run_from_process(&args, &awui_cli::CliOptions::from_process()));
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

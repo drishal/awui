@@ -1,0 +1,39 @@
+//! Top-level command routing, independent of the web server's listener lifecycle.
+//! Server flags remain awui-serve's own; these commands never inherit --port or
+//! --state-dir implicitly because that would make a client invocation ambiguous.
+use std::io::Write;
+
+use awui_core::config::Env;
+
+use crate::{CliContext, CliOptions};
+
+/// Extra options reserved for embedding callers; process dispatch uses CliOptions.
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    pub cli: CliOptions,
+}
+
+/// The server's no-argument startup remains untouched and no unknown word falls through to it.
+pub fn is_subcommand(command: &str) -> bool {
+    matches!(command, "run" | "send" | "wait" | "chats" | "inspect" | "logs" | "attach" | "doctor" | "install" | "uninstall")
+}
+
+/// Run a recognized command. Its exit code stays small and portable for std::process::ExitCode.
+pub fn run_command(
+    args: &[String],
+    env: &Env,
+    context: CliContext<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<u8, String> {
+    let Some(name) = args.first() else {
+        return Err("expected a CLI command".into());
+    };
+    let code = match name.as_str() {
+        "run" | "send" | "wait" | "chats" | "inspect" | "logs" | "attach" => crate::headless::run(args, env, context, out, err)?,
+        "doctor" => crate::doctor::run(&args[1..], env, out, err),
+        "install" | "uninstall" => crate::service::run(args, env, context.options, context.current_exe, out, err),
+        _ => return Err(format!("unknown command {name}")),
+    };
+    Ok(code)
+}

@@ -1,16 +1,18 @@
 //! Blocking JSON calls, with bounded bodies, explicit timeouts, and redacted credentials.
 //! Sends return accepted rather than settled: run output belongs to the SSE stream.
 //! The optional header is shared with streaming but never printed or returned to callers.
-use crate::types::{Bootstrap, ChatConfig, ChatSnapshot, InteractionAnswer, ServerTheme, SessionsOverview, Workspace};
+use crate::types::{Bootstrap, ChatConfig, ChatSnapshot, Health, InteractionAnswer, ResumeOptions, ServerTheme, SessionsOverview, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::Mutex;
 use std::time::Duration;
 use thiserror::Error;
-
 /// Largest JSON response this client retains before decoding it (16 MiB).
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const IDEMPOTENCY_HEADER: &str = "Idempotency-Key";
 
 /// A transport failure, a structured server refusal, or an invalid response.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -21,7 +23,7 @@ pub enum ClientError {
         code: String,
         message: String,
     },
-    #[error("transport failed: {0}")]
+    #[error("cannot reach the awui server: {0}")]
     Transport(String),
     #[error("response could not be decoded: {0}")]
     Decode(String),
@@ -99,6 +101,8 @@ impl ClientBuilder {
                 base,
                 header: self.header,
                 agent: config.into(),
+                // One mutating call keeps one key across a lost-answer retry; another body gets another.
+                keys: Mutex::<HashMap<String, String>>::new(HashMap::new()),
             }),
         })
     }
@@ -108,6 +112,7 @@ struct ClientInner {
     base: String,
     header: Option<ExtraHeader>,
     agent: ureq::Agent,
+    keys: Mutex<HashMap<String, String>>,
 }
 
 /// A cheap-to-clone connection-pool handle. It retains configured headers only for requests.
@@ -141,6 +146,11 @@ impl Client {
     }
 
     /// List projects and sessions, including live status and an approval's `asking` mark.
+    /// Confirm this is awui, not an unrelated program on the recorded port.
+    pub fn health(&self) -> Result<Health, ClientError> {
+        self.get_json("/api/health")
+    }
+
     pub fn sessions(&self) -> Result<SessionsOverview, ClientError> {
         self.get_json("/api/sessions")
     }
@@ -160,38 +170,83 @@ impl Client {
     pub fn theme(&self) -> Result<ServerTheme, ClientError> {
         self.get_json("/api/theme")
     }
+    /// A plain open carried no idempotency key; existing interactive callers keep that behavior.
     /// Open a project under the server's own roots and return its identity. This starts no harness.
     pub fn open_workspace(&self, path: &str) -> Result<Workspace, ClientError> {
         self.post_json("/api/workspaces/open", &json!({ "path": path }))
     }
 
+    /// Every change from a headless invocation carries a receipt, not only prompts.
+    pub fn open_workspace_with_key(&self, path: &str, idempotency_key: Option<&str>) -> Result<Workspace, ClientError> {
+        self.post_json_with_key("/api/workspaces/open", &json!({ "path": path }), idempotency_key)
+    }
+
+    /// The request identity includes its origin, matching a full-URL HTTP request.
+    pub fn open_workspace_with_key_at(&self, base: &str, path: &str, idempotency_key: Option<&str>) -> Result<Workspace, ClientError> {
+        let key = self.request(self.inner.agent.post(format!("{base}/api/workspaces/open")), idempotency_key)?;
+        let (status, bytes) = read_response(
+            key.header("Content-Type", "application/json").send(json_body(&json!({ "path": path }))?)
+        )?;
+        if !(200..300).contains(&status) {
+            return Err(server_error(status, &bytes));
+        }
+        serde_json::from_slice(&bytes).map_err(|error| ClientError::Decode(error.to_string()))
+    }
 
     /// Open a fake or real harness chat. Its model config can be patched afterwards.
-    pub fn create_chat(
+    pub fn create_chat(&self, harness_id: &str, workspace_id: &str) -> Result<ChatSnapshot, ClientError> {
+        self.create_chat_with(harness_id, workspace_id, None)
+    }
+
+    /// Supply a model at creation so the server's first harness start already uses it.
+    pub fn create_chat_with(
         &self,
         harness_id: &str,
         workspace_id: &str,
+        model: Option<&str>,
     ) -> Result<ChatSnapshot, ClientError> {
-        self.post_json(
-            "/api/chats",
-            &json!({ "harnessId": harness_id, "workspaceId": workspace_id }),
-        )
+        let mut body = json!({ "harnessId": harness_id, "workspaceId": workspace_id });
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
+        self.create_chat_with_key(&body, None)
     }
 
-    /// Open a chat on a session that has no live chat: the server resumes it in its harness (the session's own
-    /// file stays the only transcript). This starts the harness, so callers do it on an explicit choice.
+    /// The same creation request with the CLI's idempotency receipt.
+    pub fn create_chat_with_key(&self, body: &Value, key: Option<&str>) -> Result<ChatSnapshot, ClientError> {
+        self.post_json_with_key("/api/chats", body, key)
+    }
+
+    /// Resume without optional lease flags, as the terminal clients do.
     pub fn resume_chat(
         &self,
         harness_id: &str,
         workspace_id: &str,
         session_id: &str,
     ) -> Result<ChatSnapshot, ClientError> {
-        self.post_json(
-            "/api/chats/resume",
-            &json!({ "harnessId": harness_id, "workspaceId": workspace_id, "sessionId": session_id }),
-        )
+        self.resume_chat_with(harness_id, workspace_id, session_id, &ResumeOptions::default(), None)
     }
 
+    /// Reclaim a native lease or ignore herdr only when the command explicitly asks.
+    pub fn resume_chat_with(
+        &self,
+        harness_id: &str,
+        workspace_id: &str,
+        session_id: &str,
+        options: &ResumeOptions,
+        idempotency_key: Option<&str>,
+    ) -> Result<ChatSnapshot, ClientError> {
+        let mut body = json!({ "harnessId": harness_id, "workspaceId": workspace_id, "sessionId": session_id });
+        if options.reclaim {
+            body["reclaim"] = json!(true);
+        }
+        if options.ignore_herdr {
+            body["ignoreHerdr"] = json!(true);
+        }
+        self.post_json_with_key("/api/chats/resume", &body, idempotency_key)
+    }
+
+    /// Accept a normal prompt. Any 2xx answers success; the run settles only through a status event.
     /// Read a complete chat, including its items and the stream cursor to subscribe after.
     pub fn get_chat(&self, chat_id: &str) -> Result<ChatSnapshot, ClientError> {
         self.get_json(&format!("/api/chats/{}", path_segment(chat_id)))
@@ -342,6 +397,20 @@ impl Client {
         )
     }
 
+    fn post_json_with_key<T: serde::de::DeserializeOwned, B: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &B,
+        key: Option<&str>,
+    ) -> Result<T, ClientError> {
+        let request = self.request(self.inner.agent.post(self.url(path)), key)?;
+        self.decode(
+            request
+                .header("Content-Type", "application/json")
+                .send(json_body(body)?),
+        )
+    }
+
     fn post_json<T: serde::de::DeserializeOwned, B: Serialize + ?Sized>(
         &self,
         path: &str,
@@ -396,8 +465,8 @@ impl Client {
             request = request.header(&header.name, &header.value);
         }
         if let Some(key) = key {
-            validate_header("Idempotency-Key", key)?;
-            request = request.header("Idempotency-Key", key);
+            validate_header(IDEMPOTENCY_HEADER, key)?;
+            request = request.header(IDEMPOTENCY_HEADER, key);
         }
         Ok(request)
     }
@@ -423,6 +492,30 @@ impl Client {
         } else {
             Err(server_error(status, &bytes))
         }
+    }
+    /// A receipt derives from the complete request, so a retry cannot repeat another body or route.
+    pub fn idempotency_key(&self, method: &str, route: &str, body: &Value) -> Result<String, ClientError> {
+        let serialized = json_body(body)?;
+        let request_id = format!("{method} {route} {serialized}");
+        if let Some(key) = self.inner.keys.lock().map_err(|_| ClientError::Transport("idempotency receipt lock failed".into()))?.get(&request_id) {
+            return Ok(key.clone());
+        }
+        let bytes: [u8; 16] = rand::random();
+        let mut key = String::with_capacity(36);
+        for (index, byte) in bytes.iter().enumerate() {
+            // UUID versions and variants keep the receipt familiar without sharing chat ids.
+            let value = match index {
+                6 => (byte & 0x0f) | 0x40,
+                8 => (byte & 0x3f) | 0x80,
+                _ => *byte,
+            };
+            key.push_str(&format!("{value:02x}"));
+            if matches!(index, 3 | 5 | 7 | 9) {
+                key.push('-');
+            }
+        }
+        self.inner.keys.lock().map_err(|_| ClientError::Transport("idempotency receipt lock failed".into()))?.insert(request_id, key.clone());
+        Ok(key)
     }
 }
 
