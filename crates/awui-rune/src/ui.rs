@@ -203,29 +203,32 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .child(stage(s, layer))
 }
 
-/// "Scroll to end": a small card in the scrim, above the composer, shown while the transcript is scrolled away from its end.
-fn end_pill(s: &State, y: f32) -> El {
+/// "Jump to latest" (`.jump`): a 32 px round button at the right, outside the chat column when there is room, floating 8 px
+/// above the dock's first card in the band's solid part. It rises in on the spring and sinks out quickly, and shows only
+/// while the transcript is scrolled away from its end.
+fn jump(s: &State, stage_w: f32, y: f32) -> El {
     let t = &s.theme;
-    let pill = row()
-        .key("end-pill")
+    let right = ((stage_w - CHAT_COL) / 2.0 - 42.0).max(8.0);
+    let button = el()
+        .key("jump")
         .role("button")
-        .label("Scroll to end")
+        .label("Jump to latest")
         .focusable(true)
-        .h(28.0)
-        .px(12.0)
-        .gap(6.0)
-        .radius(14.0)
-        .center_y()
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .center()
         .fill(t.card())
         .border(1.0, t.hairline_strong())
+        .outline(4.0, 0.0, t.bg)
         .shadow(4.0, 14.0, Color::p3(0.0, 0.0, 0.0).alpha(0.35))
         .hover(t.raised())
-        .transition(Transition::opacity())
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .on_press_tx(|_s: &mut State, tx: &mut rune::Tx| tx.scroll_to_bottom("transcript"))
-        .child(icon("end-arrow", icons::CHEVRON_DOWN, 12.0, t.text_2))
-        .child(text("Scroll to end").font(theme::small()).color(t.text_2));
-    col().key("end-pill-wrap").absolute(0.0, y).w_full().items_center().child(crate::ripple::on(pill, "end-pill", 14.0, t.text, 0.12))
+        .child(icon("jump-arrow", icons::CHEVRON_DOWN, 14.0, t.text_2));
+    el().key("jump-wrap")
+        .absolute((stage_w - right - 32.0).max(0.0), y)
+        .transition(Transition::offset(0.0, 14.0).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .child(crate::ripple::on(button, "jump", 16.0, t.text, 0.12))
 }
 
 /// What the dock is assumed to measure until the first layout has told us (the composer with nothing above it).
@@ -245,7 +248,8 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
         stage = stage.child(find);
     }
     if s.scrolled_up {
-        stage = stage.child(end_pill(s, top + crate::composer_ui::FADE_H));
+        let stage_w = rune::memo::layout_with("stage", |r| r[2]).unwrap_or(1000.0);
+        stage = stage.child(jump(s, stage_w, top + crate::composer_ui::SCRIM_H - 32.0 - 8.0));
     }
     stage
 }

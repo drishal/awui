@@ -9,17 +9,21 @@
 //! the transcript (matched geometry), so the person sees which prompt was taken.
 
 use crate::icons::Glyph;
-use rune::{Color, Drag, El, GrowthSpec, LineCap, Path, Phase, Shape, Transition, col, el, row, text};
+use rune::{Color, Drag, El, GrowthSpec, LineCap, Path, Phase, Shape, TextStyle, Transition, col, el, row, text};
 use rune_kit::TextInput;
 
 use crate::theme::{self, Theme};
 use crate::ui::{self, CHAT_COL, icon, icons};
 use crate::State;
 
-/// The strip above the dock's first card, in points: the page's colour, fading out over its top `FADE_H`. The "Scroll to end"
-/// pill sits in the solid part, so no line of the transcript ever shows through it or crosses it.
-pub const SCRIM_H: f32 = 60.0;
-pub const FADE_H: f32 = 18.0;
+/// The band above the dock's first card, in points, as the web's `.conversation-wrap::after`: the transcript runs on under
+/// the dock and dissolves into the page over the band's top `FADE_H`, so it is gone before the "Show status" chip and the
+/// jump arrow that float in the band's solid part, and the page is solid behind every card.
+pub const SCRIM_H: f32 = 50.0;
+pub const FADE_H: f32 = 24.0;
+/// The status chip's face (`.chip-face`, 24 px) and the gap it keeps above the first card.
+const CHIP_H: f32 = 24.0;
+const CHIP_GAP: f32 = 4.0;
 
 /// The whole dock: stack, request cards, composer.
 pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
@@ -43,13 +47,68 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
         dock = dock.child(ui::approvals_card(s));
     }
-    if let Some(stack) = status_stack(s) {
-        dock = dock.child(stack).child(el().h(6.0));
+    let chip = status_count(s).map(|count| status_chip(s, count));
+    if !s.stack_hidden {
+        if let Some(stack) = status_stack(s) {
+            dock = dock.child(stack).child(el().h(6.0));
+        }
     }
-    dock.child(composer(s, layer))
+    dock = dock.child(composer(s, layer)).on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.dock_hover = inside);
+    match chip {
+        Some(chip) => dock.child(chip),
+        None => dock,
+    }
 }
 
 // ---------------------------------------------------------------- status stack
+
+/// How many things the stack holds (queued prompts, todos, the recap), or `None` when it has nothing to show or hide.
+fn status_count(s: &State) -> Option<usize> {
+    let n = s.queued.len() + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some());
+    (n > 0).then_some(n)
+}
+
+/// The stack's one hide/show control (`.stack-chip`): a pill centred in the band's solid part, just above the first card.
+/// Folded, it names what it does and carries the count; open, it is a bare chevron that shows only while the pointer is
+/// over the dock, as the web's waits out of sight on a desk. The chevron turns on the spring between the two.
+fn status_chip(s: &State, count: usize) -> El {
+    let t = &s.theme;
+    let hidden = s.stack_hidden;
+    let mut face = row()
+        .key("status-chip")
+        .role("button")
+        .label(if hidden { "Show status" } else { "Hide status" })
+        .expanded(!hidden)
+        .focusable(true)
+        .h(CHIP_H)
+        .px(10.0)
+        .gap(8.0)
+        .radius(CHIP_H / 2.0)
+        .center_y()
+        .fill(t.card())
+        .border(1.0, t.hairline())
+        .hover(t.raised())
+        .opacity(if hidden || s.dock_hover { 1.0 } else { 0.0 })
+        .motion(theme::SPRING)
+        .on_press(|s: &mut State| s.stack_hidden = !s.stack_hidden)
+        .child(
+            el().size(12.0, 12.0)
+                .rotate(if hidden { std::f32::consts::PI } else { 0.0 })
+                .motion(theme::SPRING)
+                .child(icon("chip-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)),
+        );
+    if hidden {
+        face = face
+            .child(text("Show status").font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.text_2))
+            .child(text(format!("{count}")).font(theme::label()).color(t.muted));
+    }
+    col()
+        .key("status-chip-slot")
+        .absolute(0.0, SCRIM_H - CHIP_H - CHIP_GAP)
+        .w_full()
+        .items_center()
+        .child(crate::ripple::on(face, "status-chip", CHIP_H / 2.0, t.text, 0.12))
+}
 
 /// A face a stack card wears: the composer's own, a step quieter, with the hairline and the 12 px radius.
 fn stack_card(t: &Theme, key: &str) -> El {
