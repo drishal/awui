@@ -42,6 +42,7 @@ pub mod chapters;
 pub mod paste_ranges;
 pub mod composer_fold;
 pub mod draft_segments;
+pub mod draft_history;
 
 pub mod header_order;
 pub mod agent_order;

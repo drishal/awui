@@ -1,0 +1,22 @@
+{"module":"draft-history","cases":[
+{"fn":"undoRedoBurst","args":["hello"],"out":{"undone":{"value":"","selection":[0,0]},"redone":{"value":"hello","selection":[5,5]}}},
+{"fn":"undoBoundary","args":["ab cd"],"out":{"value":"ab ","selection":[3,3]}},
+{"fn":"undoPause","args":["abcd"],"out":{"value":"ab","selection":[2,2]}},
+{"fn":"undoEdits","args":[],"out":{"value":"a\n","selection":[2,2]}},
+{"fn":"undoPaste","args":[],"out":{"value":"x ","selection":[2,2],"pastes":[]}},
+{"fn":"redoPaste","args":[],"out":{"value":"x paste","selection":[7,7],"pastes":[{"id":1,"start":2,"length":5}]}},
+{"fn":"undoErase","args":[],"out":{"value":"abc","selection":[3,3]}},
+{"fn":"undoEmoji","args":[],"out":{"value":"a😀","selection":[3,3]}},
+{"fn":"undoNoHistory","args":["a"],"out":null},
+{"fn":"emptyRecord","args":[],"out":null},
+{"fn":"boundedPrefix","args":[],"out":{"count":195,"first":{"value":"v249","selection":[4,4]},"last":{"value":"v55","selection":[3,3]}}},
+{"fn":"classify","args":["a😀","a😀b"],"out":{"value":"a😀","selection":[3,3]}},
+{"fn":"sequence","args":["abc","a"],"out":{"value":"abc","selection":[3,3]}},
+{"fn":"sequence","args":["same","same"],"out":null},
+{"fn":"sequence","args":["a😀","a😀b"],"out":{"value":"a😀","selection":[3,3]}},
+{"fn":"sequence","args":["a","a b"],"out":{"value":"a","selection":[1,1]}},
+{"fn":"sequence","args":["abcdef","abef"],"out":{"value":"abcdef","selection":[6,6]}},
+{"fn":"sequence","args":["a","ab"],"out":{"value":"a","selection":[1,1]}},
+{"fn":"sequence","args":["abc","abcx"],"out":{"value":"abc","selection":[3,3]}},
+{"fn":"sequence","args":["😀","😀😀"],"out":{"value":"😀","selection":[2,2]}}
+]}
