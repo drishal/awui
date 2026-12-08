@@ -1,0 +1,16 @@
+{"module":"selection-mode","cases":[
+{"fn":"selectionMode","args":[[],[]],"out":{"on":false,"ids":[],"anchor":null}},
+{"fn":"selectionMode","args":[["a","b","c"],[{"type":"toggle","id":"a","shift":false}]],"out":{"on":false,"ids":[],"anchor":null}},
+{"fn":"selectionMode","args":[[],[{"type":"enter"}]],"out":{"on":true,"ids":[],"anchor":null}},
+{"fn":"selectionMode","args":[[],[{"type":"enter","id":"a"},{"type":"toggle","id":"b","shift":false}]],"out":{"on":true,"ids":["a","b"],"anchor":"b"}},
+{"fn":"selectionMode","args":[["a","b","c","d"],[{"type":"enter","id":"d"},{"type":"toggle","id":"a","shift":true}]],"out":{"on":true,"ids":["a","b","c","d"],"anchor":"a"}},
+{"fn":"selectionMode","args":[["a","b","c","d"],[{"type":"enter","id":"d"},{"type":"toggle","id":"a","shift":false},{"type":"toggle","id":"d","shift":true}]],"out":{"on":true,"ids":["a","b","c","d"],"anchor":"d"}},
+{"fn":"selectionMode","args":[["a","b","c"],[{"type":"enter","id":"b"},{"type":"toggle","id":"b","shift":false}]],"out":{"on":true,"ids":[],"anchor":"b"}},
+{"fn":"selectionMode","args":[["a","b"],[{"type":"enter","id":"gone"},{"type":"toggle","id":"a","shift":true}]],"out":{"on":true,"ids":["a"],"anchor":"a"}},
+{"fn":"selectionMode","args":[["a","b"],[{"type":"enter"},{"type":"toggle","id":"missing","shift":true}]],"out":{"on":true,"ids":["missing"],"anchor":"missing"}},
+{"fn":"selectionMode","args":[["😀","已読"],[{"type":"enter","id":"😀"},{"type":"toggle","id":"已読","shift":true}]],"out":{"on":true,"ids":["😀","已読"],"anchor":"已読"}},
+{"fn":"selectionMode","args":[["a","b"],[{"type":"enter","id":"a"},{"type":"toggle","id":"b","shift":false},{"type":"leave"}]],"out":{"on":false,"ids":[],"anchor":null}},
+{"fn":"selectionMode","args":[[],[{"type":"enter","id":"a"},{"type":"leave"},{"type":"enter"}]],"out":{"on":true,"ids":[],"anchor":null}},
+{"fn":"selectionMode","args":[["b","a"],[{"type":"enter","id":"a"},{"type":"toggle","id":"b","shift":true}]],"out":{"on":true,"ids":["b","a"],"anchor":"b"}},
+{"fn":"selectionMode","args":[["a","b"],[{"type":"enter","id":"a"},{"type":"toggle","id":"a","shift":true}]],"out":{"on":true,"ids":["a"],"anchor":"a"}}
+]}
