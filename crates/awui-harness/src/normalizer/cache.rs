@@ -215,7 +215,7 @@ impl DecisionCache {
 /// One saved entry, or None for an old, expired or hand-edited malformed record.
 fn entry_of(raw: &Value, now: i64) -> Option<Entry> {
     let entry: Entry = serde_json::from_value(raw.clone()).ok()?;
-    if entry.decision.decided.probability.is_finite() && now - entry.at < TTL_MS { Some(entry) } else { None }
+    if ["test", "command", "other"].contains(&entry.decision.tool_kind.as_str()) && entry.decision.decided.probability.is_finite() && now - entry.at < TTL_MS { Some(entry) } else { None }
 }
 
 
@@ -288,8 +288,12 @@ mod tests {
     #[tokio::test]
     async fn expires_lru_and_never_saves_output() {
         let at = Arc::new(std::sync::atomic::AtomicI64::new(1_000));
-        let file = std::env::temp_dir().join(format!("awui-normalizer-cache-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&file);
+        static NEXT_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let file = std::env::temp_dir().join(format!("awui-normalizer-cache-{}-{}.json", std::process::id(), NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        struct TestFile(std::path::PathBuf);
+        impl Drop for TestFile { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let file = TestFile(file);
+        let file = file.0.clone();
         let cache = Arc::new(DecisionCache::new(Some(file.clone()), clock(&at)));
         cache.set("one".to_string(), decision("test"));
         assert_eq!(cache.get("one").unwrap().tool_kind, "test");
@@ -312,7 +316,7 @@ mod tests {
         let loaded = DecisionCache::new(Some(file.clone()), clock(&at));
         loaded.ready().await;
         assert_eq!(loaded.state.lock().unwrap().entries.len(), MAX_ENTRIES);
-        let _ = std::fs::remove_file(file);
+        drop(file);
     }
 
     #[test]
@@ -321,5 +325,6 @@ mod tests {
         assert!(entry_of(&json!({"toolKind":"test","at":at,"decided":{"by":"command-code-jev","probability":0.9,"at":at}}), at).is_some());
         assert!(entry_of(&json!({"toolKind":"test","at":at-TTL_MS,"decided":{"by":"command-code-jev","probability":0.9,"at":at}}), at).is_none());
         assert!(entry_of(&json!({"toolKind":"test","at":at,"decided":{"by":"command-code-jev","probability":"sure","at":at}}), at).is_none());
+        assert!(entry_of(&json!({"toolKind":"edit","at":at,"decided":{"by":"command-code-jev","probability":0.9,"at":at}}), at).is_none());
     }
 }

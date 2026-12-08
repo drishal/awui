@@ -163,6 +163,11 @@ pub struct Chat {
     side: Mutex<Option<SideMeta>>,
     /// Set on a chat a side chat belongs to: its bounded children, as the panel lists them.
     side_chats: Mutex<Value>,
+    /// Optional late decisions for settled calls. Shared by every chat on this server;
+    /// the service's own config switch makes a disabled server inert before any request.
+    normalizer: Option<Arc<crate::normalizer::service::NormalizerService>>,
+    /// A late normalizer update needs this chat alive until it applies. Weak, never a cycle.
+    self_ref: std::sync::OnceLock<std::sync::Weak<Chat>>,
 }
 
 /// A side chat's attachment: what its own pane labels it with, and its durable store key.
@@ -1630,6 +1635,7 @@ impl Chat {
                 if let Some(item) = item {
                     self.propagate_jobs(&item);
                     self.publish(json!({ "type": "item", "item": item }));
+                    self.tool_settled(item);
                 }
             }
             HarnessEvent::Request(request) => {
@@ -1978,6 +1984,35 @@ fn script_info(details: Option<&Value>) -> Option<Value> {
             .unwrap_or_default();
         let merged = crate::jobs::merge_call_jobs(Some(&prior), &jobs);
         item["jobs"] = Value::Array(merged.iter().map(crate::jobs::BackgroundJob::to_json).collect());
+    }
+
+    /// A call's plain row is already out when this fires. The response is a later item update;
+    /// the fold never waits on a provider, and a failed decision leaves that row untouched.
+    fn tool_settled(&self, item: Value) {
+        let Some(normalizer) = self.normalizer.clone() else { return };
+        let where_ = crate::normalizer::service::DecisionContext {
+            chat_id: self.chat_id.clone(),
+            harness: self.harness_id.clone(),
+            workspace: self.workspace.path.clone(),
+            run_started_at: self.state.lock().ok().and_then(|state| state.run_started_at),
+        };
+        let this = self.self_ref.get().and_then(std::sync::Weak::upgrade);
+        tokio::spawn(async move {
+            let Some(patch) = normalizer.decide(&item, &where_).await else { return };
+            let Some(this) = this else { return };
+            let Some(item_id) = item.get("id").and_then(Value::as_str).map(str::to_string) else { return };
+            if let Some(updated) = this.update_tool(&item_id, |current| {
+                // An adapter or another decision may have settled the row while the model answered.
+                // Apply only to its current fallback family, never to a stale copy of the output.
+                if current.get("status").and_then(Value::as_str) == Some("running") || current.get("decided").is_some() { return; }
+                let family = current.get("toolKind").and_then(Value::as_str).or_else(|| current.get("category").and_then(Value::as_str));
+                if !matches!(family, Some("command" | "other")) { return; }
+                current["toolKind"] = json!(patch.tool_kind);
+                current["decided"] = serde_json::to_value(&patch.decided).unwrap_or(Value::Null);
+            }) {
+                this.publish(json!({ "type": "item", "item": updated }));
+            }
+        });
     }
 
     fn update_tool(&self, tool_call_id: &str, edit: impl FnOnce(&mut Value)) -> Option<Value> {
@@ -2359,6 +2394,8 @@ pub fn tool_paths(args: &Value) -> Vec<String> {
 /// The chats this process keeps, one live chat per native session, and the
 /// metadata-only overview stream every tab shares (no transcripts in it).
 pub struct Chats {
+    /// Shared normalizer: set once before chats are created, and read without a lock.
+    pub normalizer: std::sync::OnceLock<Arc<crate::normalizer::service::NormalizerService>>,
     /// Where file checkpoints are kept, when the server keeps them at all.
     pub checkpoint_service: Option<Arc<crate::checkpoints::CheckpointRoot>>,
     by_id: Mutex<Vec<Arc<Chat>>>,
@@ -2391,6 +2428,7 @@ impl Chats {
         let (overview, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self {
             checkpoint_service: None,
+            normalizer: std::sync::OnceLock::new(),
             by_id: Mutex::new(Vec::new()),
             overview: Arc::new(OverviewSink {
                 tx: overview,
@@ -2419,6 +2457,11 @@ impl Chats {
     /// child through the same service the orchestration endpoint uses.
     pub fn set_self(self: &Arc<Self>) {
         let _ = self.self_ref.set(Arc::downgrade(self));
+    }
+
+    /// Install the shared normalizer once before any chat can settle a call.
+    pub fn set_normalizer(&self, service: Arc<crate::normalizer::service::NormalizerService>) {
+        let _ = self.normalizer.set(service);
     }
 
     /// Start a delegated child on the parent's harness and record the task on the parent.
@@ -2497,6 +2540,8 @@ impl Chats {
             ))
         });
         let chat = Arc::new(Chat {
+            normalizer: self.normalizer.get().cloned(),
+            self_ref: std::sync::OnceLock::new(),
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
@@ -2548,6 +2593,7 @@ impl Chats {
             }),
             tx,
         });
+        let _ = chat.self_ref.set(Arc::downgrade(&chat));
         // What the session already said. Seeded before the chat is handed out, so its first
         // snapshot is the whole record and no subscriber has to replay into an empty one; the
         // seed also names the chat from its last prompt, as a reopened tab is expected to be.
@@ -2891,6 +2937,53 @@ mod tests {
             id: "w".to_string(),
             path: "/tmp".to_string(),
             name: "tmp".to_string(), direnv: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_normalizer_patches_the_row_as_it_is_now_without_overwriting_a_newer_output() {
+        struct Slow;
+        impl crate::normalizer::service::NormalizerTransport for Slow {
+            fn post<'a>(&'a self, _request: crate::normalizer::service::TransportRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::normalizer::service::TransportResponse, crate::normalizer::service::TransportError>> + Send + 'a>> {
+                Box::pin(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                    Ok(crate::normalizer::service::TransportResponse {
+                        status: 200,
+                        body: json!({"model":"clef-flash","answers":{"show_test_card":{"type":"noul","noul":0.9},"kind":{"type":"choice","choice":"test","probabilities":{"test":0.94,"command":0.04,"other":0.02}}},"usage":{"input_tokens":10,"output_tokens":2}}).to_string(),
+                    })
+                })
+            }
+        }
+        let chats = Chats::new();
+        let config = crate::normalizer::config::NormalizerConfig {
+            enabled: true,
+            backend: crate::normalizer::config::NormalizerBackend::LocalClefFlash,
+            endpoint: "http://127.0.0.1:8000/v1/systemone".to_string(),
+            jev_base_url: String::new(), jev_model: String::new(), cloudflare_account_id: String::new(),
+            min_choice: 0.7, min_noul: 0.7, cache: false, timeout_ms: None, allow_free_text: false, keys: Default::default(),
+        };
+        chats.set_normalizer(Arc::new(crate::normalizer::service::NormalizerService::new(Arc::new(move || Some(config.clone())), Arc::new(|| "/home/dev".to_string()), Arc::new(Slow), None, Arc::new(now_ms))));
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("toolfail");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let id = loop {
+            if let Some(tool) = chat.items().into_iter().find(|item| item.get("status").and_then(Value::as_str) == Some("error")) {
+                break tool.get("id").and_then(Value::as_str).unwrap().to_string();
+            }
+            assert!(std::time::Instant::now() < deadline, "no failed call settled");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        // A newer row merge must survive an answer that arrives after this change, as in chat.ts's patchTool.
+        let row = chat.update_tool(&id, |item| item["output"] = json!("newer output"));
+        assert_eq!(row.unwrap()["output"], "newer output");
+        loop {
+            if let Some(tool) = chat.items().into_iter().find(|item| item.get("decided").is_some()) {
+                assert_eq!(tool["toolKind"], "test");
+                assert_eq!(tool["output"], "newer output");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no normalizer decision landed");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
 

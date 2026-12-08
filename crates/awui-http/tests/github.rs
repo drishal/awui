@@ -121,6 +121,7 @@ fn options(config: ServerConfig, workspaces: Workspaces, gh: PathBuf, git: PathB
         trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(awui_core::github::Runner::new(gh.clone(), git.clone()))),
         stacks: Arc::new(awui_core::stacks::PrStacks::open(awui_core::github::Runner::new(gh, git), &config.state_dir.join("pr-stacks.json"))),
         log: Arc::new(|_| {}),
+        normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
     }
 }
 

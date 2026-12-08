@@ -25,6 +25,7 @@ scrypt = { workspace = true }
 brotli = { workspace = true }
 flate2 = { workspace = true }
 libc = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

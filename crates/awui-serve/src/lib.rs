@@ -219,6 +219,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(tool_runner())),
         stacks: Arc::new(awui_core::stacks::PrStacks::open(tool_runner(), &config.state_dir.join("pr-stacks.json"))),
         log,
+        normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
     };
     let (router, app_state) = build_app(options, invites, boards, prompts);
     let endpoint = serde_json::json!({

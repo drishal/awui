@@ -108,6 +108,7 @@ fn app_options(config: ServerConfig, workspaces: Workspaces, gh: PathBuf) -> App
         config: config.clone(), web: WebAssets::default(), secret: vec![7; 32], password: None, user_config: None, env: Env::default(), version: "test".into(),
         terminals: Arc::new(Terminals::new()), workspaces: Arc::new(workspaces), chats, harnesses: vec![fake_status, codex_status], adapters: vec![adapter, codex], github: runner(),
         trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())), stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("pr-stacks.json"))), log: Arc::new(|_| {}),
+        normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
     }
 }
 

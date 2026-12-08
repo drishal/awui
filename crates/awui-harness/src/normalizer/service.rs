@@ -31,6 +31,8 @@ const MAX_NAMED_FAILURES: usize = 8;
 /// implementations and tests must never place them in logs or status messages.
 #[derive(Clone)]
 pub struct TransportRequest {
+    /// Backend identity for the transport's URL scheme guard, never part of the JSON body.
+    pub backend: NormalizerBackend,
     pub url: String,
     pub headers: BTreeMap<String, String>,
     pub body: String,
@@ -47,6 +49,7 @@ pub struct TransportResponse {
 pub enum TransportError {
     Timeout,
     Other,
+    TooLarge,
 }
 
 pub trait NormalizerTransport: Send + Sync {
@@ -315,15 +318,13 @@ impl NormalizerService {
     }
 
     fn decision_made(&self) {
-        if let Ok(mut counters) = self.counters.lock() {
-            counters.decisions += 1;
-        }
+        let mut counters = self.counters.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        counters.decisions += 1;
     }
 
     fn spent(&self, input_tokens: u64) {
-        if let Ok(mut counters) = self.counters.lock() {
-            counters.spent_input_tokens += input_tokens;
-        }
+        let mut counters = self.counters.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        counters.spent_input_tokens += input_tokens;
     }
 
     /// Both thresholds are required. The failing-test pick has its own threshold: below it
@@ -372,7 +373,7 @@ impl NormalizerService {
                 return None;
             }
         };
-        let response = self.transport.post(TransportRequest { url: built.url, headers: built.headers, body, timeout_ms: call.timeout_ms }).await;
+        let response = self.transport.post(TransportRequest { backend: call.backend, url: built.url, headers: built.headers, body, timeout_ms: call.timeout_ms }).await;
         let text = match response {
             Ok(response) if !(200..300).contains(&response.status) => {
                 self.error(&reply_error_of(response.status, &response.body.chars().take(4096).collect::<String>()));
@@ -381,6 +382,10 @@ impl NormalizerService {
             Ok(response) => response.body,
             Err(TransportError::Timeout) => {
                 self.error(&format!("no answer within {} ms", call.timeout_ms));
+                return None;
+            }
+            Err(TransportError::TooLarge) => {
+                self.error("the reply was too large");
                 return None;
             }
             Err(TransportError::Other) => {
