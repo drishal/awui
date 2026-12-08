@@ -1,0 +1,17 @@
+{"module":"composer-fold","cases":[
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":true},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":true,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":" ","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"draft","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"","images":1,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"","images":0,"pastes":1,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":true,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":true,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":false,"hero":false,"closed":false,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":true,"closed":false,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":true,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":true}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":true,"text":"hello","images":2,"pastes":1,"menuOpen":true,"dragging":true,"busy":true}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":false,"writing":false,"text":"\n","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":false}],"out":false},
+{"fn":"composerFolded","args":[{"phone":true,"hero":false,"closed":true,"writing":false,"text":"","images":0,"pastes":0,"menuOpen":false,"dragging":false,"busy":true}],"out":false}
+]}

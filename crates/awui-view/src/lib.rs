@@ -40,6 +40,7 @@ pub mod forecast;
 pub mod chapters;
 
 pub mod paste_ranges;
+pub mod composer_fold;
 
 pub mod header_order;
 pub mod agent_order;
