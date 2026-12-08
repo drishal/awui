@@ -787,12 +787,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(counts, [4, counts[1], counts[2]], "three working rows and one asking");
+        assert_eq!(counts[0], 1, "only the one asking row needs the person; running rows are today's work");
         assert_eq!(counts.iter().sum::<usize>(), 300);
         // Folding the first group keeps its head and drops its sessions.
         let folded = sidebar_items(&rows, [true, false, false]);
         assert_eq!(folded.len(), items.len() - counts[0]);
-        assert!(matches!(folded[0], SidebarItem::GroupHead { group: 0, count: 4 }));
+        assert!(matches!(folded[0], SidebarItem::GroupHead { group: 0, count: 1 }));
         assert!(matches!(folded[1], SidebarItem::GroupHead { group: 1, .. }), "the next head follows its own");
         // Every session appears exactly once, in its own group.
         let shown: Vec<usize> = items
