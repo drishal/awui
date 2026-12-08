@@ -173,6 +173,7 @@ struct State {
     term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
     github_pr_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
+    github_tour_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
     settings_rx: Option<std::sync::mpsc::Receiver<settings_ui::SettingsMsg>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
@@ -317,6 +318,7 @@ impl State {
             github: github_ui::GithubState::default(),
             github_rx: None,
             github_pr_rx: None,
+            github_tour_rx: None,
             term: terminal_ui::TermState::default(),
             term_rx: None,
             usage_rx: None,
@@ -595,6 +597,37 @@ impl State {
             let response = awui_client::Client::builder(server).with_timeout(Duration::from_secs(150)).build().and_then(|client| client.pr_draft(&chat, &base));
             github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::from_response(&response))
         });
+    }
+
+    /// Open (or rebuild) the reading guide for PR `pr`. Only a rebuild replaces the server's recorded diff; a window with no
+    /// server reads the recorded fixture.
+    fn github_tour(&mut self, pr: u32, regenerate: bool) {
+        let tour = self.github.tour.get_or_insert(github_ui::Tour { pr, view: None, position: 0, loading: None, error: None });
+        if tour.loading.is_some() {
+            return;
+        }
+        tour.pr = pr;
+        tour.error = None;
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            tour.view = Some(awui_chat::pr::PrTourView::from_guide(&github_ui::sample_tour()));
+            return;
+        };
+        tour.loading = Some(if regenerate { "rebuild" } else { "read" });
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.github_tour_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(github_ui::PrReply::Tour(pr, regenerate, client.pr_tour(&workspace, pr, regenerate).map_err(|e| e.to_string())));
+        });
+    }
+
+    /// Step the tour one file back or on, within the guide.
+    fn tour_step(&mut self, by: isize) {
+        let Some(tour) = self.github.tour.as_mut() else { return };
+        let count = tour.view.as_ref().map_or(0, |v| v.files.len());
+        if tour.loading.is_some() || count == 0 {
+            return;
+        }
+        tour.position = tour.position.saturating_add_signed(by).min(count - 1);
     }
 
     /// Start a separate repair chat with the failing checks, then open it. The owning chat is not written to.
@@ -1282,6 +1315,29 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
+    if let Some(rx) = &s.github_tour_rx {
+        match rx.try_recv() {
+            Ok(github_ui::PrReply::Tour(pr, regenerate, result)) => {
+                s.github_tour_rx = None;
+                // A reply for a tour that was closed, or opened on another PR since, is dropped.
+                if let Some(tour) = s.github.tour.as_mut().filter(|tour| tour.pr == pr) {
+                    tour.loading = None;
+                    match result {
+                        Ok(guide) => {
+                            tour.view = Some(awui_chat::pr::PrTourView::from_guide(&guide));
+                            if regenerate {
+                                tour.position = 0;
+                            }
+                        }
+                        Err(error) => tour.error = Some(error),
+                    }
+                }
+                changed = true;
+            }
+            Ok(_) => s.github_tour_rx = None,
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
     if let Some(rx) = &s.github_pr_rx {
         match rx.try_recv() {
             Ok(reply) => {
@@ -1300,6 +1356,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                         s.open_work_chat(&chat.chat_id);
                     }
                     github_ui::PrReply::Watch(Err(error)) | github_ui::PrReply::Repair(Err(error)) => s.github.error = Some(error),
+                    github_ui::PrReply::Tour(..) => {}
                 }
                 changed = true;
             }
@@ -1793,6 +1850,11 @@ fn main() {
                 s.shortcuts_open = true;
             }),
             ("github", |s| s.open_github()),
+            ("github-tour", |s| {
+                s.open_github();
+                s.github_tour(412, false);
+                s.tour_step(1);
+            }),
             ("github-repair", |s| {
                 s.open_github();
                 s.github.repair_open = true;

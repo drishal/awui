@@ -377,7 +377,7 @@ fn output_block(t: &Theme, out: &str) -> El {
 
 /// A diff with its two number columns: a hunk header in the info hue, additions and removals tinted
 /// edge to edge, the sign in the gutter.
-fn diff(t: &Theme, rows: &[DiffRow]) -> El {
+pub(crate) fn diff(t: &Theme, rows: &[DiffRow]) -> El {
     let mut block = col().key("diff").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).py(4.0);
     for (i, r) in rows.iter().enumerate() {
         let (bg, fg, sign) = match r.kind {

@@ -7,11 +7,16 @@
 //! which unfurls the offer to start a separate repair chat. The new-PR form's head carries "Write with <agent>": the chat's
 //! own harness, opened read-only and hidden, fills the title and description, and the note says who wrote them.
 //!
-//! Not drawn yet: the PR tour and the stack card.
+//! The PR fact's "Guided PR tour" swaps the cards under the facts for the reading guide (`PrTour.tsx`): source first, then
+//! tests, generated and mechanical files, one file's diff at a time with Previous and Next, a stale-head warning and an
+//! explicit rebuild. It is a reading guide, never a verdict.
+//!
+//! Not drawn yet: the stack card.
 
 use awui_api::{ChatSnapshot, GithubStatus, PrWatch, PullRequestRef};
 use awui_chat::github::{CheckState, GithubView};
-use awui_chat::pr::{PrDraftResult, PrWatchAction, PrWatchView};
+use awui_api::PrTourGuide;
+use awui_chat::pr::{PrDraftResult, PrTourView, PrWatchAction, PrWatchView};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 
@@ -37,6 +42,23 @@ pub struct GithubState {
     pub written: Option<String>,
     /// "watch", "unwatch", "draft" or "repair" while one of the PR calls is out (separate from `busy`'s reads and writes).
     pub pr_busy: Option<&'static str>,
+    /// The guided tour, while it replaces the cards under the facts.
+    pub tour: Option<Tour>,
+}
+
+/// The reading guide for one PR: the server's guide as a view, the file in view, and what is in flight.
+pub struct Tour {
+    pub pr: u32,
+    pub view: Option<PrTourView>,
+    pub position: usize,
+    /// "read" for the first read, "rebuild" while the guide is rebuilt from the PR's current head.
+    pub loading: Option<&'static str>,
+    pub error: Option<String>,
+}
+
+/// The guide the stills draw: the recorded fixture the client's tests read.
+pub fn sample_tour() -> PrTourGuide {
+    serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../awui-api/tests/fixtures/pr-tour.json"))).expect("the recorded PR tour")
 }
 
 /// What a PR call sends back to the window.
@@ -44,11 +66,13 @@ pub enum PrReply {
     Watch(Result<Option<PrWatch>, String>),
     Draft(PrDraftResult),
     Repair(Result<ChatSnapshot, String>),
+    /// A tour read for this PR number; `true` when it was a rebuild (which starts the reading over).
+    Tour(u32, bool, Result<PrTourGuide, String>),
 }
 
 impl Default for GithubState {
     fn default() -> Self {
-        GithubState { status: None, view: None, error: None, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None }
+        GithubState { status: None, view: None, error: None, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None, tour: None }
     }
 }
 
@@ -204,6 +228,10 @@ fn body(s: &State) -> El {
             .child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent))
             .child(chip(t, &pr.state.to_lowercase(), ink))
             .child(text(pr.title.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
+        let value = match pr.number.and_then(|n| u32::try_from(n).ok()) {
+            Some(n) if g.tour.is_none() => value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false))),
+            _ => value,
+        };
         facts.push(fact(t, "fact-pr", "Pull request", value, view.checks.is_empty()));
         if !view.checks.is_empty() {
             let failing = view.checks.iter().filter(|c| c.state == CheckState::Fail).count();
@@ -226,6 +254,10 @@ fn body(s: &State) -> El {
                 .child(el().mt(2.0).child(icon("i", icons::WARNING, 13.0, t.muted)))
                 .child(text(format!("{reason} awui never reads those credentials.")).font(theme::small()).color(t.muted).wrap().grow(1.0).min_w(0.0)),
         );
+    }
+    // The tour stands in for every card below the facts while it is open, as the web's does.
+    if let Some(tour) = &g.tour {
+        return column.child(tour_card(s, tour));
     }
     if !view.checks.is_empty() {
         let mut rows = vec![group_head(t, "Checks", Some(view.checks.len()))];
@@ -285,6 +317,108 @@ fn body(s: &State) -> El {
         column = column.child(card(t, "github-compose", vec![head, form]));
     }
     column
+}
+
+/// The reading guide: its heading with the way back, the guidance, then one file at a time (path, place in the order,
+/// rebuild), its diff or the server's note, and Previous / Next. A stale guide says so above the file; a bounded one below.
+fn tour_card(s: &State, tour: &Tour) -> El {
+    let t = &s.theme;
+    let loading = tour.loading.is_some();
+    let mut heading = col().grow(1.0).min_w(0.0).gap(2.0).child(text("Review guide").font(theme::heading()).color(t.text));
+    if let Some(view) = &tour.view {
+        heading = heading.child(text(view.summary.clone()).font(theme::label()).color(t.muted).truncate());
+    }
+    let head = row().w_full().px(14.0).pt(12.0).gap(10.0).items_start().child(heading).child(button(s, "tour-back", "Back to pull request", ButtonVariant::Ghost, |s| s.github.tour = None));
+    let mut body = col().w_full().px(14.0).pb(14.0).gap(12.0).child(
+        text(tour.view.as_ref().map_or(awui_chat::pr::TOUR_GUIDANCE, |v| v.guidance)).font(theme::small()).color(t.muted).wrap(),
+    );
+    if let Some(error) = &tour.error {
+        body = body.child(text(error.clone()).key("tour-error").font(theme::small()).color(t.danger).wrap());
+    }
+    if let Some(kind) = tour.loading {
+        let words = if kind == "rebuild" || tour.view.is_some() { "Rebuilding from the PR's current head…" } else { "Reading the PR diff…" };
+        body = body.child(row().key("tour-loading").gap(8.0).center_y().child(icon("tour-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text(words).font(theme::small()).color(t.muted)));
+    }
+    if let Some(alert) = tour.view.as_ref().and_then(|v| v.stale_alert) {
+        body = body.child(notice(t, "tour-stale", alert, t.info));
+    }
+    let rebuild = |s: &State, pr: u32| button(s, "tour-rebuild", if loading { "Checking…" } else { "Rebuild from current PR" }, ButtonVariant::Outline, move |s| s.github_tour(pr, true)).opacity(if loading { 0.45 } else { 1.0 });
+    match tour.view.as_ref().and_then(|v| v.file(tour.position).map(|f| (v, f))) {
+        Some((view, file)) => {
+            let count = view.files.len();
+            let at = tour.position.min(count.saturating_sub(1));
+            let step = row()
+                .key("tour-step")
+                .w_full()
+                .pb(10.0)
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(text(file.path.clone()).font(theme::body_medium_13()).color(t.text).wrap())
+                        .child({
+                            // A count that is zero says nothing, so only the sides the file changed are shown.
+                            let mut line = row().gap(8.0).center_y().child(text(file.progress.clone()).font(theme::label()).color(t.muted));
+                            if file.added > 0 {
+                                line = line.child(text(format!("+{}", file.added)).font(theme::label()).color(t.ok));
+                            }
+                            if file.removed > 0 {
+                                line = line.child(text(format!("−{}", file.removed)).font(theme::label()).color(t.danger));
+                            }
+                            line
+                        }),
+                )
+                .child(rebuild(s, tour.pr));
+            body = body.child(step).child(hairline(t));
+            // One file's diff at a time, keyed by its place so a step replaces the rows with the arrival fade.
+            let shown = match &file.diff {
+                Some(diff) => {
+                    let rows = awui_chat::fold::diff_rows(&serde_json::json!({ "diff": diff }));
+                    crate::chat_ui::diff(t, &rows)
+                }
+                None => text(file.note.clone().unwrap_or_else(|| "No text changes to render for this file. Inspect the full file on GitHub.".into())).font(theme::small()).color(t.muted).wrap(),
+            };
+            body = body.child(el().key(format!("tour-file-{at}")).w_full().transition(rune::Transition::opacity()).child(shown));
+            let first = at == 0;
+            let last = at + 1 >= count;
+            body = body.child(
+                row()
+                    .key("tour-nav")
+                    .gap(8.0)
+                    .child(button(s, "tour-prev", "Previous file", ButtonVariant::Outline, |s| s.tour_step(-1)).opacity(if first || loading { 0.45 } else { 1.0 }))
+                    .child(button(s, "tour-next", "Next file", ButtonVariant::Outline, |s| s.tour_step(1)).opacity(if last || loading { 0.45 } else { 1.0 })),
+            );
+        }
+        None if tour.view.is_some() => {
+            body = body.child(text(tour.view.as_ref().and_then(|v| v.empty_note).unwrap_or("No textual file changes to tour.")).font(theme::small()).color(t.muted).wrap());
+            if !loading {
+                body = body.child(row().child(rebuild(s, tour.pr)));
+            }
+        }
+        None => {}
+    }
+    if let Some(note) = tour.view.as_ref().and_then(|v| v.truncation_note) {
+        body = body.child(text(note).font(theme::label()).color(t.muted).wrap());
+    }
+    card(t, "github-tour", vec![head, body]).transition(rune::Transition::opacity())
+}
+
+/// A one-line notice in a hue: a faint wash of it, its hairline, the words in the text's own ink.
+fn notice(t: &Theme, key: &str, words: &str, hue: Color) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(hue.alpha(0.10))
+        .border(1.0, hue.alpha(0.35))
+        .child(el().mt(2.0).child(icon("n", icons::WARNING, 13.0, hue)))
+        .child(text(words.to_string()).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
 }
 
 /// "Write with <agent>": one press asks the chat's own harness, opened read-only in a hidden chat, for a title and a

@@ -524,7 +524,8 @@ fn change_files(item: &Value, files: &mut Vec<FileChange>, totals: &mut HashMap<
     }
 }
 
-fn diff_rows(item: &Value) -> Vec<DiffRow> {
+/// A diff's lines (`item.diff`, or `item.facts.diff`) as numbered rows, bounded; the PR tour reuses it for a file's diff.
+pub fn diff_rows(item: &Value) -> Vec<DiffRow> {
     let diff = item.get("diff").or_else(|| item.get("facts").and_then(|facts| facts.get("diff")));
     let Some(lines) = diff.and_then(|diff| diff.get("lines")).and_then(Value::as_array) else { return Vec::new() };
     let mut rows = Vec::new();
