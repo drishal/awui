@@ -14,6 +14,7 @@ pub mod shortcuts;
 pub mod approval;
 pub mod approval_consequence;
 pub mod approval_fold;
+pub mod questions;
 pub mod model_prefs;
 pub mod waterfall;
 pub mod github;
