@@ -8,6 +8,7 @@ pub mod fold;
 pub mod model;
 pub mod session;
 pub mod settings;
+pub mod agent_status;
 pub mod plain_title;
 pub mod session_groups;
 pub mod words;

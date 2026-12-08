@@ -1,0 +1,10 @@
+{"module":"agent-status","cases":[
+{"fn":"agentStatusText","args":[{"state":"working","comment":"","at":1}],"out":"working"},
+{"fn":"agentStatusText","args":[{"state":"working","comment":"checking the result","at":1}],"out":"working · checking the result"},
+{"fn":"agentStatusText","args":[{"state":"blocked","comment":"","at":1}],"out":"blocked"},
+{"fn":"agentStatusText","args":[{"state":"blocked","comment":"waiting on CI","at":1}],"out":"blocked · waiting on CI"},
+{"fn":"agentStatusText","args":[{"state":"review","comment":"","at":1}],"out":"ready for review"},
+{"fn":"agentStatusText","args":[{"state":"review","comment":"checking the result","at":1}],"out":"ready for review · checking the result"},
+{"fn":"agentStatusText","args":[{"state":"done","comment":"","at":1}],"out":"done"},
+{"fn":"agentStatusText","args":[{"state":"done","comment":"checking the result","at":1}],"out":"done · checking the result"}
+]}
