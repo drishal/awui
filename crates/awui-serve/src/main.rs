@@ -297,6 +297,10 @@ async fn run() -> u8 {
         chats,
         harnesses,
         adapters,
+        github: awui_core::github::Runner::new(
+            std::env::var("GH_BIN").unwrap_or_else(|_| "gh".to_string()),
+            std::env::var("GIT_BIN").unwrap_or_else(|_| "git".to_string()),
+        ),
         log,
     };
     let (router, app_state) = build_app(options, invites, boards, prompts);

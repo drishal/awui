@@ -68,6 +68,8 @@ pub struct AppOptions {
     /// `fake-b`) so a cross-harness flow — a handoff, a second opinion — has somewhere to go;
     /// a server with one harness offers none of those actions, because it has nowhere to go.
     pub adapters: Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>,
+    /// The externally configured tools, so an isolated HTTP test can use its own gh and git.
+    pub github: awui_core::github::Runner,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -232,6 +234,9 @@ impl AppState {
         &self.inner.options.config
     }
 
+    pub fn github(&self) -> &awui_core::github::Runner {
+        &self.inner.options.github
+    }
     pub fn compression(&self) -> &CompressionCache {
         &self.inner.compression
     }
@@ -519,6 +524,7 @@ pub fn build_app(
             post(worktree_setup),
         )
         .route("/api/workspaces/{id}/github", get(github_status))
+        .route("/api/workspaces/{id}/github/checks", get(github_checks))
         .route("/api/workspaces/{id}/github/pr", get(github_pr))
         .route("/api/workspaces/{id}/pr-stack", get(pr_stack))
         .route(
@@ -3984,32 +3990,46 @@ async fn task_review(
     not_ported("Reviewing a delegated task")
 }
 
-async fn github_push(State(state): State<AppState>, req: Request) -> Response {
+async fn github_push(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     let trusted = trusted_of(&req);
     if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
     if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
-    not_ported("Pushing a branch")
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    match state.github().push(&workspace).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => github_refusal(error),
+    }
 }
-
-async fn github_pr_open(State(state): State<AppState>, req: Request) -> Response {
+async fn github_pr_open(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     let trusted = trusted_of(&req);
     if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
         return refusal;
     }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
+    let body = match object_body(req, 64 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
         return refusal;
     }
-    not_ported("Opening a pull request")
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    let Some((base, title, text)) = github_pr_body(&body) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "base and title are required; base: 1-120, title: 1-200, body: 0-20000 characters", None);
+    };
+    match state.github().create(&workspace, &base, &title, &text, false).await {
+        Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
+        Err(error) => github_refusal(error),
+    }
 }
 
 async fn pr_stack_create(State(state): State<AppState>, req: Request) -> Response {
@@ -5813,11 +5833,14 @@ async fn github_status(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    match state.github().status(&workspace).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => github_refusal(error),
     }
-    Json(json!({ "repo": null, "branch": null, "pr": null, "checks": [], "available": false }))
-        .into_response()
 }
 
 async fn github_pr(
@@ -5828,10 +5851,41 @@ async fn github_pr(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    Json(json!({ "pr": state.github().current(&workspace).await })).into_response()
+}
+
+async fn github_checks(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
     }
-    Json(json!({ "pr": null })).into_response()
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    match state.github().checks(&workspace).await {
+        Ok(checks) => Json(json!({ "checks": checks })).into_response(),
+        Err(error) => github_refusal(error),
+    }
+}
+
+fn github_refusal(error: awui_core::github::Error) -> Response {
+    error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.code, &error.message, None)
+}
+
+/// JSON fields after `gitHubPrSchema`: trimmed bounded base and title, default empty description.
+fn github_pr_body(body: &Value) -> Option<(String, String, String)> {
+    let base = body.get("base").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty() && text.encode_utf16().count() <= 120)?;
+    let title = body.get("title").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty() && text.encode_utf16().count() <= 200)?;
+    let text = body.get("body").map_or(Some(""), Value::as_str).filter(|text| text.encode_utf16().count() <= 20_000)?;
+    Some((base.to_string(), title.to_string(), text.to_string()))
 }
 
 async fn pr_stack(

@@ -1,0 +1,222 @@
+//! The hardened process boundary for git (`src/server/git.ts`). Callers choose
+//! the program, arguments, working directory and accepted exits; no inherited
+//! `GIT_*` may redirect the operation, and no hooks, fsmonitor or automatic gc
+//! runs. Output is collected with an upper bound and every child has a deadline.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+const DEFAULT_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
+/// What one successful or deliberately accepted git invocation returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub code: Option<i32>,
+}
+
+/// A refusal from the process boundary. It is shown to the caller, not logged
+/// here: stderr can mention a remote's URL, and this layer never records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub message: String,
+    pub code: Option<i32>,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// One process's limits and exits that are answers instead of failures.
+#[derive(Debug, Clone)]
+pub struct Options<'a> {
+    pub timeout: Duration,
+    pub ok_exit: &'a [i32],
+    pub max_output: usize,
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Self { timeout: DEFAULT_TIMEOUT, ok_exit: &[], max_output: DEFAULT_OUTPUT_BYTES }
+    }
+}
+
+/// Run git with exactly the program in `program`, resolving "git" through PATH
+/// when that is what the server uses. Tests provide a stand-in by explicit path.
+pub async fn run(program: &Path, cwd: &Path, args: &[String], options: Options<'_>) -> Result<Output, Error> {
+    run_command(program, cwd, args, options).await
+}
+
+/// The same hardening for gh: its own credentials stay in its own files, while
+/// inherited GIT_* variables and interactive prompts stay out of this call.
+pub async fn run_gh(program: &Path, cwd: &Path, args: &[String], options: Options<'_>) -> Result<Output, Error> {
+    run_command(program, cwd, args, options).await
+}
+
+async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Options<'_>) -> Result<Output, Error> {
+    let mut command = Command::new(program);
+    command
+        .current_dir(cwd)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_NAMESPACE")
+        .env_remove("GIT_PREFIX")
+        .env_remove("GIT_CEILING_DIRECTORIES")
+        .env_remove("GIT_DISCOVERY_ACROSS_FILESYSTEM")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env_remove("GIT_CONFIG_NOSYSTEM")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // Remove every GIT_* variable, including the numbered GIT_CONFIG_KEY_*/VALUE_*
+    // family and future additions; the explicit no-prompt setting is the exception.
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") && key != "GIT_TERMINAL_PROMPT" {
+            command.env_remove(key);
+        }
+    }
+    command.args(hardened_args(program, args));
+    let child = command.spawn().map_err(|error| Error { message: spawn_message(program, &error), code: None })?;
+    let collected = tokio::time::timeout(options.timeout, collect(child, options.max_output)).await;
+    match collected {
+        Ok(Ok((status, stdout, stderr))) if status.success() || status.code().is_some_and(|code| options.ok_exit.contains(&code)) => {
+            Ok(Output { stdout, stderr, code: status.code() })
+        }
+        Ok(Ok((status, _, stderr))) => Err(Error { message: failure_text(&String::from_utf8_lossy(&stderr), status.code()), code: status.code() }),
+        Ok(Err(message)) => Err(Error { message, code: None }),
+        // kill_on_drop reaps a timed-out direct child when the collection future is dropped.
+        Err(_) => Err(Error { message: format!("{} did not finish in {:.0} s", program.display(), options.timeout.as_secs_f64()), code: None }),
+    }
+}
+
+/// Arguments before git's own command disable hooks, fsmonitor and auto-gc;
+/// gh receives no such options. `--literal-pathspecs` is part of this boundary:
+/// an input that later becomes a path can never be parsed as pathspec magic.
+fn hardened_args<'a>(program: &Path, args: &'a [String]) -> Vec<&'a str> {
+    let mut out = Vec::with_capacity(args.len() + 7);
+    if program.file_name().is_some_and(|name| name.to_string_lossy().starts_with("git")) {
+        out.extend([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "gc.auto=0",
+            "--literal-pathspecs",
+        ]);
+    }
+    out.extend(args.iter().map(String::as_str));
+    out
+}
+
+fn spawn_message(program: &Path, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!("spawn {} ENOENT", program.display())
+    } else {
+        error.to_string()
+    }
+}
+
+/// Read both pipes concurrently. Past the cap the child is stopped, so a broken
+/// tool cannot fill memory or leave the caller holding an unbounded document.
+async fn collect(child: tokio::process::Child, cap: usize) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let mut child = child;
+    let stdout = child.stdout.take().ok_or_else(|| "The tool's stdout was not captured".to_string())?;
+    let stderr = child.stderr.take().ok_or_else(|| "The tool's stderr was not captured".to_string())?;
+    let (out, err, status) = tokio::join!(read_bounded(stdout, cap), read_bounded(stderr, 64 * 1024), child.wait());
+    let out = out?;
+    let err = err?;
+    let status = status.map_err(|error| error.to_string())?;
+    Ok((status, out, err))
+}
+
+async fn read_bounded(mut reader: impl tokio::io::AsyncRead + Unpin, cap: usize) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let count = reader.read(&mut chunk).await.map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        if bytes.len().saturating_add(count) > cap {
+            return Err(format!("The tool produced more than {cap} bytes of output"));
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    Ok(bytes)
+}
+
+/// Only the first three stderr lines reach a refusal. No credentials or whole
+/// tool transcript are logged; this matches gh's user-facing failure wording.
+pub fn failure_text(stderr: &str, code: Option<i32>) -> String {
+    let text = stderr.trim().lines().take(3).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ");
+    if !text.is_empty() {
+        text
+    } else {
+        code.map_or_else(|| "The external tool failed".to_string(), |code| format!("The external tool exited with status {code}"))
+    }
+}
+
+/// Text read from a captured git result; UTF-8 replacement is intentional for
+/// branch names and diagnostics (patch operations use the `Vec<u8>` instead).
+pub fn text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_is_hardened_before_the_command_and_paths_stay_literal() {
+        let args = vec!["status".to_string(), ":(top)**".to_string()];
+        let first: Vec<&str> = hardened_args(Path::new("git"), &args);
+        assert_eq!(first, vec!["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "--literal-pathspecs", "status", ":(top)**"]);
+        let gh: Vec<&str> = hardened_args(Path::new("gh"), &args);
+        assert_eq!(gh, args);
+    }
+
+    #[test]
+    fn diagnostics_are_bounded_without_losing_the_first_words() {
+        assert_eq!(failure_text("first\nsecond\nthird\nfourth\n", Some(1)), "first second third");
+        assert_eq!(failure_text("\n", Some(128)), "The external tool exited with status 128");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_overproducing_or_stuck_tool_is_stopped_at_its_bound() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("awui-git-bound-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let program = dir.join("gh-bound");
+        std::fs::write(&program, "#!/bin/sh\nwhile :; do printf '12345678901234567890\\n'; done\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let result = run_gh(&program, &dir, &[], Options { max_output: 64, ..Default::default() }).await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(3), "the capped tool stayed live");
+        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
+        let result = run_gh(&program, &dir, &[], Options { timeout: Duration::from_millis(50), ..Default::default() }).await;
+        assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
