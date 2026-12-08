@@ -122,6 +122,7 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<LineValue>) {
         None => (None, key),
     };
     let leaf_indent = if section.is_some() { "  " } else { "" };
+    let list_indent = "  ";
     if let Some(section) = section {
         // A section's own line, created when it is missing.
         let header = format!("{section}:");
@@ -156,8 +157,13 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<LineValue>) {
             (Some(offset), Some(LineValue::List(items))) => {
                 let at = from + offset;
                 let mut rendered = vec![format!("{leaf_indent}{leaf}:")];
-                rendered.extend(items.iter().map(|item| format!("{leaf_indent}  - {}", yaml_item(item))));
-                lines.splice(at..=at, rendered);
+                rendered.extend(items.iter().map(|item| format!("{leaf_indent}{list_indent}- {}", yaml_item(item))));
+                // A shorter replacement must remove the old sequence's last items too.
+                let mut end = at + 1;
+                while end < lines.len() && lines[end].starts_with(&format!("{leaf_indent}{list_indent}- ")) {
+                    end += 1;
+                }
+                lines.splice(at..end, rendered);
             }
             (Some(offset), None) => {
                 lines.remove(from + offset);
@@ -187,7 +193,7 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<LineValue>) {
                     LineValue::Scalar(value) => lines.insert(at, format!("{leaf_indent}{leaf}: {value}")),
                     LineValue::List(items) => {
                         let mut rendered = vec![format!("{leaf_indent}{leaf}:")];
-                        rendered.extend(items.iter().map(|item| format!("{leaf_indent}  - {}", yaml_item(item))));
+                        rendered.extend(items.iter().map(|item| format!("{leaf_indent}{list_indent}- {}", yaml_item(item))));
                         lines.splice(at..at, rendered);
                     }
                 }
@@ -881,6 +887,29 @@ mod tests {
         assert!(!lines.iter().any(|line| line.starts_with("text_scale")));
     }
 
+    #[test]
+    fn a_delegation_model_list_stays_a_block_list_when_it_changes() {
+        let file = scratch("delegation-lists");
+        std::fs::write(&file, "# preserved\norchestration:\n  enabled: false\n").unwrap();
+        let patch = serde_json::json!({
+            "orchestrationAllowedModels": ["fake/acme/gpt-5.5-mini", "pi/local2/**", "missing/model"],
+            "orchestrationDeniedModels": ["claude/opus"],
+        });
+        let saved = write_patch(&file, patch.as_object().unwrap()).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# preserved\n"));
+        assert!(text.contains("  allowedModels:\n    - fake/acme/gpt-5.5-mini\n    - pi/local2/**\n    - missing/model\n"), "{text}");
+        assert!(text.contains("  deniedModels:\n    - claude/opus\n"), "{text}");
+        assert!(!text.contains("[ fake/"));
+        assert_eq!(saved.orchestration.as_ref().unwrap().allowed_models.as_deref(), Some(&["fake/acme/gpt-5.5-mini".to_string(), "pi/local2/**".to_string(), "missing/model".to_string()][..]));
+
+        let patch = serde_json::json!({ "orchestrationAllowedModels": ["acme/gpt-5.5"] });
+        write_patch(&file, patch.as_object().unwrap()).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("  allowedModels:\n    - acme/gpt-5.5\n"), "{text}");
+        assert!(!text.contains("gpt-5.5-mini"), "the replaced list leaves no stale item: {text}");
+        assert!(text.contains("  deniedModels:\n    - claude/opus\n"), "an unrelated list stays intact: {text}");
+    }
     #[test]
     fn a_section_key_is_written_below_its_section() {
         let mut lines = vec!["auth:".to_string(), "  username: \"me\"".to_string()];
