@@ -336,10 +336,16 @@ fn work_card(s: &State, section: &awui_chat::work::WorkSection) -> El {
             None => r.meta.clone(),
         };
         let mut row = context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(status(r.readout.word, ink)), false, t);
-        // A row that names a live chat opens it; the others (a race, a side chat, a review thread) stay read-only here.
-        if let awui_chat::work::WorkTarget::Chat(chat) = &r.target {
-            let chat = chat.clone();
-            row = row.role("button").label(format!("Open {}", r.title)).focusable(true).on_press(move |s: &mut State| s.open_work_chat(&chat));
+        // A row that leads somewhere is a button: a chat, a side chat that still has its live chat, a review comment (the
+        // Review pane). A race, and a side chat stopped by a restart, stay plain rows; there is nowhere honest to go yet.
+        let target = r.target.clone();
+        let opens = match &target {
+            awui_chat::work::WorkTarget::Chat(_) | awui_chat::work::WorkTarget::Review(_) => true,
+            awui_chat::work::WorkTarget::SideChat(side) => s.work_links.side_chats.contains_key(side),
+            _ => false,
+        };
+        if opens {
+            row = row.role("button").label(format!("Open {}", r.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| s.open_work_target(&target));
         }
         rows = rows.child(row);
     }

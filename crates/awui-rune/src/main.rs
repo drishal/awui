@@ -92,6 +92,13 @@ enum FileOpen {
     Github,
     Terminal,
 }
+
+/// The ids an Active-work row needs to be followed that its card does not carry: a side chat's id to its live chat's id.
+#[derive(Default)]
+struct WorkLinks {
+    side_chats: std::collections::HashMap<String, String>,
+}
+
 struct State {
     theme: Theme,
     kit: Kit,
@@ -155,7 +162,9 @@ struct State {
     work: awui_chat::work::WorkView,
     work_chat: Option<String>,
     work_at: u64,
-    work_rx: Option<std::sync::mpsc::Receiver<(String, awui_chat::work::WorkView)>>,
+    work_rx: Option<std::sync::mpsc::Receiver<(String, awui_chat::work::WorkView, WorkLinks)>>,
+    /// Where an Active-work row that is not a plain chat goes: a side chat's live chat, read with the cards.
+    work_links: WorkLinks,
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
     find: find_ui::FindState,
@@ -305,6 +314,7 @@ impl State {
             work_chat: None,
             work_at: 0,
             work_rx: None,
+            work_links: WorkLinks::default(),
             sidebar_pref: None,
             find: find_ui::FindState::default(),
             scrolled_up: false,
@@ -1097,6 +1107,22 @@ impl State {
 
     /// Open a chat the Active work panel names (a delegated child, a second opinion's chat): its sidebar row when there is one,
     /// else the live chat on its own, with no tab of its own.
+    /// Follow an Active-work row: a chat opens; a side chat opens its live chat when it has one (one stopped by a restart has
+    /// none, and its row says so); a review comment opens the Review pane. A race has no Rune detail view yet.
+    fn open_work_target(&mut self, target: &awui_chat::work::WorkTarget) {
+        use awui_chat::work::WorkTarget;
+        match target {
+            WorkTarget::Chat(chat) => self.open_work_chat(&chat.clone()),
+            WorkTarget::SideChat(side) => {
+                if let Some(chat) = self.work_links.side_chats.get(side).cloned() {
+                    self.open_work_chat(&chat);
+                }
+            }
+            WorkTarget::Review(_) => self.open_review(),
+            WorkTarget::Task(_) | WorkTarget::Race(_) => {}
+        }
+    }
+
     fn open_work_chat(&mut self, chat_id: &str) {
         if let Some(index) = self.rows.iter().position(|r| r.live_chat.as_deref() == Some(chat_id)) {
             self.open_row(index);
@@ -1486,10 +1512,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // Active work's server-backed cards: read when a chat opens, and again every few seconds while the panel is up.
     if let Some(rx) = &s.work_rx {
         match rx.try_recv() {
-            Ok((chat, view)) => {
+            Ok((chat, view, links)) => {
                 s.work_rx = None;
                 if s.session.as_ref().is_some_and(|x| x.chat_id == chat) {
                     s.work = view;
+                    s.work_links = links;
                     changed = true;
                 }
             }
@@ -1515,7 +1542,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     let races = client.races().unwrap_or_default();
                     let opinions = client.second_opinions(&chat).unwrap_or_default();
                     let threads = client.review_threads(&chat).unwrap_or_default();
-                    let _ = wtx.send((chat, awui_chat::work::WorkView::from_responses(&tasks, &sides, &races, &workspace, &opinions, &threads)));
+                    let links = WorkLinks { side_chats: sides.iter().filter_map(|side| Some((side.id.clone(), side.chat_id.clone()?))).collect() };
+                    let _ = wtx.send((chat, awui_chat::work::WorkView::from_responses(&tasks, &sides, &races, &workspace, &opinions, &threads), links));
                 });
                 tx.wake_after(Duration::from_millis(50));
             }
