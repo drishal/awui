@@ -39,6 +39,9 @@ pub struct App {
     pub follow: bool,
     pub notice: String,
     pub picker: Option<Picker>,
+    pub show_help: bool,
+    /// The lowest visible help row when the table is taller than its popup.
+    pub help_scroll: u16,
     last_list: Instant,
     pub quit: bool,
 }
@@ -58,7 +61,7 @@ impl App {
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = sidebar_rows(&overview, now_ms());
         let selected_session = rows.first().map(|row| row.session.id.clone());
-        App { base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, selected_process: 0, draft: Draft::default(), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false }
+        App { base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, draft: Draft::default(), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false }
     }
 
     #[cfg(test)]
@@ -103,8 +106,10 @@ impl App {
             Action::PickerPrevious => if let Some(picker) = &mut self.picker { picker.previous(); },
             Action::PickerNext => if let Some(picker) = &mut self.picker { picker.next(); },
             Action::PickerAccept => self.accept_picker(),
-            Action::CloseOverlay => self.picker = None,
+            Action::CloseOverlay => { self.picker = None; self.show_help = false; self.help_scroll = 0; }
             Action::OpenPicker(kind) => self.open_picker(kind),
+            Action::Help => { self.show_help = true; self.help_scroll = 0; }
+            Action::HelpScroll(lines) => self.help_scroll = self.help_scroll.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16).min(crate::input::bindings().len().saturating_sub(1) as u16),
             Action::Quit => self.quit = true,
             Action::FocusNext => self.next_focus(),
             Action::FocusBack => self.focus = Focus::Composer,
@@ -160,8 +165,9 @@ impl App {
             Err(error) => self.notice = format!("Could not change that: {error}"),
         }
     }
+    pub fn overlay(&self) -> bool { self.picker.is_some() || self.show_help }
     pub fn key_state(&self) -> KeyState {
-        KeyState { focus: self.focus, has_chat: self.session.is_some(), draft_empty: self.draft.text.is_empty(), overlay: if self.picker.is_some() { crate::input::Overlay::Picker } else { crate::input::Overlay::None },
+        KeyState { focus: self.focus, has_chat: self.session.is_some(), draft_empty: self.draft.text.is_empty(), overlay: if self.picker.is_some() { crate::input::Overlay::Picker } else if self.show_help { crate::input::Overlay::Help } else { crate::input::Overlay::None },
         has_models: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/models").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_permission_modes: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/permissionModes").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_effort: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/thinkingLevels").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())) }
@@ -243,6 +249,7 @@ impl App {
     fn set_session(&mut self, session: Session) {
         self.folded = Some(fold(&session.value));
         self.session = Some(session);
+        self.show_help = false;
         self.picker = None;
         self.open.clear();
         self.draft = Draft::default();

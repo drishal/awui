@@ -30,7 +30,7 @@ fn main() {
 fn run() -> Result<(), String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
-        println!("awui-tui — a client of a running awui server\n\nusage: awui-tui [--url http://127.0.0.1:4783]\n\n--url overrides $AWUI_URL; then <state folder>/awui/server.json, then the default port.\n\nTab focus · arrows select/scroll · Enter open/send · Space process · n new chat\ny approve · n deny · 1-9 choose · Esc stop · Ctrl+C quit\n\nThe TypeScript atui is unchanged; this client has no atui options or extra features.");
+        println!("awui-tui — a client of a running awui server\n\nusage: awui-tui [--url http://127.0.0.1:4783]\n\n--url overrides $AWUI_URL; then <state folder>/awui/server.json, then the default port.\n\nTab focus · arrows select/scroll · Enter open/send · Space process · n new chat · G follow output\nm model · p mode · e effort · ? help\ny approve · n deny · 1-9 choose · Esc stop · Ctrl+C quit\n\nThe TypeScript atui is unchanged; this client has no atui options or extra features.");
         return Ok(());
     }
     let options = endpoint::args(raw)?;
@@ -76,7 +76,7 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
             match event {
                 // An open picker owns the screen's navigation. Mouse clicks and paste must not edit the chat behind it.
-                Event::Mouse(_) | Event::Paste(_) if app.picker.is_some() => {}
+                Event::Mouse(_) | Event::Paste(_) if app.overlay() => {}
                 Event::Key(event) => {
                     if event.kind == KeyEventKind::Release { continue; }
                     let state = app.key_state();

@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::config::status;
 use crate::input::Focus;
 use crate::sidebar::{Mark, group_row};
-use crate::text::{Cell, clip, span, style, width as text_width, wrap};
+use crate::text::{Cell, bold, clip, span, style, width as text_width, wrap};
 use crate::theme::{Role, Theme};
 use crate::transcript::request_rows;
 
@@ -72,6 +72,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     request(frame, app, areas);
     picker(frame, app, areas);
     composer(frame, app, areas.composer);
+    help(frame, app, areas);
     let note = if app.notice.is_empty() { status(app.session.as_ref()) } else { app.notice.clone() };
     frame.render_widget(Paragraph::new(Line::from(Span::styled(clip(&note, areas.chat.width.saturating_sub(2) as usize), style(&app.theme, Role::Muted, false)))), Rect::new(areas.sidebar.width + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1));
 }
@@ -161,6 +162,25 @@ fn picker(frame: &mut Frame, app: &App, areas: Areas) {
     frame.render_widget(Paragraph::new(line(&app.theme, &[span(&footer, Role::Muted)])), Rect { y: area.y + area.height.saturating_sub(1), ..inner });
 }
 
+fn help(frame: &mut Frame, app: &App, areas: Areas) {
+    if !app.show_help { return }
+    let rows = crate::input::bindings();
+    let width = areas.chat.width.saturating_sub(6).min(74);
+    let height = (rows.len() as u16 + 3).min(areas.chat.height.saturating_sub(1));
+    let area = Rect { x: areas.chat.x + areas.chat.width.saturating_sub(width) / 2, y: areas.chat.y + areas.chat.height.saturating_sub(height) / 2, width, height };
+    let block = pane("Help · every key · ? or Esc to close", &app.theme, true);
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let longest = rows.iter().map(|binding| text_width(crate::input::display_key(binding.key))).max().unwrap_or(0);
+    let lines = rows.into_iter().skip((app.help_scroll.min((crate::input::bindings().len().saturating_sub(inner.height as usize)) as u16)) as usize).map(|binding| {
+        let key = format!("{:<width$}", crate::input::display_key(binding.key), width = longest);
+        let description = clip(binding.help, inner.width.saturating_sub(longest as u16 + 7) as usize);
+        line(&app.theme, &[bold(&key, Role::Accent), span(&format!("  {description}"), Role::Text)])
+    }).collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines).block(Block::default().padding(Padding::horizontal(1))), inner);
+    frame.render_widget(Paragraph::new("? / Esc close"), Rect { y: area.y + area.height.saturating_sub(1), ..inner });
+}
 fn pane<'a>(title: &'a str, theme: &Theme, focused: bool) -> Block<'a> {
     let mut block = Block::bordered().title(title).border_style(style(theme, if focused { Role::Accent } else { Role::Muted }, false));
     if let Some(surface) = theme.background { block = block.style(Style::default().bg(surface)); }
@@ -202,6 +222,23 @@ mod tests {
         assert!(text.contains("Read src/net.ts"));
     }
 
+    #[test]
+    fn the_help_draws_shared_bindings_and_scrolls_to_the_last_one() {
+        let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).expect("showcase JSON");
+        let mut app = App::recorded(value);
+        app.action(crate::input::Action::Help, 16);
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).expect("test terminal");
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw help");
+        let first = screen(&terminal);
+        assert!(first.contains("Help · every key"), "{first}");
+        assert!(first.contains("Model picker"), "{first}");
+        assert!(first.contains("Open help"), "{first}");
+        app.action(crate::input::Action::HelpScroll(i32::MAX), 16);
+        terminal.draw(|frame| draw(frame, &mut app)).expect("scroll help");
+        let last = screen(&terminal);
+        assert!(last.contains("Ctrl+C"), "{last}");
+        assert!(!last.contains("Model picker"), "{last}");
+    }
     #[test]
     fn an_open_model_picker_is_a_centred_visible_list() {
         let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).expect("showcase JSON");
