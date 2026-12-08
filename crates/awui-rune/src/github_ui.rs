@@ -18,7 +18,7 @@ use awui_chat::github::{CheckState, GithubView};
 use awui_api::PrTourGuide;
 use awui_chat::pr::{PrDraftResult, PrTourView, PrWatchAction, PrWatchView};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, TextArea, TextInput};
 
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
@@ -195,6 +195,30 @@ fn field(s: &State, key: &str, label: &str, edit: &TextEdit, set: fn(&mut State)
         )
 }
 
+/// The description is prose, so it is a growing text area (four rows to ten, then it scrolls) in the same well as the
+/// one-line fields, as the web's eight-row textarea is; Enter makes a new line.
+fn area_field(s: &State, key: &str, label: &str, edit: &TextEdit, set: fn(&mut State) -> &mut TextEdit, placeholder: &str) -> El {
+    let t = &s.theme;
+    col()
+        .key(format!("field-{key}"))
+        .w_full()
+        .gap(4.0)
+        .child(text(label.to_string()).font(theme::label()).color(t.muted))
+        .child(
+            row().w_full().px(10.0).py(6.0).radius(8.0).fill(t.hover()).border(1.0, t.hairline()).child(
+                TextArea::new(edit)
+                    .label(label.to_string())
+                    .plain()
+                    .width(None)
+                    .auto_grow(4, 10)
+                    .placeholder(placeholder.to_string())
+                    .on_edit(move |s: &mut State| set(s))
+                    .build(&s.kit)
+                    .key(format!("github-{key}")),
+            ),
+        )
+}
+
 fn body(s: &State) -> El {
     let t = &s.theme;
     let g = &s.github;
@@ -304,7 +328,7 @@ fn body(s: &State) -> El {
             .pb(14.0)
             .gap(10.0)
             .child(field(s, "title", "Title", &g.title, |s| &mut s.github.title, "What changed, concisely"))
-            .child(field(s, "body", "Description", &g.body, |s| &mut s.github.body, "Why it matters and how it was verified"));
+            .child(area_field(s, "body", "Description", &g.body, |s| &mut s.github.body, "Why it matters and how it was verified"));
         // Who wrote the words sits right under them, before the target branch, as the web's note does.
         if let Some(note) = &g.written {
             form = form.child(text(note.clone()).key("github-written").font(theme::label()).color(t.muted).wrap());
