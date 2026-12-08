@@ -68,6 +68,8 @@ pub struct ToolCall {
     pub fact: String,
     pub status: Status,
     pub diff: Vec<DiffRow>,
+    /// The background jobs this call started or inspected, as that call last reported them.
+    pub jobs: Vec<BackgroundJob>,
     /// Bounded output text for an opened row.
     pub output: String,
     /// A failed call's reason.
@@ -86,6 +88,7 @@ impl ToolCall {
             fact: String::new(),
             status: Status::Done,
             diff: Vec::new(),
+            jobs: Vec::new(),
             output: String::new(),
             error: String::new(),
         }
@@ -133,6 +136,61 @@ impl ToolCall {
     }
 }
 
+/// Whether a background job runs a command or an agent task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    Shell,
+    Task,
+}
+
+/// A background job's state as its newest report describes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobStatus {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+/// A command or task the agent left running in the background, without the harness-specific widget.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundJob {
+    pub id: String,
+    pub kind: JobKind,
+    pub status: JobStatus,
+    pub label: String,
+    pub title: Option<String>,
+    pub started_at: Option<u64>,
+    pub ended_at: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub exit_code: Option<i64>,
+    pub output: Option<String>,
+}
+
+/// One latest report per job id. Reports follow transcript order, so a later call replaces an earlier row;
+/// active work leads the panel and otherwise the newest report comes first.
+pub fn background_jobs(turns: &[Turn]) -> Vec<BackgroundJob> {
+    let mut latest = std::collections::HashMap::new();
+    let mut reports = 0u64;
+    for process in turns.iter().filter_map(|turn| turn.process.as_ref()) {
+        for step in &process.steps {
+            let jobs = match step {
+                Step::Tool(call) => &call.jobs,
+                // A delegated call is a separate step, but it still reports background jobs from its tool item.
+                Step::Agents { jobs, .. } => jobs,
+                _ => continue,
+            };
+            for job in jobs {
+                latest.insert(job.id.clone(), (reports, job));
+                reports += 1;
+            }
+        }
+    }
+    let mut order = latest.into_iter().map(|(_, report)| report).collect::<Vec<_>>();
+    // A timestamp is optional, so transcript order decides which report is the most recent.
+    order.sort_by_key(|(at, job)| (job.status != JobStatus::Running, std::cmp::Reverse(*at)));
+    order.into_iter().map(|(_, job)| job.clone()).collect()
+}
 /// One delegated run inside an agents block ("scout: Find where the server starts").
 #[derive(Clone, Debug)]
 pub struct AgentRun {
@@ -147,7 +205,7 @@ pub struct AgentRun {
 #[derive(Clone, Debug)]
 pub enum Step {
     /// A delegation: "Ran 2 agents: scout, worker", opened onto one row per run.
-    Agents { id: String, title: String, runs: Vec<AgentRun> },
+    Agents { id: String, title: String, runs: Vec<AgentRun>, jobs: Vec<BackgroundJob> },
     Tool(ToolCall),
     /// A thought between calls: a one-line preview, the whole text when opened.
     Thought { id: String, text: String, secs: f32 },

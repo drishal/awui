@@ -154,6 +154,7 @@ pub fn agents() -> Turn {
                 AgentRun { name: "scout".into(), task: "Find where the server starts".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
                 AgentRun { name: "worker".into(), task: "Summarize the startup path".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
             ],
+            jobs: Vec::new(),
         },
         Step::Thought { id: "th1".into(), text: "Considering: Echo: subagents".into(), secs: 0.6 },
     ];

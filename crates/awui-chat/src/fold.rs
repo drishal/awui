@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
 
-use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
+use crate::model::{AgentRun, BackgroundJob, DiffKind, DiffRow, FileChange, JobKind, JobStatus, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 
 const MAX_ITEMS: usize = 400;
 const MAX_OUTPUT: usize = 16 * 1024;
@@ -18,6 +18,7 @@ const MAX_DIFF_ROWS: usize = 800;
 const MAX_FACTS: usize = 8;
 const MAX_CHOICES: usize = 64;
 const MAX_TODOS: usize = 200;
+const MAX_JOBS: usize = 20;
 const MAX_THOUGHT: usize = 16 * 1024;
 const MAX_TITLE: usize = 80;
 
@@ -339,7 +340,42 @@ fn tool_call(item: &Value) -> ToolCall {
         && let Some(letter) = server.and_then(|name| name.chars().next()) {
         call.monogram = Some(letter.to_ascii_uppercase());
     }
+    call.jobs = jobs_of(item);
     call
+}
+
+fn jobs_of(item: &Value) -> Vec<BackgroundJob> {
+    item.get("jobs").and_then(Value::as_array).into_iter().flatten().take(MAX_JOBS).filter_map(background_job).collect()
+}
+
+/// Read the normalized job report only: a live report stays monotonic from here, since the server has already
+/// merged progress and prevented a later poll from reopening work that ended.
+fn background_job(item: &Value) -> Option<BackgroundJob> {
+    let kind = match item.get("kind")?.as_str()? {
+        "shell" => JobKind::Shell,
+        "task" => JobKind::Task,
+        _ => return None,
+    };
+    let status = match item.get("status")?.as_str()? {
+        "running" => JobStatus::Running,
+        "done" => JobStatus::Done,
+        "failed" => JobStatus::Failed,
+        "stopped" => JobStatus::Stopped,
+        _ => return None,
+    };
+    let text = |key| item.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+    Some(BackgroundJob {
+        id: text("id")?.to_string(),
+        kind,
+        status,
+        label: text("label")?.to_string(),
+        title: text("title").map(str::to_string),
+        started_at: item.get("startedAt").and_then(Value::as_u64),
+        ended_at: item.get("endedAt").and_then(Value::as_u64),
+        duration_ms: item.get("durationMs").and_then(Value::as_u64),
+        exit_code: item.get("exitCode").and_then(Value::as_i64),
+        output: item.get("output").and_then(Value::as_str).map(str::to_string),
+    })
 }
 
 fn read_todos_from_tool(item: &Value) -> Vec<Todo> {
@@ -445,7 +481,7 @@ fn agents_step(item: &Value, info: &Value) -> Step {
     }).collect::<Vec<_>>()).unwrap_or_default();
     let names = runs.iter().map(|run| run.name.as_str()).take(3).collect::<Vec<_>>().join(", ");
     let verb = Tense(status_of(item)).word("Running", "Ran", "Couldn't run");
-    Step::Agents { id: text_at(item, "id").to_string(), title: format!("{verb} {}: {names}", plural(runs.len(), "agent")), runs }
+    Step::Agents { id: text_at(item, "id").to_string(), title: format!("{verb} {}: {names}", plural(runs.len(), "agent")), runs, jobs: jobs_of(item) }
 }
 
 fn short_number(n: u64) -> String {
@@ -874,6 +910,7 @@ impl<T: AsRef<str>> OrEmpty for T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::background_jobs;
     use serde_json::json;
 
 
@@ -993,6 +1030,58 @@ mod tests {
         assert!(idle.turns[0].process.as_ref().is_some_and(|process| !process.live && process.tools().all(|call| call.status != Status::Running)));
 
     }
+    #[test]
+    fn tool_jobs_keep_their_wire_fields_and_the_newest_report_wins_across_turns() {
+        let many = (0..MAX_JOBS + 5).map(|n| json!({"id":format!("extra-{n}"),"kind":"task","status":"running","label":"check"})).collect::<Vec<_>>();
+        let snapshot = json!({
+            "items": [
+                {"id":"u1","kind":"user","text":"Run the checks"},
+                {"kind":"tool","id":"spawn","name":"bash","category":"command","subagents":{"runs":[]},"status":"done","args":"{}","jobs":[
+                    {"id":"bg_3","kind":"shell","status":"running","label":"cargo test --workspace","title":"Run the Rust checks","startedAt":1700000000000u64,"output":"Compiling awui-chat","widget":{"blocks":[]}},
+                    {"id":"task_1","kind":"task","status":"running","label":"Inspect the server","title":"Research the event stream","startedAt":1699999999000u64}
+                ]},
+                {"id":"u2","kind":"user","text":"Check the jobs"},
+                {"kind":"tool","id":"wait","name":"wait","category":"other","status":"done","args":"{}","facts":{"jobs":[
+                    {"id":"bg_3","kind":"shell","status":"done","label":"cargo test --workspace","title":"Run the Rust checks","startedAt":1700000000000u64,"endedAt":1700000002500u64,"durationMs":2500,"exitCode":0,"output":"test result: ok"}
+                ]},"jobs":[
+                    {"id":"bg_3","kind":"shell","status":"done","label":"cargo test --workspace","title":"Run the Rust checks","startedAt":1700000000000u64,"endedAt":1700000002500u64,"durationMs":2500,"exitCode":0,"output":"test result: ok"},
+                    {"id":"bg_task","kind":"task","status":"failed","label":"Run integration tests","title":"Stopped background task","durationMs":5000,"exitCode":1},
+                    {"id":"bg_stop","kind":"shell","status":"stopped","label":"cargo watch","endedAt":1700000003000u64,"output":"task stopped"},
+                    {"id":17,"kind":"shell","status":"running","label":"malformed"},
+                    {"id":"unknown","kind":"process","status":"running","label":"malformed"},
+                    {"id":"unknown-state","kind":"task","status":"queued","label":"malformed"},
+                    {"kind":"shell","status":"running","label":"missing id"},
+                    {"id":"empty-label","kind":"shell","status":"running","label":""},
+                    null,
+                    {"id":"extra-source","kind":"task","status":"running","label":"Only the top-level jobs field is read"}
+                ]},
+                {"kind":"tool","id":"many","name":"bg_task","category":"other","status":"done","args":"{}","jobs":many}
+            ],
+            "status":"idle"
+        });
+        let folded = fold(&snapshot);
+        let steps = folded.turns.iter().filter_map(|turn| turn.process.as_ref()).flat_map(|process| process.steps.iter()).collect::<Vec<_>>();
+        let Step::Agents { jobs: agent_jobs, .. } = steps[0] else { panic!("the delegating call keeps its jobs") };
+        assert_eq!(agent_jobs.iter().map(|job| job.id.as_str()).collect::<Vec<_>>(), ["bg_3", "task_1"]);
+        let Step::Tool(wait) = steps[1] else { panic!("the polling call is a tool") };
+        assert_eq!(wait.jobs.iter().map(|job| job.id.as_str()).collect::<Vec<_>>(), ["bg_3", "bg_task", "bg_stop", "extra-source"], "only the normalized item jobs are read, not ToolResultFacts.jobs");
+        let Step::Tool(many) = steps[2] else { panic!("the bounded call is a tool") };
+        assert_eq!(many.jobs.len(), MAX_JOBS, "each call has a bounded report list");
+
+        let mut expected = (0..MAX_JOBS).rev().map(|n| format!("extra-{n}")).collect::<Vec<_>>();
+        expected.extend(["extra-source".to_string(), "task_1".to_string(), "bg_stop".to_string(), "bg_task".to_string(), "bg_3".to_string()]);
+        let jobs = background_jobs(&folded.turns);
+        assert_eq!(jobs.iter().map(|job| job.id.as_str()).collect::<Vec<_>>(), expected);
+        assert_eq!(jobs.iter().map(|job| job.status).collect::<Vec<_>>(), [JobStatus::Running; 22].into_iter().chain([JobStatus::Stopped, JobStatus::Failed, JobStatus::Done]).collect::<Vec<_>>());
+        let shell = jobs.last().unwrap();
+        assert_eq!(shell.kind, JobKind::Shell);
+        assert_eq!(shell.label, "cargo test --workspace");
+        assert_eq!(shell.title.as_deref(), Some("Run the Rust checks"));
+        assert_eq!((shell.started_at, shell.ended_at, shell.duration_ms, shell.exit_code), (Some(1700000000000), Some(1700000002500), Some(2500), Some(0)));
+        assert_eq!(shell.output.as_deref(), Some("test result: ok"));
+        assert_eq!(jobs.iter().find(|job| job.id == "task_1").unwrap().kind, JobKind::Task);
+    }
+
     #[test]
     fn arguments_and_diffs_are_bounded_and_interleaved_text_is_not_lost() {
         let long = "x".repeat(MAX_ARGS + 100);
