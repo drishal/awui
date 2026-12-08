@@ -152,11 +152,11 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     if !open {
         head = head.child(kind_stack(p, th));
     }
-    head = head.child(text(p.label.as_str()).font(theme::heading()).color(th.text));
+    head = head.child(text(p.label.as_str()).key("label").font(theme::heading()).color(th.text));
     if p.tool_count() > 0 {
-        head = head.child(text(format!("·  Used {} {}", p.tool_count(), if p.tool_count() == 1 { "tool" } else { "tools" })).font(theme::small()).color(th.muted));
+        head = head.child(text(format!("·  Used {} {}", p.tool_count(), if p.tool_count() == 1 { "tool" } else { "tools" })).key("count").font(theme::small()).color(th.muted));
     }
-    head = head.child(el().grow(1.0));
+    head = head.child(el().key("spacer").grow(1.0));
     if p.live {
         // The run's one sign of life sits at the head's end, beside the chevron (the rows carry their own).
         head = head.child(working_rays(th, true));
@@ -201,7 +201,9 @@ fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
 /// The head's icon stack: one small glyph per kind the run used, first use first, "+N" after four.
 fn kind_stack(p: &Process, t: &Theme) -> El {
     let kinds = p.kinds();
-    let mut stack = row().key("kinds").gap(5.0).center_y();
+    // It arrives by fading in: the label beside it glides to its new place at the same time, and a stack that
+    // popped in at full strength showed through the label for the first frames of every fold.
+    let mut stack = row().key("kinds").gap(5.0).center_y().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
     for (i, k) in kinds.iter().take(3).enumerate() {
         let (path, ink) = kind_mark(*k, t);
         stack = stack.child(icon(format!("k{i}"), path, 14.0, ink));
