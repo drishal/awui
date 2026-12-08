@@ -66,3 +66,5 @@ pub mod hero_grid;
 pub mod terminal_state;
 
 pub mod terminal_peers;
+
+pub mod project_path;
