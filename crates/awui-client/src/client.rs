@@ -3,7 +3,8 @@
 //! The optional credential header is shared with streaming but never printed or returned.
 use awui_api::{
     self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, GithubCheck, GithubChecks, GithubPrResponse, GithubStatus,
-    DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PullRequestRef, Race, Response, ResumeOptions, ReviewThread, SecondOpinion,
+    DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PrDraft, PrDraftRequest, PrRepairRequest, PrSnapshot, PrTourGuide,
+    PrWatch, PrWatchRequest, PullRequestRef, Race, Response, ResumeOptions, ReviewThread, SecondOpinion,
     ServerTheme, SessionsOverview, SideChat, Workspace,
 };
 use serde::de::DeserializeOwned;
@@ -215,6 +216,53 @@ impl Client {
     pub fn github_create_pr(&self, workspace_id: &str, title: &str, base: &str, body: &str) -> Result<PrCreateResult, ClientError> {
         let request = PrCreateRequest { title: title.to_string(), base: base.to_string(), body: body.to_string() };
         self.decode(self.execute(api::endpoints::github_create_pr(workspace_id, &request)?, None))
+    }
+/// Read the saved guide; only `regenerate: true` replaces its recorded diff.
+    pub fn pr_tour(&self, workspace_id: &str, pr: u32, regenerate: bool) -> Result<PrTourGuide, ClientError> {
+        self.decode(self.execute(api::endpoints::pr_tour(workspace_id, pr, regenerate), None))
+    }
+
+    /// Fill a proposal form through the chat's hidden read-only writer. No PR is created.
+    pub fn pr_draft(&self, chat_id: &str, base: &str) -> Result<PrDraft, ClientError> {
+        let request = PrDraftRequest { base: base.trim().to_string() };
+        self.decode(self.execute(api::endpoints::pr_draft(chat_id, &request)?, None))
+    }
+
+    /// List watches owned by this chat's own native session, in the server's order.
+    pub fn pr_watches(&self, chat_id: &str) -> Result<Vec<PrWatch>, ClientError> {
+        let response: api::PrWatches = self.decode(self.execute(api::endpoints::pr_watches(chat_id), None))?;
+        Ok(response.watches)
+    }
+
+    /// Return only a matching watch, as the web panel's first-row lookup does.
+    pub fn pr_watch_for(&self, chat_id: &str, url: &str) -> Result<Option<PrWatch>, ClientError> {
+        Ok(self.pr_watches(chat_id)?.into_iter().find(|watch| watch.url == url))
+    }
+
+    /// The repair snapshot is the most recent confirmed PR read held by this watch.
+    pub fn pr_repair_snapshot(&self, chat_id: &str, url: &str) -> Result<Option<PrSnapshot>, ClientError> {
+        Ok(self.pr_watch_for(chat_id, url)?.map(|watch| watch.last_snapshot))
+    }
+
+    /// Create one persisted watch, returning its accepted record and baseline snapshot.
+    pub fn pr_watch(&self, chat_id: &str, url: &str) -> Result<PrWatch, ClientError> {
+        let request = PrWatchRequest { url: url.to_string() };
+        let response: api::PrWatchCreated = self.decode(self.execute(api::endpoints::pr_watch(chat_id, &request)?, None))?;
+        Ok(response.watch)
+    }
+
+    /// Remove the same URL owned by this chat. False means no matching watch existed.
+    pub fn pr_unwatch(&self, chat_id: &str, url: &str) -> Result<bool, ClientError> {
+        let request = PrWatchRequest { url: url.to_string() };
+        let response: api::PrWatchRemoved = self.decode(self.execute(api::endpoints::pr_unwatch(chat_id, &request)?, None))?;
+        Ok(response.removed)
+    }
+
+    /// Start and return the new repair chat; the owning chat is not replaced or written to.
+    pub fn pr_repair(&self, workspace_id: &str, url: &str, harness_id: &str) -> Result<ChatSnapshot, ClientError> {
+        let request = PrRepairRequest { url: url.to_string(), harness_id: harness_id.to_string() };
+        let response: api::PrRepairCreated = self.decode(self.execute(api::endpoints::pr_repair(workspace_id, &request)?, None))?;
+        Ok(response.chat)
     }
 
     /// List projects and sessions, including live status and an approval's `asking` mark.
@@ -612,6 +660,73 @@ mod tests {
         let created = client.github_create_pr("proj/one", "Audit flow", "main", "Verified locally").expect("create");
         assert_eq!(created.url, "https://github.com/example/repo/pull/42");
         receive.join().expect("all five HTTP requests checked");
+    }
+
+#[test]
+    fn pr_methods_use_the_typed_routes_bodies_and_recorded_responses() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let url = "https://github.com/example/repo/pull/42";
+            let cases = [
+                ("GET", "/api/workspaces/proj%2Fone%3F%23/pr-tour?pr=42&regenerate=true", include_str!("../../awui-api/tests/fixtures/pr-tour.json"), None),
+                ("POST", "/api/chats/chat%2Fone%3F%23/pr-draft", include_str!("../../awui-api/tests/fixtures/pr-draft.json"), Some(serde_json::json!({"base":"main"}))),
+                ("GET", "/api/chats/chat%2Fone%3F%23/pr-watches", include_str!("../../awui-api/tests/fixtures/pr-watches.json"), None),
+                ("GET", "/api/chats/chat%2Fone%3F%23/pr-watches", include_str!("../../awui-api/tests/fixtures/pr-watches.json"), None),
+                ("POST", "/api/chats/chat%2Fone%3F%23/pr-watch", include_str!("../../awui-api/tests/fixtures/pr-watch.json"), Some(serde_json::json!({"url":url}))),
+                ("DELETE", "/api/chats/chat%2Fone%3F%23/pr-watch", include_str!("../../awui-api/tests/fixtures/pr-unwatch.json"), Some(serde_json::json!({"url":url}))),
+                ("POST", "/api/workspaces/proj%2Fone%3F%23/pr-repair", include_str!("../../awui-api/tests/fixtures/pr-repair.json"), Some(serde_json::json!({"url":url,"harnessId":"fake"}))),
+            ];
+            for (method, path, body, expected) in cases {
+                let (mut socket, _) = server.accept().expect("request");
+                let mut data = Vec::new();
+                let mut chunk = [0; 1024];
+                let expected_bytes = loop {
+                    let n = socket.read(&mut chunk).expect("request bytes");
+                    assert!(n > 0, "request ended before its headers");
+                    data.extend_from_slice(&chunk[..n]);
+                    let Some(header_end) = data.windows(4).position(|bytes| bytes == b"\r\n\r\n").map(|at| at + 4) else { continue };
+                    let headers = String::from_utf8_lossy(&data[..header_end]);
+                    let length = headers.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().expect("content length"))
+                    }).unwrap_or(0);
+                    break header_end + length;
+                };
+                while data.len() < expected_bytes {
+                    let n = socket.read(&mut chunk).expect("request body bytes");
+                    assert!(n > 0, "request ended before its declared body");
+                    data.extend_from_slice(&chunk[..n]);
+                }
+                let text = String::from_utf8_lossy(&data[..expected_bytes]);
+                assert!(text.starts_with(&format!("{method} {path} ")), "actual HTTP route: {text}");
+                if let Some(expected) = expected {
+                    let actual = text.split("\r\n\r\n").last().expect("request body");
+                    assert_eq!(serde_json::from_str::<Value>(actual).unwrap(), expected, "JSON body: {text}");
+                    assert!(text.contains("\r\ncontent-type: application/json\r\n"), "typed JSON request: {text}");
+                } else {
+                    assert!(!text.contains("\r\ncontent-length:"), "GET has no body: {text}");
+                }
+                let status = if method == "POST" && (path.ends_with("/pr-watch") || path.ends_with("/pr-repair")) { "201 Created" } else { "200 OK" };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        let url = "https://github.com/example/repo/pull/42";
+        let guide = client.pr_tour("proj/one?#", 42, true).expect("tour");
+        assert_eq!(guide.tour.files.len(), 5);
+        assert!(guide.stale);
+        assert_eq!(client.pr_draft("chat/one?#", "  main  ").expect("draft").writer.model.as_deref(), Some("fake/echo"));
+        let watches = client.pr_watches("chat/one?#").expect("watch list");
+        assert_eq!(watches[0].last_snapshot.failing_runs[0].run_id.as_deref(), Some("931"));
+        assert_eq!(client.pr_repair_snapshot("chat/one?#", url).expect("snapshot").unwrap().checks.len(), 2);
+        assert_eq!(client.pr_watch("chat/one?#", url).expect("watch").title, "Fix the integration race");
+        assert!(client.pr_unwatch("chat/one?#", url).expect("unwatch"));
+        assert_eq!(client.pr_repair("proj/one?#", url, "fake").expect("repair").chat_id, "22222222-2222-4222-8222-222222222222");
+        receive.join().expect("all PR HTTP requests checked");
     }
 
     #[test]
