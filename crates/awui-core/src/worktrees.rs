@@ -233,6 +233,14 @@ impl ManagedWorktrees {
         Ok(())
     }
 
+    /// Drop a record after a race removed its checkout; no git operation belongs to this step.
+    pub async fn forget(&self, ws: &WorkspaceInfo, id: &str) {
+        // The caller owns the project's mutation lock across its tree removal and this save.
+        let mut meta = load_meta(ws).await;
+        meta.retain(|tree| tree.id != id);
+        let _ = save_meta(Path::new(&ws.path), &meta).await;
+    }
+
     /// Called by the stack merger while it owns the shared project-operation lock.
     pub(crate) async fn archive_merged_now(&self, ws: &WorkspaceInfo, id: &str, pr: u32) -> Result<(), Error> { self.remove(ws, id, Some(pr)).await }
 }

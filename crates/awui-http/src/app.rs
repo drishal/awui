@@ -8149,8 +8149,8 @@ async fn race_view(state: &AppState, record: &crate::races::RaceRecord) -> Value
         let chat = state.chats().get(&member.chat_id);
         let status = crate::races::member_status(chat.as_ref().map(|chat| chat.status().as_str()));
         let (added, removed, files) = crate::races::numstat(&member.path, &member.fork).await;
-        let dirty = crate::races::dirty(&member.path).await;
-        let unmerged = crate::races::unmerged(&record.workspace_path, &member.branch, &record.base).await;
+        let dirty = crate::races::dirty(state.github(), &member.path).await;
+        let unmerged = crate::races::unmerged(state.github(), &record.workspace_path, &member.branch, &record.base).await;
         let answer = chat.as_ref().and_then(|chat| {
             chat.items()
                 .into_iter()
@@ -8389,52 +8389,121 @@ async fn race_cleanup(State(state): State<AppState>, axum::extract::Path(id): ax
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
     }
+    let body = match object_body(req, 16 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let discard = match body.get("discard") {
+        None => Vec::new(),
+        Some(Value::Array(rows)) if rows.len() <= 8 => {
+            let mut ids = Vec::new();
+            for row in rows {
+                let Some(chat_id) = row.as_str().filter(|id| !id.is_empty() && id.chars().count() <= 128) else {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid_request", "discard: each chat id takes 1-128 characters", None);
+                };
+                ids.push(chat_id.to_string());
+            }
+            ids
+        }
+        Some(Value::Array(_)) => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "discard: at most 8 chat ids are allowed", None),
+        _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "discard: must be an array", None),
+    };
     let Some(record) = state.races().get(&id) else {
         return error_response(StatusCode::NOT_FOUND, "no_race", "No such race", None);
     };
-    let Some(winner) = record.winner.clone() else {
-        return error_response(StatusCode::CONFLICT, "no_winner", "Pick a winner before cleaning up", None);
+    let winner = record.winner.clone();
+    let workspace = match state.workspaces().get(&record.workspace_id).await {
+        Ok(workspace) => workspace,
+        Err(error) => return workspace_refusal(error),
+    };
+    if let crate::races::Lock::Busy = state.races().lock(&workspace.path) {
+        return error_response(StatusCode::CONFLICT, "busy", "This project is already applying or cleaning up a comparison; try again in a moment", None);
+    }
+    struct Unlock<'a>(&'a crate::races::Races, &'a str);
+    impl Drop for Unlock<'_> {
+        fn drop(&mut self) { self.0.unlock(self.1) }
+    }
+    let _unlock = Unlock(state.races(), &workspace.path);
+    let tools = state.github();
+    // A missing winner is already forgotten, so the project branch is then the reference.
+    let reference = match record.members.iter().find(|member| winner.as_ref().is_some_and(|winner| member.chat_id == winner.chat_id)) {
+        Some(winner) => winner.branch.clone(),
+        None => {
+            let current = tools.git(std::path::Path::new(&workspace.path), &["symbolic-ref", "-q", "--short", "HEAD"], read_detach()).await.unwrap_or_default().trim().to_string();
+            if current.is_empty() { "HEAD".to_string() } else { current }
+        }
     };
     let mut results = Vec::new();
+    let mut gone = Vec::new();
     for member in &record.members {
-        if member.chat_id == winner.chat_id {
+        if winner.as_ref().is_some_and(|winner| member.chat_id == winner.chat_id) {
             continue;
         }
-        if let Some(chat) = state.chats().get(&member.chat_id) {
-            chat.dispose("Race cleaned up");
-            state.chats().remove(&chat.chat_id);
+        if crate::races::member_status(state.chats().get(&member.chat_id).as_ref().map(|chat| chat.status().as_str())) == "running" {
+            results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "running" }));
+            continue;
         }
-        if crate::races::dirty(&member.path).await {
+        if !awui_core::workspaces::is_within(std::path::Path::new(&workspace.path), std::path::Path::new(&member.path)) {
+            results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "outside_project" }));
+            continue;
+        }
+        if !tokio::fs::metadata(&member.path).await.is_ok_and(|meta| meta.is_dir()) {
+            gone.push(member.chat_id.clone());
+            results.push(json!({ "chatId": member.chat_id, "removed": true, "branchRemoved": false, "reason": "worktree_gone" }));
+            close_race_chat(&state, &member.chat_id, "Its worktree was already gone, so its race chat was closed");
+            state.trees().forget(&workspace, &member.worktree_id).await;
+            continue;
+        }
+        if crate::races::dirty(tools, &member.path).await {
             results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "uncommitted" }));
             continue;
         }
-        let removed = tokio::process::Command::new("git")
-            .args(["worktree", "remove", &member.path])
-            .current_dir(&record.workspace_path)
-            .output()
-            .await
-            .is_ok_and(|done| done.status.success());
+        // Count HEAD, not only the recorded branch: removing the tree takes whatever is checked out.
+        let head = tools.git(std::path::Path::new(&member.path), &["symbolic-ref", "-q", "HEAD"], read_detach()).await.unwrap_or_default();
+        if head.trim() != format!("refs/heads/{}", member.branch) {
+            results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "moved" }));
+            continue;
+        }
+        let discarded = discard.contains(&member.chat_id);
+        // Unknown is not zero: a count git cannot give keeps the tree, as an unmerged one does.
+        let unmerged = tools.git(std::path::Path::new(&member.path), &["rev-list", "--count", "HEAD", &format!("^{reference}")], read_options()).await.ok().and_then(|count| count.trim().parse::<i64>().ok());
+        if !discarded && unmerged.map_or(true, |count| count > 0) {
+            results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "unmerged" }));
+            continue;
+        }
+        let removed = tools.git(std::path::Path::new(&workspace.path), &["worktree", "remove", "--", &member.path], read_options()).await.is_ok();
         if !removed {
             results.push(json!({ "chatId": member.chat_id, "removed": false, "branchRemoved": false, "reason": "worktree_refused" }));
             continue;
         }
-        let branch_removed = tokio::process::Command::new("git")
-            .args(["branch", "-d", &member.branch])
-            .current_dir(&record.workspace_path)
-            .output()
-            .await
-            .is_ok_and(|done| done.status.success());
+        // Force only a branch the user explicitly discarded; `-d` is the safety check otherwise.
+        let branch_removed = tools.git(std::path::Path::new(&workspace.path), &["branch", if discarded { "-D" } else { "-d" }, "--", &member.branch], read_options()).await.is_ok();
+        gone.push(member.chat_id.clone());
         results.push(json!({
             "chatId": member.chat_id,
             "removed": true,
             "branchRemoved": branch_removed,
             "reason": if branch_removed { Value::Null } else { json!("branch_kept") },
         }));
+        close_race_chat(&state, &member.chat_id, "Its race worktree was removed");
+        state.trees().forget(&workspace, &member.worktree_id).await;
     }
-    state.races().mark_cleaned(&id, now_ms());
+    if !gone.is_empty() {
+        state.races().drop_members(&id, &gone, now_ms());
+    }
     let record = state.races().get(&id).unwrap();
     Json(json!({ "race": race_view(&state, &record).await, "results": results })).into_response()
 }
+
+fn close_race_chat(state: &AppState, chat_id: &str, reason: &str) {
+    if let Some(chat) = state.chats().get(chat_id) {
+        chat.dispose(reason);
+        state.chats().remove(chat_id);
+    }
+}
+
+fn read_options() -> awui_core::git::Options<'static> { awui_core::git::Options { timeout: std::time::Duration::from_secs(20), ..Default::default() } }
+fn read_detach() -> awui_core::git::Options<'static> { awui_core::git::Options { ok_exit: &[1], ..read_options() } }
 
 
 /// `GET /api/push/key`: the VAPID public key a browser subscribes with (not ported yet).

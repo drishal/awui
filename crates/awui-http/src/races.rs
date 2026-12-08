@@ -55,11 +55,13 @@ pub struct RaceWinner {
 pub struct Races {
     file: Option<std::path::PathBuf>,
     records: Mutex<Vec<RaceRecord>>,
+    busy: Mutex<std::collections::HashSet<String>>,
 }
 
+pub enum Lock { Open, Busy }
 impl Races {
     pub fn in_memory() -> Self {
-        Self { file: None, records: Mutex::new(Vec::new()) }
+        Self { file: None, records: Mutex::new(Vec::new()), busy: Mutex::new(std::collections::HashSet::new()) }
     }
 
     pub fn open(state_dir: &std::path::Path) -> Self {
@@ -76,7 +78,7 @@ impl Races {
                 }
             }
         }
-        Self { file: Some(file), records: Mutex::new(records) }
+        Self { file: Some(file), records: Mutex::new(records), busy: Mutex::new(std::collections::HashSet::new()) }
     }
 
     pub fn all(&self) -> Vec<RaceRecord> {
@@ -87,6 +89,16 @@ impl Races {
         self.records.lock().ok()?.iter().find(|record| record.id == id).cloned()
     }
 
+    /// One cleanup per project, so two removals cannot interleave in one checkout.
+    pub fn lock(&self, root: &str) -> Lock {
+        let Ok(mut busy) = self.busy.lock() else { return Lock::Busy };
+        if !busy.insert(root.to_string()) { return Lock::Busy }
+        Lock::Open
+    }
+
+    pub fn unlock(&self, root: &str) {
+        if let Ok(mut busy) = self.busy.lock() { busy.remove(root); }
+    }
     /// Keep a new comparison: bounded, and the oldest with no winner makes room.
     pub fn create(&self, mut record: RaceRecord) -> RaceRecord {
         record.members.truncate(MAX_RACE_MEMBERS);
@@ -113,10 +125,15 @@ impl Races {
         self.save();
     }
 
-    pub fn mark_cleaned(&self, id: &str, at: i64) {
+    /// Forget only members whose cleanup removed them; retained work stays in the next view.
+    pub fn drop_members(&self, id: &str, gone: &[String], at: i64) {
         if let Ok(mut records) = self.records.lock()
             && let Some(record) = records.iter_mut().find(|record| record.id == id)
         {
+            record.members.retain(|member| !gone.contains(&member.chat_id));
+            if record.winner.as_ref().is_some_and(|winner| gone.contains(&winner.chat_id)) {
+                record.winner = None;
+            }
             record.cleaned_at = Some(at);
         }
         self.save();
@@ -167,29 +184,21 @@ pub async fn numstat(tree: &str, fork: &str) -> (i64, i64, Vec<Value>) {
 
 /// Uncommitted work in a tree, `.awui` aside: what cleanup refuses to delete. A status that
 /// fails says nothing about the tree, so it counts as dirty: unknown is not safe.
-pub async fn dirty(tree: &str) -> bool {
-    let output = tokio::process::Command::new("git").args(["status", "--porcelain"]).current_dir(tree).output().await;
-    let Ok(done) = output else { return true };
-    String::from_utf8_lossy(&done.stdout)
+fn read_options() -> awui_core::git::Options<'static> { awui_core::git::Options { timeout: std::time::Duration::from_secs(20), ..Default::default() } }
+
+pub async fn dirty(tools: &awui_core::github::Runner, tree: &str) -> bool {
+    let Ok(status) = tools.git(std::path::Path::new(tree), &["status", "--porcelain"], read_options()).await else { return true };
+    status
         .lines()
         .map(str::trim)
         .any(|line| !line.is_empty() && !line.ends_with(".awui") && !line.contains(".awui/"))
 }
-
-/// Commits `branch` has that `reference` does not, or None when git cannot say.
-pub async fn unmerged(root: &str, branch: &str, reference: &str) -> Option<i64> {
-    let output = tokio::process::Command::new("git")
-        .args(["rev-list", "--count", branch, &format!("^{reference}")])
-        .current_dir(root)
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+/// The race's read-side git goes through the same configured runner as its cleanup writes.
+pub async fn unmerged(tools: &awui_core::github::Runner, root: &str, branch: &str, reference: &str) -> Option<i64> {
+    let excluded = format!("^{reference}");
+    let output = tools.git(std::path::Path::new(root), &["rev-list", "--count", branch, &excluded], read_options()).await.ok()?;
+    output.trim().parse().ok()
 }
-
 /// One file's patch against the fork point, as the tool diff the panel draws.
 pub async fn file_diff(tree: &str, fork: &str, file: &str) -> Option<Value> {
     let output = tokio::process::Command::new("git")

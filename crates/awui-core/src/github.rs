@@ -122,7 +122,7 @@ impl Runner {
         Ok(crate::git::text(&output))
     }
 
-    pub(crate) async fn git(&self, cwd: &Path, args: &[&str], options: crate::git::Options<'_>) -> Result<String, crate::git::Error> {
+    pub async fn git(&self, cwd: &Path, args: &[&str], options: crate::git::Options<'_>) -> Result<String, crate::git::Error> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
         crate::git::run(&self.git, cwd, &args, options).await.map(|output| crate::git::text(&output))
     }
