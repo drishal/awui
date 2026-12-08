@@ -58,3 +58,5 @@ pub mod context_tone;
 pub mod sparkline;
 
 pub mod context_swatch;
+
+pub mod context_insight;
