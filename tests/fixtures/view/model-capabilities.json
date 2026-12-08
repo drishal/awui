@@ -1,0 +1,12 @@
+{"module":"model-capabilities","cases":[
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","reasoning":true,"vision":true,"levels":["low","xhigh"]}],"out":["Reasoning levels: Low · Extra high","Vision"]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","reasoning":true}],"out":["Reasoning"]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","vision":true}],"out":["Vision"]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo"}],"out":[]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","levels":[]}],"out":[]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","reasoning":false,"vision":false,"levels":["low","high"]}],"out":["Reasoning levels: Low · High"]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","levels":["off","low","high","xhigh","max"]}],"out":["Reasoning levels: Off · Low · High · Extra high · Max"]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","levels":["λ"]}],"out":["Reasoning levels: Λ"]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","reasoning":true,"vision":true,"levels":["low","high"]}],"out":["Reasoning levels: Low · High","Vision"]},
+{"fn":"capabilityLines","args":[{"key":"fake/echo","provider":"fake","id":"echo","name":"Fake Echo","reasoning":false,"vision":true}],"out":["Vision"]}
+]}
