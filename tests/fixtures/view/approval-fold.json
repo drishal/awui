@@ -1,0 +1,21 @@
+{"module":"approval-fold","cases":[
+{"fn":"foldRequest","args":[{"id":"r1","kind":"confirm","title":"Allow tool: read\nfile.txt","createdAt":0},{"kind":"confirm","confirmed":true}],"out":{"id":"r1","text":"Approved: Allow tool: read","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"confirm","title":"Allow tool: read\nfile.txt","createdAt":0},{"kind":"confirm","confirmed":false}],"out":{"id":"r1","text":"Denied: Allow tool: read","ok":false}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"confirm","title":"Allow tool: read\nfile.txt","createdAt":0},{"kind":"cancel"}],"out":{"id":"r1","text":"Dismissed: Allow tool: read","ok":false}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"Deny"}],"out":{"id":"r2","text":"Denied: Run it?","ok":false}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"Approve"}],"out":{"id":"r2","text":"Approved: Run it?","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"Blue"}],"out":{"id":"r2","text":"Chose “Blue”: Run it?","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"DENY"}],"out":{"id":"r2","text":"Denied: Run it?","ok":false}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"approve"}],"out":{"id":"r2","text":"Approved: Run it?","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"Approve later"}],"out":{"id":"r2","text":"Chose “Approve later”: Run it?","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}],"out":{"id":"r2","text":"Chose “xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx”: Run it?","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r2","kind":"select","title":"Run it?","createdAt":0},{"kind":"select","value":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀y"}],"out":{"id":"r2","text":"Chose “xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d”: Run it?","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"form","title":"Complete it","createdAt":0},{"kind":"form","data":{"a":"yes","b":1}}],"out":{"id":"r1","text":"Submitted: Complete it","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"editor","title":"Edit this","createdAt":0},{"kind":"editor","value":"text"}],"out":{"id":"r1","text":"Edited: Edit this","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"input","title":"Answer this","createdAt":0},{"kind":"input","value":"text"}],"out":{"id":"r1","text":"Answered: Answer this","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"editor","title":"  \nnext","createdAt":0},{"kind":"editor","value":""}],"out":{"id":"r1","text":"Edited","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"input","title":"","createdAt":0},{"kind":"input","value":""}],"out":{"id":"r1","text":"Answered","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"input","title":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","createdAt":0},{"kind":"input","value":"yes"}],"out":{"id":"r1","text":"Answered: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"input","title":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀tail","createdAt":0},{"kind":"input","value":"yes"}],"out":{"id":"r1","text":"Answered: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d","ok":true}},
+{"fn":"foldRequest","args":[{"id":"r1","kind":"input","title":"﻿Hello﻿","createdAt":0},{"kind":"input","value":"yes"}],"out":{"id":"r1","text":"Answered: Hello","ok":true}}
+]}

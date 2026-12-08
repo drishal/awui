@@ -16,7 +16,7 @@ pub fn folder() -> PathBuf {
 pub fn check(module: &str, answer: impl Fn(&str, &[Value]) -> Option<Value>) {
     let file = folder().join(format!("{module}.json"));
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    let golden: Value = serde_json::from_str(&text).unwrap();
+    let golden: Value = serde_json::from_str(&well_formed_json(&text)).unwrap();
     assert_eq!(golden["module"], module);
     let cases = golden["cases"].as_array().unwrap();
     assert!(!cases.is_empty(), "{module} has no cases");
@@ -33,6 +33,31 @@ pub fn check(module: &str, answer: impl Fn(&str, &[Value]) -> Option<Value>) {
     assert!(wrong.is_empty(), "{} of {} cases differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
+/// JSON.stringify is allowed to escape a JavaScript UTF-16 string containing a lone surrogate. JSON has no
+/// Unicode equivalent. Match the shared UTF-16 slicer: replace an unpaired escape with U+FFFD and leave pairs alone.
+fn well_formed_json(text: &str) -> String {
+    fn unit(bytes: &[u8], at: usize) -> Option<u16> {
+        (bytes.get(at) == Some(&b'\\') && matches!(bytes.get(at + 1), Some(b'u' | b'U')) && at + 6 <= bytes.len()).then(|| std::str::from_utf8(&bytes[at + 2..at + 6]).ok()).flatten().and_then(|hex| u16::from_str_radix(hex, 16).ok())
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let Some(code) = unit(bytes, at) else { at += 1; continue };
+        if !(0xd800..=0xdfff).contains(&code) { at += 6; continue; }
+        let low = (0xdc00..=0xdfff).contains(&code);
+        let paired = if low { at >= 6 && unit(bytes, at - 6).is_some_and(|prior| (0xd800..=0xdbff).contains(&prior)) } else { unit(bytes, at + 6).is_some_and(|next| (0xdc00..=0xdfff).contains(&next)) };
+        if !paired {
+            out.push_str(&text[copied..at]);
+            out.push('\u{fffd}');
+            copied = at + 6;
+        }
+        at += 6;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
 /// JSON equality as JavaScript sees it: a number is its value, so Rust's `1.0` equals the web's `1`, and an absent
 /// field equals one that is `null` (`JSON.stringify` drops `undefined`, and a port may say `None` either way).
 pub fn same(a: &Value, b: &Value) -> bool {
