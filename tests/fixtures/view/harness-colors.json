@@ -1,0 +1,22 @@
+{"module":"harness-colors","cases":[
+{"fn":"harnessColor","args":[null],"out":{}},
+{"fn":"harnessColor","args":["pi"],"out":{"--harness":"var(--harness-pi, var(--muted))"}},
+{"fn":"harnessColor","args":["claude-work"],"out":{"--harness":"var(--harness-claude-work, var(--muted))"}},
+{"fn":"harnessColor","args":["012345678901234567890123456789ab"],"out":{"--harness":"var(--harness-012345678901234567890123456789ab, var(--muted))"}},
+{"fn":"harnessColor","args":["012345678901234567890123456789abc"],"out":{}},
+{"fn":"harnessColor","args":[""],"out":{}},
+{"fn":"harnessColor","args":["Pi"],"out":{}},
+{"fn":"harnessColor","args":["bad;--x:url"],"out":{}},
+{"fn":"harnessColor","args":["服务器"],"out":{}},
+{"fn":"harnessColor","args":["pi_other"],"out":{}},
+{"fn":"harnessColor","args":["with space"],"out":{}},
+{"fn":"harnessColor","args":["a"],"out":{"--harness":"var(--harness-a, var(--muted))"}},
+{"fn":"harnessColor","args":["a-1"],"out":{"--harness":"var(--harness-a-1, var(--muted))"}},
+{"fn":"harnessColor","args":["hyphen--two"],"out":{"--harness":"var(--harness-hyphen--two, var(--muted))"}},
+{"fn":"harnessColor","args":["pi😀"],"out":{}},
+{"fn":"harnessColor","args":["var(--muted)"],"out":{}},
+{"fn":"applyHarnessAccents","args":[[]],"out":{}},
+{"fn":"applyHarnessAccents","args":[[{"id":"pi","accent":"link","available":true,"displayName":"pi","warnings":[],"capabilities":{},"overrides":{}},{"id":"Pi","accent":"thinking","available":true,"displayName":"Pi","warnings":[],"capabilities":{},"overrides":{}},{"id":"claude","accent":"orange;--x","available":true,"displayName":"claude","warnings":[],"capabilities":{},"overrides":{}},{"id":"omp","accent":"info","available":true,"displayName":"omp","warnings":[],"capabilities":{},"overrides":{}},{"id":"pi","accent":"thinking","available":true,"displayName":"pi","warnings":[],"capabilities":{},"overrides":{}},{"id":"claude-work","accent":"brown","available":true,"displayName":"claude-work","warnings":[],"capabilities":{},"overrides":{}},{"id":"","accent":"ok","available":true,"displayName":"","warnings":[],"capabilities":{},"overrides":{}},{"id":"hermes","accent":"","available":true,"displayName":"hermes","warnings":[],"capabilities":{},"overrides":{}},{"id":"x","accent":"rare","available":true,"displayName":"x","warnings":[],"capabilities":{},"overrides":{}}]],"out":{"--harness-pi":"var(--thinking)","--harness-omp":"var(--info)","--harness-claude-work":"var(--brown)","--harness-x":"var(--rare)"}},
+{"fn":"applyHarnessAccents","args":[[{"id":"unsafe","accent":"color:red;","available":true,"displayName":"unsafe","warnings":[],"capabilities":{},"overrides":{}}]],"out":{}},
+{"fn":"applyHarnessAccents","args":[[{"id":"pi","accent":"url(data:text/css,x)","available":true,"displayName":"pi","warnings":[],"capabilities":{},"overrides":{}}]],"out":{}}
+]}
