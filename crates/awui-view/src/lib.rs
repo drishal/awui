@@ -139,3 +139,4 @@ pub mod acp_add_flow;
 pub mod work_recap;
 
 pub mod git_words;
+pub mod github_words;
