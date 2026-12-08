@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/awui-proto", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-serve"]
+members = ["crates/awui-proto", "crates/awui-client", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-serve"]
 exclude = ["crates/spike-rune", "crates/spike-gpui"]
 
 [workspace.package]

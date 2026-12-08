@@ -1,0 +1,3 @@
+id: 9
+event: chat
+data: {"append":"# Fake README\nhello","field":"output","itemId":"fake-call-1","type":"delta"}

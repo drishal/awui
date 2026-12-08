@@ -1,0 +1,3 @@
+id: 2
+event: chat
+data: {"item":{"at":1796702511053,"id":"fae831a1-7e72-4002-bd9d-64183c3e71ba-i1","kind":"user","text":"tool edit todo recall"},"type":"item"}
