@@ -680,5 +680,8 @@ unit test; a `tests/atui` case that drives it by keys or clicks.
   ledgers, research, audits, layout maps, spike write-ups, and any report an
   agent or a delegate writes are working notes: write them under `.todo/`
   (gitignored; the Rust port's plan and ledger live in `.todo/notes/`) and do
-  not commit them. Only the user-facing manual (`README.md`, `docs/*.md` that
-  describe the product) and this file are committed markdown.
+  not commit them. `docs/` takes only what is actually documentation: a page
+  a person reads to install, configure, use, or develop awui as it is now
+  (`README.md`, this file, and `docs/*.md`). A plan, a comparison, research,
+  or a note about work in progress is not documentation, however useful, and
+  stays in `.todo/`.
