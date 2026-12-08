@@ -5,6 +5,7 @@
 
 pub mod breakdown;
 pub mod dashboard;
+pub mod context_panel;
 pub mod approval;
 pub mod model_prefs;
 pub mod waterfall;
