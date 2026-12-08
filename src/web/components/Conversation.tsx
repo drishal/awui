@@ -401,10 +401,12 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   const openChat = useContext(OpenChatContext);
   const raiseBudget = useContext(RaiseBudgetContext);
   const [dismissed, setDismissed] = useState(false);
+  // Every hook runs before the first early return: dismissing re-renders this row with `dismissed` set, and a
+  // hook after `return null` made React throw "rendered fewer hooks", which blanked the whole app.
+  const arrival = useArrival(item.id);
   // Hide this row only for the current view; never mutate the harness transcript.
   if (isCompactionNotice(item)) return <CompactionDivider item={item} />;
   if (dismissed) return null;
-  const arrival = useArrival(item.id);
   const icon = item.level === "error" ? <IconWarning size={14} /> : item.level === "warning" ? <IconWarning size={14} /> : <IconInfo size={14} />;
   // An extension's message (a memory recall, say): just its label, opening to the full text.
   if (item.detail) {

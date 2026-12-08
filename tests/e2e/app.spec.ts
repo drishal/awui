@@ -1225,6 +1225,9 @@ test("a prompt rejection can be dismissed without changing the transcript", asyn
   await expect(notice).toHaveClass(/notice-row/);
   await notice.getByRole("button", { name: "Dismiss notice", exact: true }).click();
   await expect(notice).toHaveCount(0);
+  // The page must still be there: a hook-order crash used to blank everything and still satisfy the line above.
+  await expect(page.getByRole("textbox", { name: /message/i }).first()).toBeVisible();
+  await expect(page.getByTestId("turn").first()).toBeVisible();
   // Dismissal is a view action: the server's transcript and its original turn are unchanged.
   const snapshot = await (await page.request.get(`/api/chats/${page.url().split("#chat=")[1]}`)).json() as { items: Array<{ kind: string; text?: string }> };
   expect(snapshot.items.filter((item) => item.kind === "user").map((item) => item.text)).toEqual(["hello"]);
