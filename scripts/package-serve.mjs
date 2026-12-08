@@ -1,15 +1,20 @@
-// Package `awui-serve` as one tarball: the stripped binary, a short README, and its
-// SHA-256. Plan v2 §10.8 asks for AppImage, deb and tarball; the tarball is the one this
-// box can build and the one any Linux runs, so it is the one scripted here.
+// Package `awui-serve` as one tarball, an AppImage, and a .deb: the stripped
+// binary, a short README, and its SHA-256; the AppDir with a .desktop file and
+// an icon; the control file with a systemd user unit. Plan v2 §10.8 asks for
+// all three; the tarball is the one any Linux runs, the AppImage and deb are
+// built by this script when their tools are present (this box needs
+// `nix shell nixpkgs#appimagetool nixpkgs#dpkg -c` around it).
 //
-// The binary already carries the web bundle (crates/awui-serve/build.rs bakes dist/web
-// in at build time), so a packaged binary serves the UI with no folder beside it — that
-// is asserted by the verification step below, not assumed.
+// The binary already carries the web bundle (crates/awui-serve/build.rs bakes
+// dist/web in at build time), so a packaged binary serves the UI with no folder
+// beside it — that is asserted by the verification step below, not assumed.
 //
 // Usage: node scripts/package-serve.mjs [--target <triple>] [--out <dir>]
+//        [--appimage] [--deb] [--skip-verify] [--appimage-extract-and-run]
 //   AWUI_SERVE_BIN  the binary to package (default target/release/awui-serve)
+//   Without --appimage/--deb, all three are built when their tools exist.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,8 +25,13 @@ const flag = (name, fallback) => {
   const at = args.indexOf(name);
   return at >= 0 && args[at + 1] ? args[at + 1] : fallback;
 };
+const has = (name) => args.includes(name);
 const binary = flag("--binary", process.env.AWUI_SERVE_BIN ?? path.join(root, "target/release/awui-serve"));
 const outDir = path.resolve(flag("--out", path.join(root, "dist", "packages")));
+const wantAppImage = has("--appimage");
+const wantDeb = has("--deb");
+const skipVerify = has("--skip-verify");
+const extractAndRun = has("--appimage-extract-and-run");
 
 if (!existsSync(binary)) {
   console.error(`no binary at ${binary}\nBuild one first: devenv shell -- cargo build --release -p awui-serve`);
@@ -30,6 +40,16 @@ if (!existsSync(binary)) {
 
 /** The version the binary reports, so a package name matches what it answers with. */
 const version = (() => {
+  try {
+    // The workspace version (Cargo.toml [workspace.package]), not package.json's:
+    // this is the Rust server's package and its Cargo.lock says the same.
+    const workspace = readFileSync(path.join(root, "Cargo.toml"), "utf8");
+    const at = workspace.indexOf("[workspace.package]");
+    const m = workspace.slice(at).match(/^version\s*=\s*"([^"]+)"/m);
+    if (m) return m[1];
+  } catch {
+    /* fall through to package.json */
+  }
   try {
     const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
     return String(pkg.version ?? "0.0.0");
@@ -56,6 +76,13 @@ const triple = flag("--target", (() => {
   const os = { linux: "unknown-linux-gnu", darwin: "apple-darwin", win32: "pc-windows-msvc" }[process.platform] ?? process.platform;
   return `${arch}-${os}`;
 })());
+
+const debArch = (() => {
+  const arch = triple.split("-")[0];
+  if (arch === "x86_64") return "amd64";
+  if (arch === "aarch64") return "arm64";
+  throw new Error(`no Debian architecture for the triple ${triple}`);
+})();
 
 console.log(`packaging ${binary} for ${triple}`);
 const staging = path.join(tmpdir(), `awui-serve-package-${process.pid}`);
@@ -91,66 +118,299 @@ Built for ${triple}; stripped size ${mebibytes} MiB.
 `,
 );
 
-mkdirSync(outDir, { recursive: true });
-const name = `awui-serve-${version}-${triple}`;
-const archive = path.join(outDir, `${name}.tar.gz`);
-rmSync(archive, { force: true });
-execFileSync("tar", ["-czf", archive, "-C", path.join(staging, "awui-serve"), "."]);
-console.log(`  wrote ${archive} (${(readFileSync(archive).length / (1024 * 1024)).toFixed(2)} MiB)`);
-console.log("  verifying it runs from an empty folder");
+// The app icon is a raster PNG from design/, never the SVGs beside it: an SVG
+// from another origin could run script, and .desktop icons want a fixed size
+// anyway. render.mjs writes preview.png; this script scales a copy per size.
+const ICON_SIZES = [128, 256, 512];
+function iconPngs() {
+  const source = path.join(root, "design", "icon", "preview.png");
+  const dir = path.join(staging, "icons");
+  mkdirSync(dir, { recursive: true });
+  const written = [];
+  let tool = null;
+  for (const name of ["magick", "convert"]) {
+    try {
+      execFileSync(name, ["-version"], { stdio: "ignore" });
+      tool = name;
+      break;
+    } catch {
+      /* no ImageMagick here */
+    }
+  }
+  if (!tool) return { dir, written, tool };
+  for (const size of ICON_SIZES) {
+    const out = path.join(dir, `awui-serve-${size}.png`);
+    // preview.png is a wide banner (3840x1040), not a square: crop the centre
+    // square first so the icon is not a squashed strip.
+    execFileSync(tool, [source, "-gravity", "center", "-crop", "1040x1040+0+0", "+repage", "-resize", `${size}x${size}!`, out]);
+    written.push([size, out]);
+  }
+  return { dir, written, tool };
+}
 
 /**
- * Run the packaged binary from an empty folder and check it serves the UI it carries.
+ * Free a port for a verify run, bounded: pick a random one, then probe it.
+ * A listener would make the packaged server fail to bind.
+ */
+function freePort() {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const port = 4900 + Math.floor(Math.random() * 80);
+    const server = net.createServer();
+    try {
+      server.listen(port, "127.0.0.1");
+    } catch {
+      continue;
+    }
+    return new Promise((resolve) => {
+      server.once("listening", () => {
+        server.close(() => resolve(port));
+      });
+      server.once("error", () => resolve(null));
+    });
+  }
+  return null;
+}
+
+/**
+ * Run a binary from an empty folder and check it serves the UI it carries.
  *
  * Done in one shell: a Node server started from here kept this process alive after the
  * check and hung the packaging run twice. A subshell that starts it, reads it with curl
  * and kills it has no event loop to leak.
+ *
+ * `runCmd` is the one shell line that starts the server, so the AppImage and the
+ * plain binary verify through the same check.
  */
-function verify() {
+async function verifyBinary(label, runCmd, cwdBase) {
   const sandbox = path.join(staging, "run");
   for (const dir of ["state/awui", "config/awui", "ws"]) mkdirSync(path.join(sandbox, dir), { recursive: true });
-  // The packaged binary, dropped into the empty folder the way a person would unpack it.
-  copyFileSync(staged, path.join(sandbox, "awui-serve"));
   writeFileSync(path.join(sandbox, "config", "awui", "config.yml"), "");
   const script = path.join(sandbox, "check.sh");
   writeFileSync(
     script,
     `set -eu
 cd "$1"
-PORT="$2" AWUI_CONFIG_DIR="" WORKSPACE_ROOTS="$1/ws" XDG_STATE_HOME="$1/state" XDG_CONFIG_HOME="$1/config" AWUI_HERDR=0 ./awui-serve >server.log 2>&1 &
+shift
+PORT="$1" AWUI_CONFIG_DIR="" WORKSPACE_ROOTS="$2/ws" XDG_STATE_HOME="$2/state" XDG_CONFIG_HOME="$2/config" AWUI_HERDR=0 $3 >server.log 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT
 i=0
-until curl -fsS "http://127.0.0.1:$2/api/health" >/dev/null 2>&1; do
+until curl -fsS "http://127.0.0.1:$1/api/health" >/dev/null 2>&1; do
   i=$((i+1))
   if [ $i -ge 100 ]; then echo "no health answer"; cat server.log; exit 1; fi
   sleep 0.2
 done
-root=$(curl -fsS -o page.html -w '%{http_code}' "http://127.0.0.1:$2/")
-asset=$(grep -o '/assets/[A-Za-z0-9._-]*\.js' page.html | head -1)
+root=$(curl -fsS -o page.html -w '%{http_code}' "http://127.0.0.1:$1/")
+asset=$(grep -o '/assets/[A-Za-z0-9._-]*\\.js' page.html | head -1)
 if [ -z "$asset" ]; then echo "no asset in the page"; exit 1; fi
-asset_status=$(curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$2$asset")
+asset_status=$(curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1$asset")
 echo "$root $asset $asset_status"
 `,
   );
-  const port = 4900 + Math.floor(Math.random() * 80);
-  const result = execFileSync("bash", [script, sandbox, String(port)], { encoding: "utf8" });
+  const port = await freePort();
+  if (!port) throw new Error("no free port for a verify run");
+  const result = execFileSync("bash", [script, cwdBase, String(port), sandbox, runCmd], { encoding: "utf8" });
   const [rootStatus, asset, assetStatus] = result.trim().split(" ");
   if (rootStatus !== "200" || assetStatus !== "200") {
-    throw new Error(`the packaged binary did not serve its UI: ${result}\n${readFileSync(path.join(sandbox, "server.log"), "utf8")}`);
+    throw new Error(`the ${label} did not serve its UI: ${result}\n${readFileSync(path.join(sandbox, "server.log"), "utf8")}`);
   }
   const page = readFileSync(path.join(sandbox, "page.html"));
   return { asset, pageBytes: page.length };
 }
 
+const appImageTool = (() => {
+  for (const name of ["appimagetool", "appimagetool-x86_64.AppImage"]) {
+    try {
+      execFileSync(name, ["--version"], { stdio: "ignore" });
+      return name;
+    } catch {
+      /* try the next */
+    }
+  }
+  return null;
+})();
+
+const debTool = (() => {
+  try {
+    execFileSync("dpkg-deb", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+if (!appImageTool && wantAppImage) {
+  console.error("no appimagetool: run this inside `nix shell nixpkgs#appimagetool -c`");
+  process.exit(1);
+}
+if (!debTool && wantDeb) {
+  console.error("no dpkg-deb: run this inside `nix shell nixpkgs#dpkg -c`");
+  process.exit(1);
+}
+
+const name = `awui-serve-${version}-${triple}`;
+const archive = path.join(outDir, `${name}.tar.gz`);
+mkdirSync(outDir, { recursive: true });
+rmSync(archive, { force: true });
+execFileSync("tar", ["-czf", archive, "-C", path.join(staging, "awui-serve"), "."]);
+console.log(`  wrote ${archive} (${(readFileSync(archive).length / (1024 * 1024)).toFixed(2)} MiB)`);
+
+/** The one .desktop file, shared by the AppImage and the deb. */
+function desktopFile(execLine) {
+  return `[Desktop Entry]
+Type=Application
+Name=awui
+GenericName=Agent web UI
+Comment=One binary, one port: the awui server and the web UI it serves
+Exec=${execLine}
+Icon=awui-serve
+Terminal=false
+Categories=Development;Utility;
+Keywords=agent;coding;ai;pi;llm;
+StartupNotify=false
+`;
+}
+
+let appImagePath = null;
+if (appImageTool) {
+  // The AppDir: bin/awui-serve, usr/share icons, the .desktop at the root.
+  const appDir = path.join(staging, "AppDir");
+  mkdirSync(path.join(appDir, "usr", "share", "icons", "hicolor", "scalable", "apps"), { recursive: true });
+  for (const size of ICON_SIZES) mkdirSync(path.join(appDir, "usr", "share", "icons", "hicolor", `${size}x${size}`, "apps"), { recursive: true });
+  mkdirSync(path.join(appDir, "usr", "bin"), { recursive: true });
+  copyFileSync(staged, path.join(appDir, "usr", "bin", "awui-serve"));
+  const icons = iconPngs();
+  if (icons.written.length === 0) console.warn("no ImageMagick: the AppDir carries no icons");
+  for (const [size, png] of icons.written) copyFileSync(png, path.join(appDir, "usr", "share", "icons", "hicolor", `${size}x${size}`, "apps", "awui-serve.png"));
+  // The scalable slot takes the largest PNG when no SVG exists: .desktop Icon=
+  // names resolve through the theme, and a PNG there is legal.
+  if (icons.written.length > 0) copyFileSync(icons.written.at(-1)[1], path.join(appDir, "usr", "share", "icons", "hicolor", "scalable", "apps", "awui-serve.png"));
+  writeFileSync(path.join(appDir, "awui-serve.desktop"), desktopFile("usr/bin/awui-serve --port 4783"));
+
+  // AppRun execs the binary with its own folder on PATH so a person can also run
+  // it by name from a terminal while the AppImage is mounted.
+  const apprun = `#!/bin/sh
+HERE=$(dirname "$(readlink -f "$0")")
+export PATH="$HERE/usr/bin:$PATH"
+exec "$HERE/usr/bin/awui-serve" --port 4783 "$@"
+`;
+  writeFileSync(path.join(appDir, "AppRun"), apprun, { mode: 0o755 });
+
+  // FUSE is often missing in containers and CI: --appimage-extract-and-run
+  // mounts nothing, so it is the flag a headless box needs. -g keeps
+  // appimagetool from needing a root-owned mksquashfs.
+  const appImage = path.join(outDir, `${name}.AppImage`);
+  rmSync(appImage, { force: true });
+  const toolArgs = ["--comp", "gzip", "-g", appDir, appImage];
+  if (extractAndRun) toolArgs.unshift("--appimage-extract-and-run");
+  execFileSync(appImageTool, toolArgs, { stdio: "inherit" });
+  appImagePath = appImage;
+  console.log(`  wrote ${appImage} (${(readFileSync(appImage).length / (1024 * 1024)).toFixed(2)} MiB)`);
+}
+
+let debPath = null;
+if (debTool) {
+  // The package tree: control, /usr/bin, the systemd user unit, the desktop file.
+  const debRoot = path.join(staging, "deb");
+  for (const dir of ["DEBIAN", "usr/bin", "usr/share/applications", "usr/share/icons/hicolor/512x512/apps", "usr/lib/systemd/user"]) {
+    mkdirSync(path.join(debRoot, dir), { recursive: true });
+  }
+  copyFileSync(staged, path.join(debRoot, "usr", "bin", "awui-serve"));
+  writeFileSync(path.join(debRoot, "usr", "share", "applications", "awui-serve.desktop"), desktopFile("/usr/bin/awui-serve --port 4783"));
+  writeFileSync(
+    path.join(debRoot, "usr", "lib", "systemd", "user", "awui.service"),
+    `# awui as a systemd user service, from the awui-serve .deb.
+# One binary: the server and the web UI it carries. Port and login come from
+# ~/.config/awui/config.yml; no Environment= here would override it.
+
+[Unit]
+Description=awui: the web UI for Pi, omp, Hermes, and Claude Code
+# No config yet: skip instead of restart-looping.
+ConditionPathExists=%h/.config/awui/config.yml
+
+[Service]
+ExecStart=/usr/bin/awui-serve
+# The user's PATH, so the agents' own tools (git, rg, ...) are found.
+Environment="PATH=%h/.local/bin:%h/.nix-profile/bin:/usr/local/bin:/usr/bin"
+# SIGTERM is a clean exit, so on-failure would leave it dead after a stray kill.
+Restart=always
+RestartSec=5
+# 78 = bad settings (HOST=0.0.0.0 without a login, say): stop and say why in the journal.
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=default.target
+`,
+  );
+  writeFileSync(
+    path.join(debRoot, "DEBIAN", "control"),
+    `Package: awui-serve
+Version: ${version}
+Section: web
+Priority: optional
+Architecture: ${debArch}
+Depends:
+Maintainer: Drishal <drishal@drishal.dev>
+Description: One binary, one port: the awui server and the web UI it serves.
+ The Rust server (awui-serve) serves the awui agent web UI with the web
+ bundle baked into the binary: no Node, no dist folder beside it. State
+ lives in $XDG_STATE_HOME/awui, settings in ~/.config/awui/config.yml.
+ Ships a systemd user unit (awui.service) and a .desktop file.
+`,
+  );
+  debPath = path.join(outDir, `${name}.deb`);
+  rmSync(debPath, { force: true });
+  // --root-owner-group: an unprivileged build would otherwise own every file
+  // root:root 0/0, which dpkg records as the build user's name instead.
+  execFileSync("dpkg-deb", ["--build", "--root-owner-group", debRoot, debPath], { stdio: "inherit" });
+  console.log(`  wrote ${debPath} (${(readFileSync(debPath).length / (1024 * 1024)).toFixed(2)} MiB)`);
+}
+
+console.log("  verifying it runs from an empty folder");
+const runs = [];
 try {
-  const served = verify();
-  const digest = execFileSync("sha256sum", [archive], { encoding: "utf8" }).split(" ")[0];
-  console.log(`packaged ${archive}`);
-  console.log(`  binary   ${mebibytes} MiB stripped (plan v2 §10.9 target: ≤ 25 MiB)`);
-  console.log(`  sha256   ${digest}`);
-  console.log(`  verified it serves its own UI from an empty folder: a ${served.pageBytes}-byte page and ${served.asset}`);
-  writeFileSync(`${archive}.sha256`, `${digest}  ${path.basename(archive)}\n`);
+  if (!skipVerify) {
+    // 1. The tarball's plain binary, the way a person unpacks and runs it.
+    const sandbox = path.join(staging, "run");
+    for (const dir of ["state/awui", "config/awui", "ws"]) mkdirSync(path.join(sandbox, dir), { recursive: true });
+    copyFileSync(staged, path.join(sandbox, "awui-serve"));
+    runs.push(["tarball binary", "./awui-serve", sandbox, await verifyBinary("tarball binary", "./awui-serve", sandbox)]);
+
+    // 2. The AppImage, from an empty folder, with the flag a FUSE-less box needs.
+    if (appImagePath) {
+      const appImageRun = path.join(staging, "run-appimage");
+      mkdirSync(appImageRun, { recursive: true });
+      copyFileSync(appImagePath, path.join(appImageRun, path.basename(appImagePath)));
+      chmodSync(path.join(appImageRun, path.basename(appImagePath)), 0o755);
+      const cmd = `${extractAndRun ? "--appimage-extract-and-run " : ""}${path.basename(appImagePath)}`;
+      runs.push(["AppImage", cmd, appImageRun, await verifyBinary("AppImage", cmd, appImageRun)]);
+    }
+
+    // 3. The deb's binary, extracted with dpkg-deb -x and run the same way.
+    if (debPath) {
+      const debExtract = path.join(staging, "run-deb");
+      mkdirSync(debExtract, { recursive: true });
+      execFileSync("dpkg-deb", ["-x", debPath, debExtract]);
+      chmodSync(path.join(debExtract, "usr", "bin", "awui-serve"), 0o755);
+      runs.push(["deb binary", "./usr/bin/awui-serve", debExtract, await verifyBinary("deb binary", "./usr/bin/awui-serve", debExtract)]);
+    }
+
+    const digest = execFileSync("sha256sum", [archive], { encoding: "utf8" }).split(" ")[0];
+    console.log(`packaged ${archive}`);
+    console.log(`  binary   ${mebibytes} MiB stripped (plan v2 §10.9 target: ≤ 25 MiB)`);
+    console.log(`  sha256   ${digest}`);
+    writeFileSync(`${archive}.sha256`, `${digest}  ${path.basename(archive)}\n`);
+    for (const artifact of [appImagePath, debPath]) {
+      if (artifact) {
+        const artifactDigest = execFileSync("sha256sum", [artifact], { encoding: "utf8" }).split(" ")[0];
+        writeFileSync(`${artifact}.sha256`, `${artifactDigest}  ${path.basename(artifact)}\n`);
+        console.log(`  sha256   ${artifactDigest}  ${path.basename(artifact)}`);
+      }
+    }
+    for (const [label, , , served] of runs) {
+      console.log(`  verified the ${label} serves its own UI from an empty folder: a ${served.pageBytes}-byte page and ${served.asset}`);
+    }
+  }
 } finally {
   rmSync(staging, { recursive: true, force: true });
 }
