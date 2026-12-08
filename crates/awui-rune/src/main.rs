@@ -7,6 +7,7 @@ mod chat_ui;
 mod composer_ui;
 mod effort;
 mod fixture;
+mod fold;
 mod menus_ui;
 mod model;
 mod sidebar_ui;
