@@ -43,6 +43,7 @@ pub mod limit_words;
 pub mod usage;
 pub mod forecast;
 pub mod chapters;
+pub mod code_blocks;
 
 pub mod paste_ranges;
 pub mod composer_fold;
