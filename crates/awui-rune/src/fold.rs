@@ -328,10 +328,10 @@ fn tool_call(item: &Value) -> ToolCall {
     } else {
         facts.error.as_deref().map(|error| bounded(error, 140)).unwrap_or_default()
     };
-    let mut call = ToolCall::new(text_at(item, "id"), kind, &verb, &target).status(status).tail(&tail).fact(&fact).diff(diff_rows(item)).output(&output).error(&error);
-    if status != Status::Failed {
-        call.error = error;
-    }
+    let mut call = ToolCall::new(text_at(item, "id"), kind, &verb, &target).status(status).tail(&tail).fact(&fact).diff(diff_rows(item)).output(&output);
+    // The `error` builder marks a call failed; a done call keeps only its quiet note.
+    call.error = error;
+    call.status = status;
     if kind == Kind::Mcp {
         if let Some(letter) = server.and_then(|name| name.chars().next()) {
             call.monogram = Some(letter.to_ascii_uppercase());
