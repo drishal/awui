@@ -2223,6 +2223,9 @@ impl FakeChat {
                 error: None,
                 usage: Some(usage),
             });
+            // The answer's own row and actions land a frame or two before the run is called over, so a
+            // client that acts right after Idle is not acting on a layout that is still growing.
+            tokio::time::sleep(chunk_delay() * 8).await;
             send(HarnessEvent::Settled);
         });
     }
