@@ -34,6 +34,7 @@ pub mod chapters;
 
 
 pub mod header_order;
+pub mod agent_order;
 pub mod turn_time;
 pub mod turns;
 pub mod working_phase;
