@@ -6,6 +6,10 @@ pub mod cache;
 pub mod config;
 pub mod redact;
 pub mod systemone;
+pub mod service;
+
+#[cfg(test)]
+mod replay;
 
 use std::collections::BTreeMap;
 
