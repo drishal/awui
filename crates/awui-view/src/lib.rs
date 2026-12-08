@@ -19,6 +19,7 @@ pub mod sidebar_filter;
 pub mod plain_title;
 pub mod session_groups;
 pub mod list_continue;
+pub mod prompt_blanks;
 pub mod prompt_history;
 pub mod strings;
 pub mod words;
