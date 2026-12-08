@@ -2377,6 +2377,11 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         Err(error) => return workspace_refusal(error),
     };
     let native = session_id.strip_prefix(&format!("{harness_id}:")).unwrap_or(session_id);
+    // The live registry is authoritative: reopening an open session attaches to its writer,
+    // instead of constructing a second child that could write the same native session.
+    if let Some(chat) = state.chats().live_for(harness_id, native) {
+        return Json(chat.snapshot()).into_response();
+    }
     // A herdr pane already runs this session's harness: a resume here would write the same
     // session file from a second process.
     let asked_anyway = body.get("ignoreHerdr").and_then(Value::as_bool) == Some(true);
