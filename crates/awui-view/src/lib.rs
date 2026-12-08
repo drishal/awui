@@ -64,3 +64,5 @@ pub mod context_insight;
 pub mod hero_grid;
 
 pub mod terminal_state;
+
+pub mod terminal_peers;
