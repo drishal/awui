@@ -1,14 +1,14 @@
-//! The non-drawing half of a terminal: Ghostty's VT core translated into plain, theme-neutral cells.
-//! OpenCode's UI and color types stay behind this seam; a Rune painter supplies its own defaults.
-//! VtCore keeps bounded scrollback (1024 rows approximately), rather than retaining the whole stream.
-use terminal::{TerminalTheme, UnderlineKind, VtCore};
+//! The non-drawing half of a terminal: Ghostty's VT engine translated into plain, theme-neutral cells.
+//! Standalone libghostty types stay behind this seam; a Rune painter supplies its own colour defaults.
+//! Keep one terminal and one effect handler: this pin's callback unregistration is unsafe with its owned handler lifetime.
+use libghostty_vt::{RenderState, Terminal, effect::OnPtyWrite, render::{CellIterator, RowIterator}, style::Underline};
 
 /// Managed dimensions also keep feed and snapshot work bounded for hostile output.
 pub const MIN_COLS: u16 = 10;
 pub const MAX_COLS: u16 = 400;
 pub const MIN_ROWS: u16 = 4;
 pub const MAX_ROWS: u16 = 120;
-/// The same order as the web terminal's retained output; VtCore bounds it by row-size bytes.
+/// The same approximate retained-row limit as the web terminal; Ghostty prunes at page granularity.
 const SCROLLBACK_ROWS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,9 +46,25 @@ pub struct Grid {
     pub cursor: Cursor,
 }
 
+/// Keep the native effect installed: this pin clears its userdata and owned handler in the wrong order.
+#[derive(Default)]
+struct PtyReplies {
+    bytes: Vec<u8>,
+    accept: bool,
+}
+
+impl OnPtyWrite for PtyReplies {
+    fn on_pty_write<'t>(&mut self, _terminal: &'t Terminal<'_>, data: &'t [u8]) {
+        // Discard replay replies here instead of unregistering the native callback.
+        if self.accept { self.bytes.extend_from_slice(data); }
+    }
+}
+
 pub struct Screen {
-    core: VtCore,
-    defaults: (Rgb, Rgb),
+    core: Terminal<'static>,
+    cols: u16,
+    rows: u16,
+
 }
 
 impl Screen {
@@ -56,28 +72,41 @@ impl Screen {
         if !(MIN_COLS..=MAX_COLS).contains(&cols) || !(MIN_ROWS..=MAX_ROWS).contains(&rows) {
             return Err(format!("terminal grid must be {MIN_COLS}-{MAX_COLS} columns and {MIN_ROWS}-{MAX_ROWS} rows"));
         }
-        // These placeholders are converted to None below; the painter never inherits OpenCode colors.
-        let core = VtCore::new(cols, rows, SCROLLBACK_ROWS, TerminalTheme::opencode_dark())?;
-        Ok(Self { core, defaults: (Rgb { r: 0xd4, g: 0xd4, b: 0xd4 }, Rgb { r: 0x19, g: 0x15, b: 0x15 }) })
+        let mut core = Terminal::new(cols, rows).map_err(|error| error.to_string())?;
+        // The byte limit must not undercut the row limit: None restores Ghostty's small default, not unlimited history.
+        core.set_scrollback_max_lines(Some(SCROLLBACK_ROWS)).and_then(|core| core.set_scrollback_max_bytes(Some(usize::MAX))).map_err(|error| error.to_string())?;
+        core.register_effects(PtyReplies::default()).map_err(|error| error.to_string())?.with_on_pty_write().map_err(|error| error.to_string())?;
+        Ok(Self { core, cols, rows })
     }
 
-    /// Feed one arbitrary server chunk. Escape sequences spanning events are VtCore's parser state.
+    /// Input encoding reads the same terminal state as output rendering; no second emulator invents keyboard modes.
+    pub(crate) fn terminal(&self) -> &Terminal<'static> { &self.core }
+
+    /// Feed one arbitrary server chunk. Escape sequences spanning events are Ghostty's parser state.
     pub fn feed(&mut self, bytes: impl AsRef<[u8]>) {
-        self.core.feed(bytes.as_ref());
-        // `feed` is intentionally reply-free: replayed queries must never reach a live shell.
-        let _ = self.core.take_pty_writes();
+        // Replay is intentionally reply-free: old queries must never reach a live shell.
+        self.write(bytes.as_ref(), false);
     }
 
     /// The answers a live program asked for. Replay must discard these, never type old queries into a shell.
     pub fn feed_live(&mut self, bytes: impl AsRef<[u8]>) -> Vec<u8> {
-        self.core.feed(bytes.as_ref());
-        self.core.take_pty_writes()
+        self.write(bytes.as_ref(), true)
+    }
+
+    fn write(&mut self, bytes: &[u8], live: bool) -> Vec<u8> {
+        let replies = self.core.effect_handler_mut::<PtyReplies>().expect("Screen installs its reply handler at creation");
+        replies.accept = live;
+        replies.bytes.clear();
+        self.core.vt_write(bytes);
+        let replies = self.core.effect_handler_mut::<PtyReplies>().expect("Screen installs its reply handler at creation");
+        let bytes = std::mem::take(&mut replies.bytes);
+        if live { bytes } else { Vec::new() }
     }
 
     /// Reconnect before drawing replay. Both paths discard the replayed queries' terminal replies.
     pub fn feed_replay(&mut self, bytes: impl AsRef<[u8]>) {
         // A new emulator prevents a half-finished old escape sequence from consuming the replay.
-        if let Ok(fresh) = Self::new(self.snapshot().cols, self.snapshot().rows) { self.core = fresh.core; }
+        if let Ok(fresh) = Self::new(self.cols, self.rows) { self.core = fresh.core; }
         self.feed(bytes);
     }
 
@@ -86,35 +115,46 @@ impl Screen {
             return Err(format!("terminal grid must be {MIN_COLS}-{MAX_COLS} columns and {MIN_ROWS}-{MAX_ROWS} rows"));
         }
         // Pixel dimensions describe one nominal cell. They do not impose a Rune drawing dependency.
-        self.core.resize(cols, rows, 8, 18);
+        self.core.resize(cols, rows, 8, 18).map_err(|error| error.to_string())?;
+        (self.cols, self.rows) = (cols, rows);
         Ok(())
     }
 
     /// Flat row-major cells: `cells[row * cols + col]`. Underline is deliberately a boolean here;
-    /// a painter can draw a themed line without importing Ghostty or OpenCode's underline types.
+    /// a painter can draw a themed line without importing Ghostty's underline type.
     pub fn snapshot(&mut self) -> Grid {
-        let snapshot = self.core.snapshot();
-        let mut cells = Vec::with_capacity(snapshot.screen_rows.iter().map(|row| row.cells.len()).sum());
-        for row in &snapshot.screen_rows {
-            for cell in &row.cells {
-                let flags = cell.flags;
+        // Snapshot has no error channel; rendering an invalid FFI state would be a bug, not a terminal-output condition.
+        let mut render_state = RenderState::new().expect("create terminal render state");
+        let snapshot = render_state.update(&self.core).expect("update terminal render state");
+        let mut rows = RowIterator::new().expect("create terminal row iterator");
+        let mut cell_iterator = CellIterator::new().expect("create terminal cell iterator");
+        let cursor = snapshot.cursor_viewport().expect("read terminal cursor");
+        let cursor = cursor.map_or(Cursor { col: 0, row: 0, visible: false }, |cursor| Cursor {
+            col: cursor.x,
+            row: cursor.y,
+            visible: snapshot.cursor_visible().expect("read terminal cursor visibility"),
+        });
+        let mut cells = Vec::with_capacity(usize::from(self.cols) * usize::from(self.rows));
+        let mut row_iterator = rows.update(&snapshot).expect("iterate terminal rows");
+        while let Some(row) = row_iterator.next() {
+            let mut iteration = cell_iterator.update(row).expect("iterate terminal cells");
+            while let Some(cell) = iteration.next() {
+                let style = cell.style().expect("read terminal cell style");
+                let mut ch = String::new();
+                cell.graphemes_utf8(&mut ch).expect("read terminal cell grapheme");
                 cells.push(Cell {
-                    ch: cell.grapheme.to_string(),
-                    fg: (cell.fg.r != self.defaults.0.r || cell.fg.g != self.defaults.0.g || cell.fg.b != self.defaults.0.b).then_some(Rgb { r: cell.fg.r, g: cell.fg.g, b: cell.fg.b }),
-                    bg: cell.bg.map(|bg| (bg.r, bg.g, bg.b)).filter(|&(r, g, b)| (r, g, b) != (self.defaults.1.r, self.defaults.1.g, self.defaults.1.b)).map(|(r, g, b)| Rgb { r, g, b }),
-                    bold: flags.contains(terminal::CellFlags::BOLD),
-                    italic: flags.contains(terminal::CellFlags::ITALIC),
-                    underline: cell.underline != UnderlineKind::None,
-                    inverse: flags.contains(terminal::CellFlags::INVERSE),
+                    ch,
+                    // Ghostty resolves palette indices but leaves an implicit default as None for the theme to fill.
+                    fg: cell.fg_color().expect("read terminal cell foreground").map(|color| Rgb { r: color.r, g: color.g, b: color.b }),
+                    bg: cell.bg_color().expect("read terminal cell background").map(|color| Rgb { r: color.r, g: color.g, b: color.b }),
+                    bold: style.bold,
+                    italic: style.italic,
+                    underline: style.underline != Underline::None,
+                    inverse: style.inverse,
                 });
             }
         }
-        Grid {
-            cols: snapshot.cols,
-            rows: snapshot.rows,
-            cells,
-            cursor: Cursor { col: snapshot.cursor.col, row: snapshot.cursor.row, visible: snapshot.cursor.visible },
-        }
+        Grid { cols: self.cols, rows: self.rows, cells, cursor }
     }
 }
 
@@ -139,7 +179,7 @@ mod tests {
         let cell = &grid.cells[8];
         assert_eq!(cell.ch, "R");
         assert_eq!(cell.fg, Some(Rgb { r: 1, g: 2, b: 3 }));
-        assert_eq!(cell.bg, Some(terminal::Rgb::new(255, 0, 0)).map(|color| Rgb { r: color.r, g: color.g, b: color.b }));
+        assert_eq!(cell.bg, Some(Rgb { r: 255, g: 0, b: 0 }));
         let styled = grid.cells.iter().find(|cell| cell.ch == "s").unwrap();
         assert!(styled.bold && styled.italic && styled.underline && styled.inverse);
     }
@@ -172,7 +212,7 @@ mod tests {
         for chunk in bytes.chunks(64 * 1024) { screen.feed(chunk); }
         let grid = screen.snapshot();
         assert!(start.elapsed() < Duration::from_secs(1), "1 MiB VT feed and snapshot took {:?}", start.elapsed());
-        eprintln!("1 MiB VtCore feed and grid snapshot: {:?}", start.elapsed());
+        eprintln!("1 MiB libghostty feed and grid snapshot: {:?}", start.elapsed());
         assert_eq!(grid.cells.len(), usize::from(grid.cols) * usize::from(grid.rows));
         assert_eq!(text(&mut screen, 23), "013107 xxxxxxxxx");
     }

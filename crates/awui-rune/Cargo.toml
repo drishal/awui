@@ -14,8 +14,8 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e1367
 rune-motion = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
 opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530" }
-# Only the VtCore adapter in term/screen.rs names this VT engine; its UI stays awui's own.
-terminal = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530" }
+# One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c" }
 # `opencode-ui` is not awui's design system: only its public `Pal` type crosses this seam.
 opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530" }
 # One view reads a real server (--live): its JSON, and nothing else. The crate is a demo, so

@@ -3,10 +3,10 @@
 //! identical style, each placed on a fixed cell pitch so a proportional fallback can never push a column out of line.
 //!
 //! The screen is theme-neutral (`term::screen`): a cell with no colour of its own takes the scheme's text on the pane's face,
-//! so the shell follows light and dark and any base16 scheme. Keys leave through one mapping (`bytes_for`); the pane owns focus
-//! while it is open, so Ctrl+C reaches the shell, never the window.
+//! so the shell follows light and dark and any base16 scheme. `bytes_for` uses Ghostty with its legacy fallback; the pane owns focus while open,
+//! so Ctrl+C reaches the shell, never the window.
 
-use rune::{Color, El, KeyEvent, Key, TextStyle, col, el, row, text};
+use rune::{Color, El, KeyEvent, TextStyle, col, el, row, text};
 
 use crate::term::screen::{Cell, Grid, Rgb, Screen};
 use crate::term::transport::{TermEvent, TermHandle};
@@ -89,35 +89,14 @@ pub fn cells_for(pane_width: f32, window_height: f32) -> (u16, u16) {
     let rows = ((window_height - 16.0 - HEAD_H - 2.0 * PAD) / CELL_H).floor().max(4.0);
     (cols.min(400.0) as u16, rows.min(120.0) as u16)
 }
-
-/// A key as the shell wants it, or `None` for a key the pane leaves to the window (Cmd/Ctrl chords with no control byte).
+/// A key as the shell wants it, or `None` for a key the pane leaves to the window. Text and unmapped keys keep their legacy mapping.
 pub fn bytes_for(key: &KeyEvent) -> Option<Vec<u8>> {
-    let seq = |s: &str| Some(s.as_bytes().to_vec());
-    match &key.key {
-        Key::Text(t) if !key.mods.cmd => Some(t.as_bytes().to_vec()),
-        // Cmd is Ctrl off macOS: a letter becomes its control byte (Ctrl+C is 0x03), the rest of the ASCII control range likewise.
-        Key::Command(c) if c.is_ascii_alphabetic() => Some(vec![(c.to_ascii_lowercase() as u8) & 0x1f]),
-        Key::Command('[') => Some(vec![0x1b]),
-        Key::Command('\\') => Some(vec![0x1c]),
-        Key::Command(']') => Some(vec![0x1d]),
-        Key::Command(' ') => Some(vec![0]),
-        Key::Enter => seq("\r"),
-        Key::Backspace => Some(vec![0x7f]),
-        Key::Tab if key.mods.shift => seq("\x1b[Z"),
-        Key::Tab => seq("\t"),
-        Key::Escape => seq("\x1b"),
-        Key::Up => seq("\x1b[A"),
-        Key::Down => seq("\x1b[B"),
-        Key::Right => seq("\x1b[C"),
-        Key::Left => seq("\x1b[D"),
-        Key::Home => seq("\x1b[H"),
-        Key::End => seq("\x1b[F"),
-        Key::Delete => seq("\x1b[3~"),
-        Key::Insert => seq("\x1b[2~"),
-        Key::PageUp => seq("\x1b[5~"),
-        Key::PageDown => seq("\x1b[6~"),
-        _ => None,
-    }
+    bytes_with_screen(key, None)
+}
+
+/// The live screen carries cursor-key and Kitty modes, so interactive apps receive their requested encodings.
+fn bytes_with_screen(key: &KeyEvent, screen: Option<&Screen>) -> Option<Vec<u8>> {
+    crate::term::keys::encode(key, screen).or_else(|| crate::term::keys::fallback(key))
 }
 
 /// A fixed sample for stills and for a window with no server: a prompt, a listing in colour, a failing test line.
@@ -249,7 +228,7 @@ pub fn panel(s: &State, width: f32) -> El {
         .role("textbox")
         .label("Terminal")
         .focusable(true)
-        .on_key(|s: &mut State, k: &KeyEvent, _tx: &mut rune::Tx| match (bytes_for(k), s.term.handle.as_ref()) {
+        .on_key(|s: &mut State, k: &KeyEvent, _tx: &mut rune::Tx| match (bytes_with_screen(k, s.term.screen.as_ref()), s.term.handle.as_ref()) {
             (Some(bytes), Some(handle)) => {
                 let _ = handle.send_input(&bytes);
                 true
@@ -263,7 +242,7 @@ pub fn panel(s: &State, width: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::Mods;
+    use rune::{Key, Mods};
 
     fn press(key: Key, cmd: bool) -> KeyEvent {
         KeyEvent { key, mods: Mods { cmd, ..Mods::default() } }
