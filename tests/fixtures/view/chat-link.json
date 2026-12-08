@@ -1,0 +1,10 @@
+{"module":"chat-link","cases":[
+{"fn":"chatLinkKey","args":[{"chatId":"live-1","sessionId":"omp/abc"}],"out":"omp/abc"},
+{"fn":"chatLinkKey","args":[{"chatId":"live-1","sessionId":null}],"out":"live-1"},
+{"fn":"chatLinkKey","args":[{"chatId":"live/2","sessionId":"pi λ/😀"}],"out":"pi λ/😀"},
+{"fn":"chatLink","args":["http://127.0.0.1:4783","omp/abc #1"],"out":"http://127.0.0.1:4783/#chat=omp%2Fabc%20%231"},
+{"fn":"chatLink","args":["https://awui.local","live/2"],"out":"https://awui.local/#chat=live%2F2"},
+{"fn":"chatLink","args":["https://awui.local","pi λ/😀"],"out":"https://awui.local/#chat=pi%20%CE%BB%2F%F0%9F%98%80"},
+{"fn":"chatLink","args":["https://awui.local?x=1","a+b&c=d"],"out":"https://awui.local?x=1/#chat=a%2Bb%26c%3Dd"},
+{"fn":"chatLink","args":["https://awui.local",""],"out":"https://awui.local/#chat="}
+]}

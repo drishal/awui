@@ -49,6 +49,7 @@ pub mod stash;
 pub mod file_drop;
 pub mod prompt_link;
 pub mod link_text;
+pub mod chat_link;
 
 pub mod header_order;
 pub mod agent_order;
