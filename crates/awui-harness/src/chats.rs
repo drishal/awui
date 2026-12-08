@@ -342,6 +342,17 @@ impl Chat {
         }
         if let Some(at) = started {
             self.publish(json!({ "type": "status", "status": "running", "runStartedAt": at }));
+            self.announce_row();
+        }
+    }
+
+    /// Tell the sidebar's overview stream that this row changed: its status, its title, or the
+    /// requests waiting on a person. A hidden chat (a writer, a routine's run) is not listed.
+    fn announce_row(&self) {
+        if !self.hidden.load(std::sync::atomic::Ordering::Relaxed)
+            && let Some(overview) = &self.overview
+        {
+            overview.emit(self);
         }
     }
 
@@ -553,6 +564,9 @@ impl Chat {
                 self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
             }
         }
+        // The row starts working and may take its title from this prompt: the sidebar must hear it
+        // now, not on the next reload (the reference notes the chat on every user message).
+        self.announce_row();
         // The prompt is recorded here, by the chat that sent it: a harness that echoes it back
         // would otherwise be the only record, and one that does not would leave no row at all.
         // The echo itself is dropped below.
@@ -1198,10 +1212,12 @@ impl Chat {
             state.talked_at = now_ms();
         }
         let before = self.status();
+        let pending_before = self.pending_requests().len();
         self.apply_event(event);
-        // A sidebar draws the row by its status: a run that settled must say so, or the
-        // session stays in "working" until the page is reloaded.
-        if self.status() != before
+        // A sidebar draws the row by its status, and its Needs you mark by the requests waiting:
+        // a run that settled must say so, and so must a harness that starts (or stops) asking,
+        // which leaves the status running. Without the second the dot only appeared on a reload.
+        if (self.status() != before || self.pending_requests().len() != pending_before)
             && !self.hidden.load(std::sync::atomic::Ordering::Relaxed)
             && let Some(overview) = &self.overview
         {
