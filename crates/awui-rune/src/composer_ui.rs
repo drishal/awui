@@ -53,7 +53,7 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
             dock = dock.child(stack).child(el().h(6.0));
         }
     }
-    dock = dock.child(composer(s, layer)).on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.dock_hover = inside);
+    dock = dock.child(composer(s, layer));
     match chip {
         Some(chip) => dock.child(chip),
         None => dock,
@@ -69,8 +69,8 @@ fn status_count(s: &State) -> Option<usize> {
 }
 
 /// The stack's one hide/show control (`.stack-chip`): a pill centred in the band's solid part, just above the first card.
-/// Folded, it names what it does and carries the count; open, it is a bare chevron that shows only while the pointer is
-/// over the dock, as the web's waits out of sight on a desk. The chevron turns on the spring between the two.
+/// Folded, it names what it does and carries the count; open, it is a bare chevron that shows only under its own pointer,
+/// as the web's does on a desk, so it never sits over the text the dock's fade is trying to clear. The chevron turns on the spring between the two.
 fn status_chip(s: &State, count: usize) -> El {
     let t = &s.theme;
     let hidden = s.stack_hidden;
@@ -88,8 +88,9 @@ fn status_chip(s: &State, count: usize) -> El {
         .fill(t.card())
         .border(1.0, t.hairline())
         .hover(t.raised())
-        .opacity(if hidden || s.dock_hover { 1.0 } else { 0.0 })
+        .opacity(if hidden || s.chip_hover { 1.0 } else { 0.0 })
         .motion(theme::SPRING)
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.chip_hover = inside)
         .on_press(|s: &mut State| s.stack_hidden = !s.stack_hidden)
         .child(
             el().size(12.0, 12.0)
@@ -169,7 +170,8 @@ fn status_stack(s: &State) -> Option<El> {
             .hover(t.hover())
             .on_press(|st: &mut State| st.toggle("recap"))
             .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
-            .child(text(label).font(theme::small()).color(t.text_2))
+            // The recap is evidence, not news: its head is quieter than the other groups' (weight 500, muted), as the web's is.
+            .child(text(label).font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
             .child(el().grow(1.0))
             .child(text(count).font(theme::label()).color(t.muted));
         let mut card = stack_card(t, "recap-card").child(head);

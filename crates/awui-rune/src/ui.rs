@@ -302,8 +302,12 @@ fn jump(s: &State, stage_w: f32, y: f32) -> El {
         .hover(t.raised())
         .on_press_tx(|_s: &mut State, tx: &mut rune::Tx| tx.scroll_to_bottom("transcript"))
         .child(icon("jump-arrow", icons::CHEVRON_DOWN, 14.0, t.text_2));
+    // On a desk the button waits out of sight until the pointer is over the conversation, as the web's does (its
+    // `rise-in-corner` entry and `sink-out` exit are the transition below; the reveal is the quick hover fade).
     el().key("jump-wrap")
         .absolute((stage_w - right - 32.0).max(0.0), y)
+        .opacity(if s.stage_hover { 1.0 } else { 0.0 })
+        .opacity_motion(rune::Curve::tween(0.12, theme::EASE_OUT))
         .transition(Transition::offset(0.0, 14.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(crate::ripple::on(button, "jump", 16.0, t.text, 0.12))
@@ -321,7 +325,14 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
     let dock = crate::composer_ui::dock(s, layer);
     // Until the stage has a height the dock waits off to the side of it rather than flashing at the top.
     let top = stage_h.map_or(-10_000.0, |h| (h - dock_h).max(0.0));
-    let mut stage = col().key("stage").w_full().grow(1.0).min_h(0.0).child(transcript(s, dock_h)).child(dock.absolute(0.0, top));
+    let mut stage = col()
+        .key("stage")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.stage_hover = inside)
+        .child(transcript(s, dock_h))
+        .child(dock.absolute(0.0, top));
     if let Some(find) = crate::find_ui::bar(s) {
         stage = stage.child(find);
     }

@@ -146,7 +146,10 @@ struct State {
     shortcuts_open: bool,
     /// The status stack is folded behind its "Show status" chip, and the pointer is over the dock (which shows the open chip).
     stack_hidden: bool,
-    dock_hover: bool,
+    /// The pointer is over the open stack's chevron: the web keeps it out of sight until its own hover.
+    chip_hover: bool,
+    /// The pointer is over the transcript's stage: the jump button waits out of sight on a desk until then.
+    stage_hover: bool,
     /// The server-backed Active work sections (tasks, side chats, comparisons, opinions, review comments) for the open chat,
     /// the chat they were read for, when, and the worker reading them now.
     work: awui_chat::work::WorkView,
@@ -294,7 +297,8 @@ impl State {
             palette_open: false,
             shortcuts_open: false,
             stack_hidden: false,
-            dock_hover: false,
+            chip_hover: false,
+            stage_hover: false,
             work: awui_chat::work::WorkView::default(),
             work_chat: None,
             work_at: 0,
@@ -1650,18 +1654,21 @@ fn main() {
                 s.load_fixture("showcase");
                 FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
                 s.scrolled_up = true;
-                s.dock_hover = true;
+                s.chip_hover = true;
+                s.stage_hover = true;
             }),
             ("stack-hidden", |s| {
                 s.load_fixture("showcase");
                 FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
                 s.scrolled_up = true;
                 s.stack_hidden = true;
+                s.stage_hover = true;
             }),
             ("end-pill", |s| {
                 s.load_fixture("rich");
                 FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
                 s.scrolled_up = true;
+                s.stage_hover = true;
             }),
             ("work", |s| {
                 s.load_fixture("rich");
