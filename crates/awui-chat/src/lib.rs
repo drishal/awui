@@ -8,4 +8,10 @@ pub mod fold;
 pub mod model;
 pub mod session;
 pub mod settings;
+pub mod pr;
+
+pub use pr::{
+    PrDraftError, PrDraftResult, PrDraftView, PrRepairCheck, PrRepairView, PrTourFileView, PrTourPile, PrTourPileView, PrTourView, PrWatchAction,
+    PrWatchView,
+};
 pub mod work;
