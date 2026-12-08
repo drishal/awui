@@ -26,11 +26,25 @@ pub fn check(module: &str, answer: impl Fn(&str, &[Value]) -> Option<Value>) {
         let args = case["args"].as_array().unwrap();
         match answer(fun, args) {
             None => wrong.push(format!("{module}.{fun}: no Rust port answers it")),
-            Some(got) if got != case["out"] => wrong.push(format!("{module}.{fun}({}) = {got}, the web says {}", serde_json::to_string(args).unwrap(), case["out"])),
+            Some(got) if !same(&got, &case["out"]) => wrong.push(format!("{module}.{fun}({}) = {got}, the web says {}", serde_json::to_string(args).unwrap(), case["out"])),
             Some(_) => {}
         }
     }
     assert!(wrong.is_empty(), "{} of {} cases differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+/// JSON equality as JavaScript sees it: a number is its value, so Rust's `1.0` equals the web's `1`, and an absent
+/// field equals one that is `null` (`JSON.stringify` drops `undefined`, and a port may say `None` either way).
+pub fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+        (Value::Object(x), Value::Object(y)) => {
+            let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            keys.into_iter().all(|k| same(x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null)))
+        }
+        _ => a == b,
+    }
 }
 
 /// Argument `i` as a number.
