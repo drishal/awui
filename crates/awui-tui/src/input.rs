@@ -3,6 +3,8 @@
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Focus { Sessions, Processes, #[default] Composer }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overlay { #[default] None, Picker }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status { pub working: bool, pub choices: usize, pub approval: bool }
 
@@ -11,6 +13,7 @@ pub enum Action {
     None, Quit, New, Open(usize), Previous(usize), Next(usize), FocusNext, FocusBack,
     Enter, Space, Character(char), Backspace, Delete, Left, Right, Home, Paste(String),
     Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), ProcessPrevious, ProcessNext,
+    OpenPicker(crate::picker::PickerKind), PickerPrevious, PickerNext, PickerAccept, CloseOverlay,
 }
 /// startup sequence can then be replayed as key/actions in a regression test.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +21,10 @@ pub struct KeyState {
     pub focus: Focus,
     pub has_chat: bool,
     pub draft_empty: bool,
+    pub overlay: Overlay,
+    pub has_models: bool,
+    pub has_permission_modes: bool,
+    pub has_effort: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,8 +37,26 @@ pub struct KeyDecision {
 /// new-chat readiness before this trusts the returned focus.
 pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working: bool) -> KeyDecision {
     let status = Status { working, approval: false, choices: 0 };
+    if state.overlay == Overlay::Picker {
+        let action = match (name, ch) {
+            ("escape", _) => Action::CloseOverlay,
+            ("up", _) | ("k", Some('k')) => Action::PickerPrevious,
+            ("down", _) | ("j", Some('j')) => Action::PickerNext,
+            ("enter", _) => Action::PickerAccept,
+            _ => Action::None,
+        };
+        return KeyDecision { action, focus: state.focus };
+    }
+    if state.focus != Focus::Sessions {
+        match ch {
+            Some('m') if state.has_models => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Model), focus: state.focus },
+            Some('p') if state.has_permission_modes => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Permission), focus: state.focus },
+            Some('e') if state.has_effort => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Effort), focus: state.focus },
+            _ => {}
+        }
+    }
     // Creating a chat selects its row. Tab goes forward from that row into its
-    // composer instead of cycling straight back to the sessions pane.
+    // composer after a successful creation; an empty composer exposes n again.
     if name == "n" && ch == Some('n') && state.draft_empty {
         return KeyDecision { action: Action::New, focus: state.focus };
     }
@@ -93,6 +118,23 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn picker_shortcuts_and_modal_navigation_never_edit_the_draft() {
+        let available = KeyState { focus: Focus::Composer, has_chat: true, has_models: true, has_permission_modes: true, has_effort: true, ..KeyState::default() };
+        assert_eq!(decide(available, "m", Some('m'), false, false).action, Action::OpenPicker(crate::picker::PickerKind::Model));
+        assert_eq!(decide(available, "p", Some('p'), false, false).action, Action::OpenPicker(crate::picker::PickerKind::Permission));
+        assert_eq!(decide(available, "e", Some('e'), false, false).action, Action::OpenPicker(crate::picker::PickerKind::Effort));
+        assert_eq!(decide(KeyState { has_effort: false, ..available }, "e", Some('e'), false, false).action, Action::Character('e'));
+        let open = KeyState { overlay: Overlay::Picker, ..available };
+        assert_eq!(decide(open, "up", None, false, false).action, Action::PickerPrevious);
+        assert_eq!(decide(open, "down", None, false, false).action, Action::PickerNext);
+        assert_eq!(decide(open, "k", Some('k'), false, false).action, Action::PickerPrevious);
+        assert_eq!(decide(open, "j", Some('j'), false, false).action, Action::PickerNext);
+        assert_eq!(decide(open, "enter", None, false, false).action, Action::PickerAccept);
+        assert_eq!(decide(open, "escape", None, false, false).action, Action::CloseOverlay);
+        assert_eq!(decide(open, "m", Some('m'), false, false).action, Action::None);
+    }
 
     #[test]
     fn new_tab_prompt_keeps_typing_in_the_new_chat() {

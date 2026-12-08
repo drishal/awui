@@ -5,6 +5,7 @@ mod app;
 mod config;
 mod endpoint;
 mod input;
+mod picker;
 mod sidebar;
 mod text;
 mod theme;
@@ -74,6 +75,8 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
         while crossterm::event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
             match event {
+                // An open picker owns the screen's navigation. Mouse clicks and paste must not edit the chat behind it.
+                Event::Mouse(_) | Event::Paste(_) if app.picker.is_some() => {}
                 Event::Key(event) => {
                     if event.kind == KeyEventKind::Release { continue; }
                     let state = app.key_state();

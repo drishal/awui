@@ -9,10 +9,12 @@ pub fn status(session: Option<&Session>) -> String {
     let value = &session.value;
     let model = value.pointer("/config/model").and_then(Value::as_str).filter(|model| !model.is_empty()).unwrap_or("default model");
     let permission = value.pointer("/config/permissionMode").and_then(Value::as_str).or_else(|| value.pointer("/config/permission_mode").and_then(Value::as_str)).unwrap_or("default permissions");
+    let effort = value.pointer("/config/thinkingLevels").and_then(Value::as_array).filter(|levels| !levels.is_empty()).and_then(|_| value.pointer("/config/thinkingLevel")).and_then(Value::as_str).filter(|level| !level.is_empty());
     let working = matches!(value.get("status").and_then(Value::as_str), Some("starting" | "running" | "stopping" | "compacting"));
     let asking = value.get("pending").and_then(Value::as_array).is_some_and(|pending| !pending.is_empty());
     let run = if asking { RunState::Asking } else if working { RunState::Working } else if value.get("status").and_then(Value::as_str) == Some("error") { RunState::Failed } else { RunState::Idle };
-    format!("{model} · {permission} · {}", run.word())
+    let effort = effort.map(|level| format!(" · effort {level}")).unwrap_or_default();
+    format!("{model} · {permission}{effort} · {} · m model p mode e effort", run.word())
 }
 
 pub fn request_status(request: Option<&Request>) -> usize {

@@ -70,6 +70,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let scroll = app.visible_scroll(inner.height as usize, inner.width.saturating_sub(2) as usize);
     frame.render_widget(Paragraph::new(lines.into_iter().map(|visible| line(&app.theme, &visible.cells)).collect::<Vec<_>>()).scroll((scroll, 0)).block(Block::default().padding(Padding::horizontal(1))), inner);
     request(frame, app, areas);
+    picker(frame, app, areas);
     composer(frame, app, areas.composer);
     let note = if app.notice.is_empty() { status(app.session.as_ref()) } else { app.notice.clone() };
     frame.render_widget(Paragraph::new(Line::from(Span::styled(clip(&note, areas.chat.width.saturating_sub(2) as usize), style(&app.theme, Role::Muted, false)))), Rect::new(areas.sidebar.width + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1));
@@ -132,6 +133,34 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+fn picker(frame: &mut Frame, app: &App, areas: Areas) {
+    let Some(picker) = &app.picker else { return };
+    let available = Rect { x: areas.chat.x, y: areas.chat.y + 1, width: areas.chat.width, height: areas.chat.height.saturating_sub(1) };
+    let width = (available.width * 4 / 5).min(64).min(available.width);
+    let body_height = picker.choices.len().min(10) as u16 + 1;
+    let height = (body_height + 2).min(available.height);
+    // The popup clears the transcript but leaves the active chat and composer visible.
+    let area = Rect { x: available.x + available.width.saturating_sub(width) / 2, y: available.y + available.height.saturating_sub(height) / 2, width, height };
+    let block = pane(picker.kind.title(), &app.theme, true);
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let (visible, start) = picker.page(inner.height.saturating_sub(1) as usize);
+    let mut rows = Vec::new();
+    for (index, choice) in picker.choices[visible].iter().enumerate() {
+        let selected = start + index == picker.selected;
+        let marker = if selected { "› " } else { "  " };
+        let detail = if choice.detail.is_empty() { String::new() } else { format!(" · {}", choice.detail) };
+        let label = clip(&format!("{marker}{}{detail}", choice.label), inner.width.saturating_sub(2) as usize);
+        let mut row = line(&app.theme, &[span(&label, if selected { Role::Accent } else { Role::Text })]);
+        if selected { row = row.style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)); }
+        rows.push(row);
+    }
+    frame.render_widget(Paragraph::new(rows).block(Block::default().padding(Padding::horizontal(1))), inner);
+    let footer = format!(" {}/{} · ↑/↓ choose · Enter apply · Esc close ", picker.selected.saturating_add(1), picker.choices.len());
+    frame.render_widget(Paragraph::new(line(&app.theme, &[span(&footer, Role::Muted)])), Rect { y: area.y + area.height.saturating_sub(1), ..inner });
+}
+
 fn pane<'a>(title: &'a str, theme: &Theme, focused: bool) -> Block<'a> {
     let mut block = Block::bordered().title(title).border_style(style(theme, if focused { Role::Accent } else { Role::Muted }, false));
     if let Some(surface) = theme.background { block = block.style(Style::default().bg(surface)); }
@@ -173,6 +202,25 @@ mod tests {
         assert!(text.contains("Read src/net.ts"));
     }
 
+    #[test]
+    fn an_open_model_picker_is_a_centred_visible_list() {
+        let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).expect("showcase JSON");
+        let mut app = App::recorded(value);
+        let actual: awui_client::ChatConfig = serde_json::from_value(serde_json::json!({
+            "model":"fake/slow", "thinkingLevel":"high", "permissionMode":"build",
+            "models":[{"key":"fake/echo","id":"echo","provider":"fake","name":"Echo"},{"key":"fake/slow","id":"slow","provider":"fake","name":"Slow"}],
+            "thinkingLevels":["low","high"], "permissionModes":[{"id":"build","label":"Build","description":"Build mode"}]
+        })).expect("config");
+        app.picker = crate::picker::Picker::from_config(&actual, crate::picker::PickerKind::Model);
+        assert!(app.picker.is_some());
+        let mut terminal = Terminal::new(TestBackend::new(100, 32)).expect("test terminal");
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw open picker");
+        let text = screen(&terminal);
+        assert!(text.contains("2/2"), "{text}");
+        assert!(text.contains("Echo"), "{text}");
+        assert!(text.contains("Slow"), "{text}");
+        assert!(text.contains("↑/↓ choose · Enter apply · Esc close"), "{text}");
+    }
     #[test]
     fn clipping_never_adds_a_cell_beyond_its_budget() {
         assert_eq!(clip("ééé", 3), "ééé");

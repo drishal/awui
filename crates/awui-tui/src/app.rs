@@ -7,6 +7,7 @@ use awui_chat::fold::{Folded, fold};
 use awui_chat::model::{RequestKind, Step};
 use awui_chat::session::{Answer, Session};
 use awui_client::{Client, SessionsOverview};
+use crate::picker::{Picker, PickerKind};
 #[cfg(test)]
 use serde_json::Value;
 use crate::config::{Draft, request_status};
@@ -37,6 +38,7 @@ pub struct App {
     pub scroll: u16,
     pub follow: bool,
     pub notice: String,
+    pub picker: Option<Picker>,
     last_list: Instant,
     pub quit: bool,
 }
@@ -56,7 +58,7 @@ impl App {
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = sidebar_rows(&overview, now_ms());
         let selected_session = rows.first().map(|row| row.session.id.clone());
-        App { base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), selected_process: 0, draft: Draft::default(), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false }
+        App { base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, selected_process: 0, draft: Draft::default(), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false }
     }
 
     #[cfg(test)]
@@ -98,6 +100,11 @@ impl App {
     pub fn action(&mut self, action: Action, _viewport_height: usize) {
         match action {
             Action::None => {}
+            Action::PickerPrevious => if let Some(picker) = &mut self.picker { picker.previous(); },
+            Action::PickerNext => if let Some(picker) = &mut self.picker { picker.next(); },
+            Action::PickerAccept => self.accept_picker(),
+            Action::CloseOverlay => self.picker = None,
+            Action::OpenPicker(kind) => self.open_picker(kind),
             Action::Quit => self.quit = true,
             Action::FocusNext => self.next_focus(),
             Action::FocusBack => self.focus = Focus::Composer,
@@ -132,8 +139,32 @@ impl App {
         let request = self.folded.as_ref().and_then(|folded| folded.requests.first());
         Status { working: self.folded.as_ref().is_some_and(|folded| folded.working), approval: request.is_some(), choices: request_status(request) }
     }
+    fn chat_config(&self) -> Option<awui_client::ChatConfig> {
+        self.session.as_ref().and_then(|session| session.value.get("config")).cloned().and_then(|value| serde_json::from_value(value).ok())
+    }
+
+    pub fn open_picker(&mut self, kind: PickerKind) {
+        self.picker = self.chat_config().and_then(|config| Picker::from_config(&config, kind));
+        if self.picker.is_none() {
+            let why = if self.session.is_none() { "Open a chat first." } else { "This chat offers no choices for that setting." };
+            self.notice = why.into();
+        }
+    }
+
+    pub fn accept_picker(&mut self) {
+        let Some(picker) = self.picker.take() else { return };
+        let Some(patch) = picker.patch() else { return };
+        let Some(session) = &self.session else { return };
+        match session.patch_config(patch) {
+            Ok(()) => { self.notice.clear(); self.recompute(true); },
+            Err(error) => self.notice = format!("Could not change that: {error}"),
+        }
+    }
     pub fn key_state(&self) -> KeyState {
-        KeyState { focus: self.focus, has_chat: self.session.is_some(), draft_empty: self.draft.text.is_empty() }
+        KeyState { focus: self.focus, has_chat: self.session.is_some(), draft_empty: self.draft.text.is_empty(), overlay: if self.picker.is_some() { crate::input::Overlay::Picker } else { crate::input::Overlay::None },
+        has_models: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/models").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
+        has_permission_modes: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/permissionModes").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
+        has_effort: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/thinkingLevels").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())) }
     }
 
     pub fn transcript(&self, width: usize) -> Vec<Visible> {
@@ -212,6 +243,7 @@ impl App {
     fn set_session(&mut self, session: Session) {
         self.folded = Some(fold(&session.value));
         self.session = Some(session);
+        self.picker = None;
         self.open.clear();
         self.draft = Draft::default();
         self.focus = Focus::Composer;
@@ -328,6 +360,32 @@ pub fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_live_record_finds_config_and_opens_all_available_pickers() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("local listener");
+        let base = format!("http://{}", listener.local_addr().expect("local address"));
+        let body = include_str!("../../../tests/fixtures/awui-tui/picker.json");
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept local request");
+            let mut head = [0_u8; 1024];
+            let _ = socket.read(&mut head).expect("read GET");
+            socket.write_all(&response).expect("return snapshot");
+        });
+        let some_session = Session::open(&base, "recorded");
+        let recorded = App::recorded(serde_json::json!({"status":"idle","items":[]}));
+        server.join().expect("server thread");
+        let mut app = App { session: Some(some_session.expect("test session")), ..recorded };
+        app.open_picker(super::PickerKind::Model);
+        assert_eq!(app.picker.as_ref().map(|p| p.choices.len()), Some(5));
+        app.open_picker(super::PickerKind::Permission);
+        assert_eq!(app.picker.as_ref().map(|p| p.choices.len()), Some(3));
+        app.open_picker(super::PickerKind::Effort);
+        assert_eq!(app.picker.as_ref().map(|p| p.choices.len()), Some(3));
+    }
     #[test]
     fn process_open_select_then_fold_and_scrolling_stays_bounded() {
         let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).unwrap();
