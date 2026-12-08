@@ -1,0 +1,8 @@
+{"module":"relative-path","cases":[
+{"fn":"relativePath","args":["/home/me/repo/src/a.ts","/home/me/repo"],"out":"src/a.ts"},
+{"fn":"relativePath","args":["/home/me/repo/src/a.ts","/home/me/repo/"],"out":"src/a.ts"},
+{"fn":"relativePath","args":["/home/me/repo2/a.ts","/home/me/repo"],"out":"/home/me/repo2/a.ts"},
+{"fn":"relativePath","args":["/home/me/repo","/home/me/repo"],"out":"/home/me/repo"},
+{"fn":"relativePath","args":["src/a.ts","/home/me/repo"],"out":"src/a.ts"},
+{"fn":"relativePath","args":["/home/me/repo/","/home/me/repo"],"out":""}
+]}

@@ -74,3 +74,11 @@ It enforces each harness shutdown and disposes each scenario's chats; never run 
 ```bash
 nix eval --raw ~/dotfiles/NixOS#nixosConfigurations.$(hostname).pkgs.playwright-driver.version
 ```
+
+## Web modules and their Rust ports
+
+`tests/unit/view-golden.test.ts` runs the web's pure modules over named cases and keeps their answers in
+`tests/fixtures/view/<module>.json`; `crates/awui-view/tests/golden.rs` runs each Rust port over the same cases and fails
+on any difference, or on a case whose function has no Rust port wired in. After a deliberate change to a ported TS
+module, rewrite its file with `AWUI_GOLDEN=write npx vitest run tests/unit/view-golden.test.ts`, then make the port agree
+(`cargo test -p awui-view`). Cases pass the clock in (`now`) and avoid locale-dependent output.
