@@ -6,9 +6,9 @@
 //! so the shell follows light and dark and any base16 scheme. `bytes_for` uses Ghostty with its legacy fallback; the pane owns focus while open,
 //! so Ctrl+C reaches the shell, never the window.
 
-use rune::{Color, El, KeyEvent, TextStyle, col, el, row, text};
+use rune::{Color, Drag, El, Key, KeyEvent, Phase, TextStyle, WheelEvent, WheelHandler, col, el, row, text};
 
-use crate::term::screen::{Cell, Grid, Rgb, Screen};
+use crate::term::screen::{Cell, Grid, Rgb, Screen, selected_text};
 use crate::term::transport::{TermEvent, TermHandle};
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
@@ -31,6 +31,12 @@ pub struct TermState {
     /// The size the shell was last told, in cells.
     pub size: (u16, u16),
     pub opening: bool,
+    /// A drag's selection in viewport cells (row, col), its anchor first; dropped when the screen moves under it.
+    pub selection: Option<((u16, u16), (u16, u16))>,
+    /// The viewport shows history, not the live screen.
+    pub scrolled_back: bool,
+    /// Wheel travel not yet worth a whole row.
+    pub wheel_rest: f32,
 }
 
 impl TermState {
@@ -61,8 +67,37 @@ impl TermState {
         }
         if changed {
             self.grid = Some(screen.snapshot());
+            self.selection = None;
         }
         changed
+    }
+
+    /// Move through the scrollback by `rows` (negative is back) and redraw.
+    pub fn scroll(&mut self, rows: isize) {
+        let Some(screen) = self.screen.as_mut() else { return };
+        screen.scroll(rows);
+        self.scrolled_back = screen.scrolled_back();
+        self.grid = Some(screen.snapshot());
+        self.selection = None;
+    }
+
+    /// Back to the live screen, as any key sent to the shell does.
+    fn follow(&mut self) {
+        if !self.scrolled_back {
+            return;
+        }
+        if let Some(screen) = self.screen.as_mut() {
+            screen.scroll_to_bottom();
+            self.grid = Some(screen.snapshot());
+        }
+        self.scrolled_back = false;
+    }
+
+    /// The selection's text, when there is one with more than a single empty cell.
+    pub fn selection_text(&self) -> Option<String> {
+        let (grid, (a, b)) = (self.grid.as_ref()?, self.selection?);
+        let text = selected_text(grid, a, b);
+        (!text.is_empty()).then_some(text)
     }
 
     /// Resize the shell and the screen to `cols` x `rows` when they differ from what it was last told.
@@ -80,6 +115,62 @@ impl TermState {
             let _ = handle.resize(cols, rows);
         }
         self.size = (cols, rows);
+    }
+}
+
+/// The cell under a point in the screen's own coordinates, clamped to the grid.
+fn cell_at(grid: &Grid, x: f32, y: f32) -> (u16, u16) {
+    let col = (x / CELL_W).floor().clamp(0.0, f32::from(grid.cols.saturating_sub(1)));
+    let row = (y / CELL_H).floor().clamp(0.0, f32::from(grid.rows.saturating_sub(1)));
+    (row as u16, col as u16)
+}
+
+/// The pane's own chords, before a key goes to the shell: Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes,
+/// Shift+PageUp/PageDown move through history. Plain Ctrl+C still reaches the shell as an interrupt.
+fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
+    let chord = |c: char| matches!(&k.key, Key::Command(x) if x.eq_ignore_ascii_case(&c)) && k.mods.shift;
+    if chord('c') {
+        if let Some(text) = s.term.selection_text() {
+            tx.copy(text);
+        }
+        return true;
+    }
+    if chord('v') {
+        tx.read_clipboard(|s: &mut State, content: &rune::ClipboardContent, _tx: &mut rune::Tx| {
+            let text = content.text();
+            if text.is_empty() {
+                return;
+            }
+            s.term.follow();
+            if let (Some(screen), Some(handle)) = (s.term.screen.as_ref(), s.term.handle.as_ref()) {
+                let bytes = screen.paste_bytes(text);
+                if !bytes.is_empty() {
+                    let _ = handle.send_input(&bytes);
+                }
+            }
+        });
+        return true;
+    }
+    let page = s.term.size.1.max(4) as isize - 2;
+    match (&k.key, k.mods.shift) {
+        (Key::PageUp, true) => {
+            s.term.scroll(-page);
+            return true;
+        }
+        (Key::PageDown, true) => {
+            s.term.scroll(page);
+            return true;
+        }
+        _ => {}
+    }
+    match (bytes_with_screen(k, s.term.screen.as_ref()), s.term.handle.as_ref()) {
+        (Some(bytes), Some(handle)) => {
+            let _ = handle.send_input(&bytes);
+            s.term.follow();
+            s.term.selection = None;
+            true
+        }
+        _ => false,
     }
 }
 
@@ -173,7 +264,21 @@ fn screen_view(s: &State, grid: &Grid) -> El {
     for r in 0..usize::from(grid.rows) {
         lines = lines.child(screen_row(t, grid, r));
     }
-    if grid.cursor.visible && s.term.exited.is_none() {
+    if let Some((a, b)) = s.term.selection.filter(|(a, b)| a != b) {
+        let ((r0, c0), (r1, c1)) = if a <= b { (a, b) } else { (b, a) };
+        for r in r0..=r1 {
+            let from = if r == r0 { c0 } else { 0 };
+            let to = if r == r1 { c1 } else { grid.cols.saturating_sub(1) };
+            lines = lines.child(
+                el().key(format!("tsel-{r}"))
+                    .absolute(f32::from(from) * CELL_W, f32::from(r) * CELL_H)
+                    .w(f32::from(to - from + 1) * CELL_W)
+                    .h(CELL_H)
+                    .fill(t.accent.alpha(0.28)),
+            );
+        }
+    }
+    if grid.cursor.visible && s.term.exited.is_none() && !s.term.scrolled_back {
         lines = lines.child(
             el()
                 .key("term-cursor")
@@ -193,6 +298,7 @@ pub fn panel(s: &State, width: f32) -> El {
     let status = match (&tm.error, tm.exited, tm.grid.as_ref(), tm.opening) {
         (Some(e), _, _, _) => e.clone(),
         (_, Some(code), _, _) => format!("exited with status {code}"),
+        (_, _, Some(g), _) if tm.scrolled_back => format!("{} × {} · history (Shift+PageDown or type to return)", g.cols, g.rows),
         (_, _, Some(g), _) => format!("{} × {}", g.cols, g.rows),
         (_, _, _, true) => "starting…".to_string(),
         _ => "not connected".to_string(),
@@ -216,7 +322,30 @@ pub fn panel(s: &State, width: f32) -> El {
         )
         .child(icon_button("close-terminal", icons::X, "Close terminal", t.muted, t).on_press(|s: &mut State| s.close_file()));
     let body: El = match &tm.grid {
-        Some(grid) => col().key("term-screen").px(PAD).py(PAD).child(screen_view(s, grid)),
+        Some(grid) => col()
+            .key("term-screen")
+            .px(PAD)
+            .py(PAD)
+            // A drag selects cells (the anchor is where it began); the wheel walks the scrollback a row per cell height.
+            .on_drag(|s: &mut State, d: &mut Drag, _tx: &mut rune::Tx| {
+                let Some(grid) = s.term.grid.as_ref() else { return };
+                let (a, b) = (cell_at(grid, d.start_x - PAD, d.start_y - PAD), cell_at(grid, d.x - PAD, d.y - PAD));
+                s.term.selection = match d.phase {
+                    Phase::Down => None,
+                    _ => Some((a, b)),
+                };
+            })
+            .on_wheel_handler(WheelHandler::new(|s: &mut State, w: WheelEvent, _tx: &mut rune::Tx| {
+                // Content moves with the fingers: a positive dy pulls older lines down into view.
+                let travel = s.term.wheel_rest - w.dy / CELL_H;
+                let rows = travel.trunc();
+                s.term.wheel_rest = travel - rows;
+                if rows != 0.0 {
+                    s.term.scroll(rows as isize);
+                }
+                true
+            }))
+            .child(screen_view(s, grid)),
         None => col().px(PAD).py(PAD).child(text(if tm.opening { "Starting a shell in this project…" } else { "This chat has no project to open a shell in." }).font(theme::small()).color(t.muted)),
     };
     // The pane owns the keyboard: one focusable box takes every key and sends it on as bytes.
@@ -228,13 +357,7 @@ pub fn panel(s: &State, width: f32) -> El {
         .role("textbox")
         .label("Terminal")
         .focusable(true)
-        .on_key(|s: &mut State, k: &KeyEvent, _tx: &mut rune::Tx| match (bytes_with_screen(k, s.term.screen.as_ref()), s.term.handle.as_ref()) {
-            (Some(bytes), Some(handle)) => {
-                let _ = handle.send_input(&bytes);
-                true
-            }
-            _ => false,
-        })
+        .on_key(pane_key)
         .child(body);
     crate::code_ui::frame(t, col().key("terminal-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(keyed))
 }

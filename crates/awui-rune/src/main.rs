@@ -1682,6 +1682,10 @@ fn main() {
             }),
             ("github", |s| s.open_github()),
             ("terminal", |s| s.open_terminal()),
+            ("terminal-select", |s| {
+                s.open_terminal();
+                s.term.selection = Some(((1, 10), (3, 30)));
+            }),
             ("settings-agents", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;

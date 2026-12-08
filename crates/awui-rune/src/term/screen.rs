@@ -1,7 +1,7 @@
 //! The non-drawing half of a terminal: Ghostty's VT engine translated into plain, theme-neutral cells.
 //! Standalone libghostty types stay behind this seam; a Rune painter supplies its own colour defaults.
 //! Keep one terminal and one effect handler: this pin's callback unregistration is unsafe with its owned handler lifetime.
-use libghostty_vt::{RenderState, Terminal, effect::OnPtyWrite, render::{CellIterator, RowIterator}, style::Underline};
+use libghostty_vt::{RenderState, Terminal, effect::OnPtyWrite, render::{CellIterator, RowIterator}, style::Underline, mode::Mode, terminal::ScrollViewport};
 
 /// Managed dimensions also keep feed and snapshot work bounded for hostile output.
 pub const MIN_COLS: u16 = 10;
@@ -120,6 +120,38 @@ impl Screen {
         Ok(())
     }
 
+    /// Move the viewport through the scrollback by `rows` (negative is back into history). Ghostty clamps at both ends.
+    pub fn scroll(&mut self, rows: isize) {
+        if rows != 0 {
+            let _ = self.core.scroll_viewport(ScrollViewport::Delta(rows));
+        }
+    }
+
+    /// Return the viewport to the live screen, as typing into a shell does.
+    pub fn scroll_to_bottom(&mut self) {
+        let _ = self.core.scroll_viewport(ScrollViewport::Bottom);
+    }
+
+    /// The viewport shows history rather than the live screen.
+    pub fn scrolled_back(&self) -> bool {
+        !self.core.viewport_active().unwrap_or(true)
+    }
+
+    /// Clipboard text as the bytes a paste sends: wrapped when the program asked for bracketed paste, newlines as carriage
+    /// returns otherwise, with the bytes that could end a bracketed paste early or run a command stripped by Ghostty's encoder.
+    pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
+        let bracketed = self.core.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
+        let mut data = text.as_bytes().to_vec();
+        let mut buf = vec![0u8; data.len() * 2 + 16];
+        match libghostty_vt::paste::encode(&mut data, bracketed, &mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                buf
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Flat row-major cells: `cells[row * cols + col]`. Underline is deliberately a boolean here;
     /// a painter can draw a themed line without importing Ghostty's underline type.
     pub fn snapshot(&mut self) -> Grid {
@@ -156,6 +188,23 @@ impl Screen {
         }
         Grid { cols: self.cols, rows: self.rows, cells, cursor }
     }
+}
+
+/// The text between two cells of a grid, inclusive, in reading order: whole rows between the ends, each row's trailing blanks
+/// dropped and rows joined by newlines, as a terminal copies a selection.
+pub fn selected_text(grid: &Grid, a: (u16, u16), b: (u16, u16)) -> String {
+    let ((r0, c0), (r1, c1)) = if (a.0, a.1) <= (b.0, b.1) { (a, b) } else { (b, a) };
+    let cols = grid.cols;
+    let mut lines = Vec::new();
+    for r in r0..=r1.min(grid.rows.saturating_sub(1)) {
+        let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 } else { cols.saturating_sub(1) });
+        let line: String = (from..=to.min(cols.saturating_sub(1)))
+            .filter_map(|c| grid.cells.get(usize::from(r) * usize::from(cols) + usize::from(c)))
+            .map(|cell| if cell.ch.is_empty() { " " } else { cell.ch.as_str() })
+            .collect();
+        lines.push(line.trim_end().to_string());
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -224,6 +273,39 @@ mod tests {
         assert_eq!(text(&mut screen, 0), "1234567890ab");
         screen.resize(20, 8).unwrap();
         assert_eq!(text(&mut screen, 0), "1234567890abcdefghij");
+    }
+
+    #[test]
+    fn a_selection_reads_in_order_across_rows_and_drops_trailing_blanks() {
+        let mut screen = Screen::new(20, 6).unwrap();
+        screen.feed(b"alpha beta\r\ngamma\r\ndelta epsilon");
+        let grid = screen.snapshot();
+        assert_eq!(selected_text(&grid, (0, 6), (0, 9)), "beta");
+        // Backwards drags read the same way, and whole middle rows come with no trailing blanks.
+        assert_eq!(selected_text(&grid, (2, 4), (0, 6)), "beta\ngamma\ndelta");
+    }
+
+    #[test]
+    fn scrollback_moves_the_viewport_and_typing_position_returns() {
+        let mut screen = Screen::new(20, 4).unwrap();
+        for i in 0..30 {
+            screen.feed(format!("line {i}\r\n"));
+        }
+        assert!(!screen.scrolled_back());
+        screen.scroll(-5);
+        assert!(screen.scrolled_back());
+        assert_ne!(text(&mut screen, 0), "line 27");
+        screen.scroll_to_bottom();
+        assert!(!screen.scrolled_back());
+    }
+
+    #[test]
+    fn paste_is_bracketed_only_when_asked() {
+        let mut screen = Screen::new(20, 4).unwrap();
+        assert_eq!(screen.paste_bytes("a\nb"), b"a\rb".to_vec());
+        screen.feed(b"\x1b[?2004h");
+        let bytes = screen.paste_bytes("a\nb");
+        assert!(bytes.starts_with(b"\x1b[200~") && bytes.ends_with(b"\x1b[201~"), "{bytes:?}");
     }
 
     #[test]
