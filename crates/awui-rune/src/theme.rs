@@ -196,6 +196,10 @@ pub fn mono_small() -> TextStyle {
     TextStyle::new(11.0, 400.0).lh(16.5).mono()
 }
 
+/// A composer chip's label: 13 at the medium weight.
+pub fn body_medium_13() -> TextStyle {
+    TextStyle::new(13.0, 500.0).lh(18.0)
+}
 /// A mono target in a call row (`.tool-target`: 12.5 at 550) and the quieter mono of what was only looked at.
 pub fn mono_target() -> TextStyle {
     TextStyle::new(12.5, 550.0).lh(18.0).mono()

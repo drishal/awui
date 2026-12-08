@@ -127,7 +127,6 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     let th = &s.theme;
     let key = format!("proc-{}", p.id);
     let open = s.is_open(&key) || p.live;
-    let failed = p.failed();
 
     let mut head = row()
         .key(format!("{key}-head"))
@@ -146,26 +145,18 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         let toggle_key = key.clone();
         head = head.on_press(move |st: &mut State| st.toggle(&toggle_key));
     }
-    if p.live {
-        head = head.child(working_rays(th, true));
-    } else if !open {
+    if !open {
         head = head.child(kind_stack(p, th));
     }
     head = head
         .child(text(p.label.as_str()).font(theme::heading()).color(th.text))
         .child(text(format!("·  Used {} {}", p.tool_count(), if p.tool_count() == 1 { "tool" } else { "tools" })).font(theme::small()).color(th.muted));
-    if failed > 0 {
-        head = head.child(
-            row()
-                .h(20.0)
-                .px(7.0)
-                .radius(10.0)
-                .center_y()
-                .fill(th.danger.alpha(0.14))
-                .child(text(format!("{failed} failed")).font(theme::label()).color(th.danger)),
-        );
+    head = head.child(el().grow(1.0));
+    if p.live {
+        // The run's one sign of life sits at the head's end, beside the chevron (the rows carry their own).
+        head = head.child(working_rays(th, true));
     }
-    head = head.child(el().grow(1.0)).child(chevron(format!("{key}-chev"), open, th, true));
+    head = head.child(chevron(format!("{key}-chev"), open, th, true));
 
     let mut card = col()
         .key(key.clone())
@@ -237,11 +228,10 @@ fn tool_row(s: &State, _t: &Turn, _p: &Process, c: &ToolCall) -> El {
     let key = format!("call-{}", c.id);
     let open = s.is_open(&key);
     let (path, ink) = kind_mark(c.kind, th);
-    let lead = match (c.status, c.monogram) {
-        (Status::Failed, _) => icon("lead", icons::ALERT, 14.0, th.danger),
-        (_, Some(m)) => monogram(m, th),
-        (Status::Running, _) => working_rays(th, true),
-        _ => icon("lead", path, 14.0, ink),
+    // The lead is always the kind's own mark; liveness and failure are the row's end, never its lead.
+    let lead = match c.monogram {
+        Some(m) => monogram(m, th),
+        None => icon("lead", path, 14.0, ink),
     };
     let quiet = looks_only(c.kind);
     let mut sentence = row().key("sentence").grow(1.0).min_w(0.0).gap(5.0).center_y().child(
@@ -260,6 +250,10 @@ fn tool_row(s: &State, _t: &Turn, _p: &Process, c: &ToolCall) -> El {
     }
     if !c.tail.is_empty() {
         sentence = sentence.child(text(c.tail.as_str()).font(theme::small()).color(th.muted).truncate());
+    }
+    if c.status == Status::Failed && !c.error.is_empty() {
+        // The reason shares the sentence's line, in the row's one muted ink.
+        sentence = sentence.child(text(c.error.lines().next().unwrap_or("")).font(theme::small()).color(th.muted).truncate());
     }
     let mut head = row()
         .key(format!("{key}-head"))
@@ -280,6 +274,13 @@ fn tool_row(s: &State, _t: &Turn, _p: &Process, c: &ToolCall) -> El {
     if !c.fact.is_empty() {
         head = head.child(fact_text(c, th));
     }
+    // The status column: a turning mark while it runs, one small muted mark once it failed, nothing when done.
+    // A fixed 14 px slot, so every row's chevron keeps one column whatever its status is.
+    head = head.child(el().key("status").size(14.0, 14.0).center().child(match c.status {
+        Status::Running => working_rays(th, true),
+        Status::Failed => icon("failed", icons::ALERT, 12.0, th.muted),
+        Status::Done => el(),
+    }));
     // Every row opens, as the web's do: a call with no output yet shows its own sentence in full.
     let toggle_key = key.clone();
     head = head
@@ -311,7 +312,7 @@ fn fact_text(c: &ToolCall, t: &Theme) -> El {
         }
         return r;
     }
-    let ink = if c.status == Status::Failed { t.danger } else { t.muted };
+    let ink = t.muted;
     text(c.fact.as_str()).font(theme::small()).color(ink)
 }
 
@@ -338,17 +339,8 @@ fn call_body(s: &State, c: &ToolCall) -> El {
         .gap(8.0)
         .transition(Transition::opacity())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
-    if !c.error.is_empty() {
-        b = b.child(
-            row()
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .radius(8.0)
-                .gap(8.0)
-                .fill(th.danger.alpha(0.10))
-                .child(text(c.error.as_str()).font(theme::mono_small_plain()).color(th.danger).wrap()),
-        );
+    if !c.error.is_empty() && c.error.lines().count() > 1 {
+        b = b.child(text(c.error.as_str()).font(theme::mono_small_plain()).color(th.muted).wrap());
     }
     if !c.diff.is_empty() {
         b = b.child(diff(th, &c.diff));

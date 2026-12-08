@@ -65,6 +65,8 @@ pub mod icons {
     pub const ALERT: &str = "M1.75 8a6.25 6.25 0 1 0 12.5 0 6.25 6.25 0 1 0-12.5 0M8 4.75v4M8 11.2v.05";
     pub const STOP: &str = "M5.75 4.25h4.5a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1-1.5 1.5h-4.5a1.5 1.5 0 0 1-1.5-1.5v-4.5a1.5 1.5 0 0 1 1.5-1.5z";
     pub const CHEVRON_UP: &str = "M4 10l4-4 4 4";
+    pub const SCREEN: &str = "M3.25 2.5h9.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5V4a1.5 1.5 0 0 1 1.5-1.5zM6 14h4M8 11.5v2.5";
+    pub const DOWNLOAD: &str = "M8 2.75v7.5M4.75 7L8 10.25 11.25 7M3 13.25h10";
     pub const GAUGE: &str = "M2.75 11.5a5.25 5.25 0 1 1 10.5 0M8 11.5l3-3.5";
 }
 
@@ -397,7 +399,7 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .child(tab_strip(s))
         .child(chat_header(s))
         .child(transcript(s))
-        .child(composer(s, layer))
+        .child(crate::composer_ui::dock(s, layer))
 }
 
 /// The open chats as tabs: the shown one takes the page's colour and an accent underline.
@@ -1044,158 +1046,7 @@ fn queued_bubble(s: &State) -> El {
 
 // ---------------------------------------------------------------- composer
 
-/// The composer: a glass card at the bottom of the chat column, awui's own height, pills and the one
-/// solid control on the row.
-fn composer(s: &State, layer: &mut Vec<El>) -> El {
-    let t = &s.theme;
-    let sigma = s.blur_sigma();
-    // The solid tier is opaque when there is no blur, so text never shows through it.
-    let glass = if sigma > 0.0 { t.dock().alpha(0.92) } else { t.dock() };
-
-    let field = TextInput::new(&s.draft)
-        .label("Message")
-        .plain()
-        .width(None)
-        .placeholder("Message the agent…")
-        .on_edit(|s: &mut State| &mut s.draft)
-        .on_submit(|s: &mut State, tx: &mut rune::Tx| {
-            send(s, tx);
-        })
-        .build(&s.kit)
-        .key("composer-input");
-
-    let send_btn = el()
-        .key("composer-send")
-        .role("button")
-        .label("Send")
-        .focusable(true)
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .fill(t.accent)
-        .motion(theme::PRESS)
-        .press_scale(0.94)
-        .on_drag(|s: &mut State, d: &mut Drag, _: &mut rune::Tx| {
-            if d.phase == Phase::Down {
-                s.ripple = Some(Ripple { x: d.x, y: d.y, at: s.now });
-            }
-        })
-        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| send(s, tx))
-        .center()
-        .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
-
-    // The agent, model and effort pills, then the context figure and the send.
-    let bar = row()
-        .key("composer-bar")
-        .w_full()
-        .h(40.0)
-        .gap(6.0)
-        .center_y()
-        .child(icon_button("attach", icons::IMAGE, "Attach images", t.muted, t))
-        .child(
-            pill("agent-chip", "Agent for this chat", "awui", true, false, t).on_press(|_: &mut State| {}),
-        )
-        .child(
-            pill("model-chip", "Model", "deepseek-v4.1-flash", true, s.menu_open, t)
-                .on_press(|s: &mut State| s.menu_open = !s.menu_open),
-        )
-        .child(pill("effort-chip", "Effort", "Max", true, false, t).on_press(|_: &mut State| {}))
-        .child(pill("permission-chip", "Permission mode", "Ask first", true, false, t).on_press(|_: &mut State| {}))
-        .child(el().grow(1.0))
-        .child(
-            row()
-                .key("context-figure")
-                .gap(6.0)
-                .center_y()
-                .child(icon("context-glyph", icons::GAUGE, 13.0, t.muted))
-                .child(text("25%").font(theme::label()).color(t.muted)),
-        )
-        .child(send_btn);
-
-    let mut actions = row().key("composer-actions").gap(6.0).center_y();
-    if s.ripple.is_some() {
-        actions = actions.child(ripple_dot(s));
-    }
-    layer.push(actions);
-
-    // Only one side of a matched pair is mounted: the pill in the dock before it flies, the bubble in
-    // the transcript after, so Rune morphs one into the other instead of crossfading.
-    let queued = if s.flown {
-        row()
-            .key("queue-ghost")
-            .px(10.0)
-            .py(4.0)
-            .radius(9.0)
-            .child(text("queued · in the transcript").font(theme::label()).color(t.muted))
-    } else {
-        el()
-            .key("queue-pill")
-            .matched("queue-pill")
-            .matched_motion(theme::SPRING_ANIM)
-            .role("button")
-            .label("Queued prompt: the blur keeps flickering")
-            .focusable(true)
-            .px(10.0)
-            .py(4.0)
-            .radius(9.0)
-            .fill(t.accent.alpha(0.14))
-            .hover(t.accent.alpha(0.22))
-            .on_press(|s: &mut State| s.flown = true)
-            .child(text("queued · the blur keeps flickering").font(theme::label()).color(t.accent))
-    };
-    let queue = row()
-        .key("queue-row")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .justify_between()
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(queued)
-                .child(
-                    text(if sigma > 0.0 { "blur 12px" } else { "no blur · streaming" })
-                        .font(theme::label())
-                        .color(if sigma > 0.0 { t.muted } else { t.warn }),
-                ),
-        )
-        .child(model_menu(s, layer));
-
-    let card = col()
-        .key("composer-card")
-        .w_full()
-        .max_w(CHAT_COL)
-        .gap(6.0)
-        .padding(12.0)
-        .radius(24.0)
-        .fill(glass)
-        .backdrop_blur(sigma)
-        .border(1.0, t.hairline())
-        .motion(theme::SPRING)
-        .child(queue)
-        .child(field)
-        .child(bar);
-
-    let mut dock = col()
-        .key("dock")
-        .w_full()
-        .px(20.0)
-        .pb(14.0)
-        .pt(6.0)
-        .items_center();
-    // A request waiting on a person sits over the composer, where the reference puts it: the
-    // answer is the next thing they do, so it is never a panel away. A chat that has said
-    // nothing has no requests, so the start screen keeps the composer alone.
-    for r in &s.requests {
-        dock = dock.child(crate::chat_ui::request_card(s, r)).child(el().h(8.0));
-    }
-    if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
-        dock = dock.child(approvals_card(s));
-    }
-    dock.child(card)
-}
-
-fn ripple_dot(s: &State) -> El {
+pub(crate) fn ripple_dot(s: &State) -> El {
     let t = &s.theme;
     let Some(r) = s.ripple else {
         return el();
@@ -1211,7 +1062,7 @@ fn ripple_dot(s: &State) -> El {
 }
 
 /// The model menu, anchored above its pill. Only the pill's own press opens it; Escape closes it.
-fn model_menu(s: &State, layer: &mut Vec<El>) -> El {
+pub(crate) fn model_menu(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     if !s.menu_open {
         return el().key("model-anchor");
@@ -1266,7 +1117,7 @@ fn model_menu(s: &State, layer: &mut Vec<El>) -> El {
     el().key("model-menu-anchor")
 }
 
-fn send(s: &mut State, tx: &mut rune::Tx) {
+pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
     let draft = s.draft.text.trim().to_string();
     if draft.is_empty() {
         return;
@@ -1655,7 +1506,7 @@ fn nearest_stop(x: f32) -> usize {
 }
 
 /// Three approval cards; Approve or Deny takes one out and the rest glide up.
-fn approvals_card(s: &State) -> El {
+pub(crate) fn approvals_card(s: &State) -> El {
     let t = &s.theme;
     let mut card = col()
         .key("approvals")

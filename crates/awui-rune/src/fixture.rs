@@ -75,7 +75,7 @@ pub fn running() -> Turn {
 pub fn failed() -> Turn {
     let steps = vec![
         Step::Tool(ToolCall::new("t1", Kind::Command, "Ran", "cargo build -p awui-http").status(Status::Done).fact("exit 0")),
-        Step::Tool(ToolCall::new("t2", Kind::Test, "Ran", "cargo test -p awui-http").error("exit 101: 1 test failed (`chat_sse::resumes_after_gap`)").output("running 82 tests\n...\ntest chat_sse::resumes_after_gap ... FAILED")),
+        Step::Tool(ToolCall::new("t2", Kind::Test, "Couldn't run", "cargo test -p awui-http").fact("exit 101").error("1 test failed: chat_sse::resumes_after_gap").output("running 82 tests\n...\ntest chat_sse::resumes_after_gap ... FAILED")),
     ];
     Turn {
         id: "turn-failed".into(),

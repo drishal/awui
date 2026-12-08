@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod chat_ui;
+mod composer_ui;
 mod effort;
 mod fixture;
 mod model;
@@ -56,6 +57,13 @@ struct Ripple {
     at: f64,
 }
 
+/// A prompt in the queue.
+#[derive(Clone, Debug)]
+struct Queued {
+    id: String,
+    text: String,
+}
+
 struct State {
     theme: Theme,
     kit: Kit,
@@ -66,6 +74,10 @@ struct State {
     requests: Vec<Request>,
     /// Which folds are open, by key: a process card, a call, a thought.
     open: std::collections::HashSet<String>,
+    /// Prompts waiting for the run to settle, in the order they will be sent.
+    queued: Vec<Queued>,
+    /// A run is going: the composer offers Steer, Follow-up and Stop.
+    working: bool,
     /// Set by `--live`: the server this screen reads and the one chat it draws, so a send
     /// goes to the real chat instead of the demo's own stream.
     live: Option<(String, String)>,
@@ -157,6 +169,8 @@ impl State {
             turns: Vec::new(),
             requests: Vec::new(),
             open: std::collections::HashSet::new(),
+            queued: Vec::new(),
+            working: false,
             draft,
             player: feed::Player::new(),
             card_open: false,
@@ -184,6 +198,51 @@ impl State {
             now: 0.0,
             scale_hint: 1.0,
         }
+    }
+
+    /// The work recap's words and count, from the turns on screen: "Work recap · 2 files · 1 check".
+    fn recap(&self) -> Option<(String, String)> {
+        let files: usize = self.turns.iter().map(|t| t.files.len()).sum();
+        let checks = self
+            .turns
+            .iter()
+            .filter_map(|t| t.process.as_ref())
+            .flat_map(|p| p.tools())
+            .filter(|c| c.kind == model::Kind::Test)
+            .count();
+        if files == 0 && checks == 0 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if files > 0 {
+            parts.push(format!("{files} {}", if files == 1 { "file" } else { "files" }));
+        }
+        if checks > 0 {
+            parts.push(format!("{checks} {}", if checks == 1 { "check" } else { "checks" }));
+        }
+        Some(("Work recap".to_string(), parts.join(" · ")))
+    }
+
+    /// A queued prompt starts now: its row leaves the stack and its turn arrives under the same id, so the
+    /// bubble flies out of the row (matched geometry).
+    fn promote_queued(&mut self, id: &str) {
+        if let Some(at) = self.queued.iter().position(|q| q.id == id) {
+            let q = self.queued.remove(at);
+            self.turns.push(Turn {
+                id: q.id,
+                prompt: q.text,
+                time: "now".to_string(),
+                process: None,
+                answer: String::new(),
+                files: Vec::new(),
+                running: true,
+            });
+        }
+    }
+
+    /// A queued prompt is dropped: its row folds away.
+    fn drop_queued(&mut self, id: &str) {
+        self.queued.retain(|q| q.id != id);
     }
 
     /// Whether the fold with this key is open.
@@ -476,6 +535,14 @@ fn main() {
             }),
             ("all", |s| {
                 s.load_fixture("all");
+            }),
+            ("queue", |s| {
+                s.load_fixture("running");
+                s.working = true;
+                s.queued = vec![
+                    Queued { id: "u2".into(), text: "then update the docs too".into() },
+                    Queued { id: "u3".into(), text: "and run the full test suite afterwards".into() },
+                ];
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),
