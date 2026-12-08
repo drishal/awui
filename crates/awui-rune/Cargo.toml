@@ -24,6 +24,8 @@ serde_json = "1"
 awui-api = { path = "../awui-api" }
 awui-client = { path = "../awui-client" }
 awui-chat = { path = "../awui-chat" }
+# Single instance, the in-process server and notifications: the desktop shell's services, toolkit-free.
+awui-desktop = { path = "../awui-desktop" }
 
 # Cargo does not inherit [patch.crates-io] from a git dependency, so the
 # patched winit/wgpu/parley/accesskit crates are pinned here at the same rev.

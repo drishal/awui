@@ -15,6 +15,7 @@ mod controls;
 mod find_ui;
 mod rename_ui;
 mod compare_ui;
+mod desktop;
 mod ripple;
 mod settings_ui;
 mod shortcuts_ui;
@@ -130,6 +131,9 @@ struct State {
     tab_ids: Vec<String>,
     /// The sidebar's refresh: a thread reads the listing every few seconds and sends it here.
     rows_rx: Option<std::sync::mpsc::Receiver<(Vec<feed::Row>, Option<String>)>>,
+    /// Second launches of the desktop app (`desktop.rs`), and whether the window is in front (notifications wait for it not to be).
+    activations: Option<std::sync::mpsc::Receiver<awui_desktop::single_instance::Activation>>,
+    pub window_focused: bool,
     /// The live chat's event stream, when `--live` opened one: the transcript follows the
     /// server instead of the demo's own clock.
     stream: Option<live::Stream>,
@@ -353,6 +357,8 @@ impl State {
             tab_rows: Vec::new(),
             tab_ids: Vec::new(),
             rows_rx: None,
+            activations: desktop::ACTIVATIONS.lock().ok().and_then(|mut slot| slot.take()),
+            window_focused: true,
             progress: 0.12,
             progress_up: true,
             progress_at: 0.0,
@@ -1107,6 +1113,9 @@ impl State {
     fn apply_listing(&mut self, rows: Vec<feed::Row>) {
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
         let open_id = self.open_row.and_then(|i| self.rows.get(i)).map(|r| r.id.clone());
+        if DESKTOP.load(Ordering::Relaxed) && !self.window_focused {
+            desktop::notify(desktop::alerts(&self.rows, &rows));
+        }
         self.rows = rows;
         self.items = feed::sidebar_items(&self.rows, self.folded);
         let find = |rows: &[feed::Row], id: &str| rows.iter().position(|r| !id.is_empty() && r.id == id);
@@ -1344,6 +1353,14 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
 
     if s.rows_rx.is_some() {
+        tx.wake_after(Duration::from_millis(500));
+    }
+    // A second launch asked this window to come forward.
+    if let Some(rx) = &s.activations {
+        if rx.try_recv().is_ok() {
+            while rx.try_recv().is_ok() {}
+            tx.focus_window("main");
+        }
         tx.wake_after(Duration::from_millis(500));
     }
 
@@ -1803,6 +1820,28 @@ fn main() {
         .iter()
         .position(|a| a == "--live")
         .and_then(|at| args.get(at + 1).cloned());
+    // An ordinary launch is the desktop app: one window per state folder, on the server already running or one of its own.
+    let mut shell = None;
+    let live_base = if live_base.is_none() && desktop::wanted(&args) {
+        match desktop::start() {
+            Ok(None) => {
+                eprintln!("awui: the open window was asked to come forward");
+                return;
+            }
+            Ok(Some(started)) => {
+                let base = started.server.base_url().to_string();
+                DESKTOP.store(true, Ordering::Relaxed);
+                shell = Some(started);
+                Some(base)
+            }
+            Err(error) => {
+                eprintln!("awui: desktop: {error}");
+                None
+            }
+        }
+    } else {
+        live_base
+    };
     let _ = LIVE.set(live_base);
     let reduced = args.iter().any(|a| a == "--reduced-motion");
     SPIKE_OPEN.store(args.iter().any(|a| a == "--spike-panel"), Ordering::Relaxed);
@@ -1831,7 +1870,7 @@ fn main() {
                     rune_args.push(format!("{secs:.3}"));
                 }
             }
-            "--no-stream" | "--reduced-motion" | "--spike-panel" | "--light" => {}
+            "--no-stream" | "--reduced-motion" | "--spike-panel" | "--light" | "--demo" => {}
             _ => rune_args.push(a.clone()),
         }
     }
@@ -2111,6 +2150,8 @@ fn main() {
         frames::record(at, f.refresh_hz());
     })
     .run();
+    // The window is gone: an owned server stops and the instance socket is removed (an adopted server keeps running).
+    drop(shell);
 }
 
 /// The bundled faces (`assets/fonts`, SIL OFL 1.1; see the licence files beside them).
@@ -2123,6 +2164,9 @@ static FONTS: &[&[u8]] = &[
 static NO_STREAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static REDUCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SPIKE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this window is the desktop app (`desktop.rs`): it notifies while in the background and answers second launches.
+static DESKTOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The server a `--live <url>` run reads, if one was named.
 static LIVE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();

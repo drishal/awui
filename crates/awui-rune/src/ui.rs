@@ -103,7 +103,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             el().key("pop-dismiss").absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut State| s.close_pops()),
         );
     }
-    rune_kit::root(frame, layer)
+    rune_kit::root(frame, layer).on_window_focus(|s: &mut State, focused, _tx: &mut rune::Tx| s.window_focused = focused)
 }
 
 /// The sidebar as the phone drawer over the chat in a narrow window (the web's `.sidebar` under 819 px): `min(88vw, 340px)` wide,
