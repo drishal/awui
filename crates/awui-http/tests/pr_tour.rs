@@ -236,6 +236,36 @@ async fn a_draft_uses_branch_changes_and_a_hidden_writer_not_the_source_session(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_stops_waiting_takes_the_hidden_writer_with_it() {
+    let t = Temporary::new(); repository(&t); gh(&t);
+    let (router, state) = app(&t).await; let server = serve(router).await; let ws = workspace(&server, &t).await; let chat = chat(&server, &ws).await;
+    message(&server, &chat, "prslow please").await;
+    let id = chat["chatId"].as_str().unwrap().to_string();
+    for _ in 0..100 {
+        if state.chats().get(&id).unwrap().status() == Status::Idle { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let count = state.chats().list().len();
+    // A draft whose answer is never read: the connection closes while the writer still runs.
+    let mut tcp = TcpStream::connect(server.base.trim_start_matches("http://")).unwrap();
+    let payload = json!({"base":"main"}).to_string();
+    write!(tcp, "POST /api/chats/{id}/pr-draft HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}", payload.len()).unwrap();
+    let mut started = false;
+    for _ in 0..300 {
+        if state.chats().list().len() > count { started = true; break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(started, "the writer never started");
+    drop(tcp);
+    let mut gone = false;
+    for _ in 0..300 {
+        if state.chats().list().len() == count { gone = true; break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(gone, "the hidden writer outlived its request");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writer_failures_and_off_shape_answers_keep_the_reference_errors() {
     for (prompt, error) in [("prfail please", "failed to write it"), ("prshape please", "did not answer with a title")] {
         let t = Temporary::new(); repository(&t); gh(&t);

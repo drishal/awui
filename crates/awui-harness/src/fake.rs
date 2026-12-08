@@ -744,6 +744,10 @@ impl FakeChat {
             // The pull-request writer gets branch text and the conversation as data.
             // Its success, failure and off-shape scripts match the reference's stand-in.
             if text.starts_with("You are writing a pull request description.") {
+                if text.split_whitespace().any(|word| word.eq_ignore_ascii_case("prslow")) {
+                    // No answer until the writer is stopped: a client that stops waiting must take the writer with it.
+                    return;
+                }
                 send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
                 let (answer, error) = if text.split_whitespace().any(|word| word.eq_ignore_ascii_case("prfail")) {
                     (String::new(), Some("The fake PR writer failed".to_string()))
