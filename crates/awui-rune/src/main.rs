@@ -10,6 +10,7 @@ mod context_ui;
 mod effort;
 mod fixture;
 mod menus_ui;
+mod palette_ui;
 mod sidebar_ui;
 mod find;
 mod live;
@@ -118,6 +119,10 @@ struct State {
     spike_open: bool,
     /// The Active work panel on the right (`context_ui`), opened by the header's button.
     ctx_open: bool,
+    /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
+    palette_open: bool,
+    palette: TextEdit,
+    palette_sel: usize,
     /// The sidebar's three session groups, folded by their own heads, and the list they make.
     folded: [bool; 3],
     items: Vec<feed::SidebarItem>,
@@ -221,6 +226,9 @@ impl State {
             tool_open: false,
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
             ctx_open: false,
+            palette_open: false,
+            palette: TextEdit::new(""),
+            palette_sel: 0,
             folded,
             active_tab: 0,
             tab_rows: Vec::new(),
@@ -739,6 +747,13 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         _ => {
+            if key.is_command('k') {
+                if s.palette_open { palette_ui::close(s) } else { palette_ui::open(s) }
+                return true;
+            }
+            if s.palette_open && palette_ui::key(s, &key.key) {
+                return true;
+            }
             if key.is_command('f') && key.mods.shift {
                 s.overlay = !s.overlay;
                 return true;
@@ -912,6 +927,10 @@ fn main() {
                     waited: 2,
                 });
                 s.ctx_open = true;
+            }),
+            ("palette", |s| {
+                s.load_fixture("showcase");
+                palette_ui::open(s);
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),

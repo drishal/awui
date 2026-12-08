@@ -52,6 +52,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.overlay {
         frame = frame.child(overlay(s, cx));
     }
+    if s.palette_open {
+        frame = frame.child(crate::palette_ui::palette(s, cx.window_size()));
+    }
     crate::toasts::stack(s, &mut layer);
     rune_kit::root(frame, layer)
 }
