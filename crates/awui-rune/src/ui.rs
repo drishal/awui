@@ -39,7 +39,7 @@ const NARROW_W: f32 = 820.0;
 /// From this width a folded sidebar leaves the web's 44 px rail (`SidebarRail`); between the two it folds to nothing.
 const RAIL_MIN_W: f32 = 1100.0;
 const RAIL_W: f32 = 44.0;
-static NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the sidebar is on screen now: the person's choice, else shown only in a wide window.
 pub(crate) fn sidebar_shown(s: &State) -> bool {

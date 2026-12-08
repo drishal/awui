@@ -106,6 +106,12 @@ pub fn panel(s: &State) -> El {
     let idle = agents.is_empty() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();
 
     let mut cards = col().key("context-cards").w_full().gap(6.0).growth(GrowthSpec::default());
+    // The composer's status stack, when `status_place` puts it here: first, since it is what happens next.
+    let stack = crate::composer_ui::panel_stack(s);
+    let idle = idle && stack.is_none();
+    if let Some(stack) = stack {
+        cards = cards.child(col().key("context-status").w_full().gap(6.0).child(stack));
+    }
     if chapters.len() >= 3 {
         cards = cards.child(chapters_card(s, &chapters));
     }
@@ -458,7 +464,7 @@ fn usage_card(s: &State) -> El {
 pub fn rail(s: &State) -> El {
     let t = &s.theme;
     let chapters = chapters(s);
-    let waiting = agent_rows(&s.turns).iter().filter(|a| !a.done).count() + s.requests.len();
+    let waiting = agent_rows(&s.turns).iter().filter(|a| !a.done).count() + s.requests.len() + crate::composer_ui::panel_status_count(s);
     let mut buttons = col().key("context-rails").gap(4.0).items_center();
     if chapters.len() >= 3 {
         buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State| s.open_context()));

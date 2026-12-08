@@ -248,6 +248,31 @@ fn section(s: &State) -> El {
                 ),
                 setting_row(
                     t,
+                    "status".into(),
+                    "Status indicators",
+                    match values.status_place {
+                        Some(awui_client::StatusPlace::Panel) => "The queue, todos and the recap sit in the context panel on every screen; its button counts them while it is shut.",
+                        Some(awui_client::StatusPlace::Composer) => "The queue, todos and the recap sit above the composer on every screen, narrow windows too.",
+                        _ => "Above the composer in a wide window; in the context panel in a narrow one, where they would cost the conversation its height.",
+                    },
+                    segmented(
+                        t,
+                        "status-pick",
+                        &["Automatic", "Context panel", "Composer"],
+                        match values.status_place {
+                            Some(awui_client::StatusPlace::Panel) => 1,
+                            Some(awui_client::StatusPlace::Composer) => 2,
+                            _ => 0,
+                        },
+                        |s, i| {
+                            // Automatic is the default, saved as no setting at all (as the web's form does).
+                            edit(s, |d| d.values.status_place = match i { 1 => Some(awui_client::StatusPlace::Panel), 2 => Some(awui_client::StatusPlace::Composer), _ => None });
+                        },
+                    ),
+                    false,
+                ),
+                setting_row(
+                    t,
                     "density".into(),
                     "Density",
                     "How much air the sidebar and the tool rows keep.",

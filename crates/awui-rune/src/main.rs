@@ -134,6 +134,8 @@ struct State {
     /// Second launches of the desktop app (`desktop.rs`), and whether the window is in front (notifications wait for it not to be).
     activations: Option<std::sync::mpsc::Receiver<awui_desktop::single_instance::Activation>>,
     pub window_focused: bool,
+    /// config.yml's `status_place` (the bootstrap's `ui.statusPlace`, then whatever Settings saves): where the status stack sits.
+    pub status_place: awui_api::StatusPlace,
     /// The live chat's event stream, when `--live` opened one: the transcript follows the
     /// server instead of the demo's own clock.
     stream: Option<live::Stream>,
@@ -359,6 +361,7 @@ impl State {
             rows_rx: None,
             activations: desktop::ACTIVATIONS.lock().ok().and_then(|mut slot| slot.take()),
             window_focused: true,
+            status_place: awui_api::StatusPlace::Auto,
             progress: 0.12,
             progress_up: true,
             progress_at: 0.0,
@@ -1606,6 +1609,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                             Ok(server) => {
                                 if let Some(draft) = s.settings.draft.as_mut() {
                                     draft.saved(server, None);
+                                    s.status_place = draft.values.status_place.clone().unwrap_or(awui_api::StatusPlace::Auto);
                                     s.settings.restart_note = draft.view().restart_message();
                                 }
                                 s.settings.saved = true;
@@ -1974,6 +1978,21 @@ fn main() {
                     Queued { id: "u3".into(), text: "and run the full test suite afterwards".into() },
                 ];
             }),
+            ("status-panel", |s| {
+                s.load_fixture("running");
+                s.working = true;
+                s.todos = fixture::todos();
+                s.queued = vec![Queued { id: "u2".into(), text: "then update the docs too".into() }];
+                s.status_place = awui_api::StatusPlace::Panel;
+                s.ctx_open = true;
+            }),
+            ("status-panel-shut", |s| {
+                s.load_fixture("running");
+                s.working = true;
+                s.todos = fixture::todos();
+                s.queued = vec![Queued { id: "u2".into(), text: "then update the docs too".into() }];
+                s.status_place = awui_api::StatusPlace::Panel;
+            }),
             ("toasts", |s| {
                 s.load_fixture("showcase");
                 s.toasts.push("c1", "Restyle an empty state finished", toasts::Kind::Ok, 0.0);
@@ -2234,6 +2253,15 @@ fn start_state() -> State {
                 s.items = feed::sidebar_items(&rows, s.folded);
                 s.rows = rows;
                 s.base = Some(base.clone());
+                if let Some(place) = awui_client::Client::new(base.as_str())
+                    .and_then(|c| c.bootstrap())
+                    .ok()
+                    .and_then(|b| b.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned())
+                    .and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok())
+                    .flatten()
+                {
+                    s.status_place = place;
+                }
                 let (tx, rx) = std::sync::mpsc::channel();
                 let url = base.clone();
                 std::thread::spawn(move || {

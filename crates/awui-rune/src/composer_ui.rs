@@ -47,8 +47,10 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
         dock = dock.child(ui::approvals_card(s));
     }
-    let chip = status_count(s).map(|count| status_chip(s, count));
-    if !s.stack_hidden {
+    // In the panel, the stack and its hide chip leave the dock: the panel's slot draws the cards.
+    let in_panel = status_in_panel(s);
+    let chip = status_count(s).filter(|_| !in_panel).map(|count| status_chip(s, count));
+    if !s.stack_hidden && !in_panel {
         if let Some(stack) = status_stack(s) {
             dock = dock.child(stack).child(el().h(6.0));
         }
@@ -61,6 +63,28 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
 }
 
 // ---------------------------------------------------------------- status stack
+
+/// Whether the status stack lives in the context panel on this window (config.yml's `status_place`, `status-place.ts`):
+/// `panel` everywhere, `composer` never, and `auto` only at the phone width, where a stack above the composer would cost
+/// the conversation its height.
+pub fn status_in_panel(s: &State) -> bool {
+    use awui_api::StatusPlace;
+    match &s.status_place {
+        StatusPlace::Panel => true,
+        StatusPlace::Composer => false,
+        _ => crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
+/// What the stack counts while it sits in the panel, so the panel's button can show it (nothing hides a waiting queue).
+pub fn panel_status_count(s: &State) -> usize {
+    if status_in_panel(s) { status_count(s).unwrap_or(0) } else { 0 }
+}
+
+/// The stack as the context panel's slot draws it (the same cards, so the queue's edits and the recap's fold still work).
+pub fn panel_stack(s: &State) -> Option<El> {
+    if status_in_panel(s) { status_stack(s) } else { None }
+}
 
 /// How many things the stack holds (queued prompts, todos, the recap), or `None` when it has nothing to show or hide.
 fn status_count(s: &State) -> Option<usize> {
@@ -143,8 +167,9 @@ fn status_stack(s: &State) -> Option<El> {
                 .center_y()
                 .child(text("Queued").font(theme::heading()).color(t.text))
                 .child(text(format!("{}", s.queued.len())).font(theme::label()).color(t.muted))
+                // The hint gives way first: in the context panel's narrower column it ends in an ellipsis, never past the card.
                 .child(el().grow(1.0))
-                .child(text("Sent in order as each run settles").font(theme::label()).color(t.muted)),
+                .child(text("Sent in order as each run settles").font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink()),
         );
         for (i, q) in s.queued.iter().enumerate() {
             card = card.child(ui::hairline(t)).child(queue_row(s, i, &q.id, &q.text));
