@@ -19,6 +19,12 @@ use crate::State;
 pub enum Act {
     NewChat,
     ToggleContext,
+    Stop,
+    Review,
+    Usage,
+    Settings,
+    /// Flip between the light and dark scheme.
+    Scheme,
     /// Not wired to a pane yet: the row exists so the list reads as the web's, and running it only closes the palette.
     Nothing,
 }
@@ -36,19 +42,19 @@ pub struct Item {
 /// The three sections are the list's spine (`the chat`, `its work`, `the app`), as in the web.
 pub const ITEMS: &[Item] = &[
     Item { label: "New chat", glyph: icons::PLUS, detail: "Start a chat in this project", keys: &["Ctrl", "N"], section: "This chat", act: Act::NewChat },
-    Item { label: "Stop", glyph: icons::STOP, detail: "Stop the running agent", keys: &["Esc"], section: "This chat", act: Act::Nothing },
+    Item { label: "Stop", glyph: icons::STOP, detail: "Stop the running agent", keys: &["Esc"], section: "This chat", act: Act::Stop },
     Item { label: "Rename", glyph: icons::EDIT, detail: "Give it a new title", keys: &[], section: "This chat", act: Act::Nothing },
     Item { label: "Compact", glyph: icons::QUEUE, detail: "Free context for a longer run", keys: &[], section: "This chat", act: Act::Nothing },
     Item { label: "Find in chat", glyph: icons::SEARCH, detail: "Find text inside this chat", keys: &["Ctrl", "F"], section: "This chat", act: Act::Nothing },
-    Item { label: "Review changes", glyph: icons::FILE, detail: "Inspect files changed in this chat", keys: &[], section: "Its work", act: Act::Nothing },
+    Item { label: "Review changes", glyph: icons::FILE, detail: "Inspect files changed in this chat", keys: &[], section: "Its work", act: Act::Review },
     Item { label: "Open a terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Its work", act: Act::Nothing },
     Item { label: "Pull request", glyph: icons::FORK, detail: "Inspect or create a pull request", keys: &[], section: "Its work", act: Act::Nothing },
     Item { label: "Compare agents", glyph: icons::SWAP, detail: "Compare isolated agent runs", keys: &[], section: "Its work", act: Act::Nothing },
     Item { label: "Active work", glyph: icons::SIDEBAR, detail: "Fold or open the context panel", keys: &[], section: "The app", act: Act::ToggleContext },
-    Item { label: "Usage", glyph: icons::GAUGE, detail: "Inspect context and model usage", keys: &[], section: "The app", act: Act::Nothing },
-    Item { label: "Settings", glyph: icons::SETTINGS, detail: "Edit server and device settings", keys: &["Ctrl", ","], section: "The app", act: Act::Nothing },
+    Item { label: "Usage", glyph: icons::GAUGE, detail: "Inspect context and model usage", keys: &[], section: "The app", act: Act::Usage },
+    Item { label: "Settings", glyph: icons::SETTINGS, detail: "Edit server and device settings", keys: &["Ctrl", ","], section: "The app", act: Act::Settings },
     Item { label: "Shortcuts", glyph: icons::MENU, detail: "Show every keyboard shortcut", keys: &["?"], section: "The app", act: Act::Nothing },
-    Item { label: "Themes", glyph: icons::PALETTE, detail: "Manage colour schemes", keys: &[], section: "The app", act: Act::Nothing },
+    Item { label: "Themes", glyph: icons::PALETTE, detail: "Switch between the light and dark scheme", keys: &[], section: "The app", act: Act::Scheme },
 ];
 
 /// The items a query keeps, best first: a label that starts with it, then one that contains it, then a detail that does.
@@ -85,6 +91,15 @@ pub fn run(s: &mut State, index: usize) {
         match ITEMS[i].act {
             Act::NewChat => s.new_chat(),
             Act::ToggleContext => s.ctx_open = !s.ctx_open,
+            Act::Stop => s.stop_run(),
+            Act::Review => s.open_review(),
+            Act::Usage => s.open_usage(),
+            Act::Settings => s.settings.open = true,
+            Act::Scheme => {
+                let light = !s.settings.light;
+                s.settings.light = light;
+                s.set_scheme(light);
+            }
             Act::Nothing => {}
         }
     }
