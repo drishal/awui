@@ -1,7 +1,7 @@
 //! Blocking JSON calls, with bounded bodies, explicit timeouts, and redacted credentials.
 //! Sends return accepted rather than settled: run output belongs to the SSE stream.
 //! The optional header is shared with streaming but never printed or returned to callers.
-use crate::types::{Bootstrap, ChatConfig, ChatSnapshot, InteractionAnswer, ServerTheme, SessionsOverview};
+use crate::types::{Bootstrap, ChatConfig, ChatSnapshot, InteractionAnswer, ServerTheme, SessionsOverview, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fmt;
@@ -160,6 +160,11 @@ impl Client {
     pub fn theme(&self) -> Result<ServerTheme, ClientError> {
         self.get_json("/api/theme")
     }
+    /// Open a project under the server's own roots and return its identity. This starts no harness.
+    pub fn open_workspace(&self, path: &str) -> Result<Workspace, ClientError> {
+        self.post_json("/api/workspaces/open", &json!({ "path": path }))
+    }
+
 
     /// Open a fake or real harness chat. Its model config can be patched afterwards.
     pub fn create_chat(

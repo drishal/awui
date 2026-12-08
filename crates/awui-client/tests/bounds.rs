@@ -28,6 +28,36 @@ fn listener() -> (TcpListener, String) {
 }
 
 #[test]
+fn workspace_open_is_a_json_post_with_the_server_owned_identity() {
+    let (listener, base) = listener();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut bytes = Vec::new();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buffer = [0; 512];
+        loop {
+            let count = socket.read(&mut buffer).unwrap();
+            if count == 0 { break; }
+            bytes.extend_from_slice(&buffer[..count]);
+            if let Some(split) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&bytes[..split]);
+                if let Some(length) = head.to_ascii_lowercase().lines().find_map(|line| line.strip_prefix("content-length:")).and_then(|value| value.trim().parse::<usize>().ok())
+                    && bytes.len() >= split + 4 + length { break; }
+            }
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.starts_with("POST /api/workspaces/open HTTP/1.1\r\n"));
+        assert!(text.to_ascii_lowercase().contains("content-type: application/json"));
+        assert!(text.ends_with(r#"{"path":"/tmp/project"}"#));
+        let body = r#"{"id":"project-id","path":"/tmp/project","name":"project"}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let workspace = Client::new(&base).unwrap().open_workspace("/tmp/project").unwrap();
+    assert_eq!(workspace.id, "project-id");
+    server.join().unwrap();
+}
+
+#[test]
 fn oversized_response_is_refused_without_decoding() {
     let (listener, base) = listener();
     let server = std::thread::spawn(move || {
