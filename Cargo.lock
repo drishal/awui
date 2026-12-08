@@ -149,6 +149,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-stream",
+ "tower",
 ]
 
 [[package]]

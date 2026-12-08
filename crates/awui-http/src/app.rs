@@ -1613,7 +1613,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "orchestrationAllowedModels": c.orchestration.as_ref().and_then(|o| o.allowed_models.clone()).unwrap_or_default(),
         "orchestrationDeniedModels": c.orchestration.as_ref().and_then(|o| o.denied_models.clone()).unwrap_or_default(),
         "acpAgents": [],
-        "harnessLaunch": [],
+        "harnessLaunch": awui_core::user_config::launch_settings_values(&c, &state.inner.options.env),
         "harnessInstances": [],
         "modelPrefs": model_prefs_json(&c.models),
         "agentProfiles": agent_profiles_json(&c.agent_profiles),
@@ -3307,8 +3307,8 @@ fn chat_of(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
     chat_or_404(state, id)
 }
 
-/// `PUT /api/settings`: a save waits on the settings writer (not ported yet); the
-/// harness launch fields are machine-only and refused first, as the TypeScript server does.
+/// `PUT /api/settings`: validated writes to config.yml. Harness launch fields are machine-only
+/// and refused before anything is written, as the TypeScript server does.
 async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
     let trusted = trusted_of(&req);
     let body = match object_body(req, 1024 * 1024).await {
