@@ -217,16 +217,19 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .key("composer-input");
 
     let mut bar = row().key("composer-bar").w_full().h(40.0).gap(2.0).center_y();
-    bar = bar
-        .child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t))
-        .child(ui::icon_button("screen", icons::SCREEN, "Attach a screenshot", t.muted, t))
-        .child(ui::icon_button("stash", icons::DOWNLOAD, "Stash this draft", t.muted, t))
-        .child(el().w(8.0))
-        .child(chip_group(s))
-        .child(el().w(6.0))
-        .child(permission_pill(s))
-        .child(el().grow(1.0))
-        .child(context_figure(s));
+    // Beside a work pane the chat can be a narrow column: the second attach buttons, the stash and the context
+    // figure give way first (the web's container query does the same), the chips and Send never do.
+    let compact = ui::chat_width() < 700.0;
+    bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t));
+    if !compact {
+        bar = bar
+            .child(ui::icon_button("screen", icons::SCREEN, "Attach a screenshot", t.muted, t))
+            .child(ui::icon_button("stash", icons::DOWNLOAD, "Stash this draft", t.muted, t));
+    }
+    bar = bar.child(el().w(8.0)).child(chip_group(s)).child(el().w(6.0)).child(permission_pill(s, compact)).child(el().grow(1.0));
+    if !compact {
+        bar = bar.child(context_figure(s));
+    }
     if s.working {
         bar = bar
             .child(el().w(10.0))
@@ -296,7 +299,7 @@ fn chip_group(s: &State) -> El {
         .child(seg("effort-chip", "Effort", s.effort_label().as_str(), t.text, s.effort_open, None).on_press(|s: &mut State| s.pop(1)))
 }
 
-fn permission_pill(s: &State) -> El {
+fn permission_pill(s: &State, compact: bool) -> El {
     let t = &s.theme;
     row()
         .key("permission-chip")
@@ -313,7 +316,7 @@ fn permission_pill(s: &State) -> El {
         .fill(t.hover())
         .hover(t.active())
         .child(icon("shield", icons::SHIELD, 14.0, t.ok))
-        .child(text(s.permission.clone()).font(theme::body_medium_13()).color(t.text))
+        .child(if compact { el() } else { text(s.permission.clone()).font(theme::body_medium_13()).color(t.text) })
         .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
 }
 

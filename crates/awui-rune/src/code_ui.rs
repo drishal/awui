@@ -265,21 +265,25 @@ fn code(t: &Theme) -> opencode_ui::palette::Code {
     }
 }
 
+/// The pane's outer width: 42 % of what the sidebar leaves, 420 to 640 px, so the chat keeps at least a column.
+pub(crate) fn pane_width() -> f32 {
+    let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
+    ((root_w - crate::ui::SIDEBAR_W) * 0.42).clamp(420.0, 640.0)
+}
+
+/// The slot is exactly the pane's width, with an 8 px well around a 12 px card (a work card, not a modal);
+/// the body inside takes the card's inner width, which is the slot less the well and the hairline.
 fn frame(t: &Theme, body: El) -> El {
-    let width = rune::memo::layout_with("file-slot", |r| r[2]).unwrap_or(600.0);
-    // The reader is centred in its own well and keeps a 12px edge, like a work card not a modal.
-    let w = (width * 0.96).max(420.0);
     el()
         .key("file-slot")
-        .grow(1.0)
+        .w(pane_width())
         .h_full()
-        .min_w(0.0)
-        .center()
+        .padding(8.0)
         .fill(t.bg)
         .child(
             row()
                 .key("file-pane")
-                .w(w)
+                .w_full()
                 .h_full()
                 .radius(12.0)
                 .clip_rounded(12.0)
@@ -293,8 +297,7 @@ fn frame(t: &Theme, body: El) -> El {
 
 /// The viewer occupies the same work slot as the context panel, with a centred 12px card inside.
 pub(crate) fn panel(s: &State) -> El {
-    let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
-    let width = (root_w - crate::ui::SIDEBAR_W - crate::context_ui::PANEL_W - crate::context_ui::PANEL_W).max(420.0);
+    let width = pane_width() - 18.0;
     if matches!(s.file_open, Some(crate::FileOpen::Review)) { review_panel(s, width) } else { file_panel(s, width) }
 }
 

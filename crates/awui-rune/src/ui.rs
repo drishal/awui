@@ -65,6 +65,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     rune_kit::root(frame, layer)
 }
 
+/// The chat column's width: the window less the sidebar and whatever sits on the right (a work pane, the context
+/// panel or its rail). Read from the last layout, so the first frame assumes the roomy case.
+pub(crate) fn chat_width() -> f32 {
+    rune::memo::layout_with("centre", |r| r[2]).unwrap_or(1000.0)
+}
+
 /// A stroked vector icon in awui's 16px grid, scaled to `size`: the path is drawn, never a glyph that may be missing.
 /// The shape's element is given the icon's own box and a 16-unit view box, so a 12 or 14 px icon is the 16 px drawing
 /// shrunk about its centre, not the 16 px drawing hung from the box's top-left corner (which made every spinner droop).
