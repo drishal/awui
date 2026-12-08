@@ -785,6 +785,9 @@ impl State {
         if !launches.is_empty() {
             patch["harnessLaunch"] = serde_json::Value::Array(launches);
         }
+        for (key, value) in st.secrets() {
+            patch[key] = serde_json::Value::String(value);
+        }
         st.saving = true;
         st.refusal = None;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2403,6 +2406,17 @@ fn main() {
                 s.settings.open = true;
                 s.settings.section = 3;
                 s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+            }),
+            ("settings-tools-jev", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 3;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.values.normalizer_backend = awui_api::NormalizerBackend::CommandCodeJev;
+                    d.values.normalizer_enabled = true;
+                }
                 s.settings.reseed();
             }),
             ("card", |s| s.card_open = true),

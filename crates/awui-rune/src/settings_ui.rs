@@ -78,6 +78,10 @@ pub struct Fields {
     pub min_choice: TextEdit,
     pub min_noul: TextEdit,
     pub timeout: TextEdit,
+    /// The normalizer's credentials: write-only, empty keeps the stored one, `-` clears it; never seeded from the server.
+    pub jev_key: TextEdit,
+    pub cc_key: TextEdit,
+    pub cf_token: TextEdit,
 }
 
 impl Fields {
@@ -97,6 +101,9 @@ impl Fields {
             min_choice: TextEdit::new(d.normalizer_min_choice_probability.clone()),
             min_noul: TextEdit::new(d.normalizer_min_noul.clone()),
             timeout: TextEdit::new(d.normalizer_timeout_ms.clone()),
+            jev_key: TextEdit::default(),
+            cc_key: TextEdit::default(),
+            cf_token: TextEdit::default(),
         }
     }
 
@@ -127,9 +134,19 @@ impl SettingsState {
         self.launches = self.draft.as_ref().map(|d| crate::launch_ui::seed(&d.view().server.values.harness_launch)).unwrap_or_default();
     }
 
-    /// Whether Save has anything to send: the draft's own keys or a launch.
+    /// Whether Save has anything to send: the draft's own keys, a typed credential, or a launch.
     pub fn dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(SettingsDraft::dirty) || self.launches.iter().any(crate::launch_ui::LaunchEdit::changed)
+        self.draft.as_ref().is_some_and(SettingsDraft::dirty) || !self.secrets().is_empty() || self.launches.iter().any(crate::launch_ui::LaunchEdit::changed)
+    }
+
+    /// The credentials typed since the last read, as the patch names them (the web's `normalizerJevApiKey` and kin).
+    pub fn secrets(&self) -> Vec<(&'static str, String)> {
+        let f = &self.fields;
+        [("normalizerJevApiKey", &f.jev_key), ("normalizerCommandCodeApiKey", &f.cc_key), ("normalizerCloudflareApiToken", &f.cf_token)]
+            .into_iter()
+            .filter(|(_, e)| !e.text.trim().is_empty())
+            .map(|(k, e)| (k, e.text.trim().to_string()))
+            .collect()
     }
 }
 
@@ -507,6 +524,29 @@ fn section(s: &State) -> El {
                     false,
                 )),
             }
+            // The keys: write-only, so a stored one only says that it is set.
+            let key_row = |key: &str, label: &str, field: &TextEdit, has: bool, what: &str, get: fn(&mut State) -> &mut TextEdit, extra: &str| {
+                setting_row(
+                    t,
+                    key.into(),
+                    label,
+                    &format!(
+                        "{}{extra}Stored in config.yml (mode 0600) and never shown again.",
+                        if has { format!("A {what} is set. Type a new one to replace it, or - to clear it. ") } else { format!("No {what} set. ") }
+                    ),
+                    input(field, label, if has { "Set (type to change)" } else { if what == "token" { "No token" } else { "No key" } }, 280.0, get).secure().build(&s.kit).key(format!("field-{key}")),
+                    false,
+                )
+            };
+            if matches!(backend, B::CommandCodeJev | B::Jev) {
+                rows.push(key_row("jev-key", "Jev API key", &f.jev_key, n.has_jev_key, "key", |s| &mut s.settings.fields.jev_key, "TYPESAFE_API_KEY in the server's environment wins over this one. "));
+            }
+            if backend == B::CommandCodeJev {
+                rows.push(key_row("command-code-key", "Command Code API key", &f.cc_key, n.has_command_code_key, "key", |s| &mut s.settings.fields.cc_key, "CMD_API_KEY in the server's environment wins over this one. "));
+            }
+            if backend == B::WorkersAiClefFlash {
+                rows.push(key_row("cloudflare-token", "Workers AI API token", &f.cf_token, n.has_cloudflare_token, "token", |s| &mut s.settings.fields.cf_token, ""));
+            }
             rows.extend([
                 setting_row(
                     t,
@@ -873,5 +913,18 @@ mod tests {
         assert_eq!(patch["port"], serde_json::json!(4800));
         assert_eq!(patch["username"], serde_json::json!("me"));
         assert!(patch.get("normalizerTimeoutMs").is_none(), "an empty timeout that was already empty is no change");
+    }
+
+    #[test]
+    fn a_typed_key_is_sent_and_an_empty_one_keeps_the_stored_key() {
+        let mut st = SettingsState { draft: Some(sample_draft()), ..Default::default() };
+        st.reseed();
+        assert!(!st.dirty());
+        st.fields.jev_key = TextEdit::new("  sk-new  ");
+        st.fields.cf_token = TextEdit::new("   ");
+        assert_eq!(st.secrets(), vec![("normalizerJevApiKey", "sk-new".to_string())]);
+        assert!(st.dirty());
+        st.reseed();
+        assert!(st.secrets().is_empty(), "a read or save forgets what was typed");
     }
 }
