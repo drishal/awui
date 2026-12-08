@@ -10,6 +10,10 @@ pub mod session;
 pub mod settings;
 pub mod pr;
 pub mod race;
+pub mod words;
+pub mod limit_words;
+pub mod usage;
+pub mod forecast;
 
 pub use pr::{
     PrDraftError, PrDraftResult, PrDraftView, PrRepairCheck, PrRepairView, PrTourFileView, PrTourPile, PrTourPileView, PrTourView, PrWatchAction,
