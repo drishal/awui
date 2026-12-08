@@ -20,7 +20,7 @@ use crate::effort;
 use crate::model::RunState;
 use crate::feed::{self, Block, DiffKind, DiffLine, GROUPS, Message, Part, RowState, SidebarItem};
 use crate::theme::{self, Theme};
-use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, Ripple, SCROLL_AT_MS, State, millis_now, pulse};
+use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, SCROLL_AT_MS, State, millis_now, pulse};
 
 /// The sidebar's own width (`--sidebar-w`), the chat column's (`--chat-col`), the chat header's
 /// (`--header-h`) and the tab strip's (`--tab-h`).
@@ -112,8 +112,9 @@ pub fn hairline(t: &Theme) -> El {
 
 /// awui's 28px icon button: muted, an 8px radius, a hover wash, a 16px stroked mark centred in it.
 pub fn icon_button(key: impl Into<String>, path: Glyph, label: &str, color: Color, t: &Theme) -> El {
-    el()
-        .key(key)
+    let key: String = key.into();
+    let control = el()
+        .key(key.clone())
         .role("button")
         .label(label)
         .focusable(true)
@@ -121,7 +122,8 @@ pub fn icon_button(key: impl Into<String>, path: Glyph, label: &str, color: Colo
         .radius(8.0)
         .hover(t.hover())
         .center()
-        .child(icon("glyph", path, 16.0, color))
+        .child(icon("glyph", path, 16.0, color));
+    crate::ripple::on(control, &key, 8.0, t.text, 0.14)
 }
 
 /// A composer pill (`--pill-h` 32, `--r-control`, `--hover` face, 13 at the medium weight).
@@ -811,21 +813,6 @@ fn queued_bubble(s: &State) -> El {
 
 // ---------------------------------------------------------------- composer
 
-pub(crate) fn ripple_dot(s: &State) -> El {
-    let t = &s.theme;
-    let Some(r) = s.ripple else {
-        return el();
-    };
-    let p = (((s.now - r.at) / 0.45) as f32).clamp(0.0, 1.0);
-    let d = 12.0 + 46.0 * p;
-    el()
-        .key("ripple")
-        .absolute(r.x - d / 2.0, r.y - d / 2.0)
-        .size(d, d)
-        .radius(d / 2.0)
-        .fill(t.accent.alpha(0.28 * (1.0 - p)))
-}
-
 pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
     let draft = s.draft.text.trim().to_string();
     if draft.is_empty() {
@@ -1300,20 +1287,30 @@ fn approval_row(s: &State, a: &Approval) -> El {
                 .child(text(a.title.as_str()).font(theme::row_title()).color(t.text).truncate())
                 .child(text(a.detail.as_str()).font(theme::label()).color(t.muted).truncate()),
         )
-        .child(
+        .child(crate::ripple::on(
             Button::new("Deny")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut State| answer(s, id, false))
-                .build(&s.kit),
-        )
-        .child(
+                .build(&s.kit)
+                .key("approval-deny"),
+            "approval-deny",
+            8.0,
+            t.text,
+            0.12,
+        ))
+        .child(crate::ripple::on(
             Button::new("Approve")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut State| answer(s, id, true))
-                .build(&s.kit),
-        )
+                .build(&s.kit)
+                .key("approval-approve"),
+            "approval-approve",
+            8.0,
+            t.inverse_fg,
+            0.20,
+        ))
 }
 
 /// The morph demo: the queued pill in the composer has already flown to the transcript.

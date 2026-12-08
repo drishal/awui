@@ -638,11 +638,18 @@ fn edit_summary(s: &State, t: &Turn) -> El {
         .child(counts(added, removed, th))
         .child(el().grow(1.0))
         .child(
-            Button::new("Review")
-                .on_press(|s: &mut State| s.open_review())
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Small)
-                .build(&s.kit),
+            crate::ripple::on(
+                Button::new("Review")
+                    .on_press(|s: &mut State| s.open_review())
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .build(&s.kit)
+                    .key(format!("review-{}", t.id)),
+                &format!("review-{}", t.id),
+                8.0,
+                th.text,
+                0.12,
+            ),
         );
     let mut card = col()
         .key(format!("files-{}", t.id))

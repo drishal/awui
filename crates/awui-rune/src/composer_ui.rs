@@ -14,7 +14,7 @@ use rune_kit::TextInput;
 
 use crate::theme::{self, Theme};
 use crate::ui::{self, CHAT_COL, icon, icons};
-use crate::{Ripple, State};
+use crate::State;
 
 /// The whole dock: stack, request cards, composer.
 pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
@@ -242,9 +242,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     bar = bar.child(send_button(s));
 
     let mut actions = row().key("composer-actions").gap(6.0).center_y();
-    if s.ripple.is_some() {
-        actions = actions.child(ui::ripple_dot(s));
-    }
     layer.push(actions);
     let menu_anchor = crate::menus_ui::menus(s, layer);
 
@@ -372,20 +369,19 @@ fn send_button(s: &State) -> El {
         .radius(20.0)
         .motion(theme::PRESS)
         .press_scale(0.94)
-        .on_drag(|s: &mut State, d: &mut Drag, _: &mut rune::Tx| {
-            if d.phase == Phase::Down {
-                s.ripple = Some(Ripple { x: d.x, y: d.y, at: s.now });
-            }
-        })
         .center();
     if s.working {
-        btn.fill(t.danger.alpha(0.16))
+        let b = btn
+            .fill(t.danger.alpha(0.16))
             .border(1.0, t.danger.alpha(0.6))
             .on_press(|st: &mut State| st.stop_run())
-            .child(icon("stop", icons::STOP, 16.0, t.danger))
+            .child(icon("stop", icons::STOP, 16.0, t.danger));
+        crate::ripple::on(b, "composer-send", 20.0, t.danger, 0.30)
     } else {
-        btn.fill(t.accent)
+        let b = btn
+            .fill(t.accent)
             .on_press_tx(|s: &mut State, tx: &mut rune::Tx| ui::send(s, tx))
-            .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg))
+            .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
+        crate::ripple::on(b, "composer-send", 20.0, t.accent_fg, 0.30)
     }
 }

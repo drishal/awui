@@ -96,7 +96,8 @@ fn chip(_t: &Theme, word: &str, ink: Color) -> El {
 }
 
 fn button(s: &State, key: &str, label: &str, variant: ButtonVariant, on: impl Fn(&mut State) + 'static) -> El {
-    Button::new(label.to_string()).variant(variant).control_size(ControlSize::Small).on_press(on).build(&s.kit).key(key.to_string())
+    let b = Button::new(label.to_string()).variant(variant).control_size(ControlSize::Small).on_press(on).build(&s.kit).key(key.to_string());
+    crate::ripple::on(b, key, 8.0, s.theme.text, 0.12)
 }
 
 fn field(s: &State, key: &str, label: &str, edit: &TextEdit, set: fn(&mut State) -> &mut TextEdit, placeholder: &str) -> El {
@@ -203,6 +204,7 @@ fn body(s: &State) -> El {
             .build(&s.kit)
             .key("github-create")
             .opacity(if ready { 1.0 } else { 0.45 });
+        let create = crate::ripple::on(create, "github-create", 8.0, t.inverse_fg, 0.20);
         let form = col()
             .w_full()
             .px(14.0)

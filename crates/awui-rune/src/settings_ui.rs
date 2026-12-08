@@ -11,7 +11,7 @@
 use awui_chat::settings::{SettingsDraft, SettingsView};
 use awui_client::{ApiError, HarnessStatus, ServerSettings};
 use rune::{Color, El, ScrollSpec, TextStyle, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Switch};
+use rune_kit::{Button, ButtonVariant};
 
 use crate::icons::Glyph;
 use crate::theme::{self, Theme};
@@ -166,7 +166,7 @@ fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, las
 }
 
 fn switch(s: &State, slot: usize, label: &str) -> El {
-    Switch::new(s.settings.flags[slot]).label(label.to_string()).hide_label().web().control_size(ControlSize::Regular).on_toggle(move |s: &mut State| flip(s, slot)).build(&s.kit)
+    crate::controls::switch(s, format!("flag-{slot}"), s.settings.flags[slot], label, move |s: &mut State| flip(s, slot))
 }
 
 /// A choice as joined pills: the chosen one on the raised face.
@@ -174,8 +174,9 @@ pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, o
     let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(2.0).radius(10.0).fill(t.hover());
     for (i, name) in options.iter().enumerate() {
         let pick = on_pick.clone();
+        let item_key = format!("{key}-{i}");
         let mut b = el()
-            .key(format!("{key}-{i}"))
+            .key(item_key.clone())
             .role("button")
             .label(name.to_string())
             .focusable(true)
@@ -190,7 +191,7 @@ pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, o
         } else {
             b = b.hover(t.hover());
         }
-        group = group.child(b);
+        group = group.child(crate::ripple::on(b, &item_key, 8.0, t.text, 0.12));
     }
     group
 }
@@ -210,16 +211,10 @@ pub(crate) fn card(t: &Theme, rows: Vec<El>) -> El {
 
 /// A switch bound to the draft: `get` reads it off the view's values, `set` writes the new state.
 fn draft_switch(s: &State, on: bool, label: &str, set: impl Fn(&mut SettingsDraft, bool) + 'static) -> El {
-    Switch::new(on)
-        .label(label.to_string())
-        .hide_label()
-        .web()
-        .control_size(ControlSize::Regular)
-        .on_toggle(move |s: &mut State| {
-            let next = !on;
-            edit(s, |d| set(d, next));
-        })
-        .build(&s.kit)
+    crate::controls::switch(s, format!("switch-{label}"), on, label, move |s: &mut State| {
+        let next = !on;
+        edit(s, |d| set(d, next));
+    })
 }
 
 fn section(s: &State) -> El {
@@ -248,7 +243,7 @@ fn section(s: &State) -> El {
                     "motion".into(),
                     "Reduce motion",
                     "Springs and folds become short fades. Also follows the system setting.",
-                    Switch::new(s.reduced).label("Reduce motion").hide_label().web().control_size(ControlSize::Regular).on_toggle(|s: &mut State| s.reduced = !s.reduced).build(&s.kit),
+                    crate::controls::switch(s, "switch-reduce-motion".into(), s.reduced, "Reduce motion", |s: &mut State| s.reduced = !s.reduced),
                     false,
                 ),
                 setting_row(
@@ -435,7 +430,7 @@ fn save_bar(s: &State) -> El {
         .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0))
         .child(el().grow(1.0))
         .child(
-            row().key("settings-discard").child(
+            row().key("settings-discard").child(crate::ripple::on(
                 Button::new("Discard")
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut State| {
@@ -446,17 +441,26 @@ fn save_bar(s: &State) -> El {
                         s.settings.saved = false;
                     })
                     .build(&s.kit)
+                    .key("discard-button")
                     .opacity(if dirty { 1.0 } else { 0.0 }),
-            ),
+                "discard-button",
+                8.0,
+                t.text,
+                0.12,
+            )),
         )
-        .child(
+        .child(crate::ripple::on(
             Button::new(if st.saving { "Saving" } else if st.saved && !dirty { "Saved" } else { "Save" })
                 .variant(ButtonVariant::Contrast)
                 .on_press(|s: &mut State| s.save_settings())
                 .build(&s.kit)
                 .key("save-button")
                 .opacity(if ready || st.saved { 1.0 } else { 0.45 }),
-        )
+            "save-button",
+            8.0,
+            t.inverse_fg,
+            0.20,
+        ))
 }
 
 /// The overlay: the dim, and the room over it.

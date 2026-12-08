@@ -11,6 +11,8 @@ mod effort;
 mod fixture;
 mod menus_ui;
 mod palette_ui;
+mod controls;
+mod ripple;
 mod settings_ui;
 mod shortcuts_ui;
 mod usage_ui;
@@ -61,14 +63,6 @@ struct Approval {
     detail: String,
     /// Set when the request came from a server: its id and the two bodies the buttons post.
     live: Option<(String, String, String)>,
-}
-
-/// A press ripple: where it started and when, in seconds on the frame clock.
-#[derive(Clone, Copy, Debug)]
-struct Ripple {
-    x: f32,
-    y: f32,
-    at: f64,
 }
 
 /// A prompt in the queue.
@@ -204,7 +198,6 @@ struct State {
     overlay: bool,
     /// Reduced motion, toggled with F11 (the system setting is ORed in).
     reduced: bool,
-    ripple: Option<Ripple>,
     /// The last frame-time summary copied for drawing.
     stats: frames::Snapshot,
     stats_at: f64,
@@ -324,7 +317,6 @@ impl State {
             levels: Vec::new(),
             overlay: false,
             reduced: false,
-            ripple: None,
             stats: frames::Snapshot::default(),
             stats_at: -1.0,
             now: 0.0,
@@ -1204,14 +1196,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(8));
     }
 
-    if let Some(r) = s.ripple {
-        if t - r.at > 0.45 {
-            s.ripple = None;
-            changed = true;
-        } else {
-            changed = true;
-            tx.wake_after(Duration::from_millis(16));
-        }
+    // Press ripples: the frame clock they read, and a frame every 16 ms while one is spreading.
+    ripple::set_now(t);
+    if ripple::tick(t) {
+        changed = true;
+        tx.wake_after(Duration::from_millis(16));
     }
 
     if s.overlay && t - s.stats_at > 0.2 {
@@ -1461,6 +1450,19 @@ fn main() {
                 s.settings.draft = Some(settings_ui::sample_draft());
             }),
             ("usage", |s| s.open_usage()),
+            ("ripple", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 2;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.set_harness_enabled("grok", false);
+                }
+                // Three ripples frozen mid-spread: the Save button, an off switch, and an on switch.
+                ripple::start_at("save-button", 28.0, 18.0, 64.0, 36.0, -0.22);
+                ripple::start_at("switch-Grok Build", 24.0, 10.0, 34.0, 20.0, -0.15);
+                ripple::start_at("switch-Pi", 8.0, 10.0, 34.0, 20.0, -0.30);
+            }),
             ("shortcuts", |s| {
                 s.load_fixture("showcase");
                 s.shortcuts_open = true;
