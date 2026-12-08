@@ -68,3 +68,5 @@ pub mod terminal_state;
 pub mod terminal_peers;
 
 pub mod project_path;
+
+pub mod project_badge;
