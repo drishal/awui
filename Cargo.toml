@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/awui-proto", "crates/awui-client", "crates/awui-chat", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-cli", "crates/awui-serve", "crates/awui-tui"]
-exclude = ["crates/spike-rune", "crates/spike-gpui", "crates/awui-rune", "crates/awui-web-spike"]
+exclude = ["crates/spike-rune", "crates/spike-gpui", "crates/awui-rune"]
 
 [workspace.package]
 version = "0.1.0"
