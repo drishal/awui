@@ -516,6 +516,7 @@ impl State {
             let (status, view) = github_ui::sample();
             self.github.status = Some(status);
             self.github.view = Some(view);
+            self.github.stack = github_ui::sample_stack();
             return;
         };
         let chat = self.session.as_ref().map(|session| session.chat_id.clone());
@@ -554,6 +555,49 @@ impl State {
         self.github_call("create", move || {
             client.github_create_pr(&workspace, &title, &base, &body).map_err(|e| e.to_string())?;
             github_ui::read(&client, &workspace, chat.as_deref())
+        });
+    }
+
+    /// Create the PR as a stack layer: above #N when one is named, else a new stack on the target branch. Pushes only when
+    /// the person ticked the push switch; never merges.
+    fn github_stack_up(&mut self) {
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else { return };
+        let g = &self.github;
+        let (title, base, body) = (g.title.text.trim().to_string(), g.base.text.trim().to_string(), g.body.text.clone());
+        let above = g.above.text.trim().parse::<u32>().ok();
+        if g.busy.is_some() || title.is_empty() || (above.is_none() && base.is_empty()) {
+            return;
+        }
+        let request = awui_client::PrStackCreateRequest { above, base: above.is_none().then_some(base), title, body, push: g.stack_push };
+        let chat = self.session.as_ref().map(|session| session.chat_id.clone());
+        self.github_call("stack", move || {
+            client.pr_stack_create(&workspace, &request).map_err(|e| e.to_string())?;
+            github_ui::read(&client, &workspace, chat.as_deref())
+        });
+    }
+
+    /// Merge the stack bottom-up through the server's `gh pr merge --merge`; a layer that refuses, or a checkout that cannot be
+    /// archived, is said beside the fresh read rather than failing it.
+    fn github_stack_merge(&mut self) {
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else { return };
+        let Some(stack) = self.github.stack.as_ref().map(|stack| stack.id.clone()) else { return };
+        if self.github.busy.is_some() {
+            return;
+        }
+        let archive = self.github.merge_archive;
+        let chat = self.session.as_ref().map(|session| session.chat_id.clone());
+        self.github_call("merge", move || {
+            let merged = client.pr_stack_merge(&workspace, &stack, archive).map_err(|e| e.to_string())?;
+            let mut notes: Vec<String> = Vec::new();
+            if let Some(refusal) = &merged.refusal {
+                notes.push(format!("#{} could not be merged: {}", refusal.pr, refusal.message));
+            }
+            for refusal in &merged.archive_refusals {
+                notes.push(format!("#{}'s checkout could not be archived: {}", refusal.pr, refusal.message));
+            }
+            let mut read = github_ui::read(&client, &workspace, chat.as_deref())?;
+            read.note = (!notes.is_empty()).then(|| notes.join(" · "));
+            Ok(read)
         });
     }
 
@@ -1333,13 +1377,16 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.github_rx = None;
                 s.github.busy = None;
                 match result {
-                    Ok((status, view, watch)) => {
-                        s.github.status = Some(status);
-                        s.github.view = Some(view);
-                        s.github.watch = watch;
-                        if kind == "create" {
+                    Ok(read) => {
+                        s.github.status = Some(read.status);
+                        s.github.view = Some(read.view);
+                        s.github.watch = read.watch;
+                        s.github.stack = read.stack;
+                        s.github.error = read.note;
+                        if kind == "create" || kind == "stack" {
                             s.github.title = TextEdit::new("");
                             s.github.body = TextEdit::new("");
+                            s.github.above = TextEdit::new("");
                             s.github.written = None;
                         }
                     }
@@ -1896,6 +1943,14 @@ fn main() {
                 s.open_github();
                 s.github_tour(412, false);
                 s.tour_step(1);
+            }),
+            ("github-stack", |s| {
+                s.open_github();
+                if let Some(view) = s.github.view.as_mut() {
+                    view.can_create_pr = true;
+                }
+                s.github.stack_open = true;
+                s.github.above = TextEdit::new("105");
             }),
             ("github-repair", |s| {
                 s.open_github();

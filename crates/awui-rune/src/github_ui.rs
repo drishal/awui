@@ -11,12 +11,14 @@
 //! tests, generated and mechanical files, one file's diff at a time with Previous and Next, a stale-head warning and an
 //! explicit rebuild. It is a reading guide, never a verdict.
 //!
-//! Not drawn yet: the stack card.
+//! Under the watch, the project's PR stack (`Stack`): its layers newest first, "Merge stack bottom-up" and whether merged
+//! layers' checkouts are archived. The new-PR form folds out "Stack it on another pull request": above #N, or a new stack
+//! on the target, with an explicit push. Neither merges or pushes anything by itself.
 
 use awui_api::{ChatSnapshot, GithubStatus, PrWatch, PullRequestRef};
 use awui_chat::github::{CheckState, GithubView};
 use awui_api::PrTourGuide;
-use awui_chat::pr::{PrDraftResult, PrTourView, PrWatchAction, PrWatchView};
+use awui_chat::pr::{PrDraftResult, PrStackView, PrTourView, PrWatchAction, PrWatchView};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextArea, TextInput};
 
@@ -44,6 +46,14 @@ pub struct GithubState {
     pub pr_busy: Option<&'static str>,
     /// The guided tour, while it replaces the cards under the facts.
     pub tour: Option<Tour>,
+    /// The project's first PR stack, as the last read found it.
+    pub stack: Option<awui_client::PrStack>,
+    /// The new-PR form's "Stack it on another pull request" fold, and its fields.
+    pub stack_open: bool,
+    pub above: TextEdit,
+    pub stack_push: bool,
+    /// Archive the checkouts of layers that merge (off unless asked, as the web's).
+    pub merge_archive: bool,
 }
 
 /// The reading guide for one PR: the server's guide as a view, the file in view, and what is in flight.
@@ -72,13 +82,22 @@ pub enum PrReply {
 
 impl Default for GithubState {
     fn default() -> Self {
-        GithubState { status: None, view: None, error: None, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None, tour: None }
+        GithubState { status: None, view: None, error: None, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None, tour: None, stack: None, stack_open: false, above: TextEdit::new(""), stack_push: false, merge_archive: false }
     }
 }
 
-/// A read the worker sends back: the status, the view built from the three routes and this chat's watch on the PR, or the
-/// reason it failed.
-pub type Read = Result<(GithubStatus, GithubView, Option<PrWatch>), String>;
+/// What a read brings back: the status, the view built from the three routes, this chat's watch on the PR, the project's
+/// first stack, and a note a write left (a merge's refusals) to show beside the fresh read.
+pub struct GithubRead {
+    pub status: GithubStatus,
+    pub view: GithubView,
+    pub watch: Option<PrWatch>,
+    pub stack: Option<awui_client::PrStack>,
+    pub note: Option<String>,
+}
+
+/// A read the worker sends back, or the reason it failed.
+pub type Read = Result<GithubRead, String>;
 
 /// Read the three routes and fold them into one view, the way the web panel's `refresh` does, then this chat's watch on the
 /// PR. A watch list that cannot be read leaves the card offering Watch rather than failing the whole pane.
@@ -92,7 +111,9 @@ pub fn read(client: &awui_client::Client, workspace: &str, chat_id: Option<&str>
         (Some(chat), Some(pr)) if !pr.url.is_empty() => client.pr_watch_for(chat, &pr.url).ok().flatten(),
         _ => None,
     };
-    Ok((status, view, watch))
+    // A stack list that cannot be read hides the card rather than failing the pane, like the watch.
+    let stack = if github { client.pr_stacks(workspace).ok().and_then(|stacks| stacks.into_iter().next()) } else { None };
+    Ok(GithubRead { status, view, watch, stack, note: None })
 }
 
 /// The chat's facts the PR cards need, read from its snapshot: whether it has a native session yet (a watch is keyed by
@@ -136,6 +157,12 @@ pub fn sample() -> (GithubStatus, GithubView) {
     .expect("sample checks");
     let view = GithubView::from_responses(&status, Some(&pr), &checks, true);
     (status, view)
+}
+
+/// The stack the stills draw: the recorded fixture the client's tests read.
+pub fn sample_stack() -> Option<awui_client::PrStack> {
+    let stacks: awui_client::PrStacks = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../awui-api/tests/fixtures/pr-stack.json"))).ok()?;
+    stacks.stacks.into_iter().next()
 }
 
 /// The facts of the chat the pane belongs to, or the sample's with no server.
@@ -247,6 +274,7 @@ fn body(s: &State) -> El {
         let ink = if pr.draft { t.muted } else if pr.state.eq_ignore_ascii_case("merged") { t.thinking } else if pr.state.eq_ignore_ascii_case("closed") { t.danger } else { t.ok };
         let value = row()
             .grow(1.0)
+            .min_w(0.0)
             .gap(8.0)
             .center_y()
             .child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent))
@@ -312,12 +340,23 @@ fn body(s: &State) -> El {
         let failing = view.checks.iter().filter(|c| c.state == CheckState::Fail).count();
         column = column.child(watch_card(s, &PrWatchView::for_pr(g.watch.as_ref(), &pr.url, chat_facts(s).has_session), failing));
     }
+    if let Some(stack) = g.stack.as_ref().filter(|stack| !stack.layers.is_empty()) {
+        column = column.child(stack_card(s, &PrStackView::from_stack(stack)));
+    }
     if status.available && view.can_create_pr {
-        let ready = !g.title.text.trim().is_empty() && !g.base.text.trim().is_empty() && g.busy.is_none();
-        let create = Button::new(if g.busy == Some("create") { "Creating pull request…" } else { "Create pull request" })
+        let above = g.above.text.trim().to_string();
+        let target = if g.base.text.trim().is_empty() { "the target".to_string() } else { g.base.text.trim().to_string() };
+        let ready = !g.title.text.trim().is_empty() && g.busy.is_none() && if g.stack_open { !above.is_empty() || !g.base.text.trim().is_empty() } else { !g.base.text.trim().is_empty() };
+        let words = match (g.busy == Some("create"), g.stack_open) {
+            (true, _) => "Creating pull request…".to_string(),
+            (false, false) => "Create pull request".to_string(),
+            (false, true) if !above.is_empty() => format!("Stack above #{above}"),
+            (false, true) => format!("Start a stack on {target}"),
+        };
+        let create = Button::new(words)
             .variant(ButtonVariant::Contrast)
             .control_size(ControlSize::Small)
-            .on_press(|s: &mut State| s.github_create())
+            .on_press(|s: &mut State| if s.github.stack_open { s.github_stack_up() } else { s.github_create() })
             .build(&s.kit)
             .key("github-create")
             .opacity(if ready { 1.0 } else { 0.45 });
@@ -333,8 +372,34 @@ fn body(s: &State) -> El {
         if let Some(note) = &g.written {
             form = form.child(text(note.clone()).key("github-written").font(theme::label()).color(t.muted).wrap());
         }
+        let open = g.stack_open;
+        let fold = row()
+            .key("stack-fold")
+            .role("button")
+            .label("Stack it on another pull request")
+            .expanded(open)
+            .focusable(true)
+            .gap(6.0)
+            .py(2.0)
+            .center_y()
+            .on_press(|s: &mut State| s.github.stack_open = !s.github.stack_open)
+            .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("stack-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
+            .child(text("Stack it on another pull request").font(theme::small()).color(t.text_2));
+        let mut form = form.child(field(s, "base", "Into", &g.base, |s| &mut s.github.base, "main")).child(fold);
+        if open {
+            // The stack's two fields unfurl under the fold on the open spring, and fold away the same way.
+            form = form.child(
+                col()
+                    .key("stack-fields")
+                    .w_full()
+                    .gap(10.0)
+                    .growth(rune::GrowthSpec::default())
+                    .transition(rune::Transition::opacity())
+                    .child(field(s, "above", "Above #", &g.above, |s| &mut s.github.above, &format!("empty: start a stack on {target}")))
+                    .child(labelled_switch(s, "stack-push", g.stack_push, "Push the checked-out branch to origin first", |s| s.github.stack_push = !s.github.stack_push)),
+            );
+        }
         let form = form
-            .child(field(s, "base", "Into", &g.base, |s| &mut s.github.base, "main"))
             .child(row().w_full().child(el().grow(1.0)).child(create))
             .child(text("Creating a pull request never pushes or merges; push first so the branch exists on GitHub.").font(theme::label()).color(t.muted).wrap());
         let head = group_head(t, "New pull request", None).child(el().grow(1.0)).child(write_button(s)).pr(10.0);
@@ -443,6 +508,77 @@ fn notice(t: &Theme, key: &str, words: &str, hue: Color) -> El {
         .border(1.0, hue.alpha(0.35))
         .child(el().mt(2.0).child(icon("n", icons::WARNING, 13.0, hue)))
         .child(text(words.to_string()).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
+}
+
+/// A switch with its words beside it, the pane's stand-in for the web's labelled checkbox; pressing the words flips it too.
+fn labelled_switch(s: &State, key: &str, on: bool, label: &str, toggle: fn(&mut State)) -> El {
+    let t = &s.theme;
+    row()
+        .key(format!("{key}-row"))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .min_w(0.0)
+        .child(crate::controls::switch(s, key.to_string(), on, label, toggle))
+        .child(text(label.to_string()).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0).on_press(toggle))
+}
+
+/// The Stack card: what merging bottom-up means, each layer newest first (its number, title, state, the branch it targets,
+/// its checks), then "Merge stack bottom-up" with the archive choice beside it.
+fn stack_card(s: &State, view: &PrStackView) -> El {
+    let t = &s.theme;
+    let g = &s.github;
+    let mut rows = col().w_full().px(6.0).gap(2.0);
+    for (i, layer) in view.layers.iter().enumerate() {
+        let ink = match layer.state.as_str() {
+            "merged" => t.thinking,
+            "closed" => t.danger,
+            "draft" => t.muted,
+            _ => t.ok,
+        };
+        let mut r = row()
+            .key(format!("stack-layer-{i}"))
+            .w_full()
+            .min_h(32.0)
+            .px(8.0)
+            .gap(8.0)
+            .radius(8.0)
+            .center_y()
+            .child(text(layer.number.clone()).font(theme::body_medium_13()).color(t.accent))
+            .child(text(layer.title.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0))
+            .child(chip(t, &layer.state, ink))
+            .child(text(layer.target.clone()).font(theme::label()).color(t.muted));
+        if let Some(checks) = &layer.checks {
+            r = r.child(text(checks.clone()).font(theme::label()).color(t.muted));
+        }
+        rows = rows.child(r);
+    }
+    let merging = g.busy == Some("merge");
+    let ready = view.can_merge && g.busy.is_none();
+    let merge = Button::new(if merging { "Merging stack…" } else { "Merge stack bottom-up" })
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut State| s.github_stack_merge())
+        .build(&s.kit)
+        .key("stack-merge")
+        .opacity(if ready || merging { 1.0 } else { 0.45 });
+    let body = col()
+        .w_full()
+        .pb(14.0)
+        .gap(10.0)
+        .child(text(view.guidance).font(theme::small()).color(t.text_2).wrap().px(14.0))
+        .child(rows)
+        // The action and its choice stack, as the web's wrapping actions row does in a pane this narrow.
+        .child(
+            col()
+                .w_full()
+                .px(14.0)
+                .gap(10.0)
+                .items_start()
+                .child(crate::ripple::on(merge, "stack-merge", 8.0, t.inverse_fg, 0.20))
+                .child(labelled_switch(s, "merge-archive", g.merge_archive, "Archive checkouts whose PRs merge", |s| s.github.merge_archive = !s.github.merge_archive)),
+        );
+    card(t, "github-stack", vec![group_head(t, "Stack", Some(view.layers.len())), body])
 }
 
 /// "Write with <agent>": one press asks the chat's own harness, opened read-only in a hidden chat, for a title and a
