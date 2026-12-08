@@ -113,6 +113,36 @@ pub struct HarnessInstanceSettings {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// The normalizer's counters (`NormalizerStatus`): what a Test shows under its line.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NormalizerStatus {
+    /// The resolved backend id, "disabled" when off, "unusable" when on without its key or endpoint.
+    pub backend: String,
+    /// An HTTP status and one class of failure, never a provider's body.
+    pub last_error: Option<String>,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub decisions: u64,
+    pub spent_input_tokens: u64,
+}
+
+/// `POST /api/settings/normalizer/test`'s answer (`NormalizerProbe`): one canned request through the saved backend.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NormalizerProbe {
+    pub ok: bool,
+    pub backend: String,
+    pub model: String,
+    pub latency_ms: u64,
+    pub input_tokens: u64,
+    pub answers_seen: Vec<String>,
+    /// Why it failed, in one line; never the provider's body and never a key.
+    pub error: Option<String>,
+    /// Absent from a server that has no normalizer yet.
+    pub status: Option<NormalizerStatus>,
+}
+
 /// All values the server reports, absent optional fields included. The browser derives the same
 /// defaults in `draftOf`; native code keeps them explicit instead of treating null as false/zero.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

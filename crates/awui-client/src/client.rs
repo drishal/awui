@@ -157,6 +157,11 @@ impl Client {
         self.decode(self.execute(api::endpoints::settings_save(patch)?, None))
     }
 
+    /// One probe of the saved tool-card backend.
+    pub fn normalizer_test(&self) -> Result<api::NormalizerProbe, ClientError> {
+        self.decode(self.execute(api::endpoints::normalizer_test()?, None))
+    }
+
     /// Project-relative source paths for a file picker, bounded by the server's own file query.
     pub fn project_files(&self, workspace_id: &str, query: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))

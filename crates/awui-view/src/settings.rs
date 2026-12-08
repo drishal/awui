@@ -536,3 +536,43 @@ mod tests {
         assert!(!changed.dirty(), "the fixture started clean; edit tracking is separate from the server refusal");
     }
 }
+
+/// The Test's one line: what came back, in the fewest words that say whether it worked (`probeLine`).
+pub fn probe_line(probe: &awui_client::NormalizerProbe) -> String {
+    if !probe.ok {
+        return format!("✗ {}", probe.error.as_deref().unwrap_or("no answer"));
+    }
+    let took = if probe.latency_ms >= 1000 { format!("{} s", crate::words::js_to_fixed(probe.latency_ms as f64 / 1000.0, 1)) } else { format!("{} ms", probe.latency_ms) };
+    let answers = if probe.answers_seen.is_empty() { "none".to_string() } else { probe.answers_seen.join(", ") };
+    format!("✓ {} · {} · {took} · {} input tokens · answers: {answers}", probe.backend, if probe.model.is_empty() { "?" } else { &probe.model }, probe.input_tokens)
+}
+
+/// The counters under the Test button (`statusLine`).
+pub fn status_line(status: &awui_client::NormalizerStatus) -> String {
+    let mut bits = vec![
+        format!("backend {}", status.backend),
+        format!("decisions {}", status.decisions),
+        format!("cache: {} hits, {} asked", status.cache_hits, status.cache_misses),
+        format!("{} input tokens", status.spent_input_tokens),
+    ];
+    if let Some(error) = &status.last_error {
+        bits.push(format!("last error: {error}"));
+    }
+    bits.join(" · ")
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn a_probe_reads_as_the_web_words_it() {
+        let ok = awui_client::NormalizerProbe { ok: true, backend: "jev".into(), model: "jev-1.14.0".into(), latency_ms: 1250, input_tokens: 278, answers_seen: vec!["pass".into(), "fail".into()], ..Default::default() };
+        assert_eq!(probe_line(&ok), "✓ jev · jev-1.14.0 · 1.3 s · 278 input tokens · answers: pass, fail");
+        let fast = awui_client::NormalizerProbe { latency_ms: 400, model: String::new(), answers_seen: vec![], ..ok };
+        assert_eq!(probe_line(&fast), "✓ jev · ? · 400 ms · 278 input tokens · answers: none");
+        assert_eq!(probe_line(&awui_client::NormalizerProbe { error: Some("HTTP 401".into()), ..Default::default() }), "✗ HTTP 401");
+        let status = awui_client::NormalizerStatus { backend: "jev".into(), last_error: Some("timeout".into()), cache_hits: 2, cache_misses: 5, decisions: 3, spent_input_tokens: 1390 };
+        assert_eq!(status_line(&status), "backend jev · decisions 3 · cache: 2 hits, 5 asked · 1390 input tokens · last error: timeout");
+    }
+}

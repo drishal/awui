@@ -15,6 +15,8 @@ pub fn bootstrap() -> Req { Req::get("/api/bootstrap") }
 pub fn settings_get() -> Req { Req::get("/api/settings") }
 /// Save only the keys a draft changed. Both servers use PUT, not PATCH, for this partial document.
 pub fn settings_save(patch: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/settings", patch) }
+/// Run the saved tool-card backend once on a fixed example (never a tool's output).
+pub fn normalizer_test() -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/normalizer/test", &json!({})) }
 pub fn theme() -> Req { Req::get("/api/theme") }
 pub fn open_workspace(path: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/workspaces/open", &json!({ "path": path })) }
 pub fn create_chat(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/chats", body) }
