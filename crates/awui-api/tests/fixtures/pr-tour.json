@@ -1,0 +1,67 @@
+{
+  "tour": {
+    "pr": 42,
+    "title": "Ordered auth work",
+    "files": [
+      {
+        "path": "src/core.ts",
+        "bucket": "source",
+        "diff": {
+          "lines": [
+            { "kind": "hunk", "text": "" },
+            { "kind": "add", "text": "src/core.ts", "line": 1 }
+          ],
+          "added": 1,
+          "removed": 0
+        },
+        "note": null,
+        "futureFileField": true
+      },
+      {
+        "path": "tests/core.spec.ts",
+        "bucket": "tests",
+        "diff": {
+          "lines": [{ "kind": "add", "text": "tests/core.spec.ts", "line": 1 }],
+          "added": 1,
+          "removed": 0
+        },
+        "note": null
+      },
+      {
+        "path": "dist/core.js",
+        "bucket": "generated",
+        "diff": {
+          "lines": [{ "kind": "add", "text": "dist/core.js", "line": 1 }],
+          "added": 1,
+          "removed": 0
+        },
+        "note": null
+      },
+      {
+        "path": "package-lock.json",
+        "bucket": "generated",
+        "diff": {
+          "lines": [{ "kind": "add", "text": "package-lock.json", "line": 1 }],
+          "added": 1,
+          "removed": 0
+        },
+        "note": null
+      },
+      {
+        "path": "tsconfig.json",
+        "bucket": "source",
+        "diff": {
+          "lines": [{ "kind": "add", "text": "tsconfig.json", "line": 1 }],
+          "added": 1,
+          "removed": 0
+        },
+        "note": null
+      }
+    ],
+"head": "041009e1d6004fc2",
+    "truncated": false,
+    "futureTourField": {"kept":true}
+  },
+  "stale": true,
+  "futureGuideField": true
+}

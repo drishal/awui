@@ -1,0 +1,29 @@
+{
+  "watch": {
+    "id": "fake:11111111-1111-4111-8111-111111111111\u0000https://github.com/example/repo/pull/42",
+    "workspaceId": "ErhLJjB572B63xsU2JA8Q2",
+    "harnessId": "fake",
+    "nativeId": "fake:11111111-1111-4111-8111-111111111111",
+    "url": "https://github.com/example/repo/pull/42",
+    "title": "Fix the integration race",
+    "lastSnapshot": {
+      "url": "https://github.com/example/repo/pull/42",
+      "title": "Fix the integration race",
+      "state": "OPEN",
+      "isDraft": false,
+      "checks": [
+        {
+          "name": "integration tests",
+          "state": "pass",
+          "link": "https://github.com/example/repo/actions/runs/931"
+        }
+      ],
+      "failingRuns": [],
+      "reviewExcerpts": ["reviewer: First one"]
+    },
+    "lastDelivered": "{\"url\":\"recorded baseline fingerprint\"}",
+    "deliveredCount": 0,
+    "createdAt": 1765000000000
+  },
+  "futureCreationField": true
+}

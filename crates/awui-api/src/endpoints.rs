@@ -1,6 +1,7 @@
 //! HTTP endpoint construction, shared by native and browser transports. Credentials and
 //! retries are deliberately excluded: transports own transport-specific state.
 use crate::http::{ApiError, Method, Req, path_segment};
+use crate::pr::{PrDraftRequest, PrRepairRequest, PrWatchRequest};
 use crate::types::{InteractionAnswer, PrCreateRequest, ResumeOptions};
 use serde_json::{Value, json};
 
@@ -85,6 +86,32 @@ pub fn github_create_pr(workspace_id: &str, request: &PrCreateRequest) -> Result
     Req::json(Method::Post, format!("/api/workspaces/{}/github/pr", path_segment(workspace_id)), request)
 }
 
+/// Read the saved PR guide and check its head. Rebuild only when `regenerate` is explicit.
+pub fn pr_tour(workspace_id: &str, pr: u32, regenerate: bool) -> Req {
+    Req::get(format!("/api/workspaces/{}/pr-tour", path_segment(workspace_id))).with_query("pr", pr.to_string()).with_query("regenerate", regenerate.to_string())
+}
+
+/// Ask the chat's own harness for a proposal. The server runs its hidden read-only writer.
+pub fn pr_draft(chat_id: &str, request: &PrDraftRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/pr-draft", path_segment(chat_id)), request)
+}
+
+/// Only this chat's native session owns the returned watches.
+pub fn pr_watches(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/pr-watches", path_segment(chat_id))) }
+
+pub fn pr_watch(chat_id: &str, request: &PrWatchRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/pr-watch", path_segment(chat_id)), request)
+}
+
+/// DELETE deliberately keeps its JSON body; no query substitution is accepted by the server.
+pub fn pr_unwatch(chat_id: &str, request: &PrWatchRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Delete, format!("/api/chats/{}/pr-watch", path_segment(chat_id)), request)
+}
+
+/// Open a new repair chat. This does not push or alter the owning chat's session.
+pub fn pr_repair(workspace_id: &str, request: &PrRepairRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/workspaces/{}/pr-repair", path_segment(workspace_id)), request)
+}
 
 fn terminal_route(workspace_id: &str, terminal_id: Option<&str>, suffix: &str) -> String {
     let workspace = path_segment(workspace_id);
@@ -116,6 +143,9 @@ pub fn terminal_close(workspace_id: &str, terminal_id: &str) -> Result<Req, ApiE
 }
 
 
+#[cfg(test)]
+#[path = "pr_tests.rs"]
+mod pr_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

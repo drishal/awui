@@ -1,0 +1,5 @@
+{
+  "error": "Codex cannot write a pull request read-only",
+  "code": "writer_unavailable",
+  "futureRefusalField": true
+}

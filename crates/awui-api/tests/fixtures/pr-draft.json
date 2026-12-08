@@ -1,0 +1,13 @@
+{
+  "title": "Describe the work on greeting",
+  "body": "The greeting branch adds two files.\n\n## Changes\n- Add the greeting files\n\n## Testing\n- Read 2 changed files",
+  "writer": {
+    "harness": "fake",
+    "harnessName": "Fake",
+    "model": "fake/echo",
+    "futureWriterField": true
+  },
+  "base": "main",
+  "diffCut": false,
+  "futureDraftField": true
+}

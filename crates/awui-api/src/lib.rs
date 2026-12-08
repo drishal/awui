@@ -5,12 +5,14 @@
 
 pub mod endpoints;
 mod http;
+mod pr;
 mod sse;
 mod settings;
 mod stream;
 mod types;
 mod work;
 
+pub use pr::*;
 pub use work::*;
 
 pub use settings::*;
