@@ -17,6 +17,7 @@ pub mod usage;
 pub mod forecast;
 pub mod chapters;
 
+pub mod turn_time;
 pub mod turns;
 pub mod working_phase;
 pub use pr::{
