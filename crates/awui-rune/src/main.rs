@@ -3,20 +3,18 @@
 
 #![forbid(unsafe_code)]
 
+pub use awui_chat::{fold, model, session};
 mod chat_ui;
 mod composer_ui;
 mod effort;
 mod fixture;
-mod fold;
 mod menus_ui;
-mod model;
 mod sidebar_ui;
 mod find;
 mod live;
 mod feed;
 mod frames;
 mod icons;
-mod session;
 mod theme;
 mod toasts;
 mod ui;
@@ -814,14 +812,14 @@ fn main() {
         fonts: FONTS,
         families: ("Inter", "JetBrains Mono"),
         scenes: &[
-            ("rec-showcase", |s| s.load_record(include_str!("../tests/fixtures/chats/showcase.json"))),
-            ("rec-toolfail", |s| s.load_record(include_str!("../tests/fixtures/chats/toolfail.json"))),
-            ("rec-subagents", |s| s.load_record(include_str!("../tests/fixtures/chats/subagents.json"))),
-            ("rec-planned", |s| s.load_record(include_str!("../tests/fixtures/chats/planned.json"))),
-            ("rec-quiz", |s| s.load_record(include_str!("../tests/fixtures/chats/quiz.json"))),
-            ("rec-ask", |s| s.load_record(include_str!("../tests/fixtures/chats/ask.json"))),
-            ("rec-testrun", |s| s.load_record(include_str!("../tests/fixtures/chats/testrun.json"))),
-            ("rec-todo", |s| s.load_record(include_str!("../tests/fixtures/chats/todo.json"))),
+            ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
+            ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
+            ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
+            ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),
+            ("rec-quiz", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/quiz.json")))),
+            ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),
+            ("rec-testrun", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")))),
+            ("rec-todo", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/todo.json")))),
             ("showcase", |s| {
                 s.load_fixture("showcase");
             }),

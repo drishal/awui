@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/awui-proto", "crates/awui-client", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-serve"]
+members = ["crates/awui-proto", "crates/awui-client", "crates/awui-chat", "crates/awui-core", "crates/awui-harness", "crates/awui-http", "crates/awui-serve"]
 exclude = ["crates/spike-rune", "crates/spike-gpui"]
 
 [workspace.package]
@@ -11,6 +11,8 @@ publish = false
 
 [workspace.dependencies]
 awui-proto = { path = "crates/awui-proto" }
+awui-client = { path = "crates/awui-client" }
+awui-chat = { path = "crates/awui-chat" }
 awui-core = { path = "crates/awui-core" }
 awui-harness = { path = "crates/awui-harness" }
 awui-http = { path = "crates/awui-http" }

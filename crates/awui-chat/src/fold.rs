@@ -1,4 +1,4 @@
-//! A server's chat snapshot as the view model the Rune screen draws.
+//! A server's chat snapshot as the view model a native client draws.
 //!
 //! The wire is normalized by the server, but it is not the screen's shape. This pure fold groups
 //! a prompt with the work that followed it, words calls as `shared/tool-row.ts` does, and keeps
@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 
@@ -143,11 +143,10 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, todos: &m
     // Compact successive plan updates as the web fold does, retaining the newest id and state.
     let mut compact = Vec::new();
     for step in steps {
-        if let Some(Step::Tool(last)) = compact.last_mut() {
-            if is_plan(last) && matches!(&step, Step::Tool(next) if is_plan(next)) {
-                *last = match step { Step::Tool(call) => call, _ => unreachable!() };
-                continue;
-            }
+        if let Some(Step::Tool(last)) = compact.last_mut()
+            && is_plan(last) && matches!(&step, Step::Tool(next) if is_plan(next)) {
+            *last = match step { Step::Tool(call) => call, _ => unreachable!() };
+            continue;
         }
         compact.push(step);
     }
@@ -258,7 +257,7 @@ fn tool_call(item: &Value) -> ToolCall {
             let tool = raw_name.split_once("__").and_then(|(_, rest)| rest.split_once("__")).map_or(raw_name, |(_, tool)| tool);
             (
                 format!("{} {server_name}:", tense.word("Asking", "Asked", "Couldn't ask")),
-                tool.split(|c: char| c == '_' || c == '-' || c == '.').collect::<Vec<_>>().join(" ").to_lowercase(),
+                tool.split(['_', '-', '.']).collect::<Vec<_>>().join(" ").to_lowercase(),
                 String::new(),
                 String::new(),
             )
@@ -274,7 +273,7 @@ fn tool_call(item: &Value) -> ToolCall {
     } else if matches!(kind, Kind::Edit | Kind::Write) {
         if let Some((added, removed)) = diff_stat(item) {
             fact = if kind == Kind::Write {
-                (added > 0).then(|| format!("+{added}")).unwrap_or_default()
+                if added > 0 { format!("+{added}") } else { String::new() }
             } else {
                 change_fact(added, removed)
             };
@@ -285,10 +284,9 @@ fn tool_call(item: &Value) -> ToolCall {
             fact = fact_strings(item.get("facts")).join(" · ");
         }
         if fact.is_empty() {
-            if let Some(exit) = item.get("exitCode").and_then(Value::as_i64) {
-                if matches!(kind, Kind::Command | Kind::Test) && (status == Status::Failed || exit != 0) {
-                    fact = format!("exit {exit}");
-                }
+            if let Some(exit) = item.get("exitCode").and_then(Value::as_i64)
+                && matches!(kind, Kind::Command | Kind::Test) && (status == Status::Failed || exit != 0) {
+                fact = format!("exit {exit}");
             }
             if fact.is_empty() && kind == Kind::Read && !item.get("truncated").and_then(Value::as_bool).unwrap_or(false) {
                 let lines = line_count(&output);
@@ -311,13 +309,12 @@ fn tool_call(item: &Value) -> ToolCall {
             fact = format!("{done} of {} done", list.len());
             tail = format!("({})", plural(list.len(), "step"));
         }
-    } else if kind == Kind::Script {
-        if let Some(calls) = item.get("script").and_then(|script| script.get("calls")).and_then(Value::as_array) {
-            fact = plural(calls.len(), "call");
-            let failed = calls.iter().filter(|call| status_of(call) == Status::Failed).count();
-            if failed > 0 {
-                fact.push_str(&format!(" · {failed} failed"));
-            }
+    } else if kind == Kind::Script
+        && let Some(calls) = item.get("script").and_then(|script| script.get("calls")).and_then(Value::as_array) {
+        fact = plural(calls.len(), "call");
+        let failed = calls.iter().filter(|call| status_of(call) == Status::Failed).count();
+        if failed > 0 {
+            fact.push_str(&format!(" · {failed} failed"));
         }
     }
     if matches!(kind, Kind::Mcp) {
@@ -338,10 +335,9 @@ fn tool_call(item: &Value) -> ToolCall {
     // The `error` builder marks a call failed; a done call keeps only its quiet note.
     call.error = error;
     call.status = status;
-    if kind == Kind::Mcp {
-        if let Some(letter) = server.and_then(|name| name.chars().next()) {
-            call.monogram = Some(letter.to_ascii_uppercase());
-        }
+    if kind == Kind::Mcp
+        && let Some(letter) = server.and_then(|name| name.chars().next()) {
+        call.monogram = Some(letter.to_ascii_uppercase());
     }
     call
 }
@@ -484,11 +480,10 @@ fn change_files(item: &Value, files: &mut Vec<FileChange>, totals: &mut HashMap<
     }
     for file in files.iter_mut() {
         let path = format!("{}{}", file.dir, file.name);
-        if !shared.contains(&path) {
-            if let Some((added, removed)) = totals.get(&path) {
-                file.added = *added;
-                file.removed = *removed;
-            }
+        if !shared.contains(&path)
+            && let Some((added, removed)) = totals.get(&path) {
+            file.added = *added;
+            file.removed = *removed;
         }
     }
 }
@@ -879,10 +874,12 @@ impl<T: AsRef<str>> OrEmpty for T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
 
     macro_rules! fixtures {
         ($($name:ident => $file:literal),* $(,)?) => {$(
-            fn $name() -> Folded { fold(&serde_json::from_str(include_str!(concat!("../tests/fixtures/chats/", $file, ".json"))).unwrap()) }
+            fn $name() -> Folded { fold(&serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/", $file, ".json"))).unwrap()) }
         )*};
     }
     fixtures! {
