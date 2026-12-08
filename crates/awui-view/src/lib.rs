@@ -54,6 +54,7 @@ pub mod commands;
 pub mod model_search;
 pub mod model_label;
 pub mod model_capabilities;
+pub mod settings_search;
 
 pub mod header_order;
 pub mod agent_order;
