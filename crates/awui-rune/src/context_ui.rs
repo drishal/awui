@@ -343,10 +343,10 @@ fn work_card(s: &State, section: &awui_chat::work::WorkSection) -> El {
         };
         let mut row = context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(status(r.readout.word, ink)), false, t);
         // A row that leads somewhere is a button: a chat, a side chat that still has its live chat, a review comment (the
-        // Review pane). A race, and a side chat stopped by a restart, stay plain rows; there is nowhere honest to go yet.
+        // Review pane), a race (the Races room). A side chat stopped by a restart stays a plain row; there is nowhere honest to go.
         let target = r.target.clone();
         let opens = match &target {
-            awui_chat::work::WorkTarget::Chat(_) | awui_chat::work::WorkTarget::Review(_) => true,
+            awui_chat::work::WorkTarget::Chat(_) | awui_chat::work::WorkTarget::Review(_) | awui_chat::work::WorkTarget::Race(_) => true,
             awui_chat::work::WorkTarget::SideChat(side) => s.work_links.side_chats.contains_key(side),
             _ => false,
         };
@@ -471,7 +471,10 @@ pub fn rail(s: &State) -> El {
     }
     buttons = buttons
         .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State| s.open_context()))
-        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", s.work.race_count, false, t, |s: &mut State| s.open_context()));
+        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", s.work.race_count, false, t, |s: &mut State| {
+            // As the web's: with no race in this project, the Races room's list; otherwise the panel, where they are rows.
+            if s.work.section("races").is_some() { s.open_context() } else { s.open_race(None) }
+        }));
     row()
         .key("context-rail")
         .w(40.0)

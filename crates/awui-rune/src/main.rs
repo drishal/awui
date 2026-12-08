@@ -15,6 +15,7 @@ mod controls;
 mod find_ui;
 mod rename_ui;
 mod compare_ui;
+mod race_ui;
 mod desktop;
 mod ripple;
 mod settings_ui;
@@ -181,6 +182,9 @@ struct State {
     rename_rx: Option<std::sync::mpsc::Receiver<rename_ui::Reply>>,
     compare: compare_ui::CompareState,
     compare_rx: Option<std::sync::mpsc::Receiver<compare_ui::Reply>>,
+    /// The Races room (`race_ui`) and its one request in flight.
+    races: race_ui::RaceState,
+    race_rx: Option<std::sync::mpsc::Receiver<race_ui::Reply>>,
     palette: TextEdit,
     palette_sel: usize,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
@@ -333,6 +337,8 @@ impl State {
             rename_rx: None,
             compare: compare_ui::CompareState::default(),
             compare_rx: None,
+            races: race_ui::RaceState::default(),
+            race_rx: None,
             palette: TextEdit::new(""),
             palette_sel: 0,
             settings: settings_ui::SettingsState::default(),
@@ -952,6 +958,113 @@ impl State {
     }
 
     /// Send the new title. A live chat asks the server and shows the title it kept; a demo window renames its tab.
+    /// One Races request on a worker; its answer lands in the pump. A window with no server has nothing to ask.
+    fn race_call(&mut self, work: impl FnOnce(awui_client::Client) -> race_ui::Reply + Send + 'static) -> bool {
+        let Some(base) = self.base.clone() else { return false };
+        let Ok(client) = awui_client::Client::new(base.as_str()) else { return false };
+        self.races.busy = true;
+        self.races.error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.race_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(work(client));
+        });
+        true
+    }
+
+    /// Open the Races room on one comparison, or on the list. A window with no server shows the sample.
+    fn open_race(&mut self, id: Option<String>) {
+        let r = &mut self.races;
+        r.open = true;
+        r.notice = None;
+        r.cleaned = None;
+        r.diff = None;
+        r.discard.clear();
+        if self.base.is_none() {
+            let sample = race_ui::sample();
+            match id {
+                Some(_) => self.races.race = Some(sample),
+                None => {
+                    self.races.race = None;
+                    self.races.list = Some(vec![sample]);
+                }
+            }
+            return;
+        }
+        match id {
+            Some(id) => {
+                self.race_call(move |c| race_ui::Reply::Race(c.race(&id).map_err(|e| e.to_string())));
+            }
+            None => {
+                self.races.race = None;
+                self.race_call(|c| race_ui::Reply::List(c.races().map_err(|e| e.to_string())));
+            }
+        }
+    }
+
+    /// Read what is on screen again: the race, or the list.
+    fn race_refresh(&mut self) {
+        if self.races.busy {
+            return;
+        }
+        match self.races.race.as_ref().map(|r| r.id.clone()) {
+            Some(id) => {
+                self.race_call(move |c| race_ui::Reply::Race(c.race(&id).map_err(|e| e.to_string())));
+            }
+            None => {
+                self.race_call(|c| race_ui::Reply::List(c.races().map_err(|e| e.to_string())));
+            }
+        }
+    }
+
+    /// Pick a winner: kept in its worktree, or its changes applied to the project (the room's choice).
+    fn race_pick(&mut self, chat: &str) {
+        let Some(id) = self.races.race.as_ref().map(|r| r.id.clone()) else { return };
+        if self.races.busy {
+            return;
+        }
+        let request = awui_api::RaceWinnerRequest { chat_id: chat.to_string(), mode: Some(if self.races.apply { "apply" } else { "keep" }.into()), extra: Default::default() };
+        let asked = self.race_call(move |c| race_ui::Reply::Picked(c.race_winner(&id, &request).map(|done| (done.race, done.instructions)).map_err(|e| e.to_string())));
+        if !asked {
+            // The sample: mark the pick so the cleanup can be seen.
+            if let Some(race) = self.races.race.as_mut() {
+                race.winner_chat_id = Some(chat.to_string());
+                for m in &mut race.members {
+                    m.winner = m.chat_id == chat;
+                }
+                self.races.notice = Some("Its branch is kept. Merge it when you are ready.".into());
+            }
+        }
+    }
+
+    /// Clean up the losers, with the branches the person agreed to discard.
+    fn race_cleanup(&mut self) {
+        let Some(id) = self.races.race.as_ref().map(|r| r.id.clone()) else { return };
+        if self.races.busy {
+            return;
+        }
+        let request = awui_api::RaceCleanupRequest { discard: self.races.discard.clone(), extra: Default::default() };
+        self.race_call(move |c| race_ui::Reply::Cleaned(c.race_cleanup(&id, &request).map(|done| (done.race, done.results)).map_err(|e| e.to_string())));
+    }
+
+    /// Show one member's file diff under its card, or fold it when it is the one open.
+    fn race_diff(&mut self, chat: &str, path: &str) {
+        if self.races.diff.as_ref().is_some_and(|(c, p, _)| c == chat && p == path) {
+            self.races.diff = None;
+            return;
+        }
+        let Some(id) = self.races.race.as_ref().map(|r| r.id.clone()) else { return };
+        let (chat, path) = (chat.to_string(), path.to_string());
+        let key = chat.clone();
+        let asked = {
+            let (chat, path) = (chat.clone(), path.clone());
+            self.race_call(move |c| race_ui::Reply::Diff(key, c.race_member_diff(&id, &chat, &path).map(|d| (d.path, d.diff)).map_err(|e| e.to_string())))
+        };
+        if !asked {
+            self.races.diff = Some((chat, path, None));
+        }
+    }
+
     /// Open Compare agents: the chat's own harness and the other available ones are offered, read from the server's
     /// bootstrap on a worker (a window with no server offers the sample's).
     fn open_compare(&mut self) {
@@ -1262,7 +1375,8 @@ impl State {
                 }
             }
             WorkTarget::Review(_) => self.open_review(),
-            WorkTarget::Task(_) | WorkTarget::Race(_) => {}
+            WorkTarget::Race(race) => self.open_race(Some(race.clone())),
+            WorkTarget::Task(_) => {}
         }
     }
 
@@ -1542,6 +1656,46 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
             Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
+    if let Some(rx) = &s.race_rx {
+        match rx.try_recv() {
+            Ok(reply) => {
+                s.race_rx = None;
+                s.races.busy = false;
+                s.races.read_at = t;
+                match reply {
+                    race_ui::Reply::List(Ok(list)) => s.races.list = Some(list),
+                    race_ui::Reply::Race(Ok(race)) => s.races.race = Some(race),
+                    race_ui::Reply::Picked(Ok((race, words))) => {
+                        s.races.race = Some(race);
+                        s.races.notice = Some(words).filter(|w| !w.is_empty());
+                        s.races.cleaned = None;
+                    }
+                    race_ui::Reply::Cleaned(Ok((race, results))) => {
+                        s.races.race = Some(race);
+                        s.races.cleaned = Some(results);
+                        s.races.discard.clear();
+                        s.races.diff = None;
+                    }
+                    race_ui::Reply::Diff(chat, Ok((path, diff))) => s.races.diff = Some((chat, path, diff)),
+                    race_ui::Reply::List(Err(e)) | race_ui::Reply::Race(Err(e)) | race_ui::Reply::Picked(Err(e)) | race_ui::Reply::Cleaned(Err(e)) | race_ui::Reply::Diff(_, Err(e)) => s.races.error = Some(e),
+                }
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
+            Err(_) => {
+                s.race_rx = None;
+                s.races.busy = false;
+            }
+        }
+    }
+    // Members finish while the room is open: read the race again every few seconds until none runs, never over a press in flight.
+    if s.races.open && s.base.is_some() && race_ui::any_running(&s.races) && !s.races.busy {
+        if t - s.races.read_at > 3.0 {
+            s.race_refresh();
+        } else {
+            tx.wake_after(Duration::from_millis(500));
         }
     }
     if let Some(rx) = &s.compare_rx {
@@ -1977,6 +2131,27 @@ fn main() {
                     Queued { id: "u2".into(), text: "then update the docs too".into() },
                     Queued { id: "u3".into(), text: "and run the full test suite afterwards".into() },
                 ];
+            }),
+            ("races", |s| {
+                s.load_fixture("showcase");
+                s.open_race(None);
+            }),
+            ("race", |s| {
+                s.load_fixture("showcase");
+                s.open_race(Some("sample".into()));
+                s.races.diff = Some(("77777777-7777-4777-8777-777777777777".into(), "src/greeting.ts".into(), serde_json::from_value(serde_json::json!({"added": 2, "removed": 1, "lines": [
+                    {"kind": "hunk", "text": "@@ -1,3 +1,4 @@", "oldStart": 1, "newStart": 1},
+                    {"kind": "ctx", "text": "export function greet(name: string) {"},
+                    {"kind": "del", "text": "  return 'hi ' + name;"},
+                    {"kind": "add", "text": "  return `Hello, ${name}!`;"},
+                    {"kind": "add", "text": "}"}
+                ]})).ok()));
+            }),
+            ("race-picked", |s| {
+                s.load_fixture("showcase");
+                s.open_race(Some("sample".into()));
+                s.race_pick("77777777-7777-4777-8777-777777777777");
+                s.races.discard.push("88888888-8888-4888-8888-888888888888".into());
             }),
             ("status-panel", |s| {
                 s.load_fixture("running");

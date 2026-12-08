@@ -30,6 +30,7 @@ pub enum Act {
     Rename,
     /// One prompt run by several agents, each in its own worktree.
     Compare,
+    Races,
     Compact,
     /// Flip between the light and dark scheme.
     Scheme,
@@ -58,6 +59,7 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Open a terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Its work", act: Act::Terminal },
     Item { label: "Pull request", glyph: icons::FORK, detail: "Inspect or create a pull request", keys: &[], section: "Its work", act: Act::GitHub },
     Item { label: "Compare agents", glyph: icons::SWAP, detail: "Compare isolated agent runs", keys: &[], section: "Its work", act: Act::Compare },
+    Item { label: "Races", glyph: icons::FLASK, detail: "Review comparisons, pick a winner, clean up", keys: &[], section: "Its work", act: Act::Races },
     Item { label: "Active work", glyph: icons::SIDEBAR, detail: "Fold or open the context panel", keys: &[], section: "The app", act: Act::ToggleContext },
     Item { label: "Usage", glyph: icons::GAUGE, detail: "Inspect context and model usage", keys: &[], section: "The app", act: Act::Usage },
     Item { label: "Settings", glyph: icons::SETTINGS, detail: "Edit server and device settings", keys: &["Ctrl", ","], section: "The app", act: Act::Settings },
@@ -109,6 +111,7 @@ pub fn run(s: &mut State, index: usize) {
             Act::Find => crate::find_ui::open(s),
             Act::Rename => crate::rename_ui::open(s),
             Act::Compare => s.open_compare(),
+            Act::Races => s.open_race(None),
             Act::Compact => s.compact_chat(),
             Act::Scheme => {
                 let light = !s.settings.light;

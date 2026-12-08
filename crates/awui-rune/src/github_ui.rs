@@ -172,7 +172,7 @@ fn chat_facts(s: &State) -> ChatFacts {
     s.session.as_ref().map_or_else(ChatFacts::sample, |session| ChatFacts::of(&session.value))
 }
 
-fn card(t: &Theme, key: &str, children: Vec<El>) -> El {
+pub(crate) fn card(t: &Theme, key: &str, children: Vec<El>) -> El {
     let mut c = col().key(key.to_string()).w_full().radius(12.0).clip_rounded(12.0).fill(crate::context_ui::face(t)).border(1.0, t.hairline());
     for child in children {
         c = c.child(child);
@@ -201,11 +201,11 @@ fn mono(t: &Theme, v: &str) -> El {
     text(v.to_string()).font(theme::mono_small()).color(t.text).truncate()
 }
 
-fn chip(_t: &Theme, word: &str, ink: Color) -> El {
+pub(crate) fn chip(_t: &Theme, word: &str, ink: Color) -> El {
     row().h(20.0).px(8.0).radius(10.0).center_y().fill(ink.alpha(0.16)).child(text(word.to_string()).font(theme::label()).color(ink)).key(format!("chip-{word}"))
 }
 
-fn button(s: &State, key: &str, label: &str, variant: ButtonVariant, on: impl Fn(&mut State) + 'static) -> El {
+pub(crate) fn button(s: &State, key: &str, label: &str, variant: ButtonVariant, on: impl Fn(&mut State) + 'static) -> El {
     let b = Button::new(label.to_string()).variant(variant).control_size(ControlSize::Small).on_press(on).build(&s.kit).key(key.to_string());
     crate::ripple::on(b, key, 8.0, s.theme.text, 0.12)
 }
@@ -498,7 +498,7 @@ fn tour_card(s: &State, tour: &Tour) -> El {
 }
 
 /// A one-line notice in a hue: a faint wash of it, its hairline, the words in the text's own ink.
-fn notice(t: &Theme, key: &str, words: &str, hue: Color) -> El {
+pub(crate) fn notice(t: &Theme, key: &str, words: &str, hue: Color) -> El {
     row()
         .key(key.to_string())
         .w_full()
@@ -513,7 +513,7 @@ fn notice(t: &Theme, key: &str, words: &str, hue: Color) -> El {
 }
 
 /// A switch with its words beside it, the pane's stand-in for the web's labelled checkbox; pressing the words flips it too.
-fn labelled_switch(s: &State, key: &str, on: bool, label: &str, toggle: fn(&mut State)) -> El {
+pub(crate) fn labelled_switch(s: &State, key: &str, on: bool, label: &str, toggle: fn(&mut State)) -> El {
     let t = &s.theme;
     row()
         .key(format!("{key}-row"))
