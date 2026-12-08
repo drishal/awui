@@ -8,6 +8,7 @@ pub mod dashboard;
 pub mod context_panel;
 pub mod unified_navigation;
 pub mod sticky_prompt;
+pub mod turn_markdown;
 pub mod approval;
 pub mod model_prefs;
 pub mod waterfall;

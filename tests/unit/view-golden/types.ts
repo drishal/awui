@@ -10,3 +10,17 @@ export interface GoldenModule {
 
 /** A fixed clock for cases that word a time. */
 export const NOW = 1_765_000_000_000;
+
+/** A well-formed string the fixture's Rust JSON reader can represent. */
+export function wellFormed(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const paired = code >= 0xd800 && code <= 0xdbff && i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff;
+    const low = code >= 0xdc00 && code <= 0xdfff && i > 0 && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff;
+    if (paired) { out += text[i]! + text[i + 1]!; i += 1; }
+    else if (low || (code >= 0xd800 && code <= 0xdbff)) out += "�";
+    else out += text[i]!;
+  }
+  return out;
+}
