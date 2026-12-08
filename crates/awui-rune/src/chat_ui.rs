@@ -9,6 +9,7 @@
 //! arrives fades up 6 px, a running call's glyph turns, and a waiting request carries one slow light
 //! round its edge.
 
+use crate::icons::Glyph;
 use rune::{Color, El, GrowthSpec, LineCap, LoopSpec, Shape, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
@@ -19,7 +20,7 @@ use crate::State;
 use crate::ui::CHAT_COL;
 
 /// The glyph and the hue a kind's row wears (`tool-card.css`, "Tool rows by category").
-fn kind_mark(kind: Kind, t: &Theme) -> (&'static str, Color) {
+fn kind_mark(kind: Kind, t: &Theme) -> (Glyph, Color) {
     match kind {
         Kind::Read => (icons::FILE, t.info),
         Kind::Search => (icons::SEARCH, t.info),
@@ -109,7 +110,7 @@ fn prompt(s: &State, t: &Turn) -> El {
 }
 
 /// A 32 px ghost button with a 16 px mark (`.ghost-icon`: 8 px radius, a hover wash).
-fn ghost_icon(key: String, path: &str, label: &str, t: &Theme) -> El {
+fn ghost_icon(key: String, path: Glyph, label: &str, t: &Theme) -> El {
     el()
         .key(key)
         .role("button")
@@ -212,7 +213,7 @@ fn kind_stack(p: &Process, t: &Theme) -> El {
 
 /// The run's sign of life: eight rays that turn slowly (`rays`), still when motion is reduced.
 fn working_rays(t: &Theme, spinning: bool) -> El {
-    let mark = el().key("rays").size(16.0, 16.0).child(el().shape(Shape::new().stroke_svg(icons::RAYS, 1.5, LineCap::Round, t.accent)));
+    let mark = el().key("rays").size(16.0, 16.0).child(el().shape(crate::ui::glyph_shape(icons::RAYS, t.accent)));
     if spinning { mark.looping(LoopSpec::rotation(2.6)) } else { mark }
 }
 
@@ -282,7 +283,7 @@ fn tool_row(s: &State, _t: &Turn, _p: &Process, c: &ToolCall) -> El {
     // A fixed 14 px slot, so every row's chevron keeps one column whatever its status is.
     head = head.child(el().key("status").size(14.0, 14.0).center().child(match c.status {
         Status::Running => working_rays(th, true),
-        Status::Failed => icon("failed", icons::ALERT, 12.0, th.muted),
+        Status::Failed => icon("failed", icons::ALERT_CIRCLE, 12.0, th.muted),
         Status::Done => el(),
     }));
     // Every row opens, as the web's do: a call with no output yet shows its own sentence in full.

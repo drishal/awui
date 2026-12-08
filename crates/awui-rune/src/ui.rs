@@ -31,50 +31,8 @@ const TAB_H: f32 = 36.0;
 /// The spike panel holds the cards from the demo spec; it is a scratch column, not an awui surface.
 const SPIKE_W: f32 = 300.0;
 
-/// awui's own 16px stroke icons, as path data (`src/web/icons.tsx`, MIT, same repository).
-pub mod icons {
-    pub const ARROW_UP: &str = "M8 13V3M3.75 7.25L8 3l4.25 4.25";
-    pub const CHEVRON_DOWN: &str = "M4 6l4 4 4-4";
-    pub const CHEVRON_RIGHT: &str = "M6 4l4 4-4 4";
-    pub const PLUS: &str = "M8 3v10M3 8h10";
-    pub const X: &str = "M4 4l8 8M12 4l-8 8";
-    pub const SEARCH: &str = "M2.75 7a4.25 4.25 0 1 0 8.5 0 4.25 4.25 0 1 0-8.5 0M10.25 10.25l3.5 3.5";
-    pub const TERMINAL: &str = "M3.75 2.75h8.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-8.5a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2M4.5 6.25l2 1.75-2 1.75M8 10.25h3.25";
-    pub const FILE: &str = "M4 1.75h5l3 3v9.5H4zM9 1.75v3h3M6 8h4M6 10.5h4";
-    pub const BRANCH: &str = "M3 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M10 5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5";
-    pub const SIDEBAR: &str = "M2.75 2.75h10.5a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1M6 2.75v10.5";
-    pub const IMAGE: &str = "M2 2.75h12v10.5H2zM5.75 6.25a1.1 1.1 0 1 0 0-.01M2.5 11.5l3.25-3 2.5 2.25 2-1.75 3.25 2.75";
-    pub const ROOMS: &str = "M2.5 3.5h11v9h-11zM5 6.5a1 1 0 1 0 0-.01M11 6.5a1 1 0 1 0 0-.01M3.5 10.5c.5-1.2 2.5-1.2 3 0M9.5 10.5c.5-1.2 2.5-1.2 3 0";
-    pub const CLOCK: &str = "M2.25 8a5.75 5.75 0 1 0 11.5 0 5.75 5.75 0 1 0-11.5 0M8 4.75V8l2.25 1.5";
-    pub const SETTINGS: &str = "M5.9 8a2.1 2.1 0 1 0 4.2 0 2.1 2.1 0 1 0-4.2 0M3.4 8a4.6 4.6 0 1 0 9.2 0 4.6 4.6 0 1 0-9.2 0M8 1.6v1.6M8 12.8v1.6M14.4 8h-1.6M3.2 8H1.6";
-    pub const MORE: &str = "M3.5 8h.01M8 8h.01M12.5 8h.01";
-    pub const EDIT: &str = "M10.5 2.5l3 3-7.75 7.75H2.75v-3zM9 4l3 3";
-    pub const TOOL: &str = "M9.75 2.25a3.25 3.25 0 00-3.4 4.4L2.25 10.75v3h3l4.1-4.1a3.25 3.25 0 004.4-3.4l-2 2-2-.5-.5-2z";
-    pub const FILE_PLUS: &str = "M4 1.75h5l3 3v9.5H4zM9 1.75v3h3M8 7v4.5M5.75 9.25h4.5";
-    pub const FLASK: &str = "M6.25 1.75h3.5M6.75 1.75v4.5L2.9 12.4a1.2 1.2 0 001.05 1.85h8.1a1.2 1.2 0 001.05-1.85L9.25 6.25v-4.5M4.6 10h6.8";
-    pub const GLOBE: &str = "M1.75 8a6.25 6.25 0 1 0 12.5 0 6.25 6.25 0 1 0-12.5 0M1.75 8h12.5M8 1.75c1.75 1.9 2.5 3.9 2.5 6.25S9.75 12.35 8 14.25C6.25 12.35 5.5 10.35 5.5 8S6.25 3.65 8 1.75z";
-    pub const AGENTS: &str = "M3.75 5a2.25 2.25 0 1 0 4.5 0 2.25 2.25 0 1 0-4.5 0M1.75 13.5c.4-2.4 2.1-3.75 4.25-3.75s3.85 1.35 4.25 3.75M9.5 5.75a1.75 1.75 0 1 0 3.5 0 1.75 1.75 0 1 0-3.5 0M11.5 9.6c1.6.2 2.5 1.3 2.75 3";
-    pub const PLAN: &str = "M2.75 4.25 3.75 5.25l1.75-2M2.75 8.75l1 1 1.75-2M7.5 4.25h6M7.5 8.75h6M7.5 12.75h6M3 12.75h1.5";
-    pub const BRACES: &str = "M5.5 2.5H5a1.5 1.5 0 0 0-1.5 1.5v2.25L2.5 8l1 1.75V12A1.5 1.5 0 0 0 5 13.5h.5M10.5 2.5h.5A1.5 1.5 0 0 1 12.5 4v2.25L13.5 8l-1 1.75V12a1.5 1.5 0 0 1-1.5 1.5h-.5";
-    pub const SPARK: &str = "M8 1.75v3M8 11.25v3M1.75 8h3M11.25 8h3M3.6 3.6l2 2M10.4 10.4l2 2M12.4 3.6l-2 2M5.6 10.4l-2 2";
-    pub const RAYS: &str = "M8 1.5v3M12.6 3.4l-2.1 2.1M14.5 8h-3M12.6 12.6l-2.1-2.1M8 14.5v-3M3.4 12.6l2.1-2.1M1.5 8h3M3.4 3.4l2.1 2.1";
-    pub const CHECK: &str = "M3.5 8.5l3 3 6-7";
-    pub const COPY: &str = "M5.25 7a1.75 1.75 0 0 1 1.75-1.75h5A1.75 1.75 0 0 1 13.75 7v5a1.75 1.75 0 0 1-1.75 1.75H7A1.75 1.75 0 0 1 5.25 12zM10.75 5.25V3.75a1.5 1.5 0 00-1.5-1.5h-5a1.5 1.5 0 00-1.5 1.5v5a1.5 1.5 0 001.5 1.5h1.5";
-    pub const UNDO: &str = "M5.5 3.25 2.75 6l2.75 2.75M2.75 6h6.5a4 4 0 0 1 0 8h-2.5";
-    pub const LINK: &str = "M6.75 9.25a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.75.75M9.25 6.75a2.5 2.5 0 0 0-3.5 0l-2 2a2.5 2.5 0 0 0 3.5 3.5l.75-.75";
-    pub const SHIELD: &str = "M8 1.75l5.25 2v4.1c0 3-2.2 5.3-5.25 6.4-3.05-1.1-5.25-3.4-5.25-6.4v-4.1z";
-    pub const ALERT: &str = "M1.75 8a6.25 6.25 0 1 0 12.5 0 6.25 6.25 0 1 0-12.5 0M8 4.75v4M8 11.2v.05";
-    pub const STOP: &str = "M5.75 4.25h4.5a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1-1.5 1.5h-4.5a1.5 1.5 0 0 1-1.5-1.5v-4.5a1.5 1.5 0 0 1 1.5-1.5z";
-    pub const CHEVRON_UP: &str = "M4 10l4-4 4 4";
-    pub const SCREEN: &str = "M3.25 2.5h9.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5V4a1.5 1.5 0 0 1 1.5-1.5zM6 14h4M8 11.5v2.5";
-    pub const DOWNLOAD: &str = "M8 2.75v7.5M4.75 7L8 10.25 11.25 7M3 13.25h10";
-    pub const FILTER: &str = "M2.5 3.5h11l-4.25 4.5v4L6.75 13V8L2.5 3.5z";
-    pub const WARNING: &str = "M8 2l6.25 11H1.75zM8 6.5v3M8 11.5v.01";
-    pub const PALETTE: &str = "M8 1.75a6.25 6.25 0 1 0 0 12.5c.9 0 1.4-.6 1.4-1.3 0-.9-.8-1.1-.8-1.9 0-.7.6-1.2 1.4-1.2h1.5A2.2 2.2 0 0 0 13.75 7.6C13.5 4.3 11 1.75 8 1.75zM5 8a.6.6 0 1 0 0-.01M6.5 5a.6.6 0 1 0 0-.01M10 4.75a.6.6 0 1 0 0-.01";
-    pub const CHECK_SQUARE: &str = "M4.75 2.25h6.5a2.5 2.5 0 0 1 2.5 2.5v6.5a2.5 2.5 0 0 1-2.5 2.5h-6.5a2.5 2.5 0 0 1-2.5-2.5v-6.5a2.5 2.5 0 0 1 2.5-2.5zM5.25 8.25l1.9 1.9 3.6-4.4";
-    pub const SQUARE: &str = "M4.75 2.25h6.5a2.5 2.5 0 0 1 2.5 2.5v6.5a2.5 2.5 0 0 1-2.5 2.5h-6.5a2.5 2.5 0 0 1-2.5-2.5v-6.5a2.5 2.5 0 0 1 2.5-2.5z";
-    pub const GAUGE: &str = "M2.75 11.5a5.25 5.25 0 1 1 10.5 0M8 11.5l3-3.5";
-}
+pub(crate) use crate::icons;
+use crate::icons::Glyph;
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let t = &s.theme;
@@ -97,11 +55,21 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
 }
 
 /// A stroked vector icon in awui's 16px grid: the path is drawn, never a glyph that may be missing.
-pub fn icon(key: impl Into<String>, path: &str, size: f32, color: Color) -> El {
-    el()
-        .key(key)
-        .size(size, size)
-        .child(el().shape(Shape::new().stroke_svg(path, 1.5, LineCap::Round, color)))
+pub fn icon(key: impl Into<String>, glyph: Glyph, size: f32, color: Color) -> El {
+    el().key(key).size(size, size).child(el().shape(glyph_shape(glyph, color)))
+}
+
+/// The icon as a shape on the 16 px grid: its strokes at 1.5 with round caps, and any part the web fills
+/// (the dots of "more", the stop square) filled with the same colour.
+pub fn glyph_shape(glyph: Glyph, color: Color) -> Shape {
+    let mut shape = Shape::new();
+    if !glyph.fill.is_empty() {
+        shape = shape.fill_svg(glyph.fill, color);
+    }
+    if !glyph.stroke.is_empty() && glyph.fill.is_empty() || !glyph.stroke.is_empty() {
+        shape = shape.stroke_svg(glyph.stroke, 1.5, LineCap::Round, color);
+    }
+    shape
 }
 
 pub fn hairline(t: &Theme) -> El {
@@ -109,7 +77,7 @@ pub fn hairline(t: &Theme) -> El {
 }
 
 /// awui's 28px icon button: muted, an 8px radius, a hover wash, a 16px stroked mark centred in it.
-pub fn icon_button(key: impl Into<String>, path: &str, label: &str, color: Color, t: &Theme) -> El {
+pub fn icon_button(key: impl Into<String>, path: Glyph, label: &str, color: Color, t: &Theme) -> El {
     el()
         .key(key)
         .role("button")
@@ -250,7 +218,7 @@ fn chat_header(s: &State) -> El {
     let mark = match state {
         RunState::Working => el()
             .size(12.0, 12.0)
-            .child(el().shape(Shape::new().stroke_svg(icons::RAYS, 1.5, LineCap::Round, t.accent)))
+            .child(el().shape(glyph_shape(icons::RAYS, t.accent)))
             .looping(rune::LoopSpec::rotation(2.6)),
         _ => el().size(6.0, 6.0).radius(3.0).fill(dot),
     };

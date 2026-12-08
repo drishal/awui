@@ -8,6 +8,7 @@
 //! it can be edited, sent now or dropped, and when its turn starts its bubble flies from that row into
 //! the transcript (matched geometry), so the person sees which prompt was taken.
 
+use crate::icons::Glyph;
 use rune::{Color, Drag, El, GrowthSpec, LineCap, Path, Phase, Shape, Transition, col, el, row, text};
 use rune_kit::TextInput;
 
@@ -152,7 +153,7 @@ fn todos_card(s: &State) -> El {
                     .w_full()
                     .gap(9.0)
                     .center_y()
-                    .child(icon("box", if todo.done { icons::CHECK_SQUARE } else { icons::SQUARE }, 14.0, if todo.done { t.ok } else { t.muted }))
+                    .child(icon("box", if todo.done { icons::CHECK } else { icons::CIRCLE }, 13.0, if todo.done { t.ok } else { t.muted }))
                     .child(text(todo.text.as_str()).font(theme::small()).color(if todo.done { t.muted } else { t.text }).truncate()),
             );
         }
@@ -183,7 +184,7 @@ fn queue_row(s: &State, i: usize, id: &str, body: &str) -> El {
         .child(small_icon(format!("drop-{id}"), icons::X, "Remove from the queue", t, move |st: &mut State| st.drop_queued(&drop_id)))
 }
 
-fn small_icon(key: String, path: &str, label: &str, t: &Theme, on_press: impl Fn(&mut State) + 'static) -> El {
+fn small_icon(key: String, path: Glyph, label: &str, t: &Theme, on_press: impl Fn(&mut State) + 'static) -> El {
     el()
         .key(key)
         .role("button")
@@ -266,7 +267,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
 /// and the effort in the firm one, each with its own chevron.
 fn chip_group(s: &State) -> El {
     let t = &s.theme;
-    let seg = |key: &str, label: &str, value: &str, ink: Color, open: bool, lead: Option<&str>| {
+    let seg = |key: &str, label: &str, value: &str, ink: Color, open: bool, lead: Option<Glyph>| {
         let mut r = row()
             .key(key.to_string())
             .role("button")

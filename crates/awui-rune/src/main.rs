@@ -14,6 +14,7 @@ mod find;
 mod live;
 mod feed;
 mod frames;
+mod icons;
 mod theme;
 mod ui;
 

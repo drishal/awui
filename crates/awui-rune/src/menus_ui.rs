@@ -7,6 +7,7 @@
 //! check), so a new menu is a list of rows and nothing else. The effort popover holds the liquid slider,
 //! the one control here that is not a list.
 
+use crate::icons::Glyph;
 use rune::{Align, Color, El, Side, Transition, col, el, row, text};
 
 use crate::theme::{self, Theme};

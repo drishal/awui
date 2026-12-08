@@ -7,6 +7,7 @@
 //! and "Working", or the amber dot of "needs you". The open row takes a wash and a 2 px accent rule on
 //! its left edge. The list is one roving focus group, so 300 rows are one Tab stop.
 
+use crate::icons::Glyph;
 use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::feed::{GROUPS, RowState, SidebarItem};
@@ -215,7 +216,7 @@ fn session_row(s: &State, i: usize, index: usize) -> El {
             .child(
                 el()
                     .size(12.0, 12.0)
-                    .child(el().shape(rune::Shape::new().stroke_svg(icons::RAYS, 1.5, rune::LineCap::Round, t.accent)))
+                    .child(el().shape(crate::ui::glyph_shape(icons::RAYS, t.accent)))
                     .looping(rune::LoopSpec::rotation(2.6)),
             )
             .child(text("Working").font(theme::label()).color(t.accent)),

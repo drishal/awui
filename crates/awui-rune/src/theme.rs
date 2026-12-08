@@ -68,17 +68,19 @@ macro_rules! tokens {
         #[allow(dead_code)]
         pub struct Theme {
             $(pub $name: Color,)*
+            /// `--raise-mix`: how much of the text colour lifts a raised surface (0 light, 0.16 dark).
+            pub raise_mix: f32,
         }
 
         impl Theme {
             /// awui's dark scheme (`:root[data-theme="dark"]`).
             pub fn dark() -> Theme {
-                Theme { $($name: hex_or($hex),)* }
+                Theme { $($name: hex_or($hex),)* raise_mix: 0.16 }
             }
 
             /// awui's light scheme (the `:root` base of `tokens.css`).
             pub fn light() -> Theme {
-                Theme { $($name: hex_or($light),)* }
+                Theme { $($name: hex_or($light),)* raise_mix: 0.0 }
             }
         }
     };
@@ -117,6 +119,16 @@ fn hex_or(s: &str) -> Color {
     }
 }
 
+/// CSS `color-mix(in srgb, …)`: `t` of the way from `a` to `b` in gamma-encoded sRGB. Rune's own
+/// `Color::mix` is in linear light, which lifts every dark mix (a raised surface came out twice as bright
+/// as the web's), so every derived token mixes through this instead.
+pub fn srgb_mix(a: Color, b: Color, t: f32) -> Color {
+    let enc = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let dec = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let m = |x: f32, y: f32| dec(enc(x) + (enc(y) - enc(x)) * t);
+    Color { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: a.a + (b.a - a.a) * t }
+}
+
 impl Theme {
     /// Text that is dimmer than `muted`, for chrome that must not compete.
     pub fn faint(&self) -> Color {
@@ -145,27 +157,27 @@ impl Theme {
 
     /// An in-page card: 62 % of the surface over the page (`--card`).
     pub fn card(&self) -> Color {
-        self.surface.mix(self.bg, 0.38)
+        srgb_mix(self.surface, self.bg, 0.38)
     }
 
     /// A code panel's fill (`--code-bg`: 45 % of `--surface-2` over the page).
     pub fn code_bg(&self) -> Color {
-        self.surface_2.mix(self.bg, 0.55)
+        srgb_mix(self.surface_2, self.bg, 0.55)
     }
 
     /// A user prompt's bubble (`--bubble`: the accent at 10 % over `--surface-2`).
     pub fn bubble(&self) -> Color {
-        self.surface_2.mix(self.accent, 0.10)
+        srgb_mix(self.surface_2, self.accent, 0.10)
     }
 
     /// The raised surface a card or a dock sits on (`--raised`: `--text` at 16 % over the surface).
     pub fn raised(&self) -> Color {
-        self.surface.mix(self.text, 0.16)
+        srgb_mix(self.surface, self.text, self.raise_mix)
     }
 
     /// The glass dock's face (`--dock-face`: 70 % of the raised surface over a card).
     pub fn dock(&self) -> Color {
-        self.raised().mix(self.card(), 0.3)
+        srgb_mix(self.raised(), self.card(), 0.3)
     }
 }
 
@@ -258,3 +270,4 @@ mod tests {
         assert!((at(0.38 * 2.0) - 1.0).abs() < 0.01, "settles");
     }
 }
+
