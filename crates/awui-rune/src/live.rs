@@ -476,6 +476,7 @@ pub fn listing(json: &str) -> Result<(Vec<Row>, Option<String>), LiveError> {
             state,
             harness: harness_name(harness),
             id: session.get("id").and_then(|id| id.as_str()).unwrap_or("").to_string(),
+            workspace: session.get("workspaceId").and_then(|id| id.as_str()).unwrap_or("").to_string(),
             live_chat: session.get("liveChatId").and_then(|id| id.as_str()).map(str::to_string),
         });
     }

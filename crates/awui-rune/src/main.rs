@@ -354,6 +354,23 @@ impl State {
         self.working = folded.working;
     }
 
+    /// Start a chat in the project the open row belongs to (the first project when none is open).
+    fn new_chat(&mut self) {
+        let Some(base) = self.base.clone() else { return };
+        let Some(workspace) = self.rows.get(self.open_row.unwrap_or(0)).map(|r| r.workspace.clone()).filter(|w| !w.is_empty()) else { return };
+        match session::Session::create(&base, &workspace) {
+            Ok(opened) => {
+                self.session = Some(opened);
+                self.open_row = None;
+                self.apply_session();
+            }
+            Err(error) => {
+                let now = self.now;
+                self.toasts.push("new-failed", &format!("Could not start a chat: {error}"), toasts::Kind::Danger, now);
+            }
+        }
+    }
+
     /// Open the chat behind a sidebar row, when the server has one live for it.
     fn open_row(&mut self, index: usize) {
         let (Some(base), Some(chat)) = (self.base.clone(), self.rows.get(index).and_then(|r| r.live_chat.clone())) else { return };

@@ -28,7 +28,7 @@ pub fn sidebar(s: &State) -> El {
         .center_y()
         .child(agent_chip(t))
         .child(el().grow(1.0))
-        .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|_: &mut State| {}))
+        .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.new_chat()))
         .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse the sidebar", t.muted, t));
 
     let search = row()

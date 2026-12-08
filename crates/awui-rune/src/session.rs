@@ -34,6 +34,18 @@ impl Session {
         Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: stop, value, note: String::new() })
     }
 
+    /// A new chat on the server's start harness in the first project: what the sidebar's plus does.
+    pub fn create(base: &str, workspace_id: &str) -> Result<Session, String> {
+        let client = Client::new(base).map_err(|e| e.to_string())?;
+        let harness = client
+            .bootstrap()
+            .ok()
+            .and_then(|b| b.start_harness.or_else(|| b.harnesses.iter().find(|h| h.available).map(|h| h.id.clone())))
+            .ok_or_else(|| "no harness is available".to_string())?;
+        let chat = client.create_chat(&harness, workspace_id).map_err(|e| e.to_string())?;
+        Session::open(base, &chat.chat_id)
+    }
+
     /// Apply what arrived since the last frame; true when the record changed.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;

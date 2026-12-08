@@ -122,7 +122,7 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, todos: &m
             }
             "request" => {
                 // A request without an outcome is still waiting: the dock card shows it, the run has nothing to say yet.
-                if let Some(request) = item.get("request").filter(|_| item.get("outcome").is_none()) {
+                if let Some(request) = item.get("request").filter(|_| item.get("outcome").is_none_or(Value::is_null)) {
                     let what = if string_at(request, "kind") == "confirm" || request.get("options").is_none() { "Approval" } else { "Question" };
                     let detail = Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("");
                     steps.push(Step::Waiting { id: text_at(item, "id").to_string(), text: format!("{what} · {detail}") });

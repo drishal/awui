@@ -30,6 +30,8 @@ pub struct Row {
     /// The server's session id, and the chat that is live for it (empty in the invented inbox).
     pub id: String,
     pub live_chat: Option<String>,
+    /// The project the session belongs to, for a new chat beside it.
+    pub workspace: String,
 }
 
 const HARNESSES: [&str; 5] = ["pi", "omp", "claude", "codex", "opencode"];
@@ -80,6 +82,7 @@ pub fn inbox(count: usize) -> Vec<Row> {
                 harness,
                 id: String::new(),
                 live_chat: None,
+                workspace: String::new(),
             }
         })
         .collect()
