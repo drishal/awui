@@ -113,6 +113,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "awui-desktop"
+version = "0.1.0"
+dependencies = [
+ "awui-client",
+ "awui-core",
+ "awui-proto",
+ "awui-serve",
+ "rand",
+ "tokio",
+]
+
+[[package]]
 name = "awui-harness"
 version = "0.1.0"
 dependencies = [
