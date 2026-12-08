@@ -54,6 +54,15 @@ interface Answer {
  */
 const reading = new Map<string, Promise<Answer>>();
 
+/**
+ * A live change makes any read still on the wire stale: a caller that asks now must not join an
+ * answer that began before the change (the sidebar's list did, and drew the state from before a
+ * chat started). The next read starts its own fetch; one already joined still resolves.
+ */
+export function invalidateReads(prefix: string): void {
+  for (const path of [...reading.keys()]) if (path.startsWith(prefix)) reading.delete(path);
+}
+
 async function send(path: string, method: string, headers: Record<string, string>, body: string | null, signal?: AbortSignal): Promise<Answer> {
   let res: Response;
   try {

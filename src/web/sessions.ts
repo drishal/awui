@@ -2,7 +2,7 @@
 // for the chat states driving background tab and needs-you indicators.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bootstrap, OverviewEvent, SessionMarkState, SessionsOverview, WorkspaceInfo } from "../shared/protocol.js";
-import { api, errorText } from "./api.js";
+import { api, errorText, invalidateReads } from "./api.js";
 import type { ChatState } from "./chat-state.js";
 import { useOverviewStream } from "./overview-stream.js";
 import { mergeSessionOverview } from "../shared/overview-events.js";
@@ -19,14 +19,24 @@ export function useSessions({ boot, workspace, chat }: { boot: Bootstrap | null;
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   // Every harness, every project; the sidebar filters by harness and groups by project.
   const sessionsRequest = useRef(0);
+  // Every applied stream delta counts: a list fetched while one arrived is already behind it,
+  // and applying that snapshot would erase a row's new status, title, or waiting request.
+  const streamVersion = useRef(0);
   const refreshSessions = useCallback(async () => {
     if (!boot) return;
     const seq = ++sessionsRequest.current;
+    const seen = streamVersion.current;
     setSessionsLoading(true);
     try {
       // Passing the current project also re-registers it after a server restart.
       const next = await api<SessionsOverview>(`/api/sessions${workspace ? `?path=${encodeURIComponent(workspace.path)}` : ""}`);
       if (seq !== sessionsRequest.current) return;
+      if (streamVersion.current !== seen) {
+        // The stream moved while this list was fetched (a chat started, settled, or began
+        // asking): ask again rather than replace its newer rows with the older snapshot.
+        void refreshSessions();
+        return;
+      }
       setOverview(next);
       setSessionsLoaded(true);
       setSessionsError(next.errors.length > 0 ? next.errors.join(" · ") : null);
@@ -63,6 +73,9 @@ export function useSessions({ boot, workspace, chat }: { boot: Bootstrap | null;
   }, [herdrBusy, refreshSessions]);
 
   useOverviewStream((event) => {
+    streamVersion.current += 1;
+    // A list read already on the wire began before this delta: the next refresh must not join it.
+    invalidateReads("/api/sessions");
     if (event.type === "snapshot") {
       void refreshSessions();
       return;
