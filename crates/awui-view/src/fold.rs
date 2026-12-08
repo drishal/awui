@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
 
+use crate::turns::{self, ChatItem, ChatStatus};
 use crate::model::{AgentRun, BackgroundJob, DiffKind, DiffRow, FileChange, JobKind, JobStatus, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 
 const MAX_ITEMS: usize = 400;
@@ -30,6 +31,9 @@ pub struct Folded {
     pub todos: Vec<Todo>,
     pub working: bool,
     pub title: String,
+    /// The same items grouped by the web's own turn rules (`turns.ts`), for the ported readers that take them: find in
+    /// chat, chapters, the sticky prompt, Copy turn. The drawn turns above take their grouping, answer and liveness from it.
+    pub source: Vec<turns::Turn>,
 }
 
 /// Fold one chat record. The server's item cap is repeated here so a direct caller gets the same
@@ -51,6 +55,10 @@ pub fn fold(snapshot: &Value) -> Folded {
         groups.push(&items[start..items.len().min(MAX_ITEMS)]);
     }
 
+    let (source, whole) = web_turns(snapshot, items);
+    // Both folds split at each prompt, so the web's turn at an index is this group's. An item the typed protocol
+    // refuses would leave the two out of step (a missing answer, a shifted group), so then every group keeps its own rules.
+    let aligned = whole && source.len() == groups.len();
     let mut todos = todos_at(snapshot, "todos");
     let turns = groups
         .iter()
@@ -62,7 +70,13 @@ pub fn fold(snapshot: &Value) -> Folded {
         })
         .zip(groups.iter())
         .enumerate()
-        .map(|(at, (id, group))| fold_turn(id, group, at, working && at + 1 == groups.len(), &mut todos))
+        .map(|(at, (id, group))| {
+            let web = source.get(at).filter(|_| aligned);
+            let running = web.map_or(working && at + 1 == groups.len(), |turn| turn.live);
+            // One id for both shapes, so a match or a chapter found in the web's turn names the drawn one.
+            let id = web.map_or(id, |turn| turn.id.clone());
+            fold_turn(id, group, at, running, web, &mut todos)
+        })
         .collect::<Vec<_>>();
 
     // The snapshot's own list wins; a result's list fills it only for records that omit that field.
@@ -86,14 +100,30 @@ pub fn fold(snapshot: &Value) -> Folded {
         .map(pending_request)
         .collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
-    Folded { turns, requests, todos, working, title }
+    Folded { turns, requests, todos, working, title, source }
 }
 
-fn fold_turn(id: String, group: &[Value], index: usize, running: bool, todos: &mut Vec<Todo>) -> Turn {
+/// The snapshot's items as the web groups them. Items are read one by one, so one the typed protocol does not know
+/// (an old record's `thinking` row) is left out rather than costing the whole chat its turns.
+/// Says too whether every item was read.
+fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool) {
+    let window = &items[..items.len().min(MAX_ITEMS)];
+    let typed: Vec<ChatItem> = window.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect();
+    let whole = typed.len() == window.len();
+    let status = snapshot.get("status").cloned().and_then(|status| serde_json::from_value::<ChatStatus>(status).ok()).unwrap_or(ChatStatus::Idle);
+    (turns::build_turns(typed, status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole)
+}
+
+fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, todos: &mut Vec<Todo>) -> Turn {
     let prompt_at = group.iter().position(|item| kind_of(item) == "user");
     let prompt = prompt_at.and_then(|at| group.get(at));
     let rest = prompt_at.map_or(group, |at| &group[at + 1..]);
-    let answer_at = last_answer(rest);
+    // The web chooses the answer (a reply-shaped message, never a streaming fragment while calls run on); its choice
+    // wins, and without one, or while it has none, the last visible prose is this turn's answer as before.
+    let answer_at = match web {
+        Some(turn) => turn.answer.as_ref().and_then(|answer| rest.iter().position(|item| kind_of(item) == "assistant" && text_at(item, "id") == answer.id)),
+        None => last_answer(rest),
+    };
     let mut steps = Vec::new();
     let mut files: Vec<FileChange> = Vec::new();
     let mut shared = BTreeSet::new();
@@ -152,8 +182,11 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, todos: &m
         compact.push(step);
     }
 
-    let started: Option<u64> = prompt.and_then(|item| timestamp(item, "at")).or_else(|| rest.iter().find_map(|item| timestamp(item, "at")));
-    let ended: Option<u64> = rest.iter().filter_map(|item| timestamp(item, "endedAt").or_else(|| timestamp(item, "at"))).max();
+    // The web's clock (notices never stretch a turn) when it has one, else the items' own.
+    let started: Option<u64> = web.and_then(|turn| turn.started_at).map(|at| at as u64)
+        .or_else(|| prompt.and_then(|item| timestamp(item, "at")).or_else(|| rest.iter().find_map(|item| timestamp(item, "at"))));
+    let ended: Option<u64> = web.and_then(|turn| turn.ended_at).map(|at| at as u64)
+        .or_else(|| rest.iter().filter_map(|item| timestamp(item, "endedAt").or_else(|| timestamp(item, "at"))).max());
     let process = if compact.is_empty() {
         None
     } else {
@@ -1109,6 +1142,27 @@ mod tests {
         assert!(steps.iter().any(|step| matches!(step, Step::Thought { text, .. } if text == "this is reply block 1")));
     }
 
+
+    #[test]
+    fn every_recorded_chat_is_read_whole_by_the_web_turn_rules() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let snapshot: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let items = snapshot["items"].as_array().unwrap();
+            let refused: Vec<String> = items.iter().filter(|item| serde_json::from_value::<ChatItem>((*item).clone()).is_err())
+                .map(|item| format!("{} {}", text_at(item, "kind"), serde_json::from_value::<ChatItem>(item.clone()).unwrap_err())).collect();
+            assert!(refused.is_empty(), "{}: {refused:?}", path.display());
+            let folded = fold(&snapshot);
+            assert_eq!(folded.source.len(), folded.turns.len(), "{}", path.display());
+            for (web, drawn) in folded.source.iter().zip(&folded.turns) {
+                let answer = web.answer.as_ref().map(|answer| answer.text.trim_end().to_string()).unwrap_or_default();
+                assert_eq!(drawn.answer.trim_end(), answer, "{}", path.display());
+                assert_eq!(drawn.running, web.live, "{}", path.display());
+                assert_eq!(drawn.id, web.id, "{}", path.display());
+            }
+        }
+    }
 
     #[test]
     fn prompts_start_new_turns_and_tool_output_is_bounded_at_utf8_boundaries() {
