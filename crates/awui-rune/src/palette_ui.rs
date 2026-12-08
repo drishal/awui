@@ -27,6 +27,8 @@ pub enum Act {
     Settings,
     Shortcuts,
     Find,
+    Rename,
+    Compact,
     /// Flip between the light and dark scheme.
     Scheme,
     /// Not wired to a pane yet: the row exists so the list reads as the web's, and running it only closes the palette.
@@ -47,8 +49,8 @@ pub struct Item {
 pub const ITEMS: &[Item] = &[
     Item { label: "New chat", glyph: icons::PLUS, detail: "Start a chat in this project", keys: &["Ctrl", "N"], section: "This chat", act: Act::NewChat },
     Item { label: "Stop", glyph: icons::STOP, detail: "Stop the running agent", keys: &["Esc"], section: "This chat", act: Act::Stop },
-    Item { label: "Rename", glyph: icons::EDIT, detail: "Give it a new title", keys: &[], section: "This chat", act: Act::Nothing },
-    Item { label: "Compact", glyph: icons::QUEUE, detail: "Free context for a longer run", keys: &[], section: "This chat", act: Act::Nothing },
+    Item { label: "Rename", glyph: icons::EDIT, detail: "Give it a new title", keys: &[], section: "This chat", act: Act::Rename },
+    Item { label: "Compact", glyph: icons::QUEUE, detail: "Free context for a longer run", keys: &[], section: "This chat", act: Act::Compact },
     Item { label: "Find in chat", glyph: icons::SEARCH, detail: "Find text inside this chat", keys: &["Ctrl", "F"], section: "This chat", act: Act::Find },
     Item { label: "Review changes", glyph: icons::FILE, detail: "Inspect files changed in this chat", keys: &[], section: "Its work", act: Act::Review },
     Item { label: "Open a terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Its work", act: Act::Terminal },
@@ -103,6 +105,8 @@ pub fn run(s: &mut State, index: usize) {
             Act::Settings => s.open_settings(),
             Act::Shortcuts => crate::shortcuts_ui::open(s),
             Act::Find => crate::find_ui::open(s),
+            Act::Rename => crate::rename_ui::open(s),
+            Act::Compact => s.compact_chat(),
             Act::Scheme => {
                 let light = !s.settings.light;
                 s.settings.light = light;

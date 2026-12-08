@@ -13,6 +13,7 @@ mod menus_ui;
 mod palette_ui;
 mod controls;
 mod find_ui;
+mod rename_ui;
 mod ripple;
 mod settings_ui;
 mod shortcuts_ui;
@@ -142,6 +143,8 @@ struct State {
     palette_open: bool,
     shortcuts_open: bool,
     find: find_ui::FindState,
+    rename: rename_ui::RenameState,
+    rename_rx: Option<std::sync::mpsc::Receiver<rename_ui::Reply>>,
     palette: TextEdit,
     palette_sel: usize,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
@@ -276,6 +279,8 @@ impl State {
             palette_open: false,
             shortcuts_open: false,
             find: find_ui::FindState::default(),
+            rename: rename_ui::RenameState::default(),
+            rename_rx: None,
             palette: TextEdit::new(""),
             palette_sel: 0,
             settings: settings_ui::SettingsState::default(),
@@ -712,6 +717,50 @@ impl State {
         }
     }
 
+    /// Send the new title. A live chat asks the server and shows the title it kept; a demo window renames its tab.
+    fn rename_chat(&mut self) {
+        let title = self.rename.text.text.trim().to_string();
+        if title.is_empty() || self.rename.busy {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else {
+            self.apply_title(&title);
+            rename_ui::close(self);
+            return;
+        };
+        let (client, chat_id) = (session.file_client().map(|(c, _)| c), session.chat_id.clone());
+        let Some(client) = client else { return };
+        self.rename.busy = true;
+        self.rename.error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rename_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(client.rename(&chat_id, &title).map_err(|e| e.to_string()));
+        });
+    }
+
+    /// The title the tab strip, the header and the sidebar row all show.
+    fn apply_title(&mut self, title: &str) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            *tab = title.to_string();
+        }
+        if let Some(row) = self.tab_rows.get(self.active_tab).and_then(|r| self.rows.get_mut(*r)) {
+            row.title = title.to_string();
+        }
+    }
+
+    /// Compact the chat's context. Only while idle; a refusal is a notice in the server's words.
+    fn compact_chat(&mut self) {
+        let now = self.now;
+        match &self.session {
+            Some(session) => match session.compact() {
+                Ok(()) => self.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, now),
+                Err(error) => self.toasts.push("compact-failed", &format!("Could not compact: {error}"), toasts::Kind::Danger, now),
+            },
+            None => self.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, now),
+        }
+    }
+
     /// Stop the run: the server settles it, and the status event turns the button back into Send.
     fn stop_run(&mut self) {
         match &self.session {
@@ -1101,6 +1150,23 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
+    if let Some(rx) = &s.rename_rx {
+        match rx.try_recv() {
+            Ok(result) => {
+                s.rename_rx = None;
+                s.rename.busy = false;
+                match result {
+                    Ok(title) => {
+                        s.apply_title(&title);
+                        rename_ui::close(s);
+                    }
+                    Err(error) => s.rename.error = Some(error),
+                }
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
     if let Some(rx) = &s.settings_rx {
         match rx.try_recv() {
             Ok(message) => {
@@ -1480,6 +1546,10 @@ fn main() {
                 find_ui::open(s);
                 s.find.text = rune::TextEdit::new("session");
                 s.find.text.focused = false;
+            }),
+            ("rename", |s| {
+                s.load_fixture("showcase");
+                rename_ui::open(s);
             }),
             ("shortcuts", |s| {
                 s.load_fixture("showcase");
