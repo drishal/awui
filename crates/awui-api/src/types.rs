@@ -769,10 +769,128 @@ pub enum ChatEvent {
     Other(Value),
 }
 
+/// The branch and `gh` facts shared by the GitHub routes. Older servers call the local
+/// ahead count `ahead`; the native view names both sides of the remote comparison.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GithubStatus {
+    pub available: bool,
+    pub reason: Option<String>,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    #[serde(alias = "ahead")]
+    pub remote_ahead: u64,
+    pub remote_behind: u64,
+    pub remote_url: Option<String>,
+    /// The refreshed upstream name returned by a push, when one was needed.
+    pub remote: Option<String>,
+}
+
+/// The raw state is data, not a closed enum: a newer `gh` can report a new failure word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubCheckState {
+    #[serde(alias = "PASS", alias = "Pass")]
+    Pass,
+    #[serde(alias = "FAIL", alias = "Fail")]
+    Fail,
+    #[serde(alias = "PENDING", alias = "Pending")]
+    Pending,
+    #[serde(alias = "SKIPPED", alias = "Skipped")]
+    Skipped,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// One check reported by `gh pr checks`. The view model, not the DTO, decides its grouping.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GithubCheck {
+    pub name: String,
+    pub state: GithubCheckState,
+    pub link: Option<String>,
+}
+
+impl Default for GithubCheckState {
+    fn default() -> Self { Self::Other("unknown".into()) }
+}
+
+/// GitHub's lifecycle values are uppercase on the wire. An unfamiliar value remains readable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PullRequestState {
+    Open,
+    Closed,
+    Merged,
+    #[serde(untagged)]
+    Other(String),
+}
+
+impl Default for PullRequestState {
+    fn default() -> Self { Self::Other("UNKNOWN".into()) }
+}
+
+/// The branch's current PR. The read route omits `number`, so it is recovered from its URL.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PullRequestRef {
+    pub number: Option<u64>,
+    pub url: String,
+    pub title: String,
+    pub state: PullRequestState,
+    pub is_draft: bool,
+}
+
+/// Envelope of `GET /api/workspaces/:id/github/pr`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubPrResponse {
+    #[serde(default)]
+    pub pr: Option<PullRequestRef>,
+}
+
+/// Envelope of `GET /api/workspaces/:id/github/checks`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubChecks {
+    #[serde(default)]
+    pub checks: Vec<GithubCheck>,
+}
+
+/// Explicit PR creation fields. The client never merges or pushes as part of this request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrCreateRequest {
+    pub title: String,
+    pub base: String,
+    pub body: String,
+}
+
+/// Only the server's confirmed PR URL and submitted fields enter the native model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrCreateResult {
+    pub url: String,
+    pub title: String,
+    pub base: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn github_shapes_read_real_routes_and_retain_future_scalars() {
+        let status: GithubStatus = serde_json::from_value(json!({"available":true,"branch":"feature-audit","upstream":"origin/feature-audit","ahead":3,"remoteBehind":2,"remoteUrl":"https://github.com/example/repo","ignored":{"future":true}})).unwrap();
+        assert_eq!(status.remote_ahead, 3);
+        assert_eq!(status.remote_behind, 2);
+        let response: GithubPrResponse = serde_json::from_value(json!({"pr":{"url":"https://github.com/example/repo/pull/42","title":"Audit","state":"OPEN","isDraft":true,"futureField":1}})).unwrap();
+        let pr = response.pr.unwrap();
+        assert!(pr.is_draft);
+        assert_eq!(pr.state, PullRequestState::Open);
+        let checks: GithubChecks = serde_json::from_value(json!({"checks":[{"name":"test","state":"timed_out","link":null}]})).unwrap();
+        assert_eq!(checks.checks[0].state, GithubCheckState::Other("timed_out".into()));
+        let future: PullRequestRef = serde_json::from_value(json!({"url":"u","title":"t","state":"REVIEW_REQUIRED","isDraft":false})).unwrap();
+        assert_eq!(future.state, PullRequestState::Other("REVIEW_REQUIRED".into()));
+    }
+
 
     #[test]
     fn items_read_their_kind_not_their_field_shape() {

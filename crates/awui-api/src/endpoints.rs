@@ -1,7 +1,7 @@
 //! HTTP endpoint construction, shared by native and browser transports. Credentials and
 //! retries are deliberately excluded: transports own transport-specific state.
 use crate::http::{ApiError, Method, Req, path_segment};
-use crate::types::{InteractionAnswer, ResumeOptions};
+use crate::types::{InteractionAnswer, PrCreateRequest, ResumeOptions};
 use serde_json::{Value, json};
 
 pub fn health() -> Req { Req::get("/api/health") }
@@ -40,3 +40,47 @@ pub fn project_files(workspace_id: &str, query: &str) -> Req { Req::get(format!(
 pub fn project_file(workspace_id: &str, path: &str) -> Req { Req::get(format!("/api/workspaces/{}/file", path_segment(workspace_id))).with_query("path", path) }
 /// Tokens and cost across sessions for the last `days` days (1-90), by day, harness, model and chat.
 pub fn usage_report(days: u32) -> Req { Req::get("/api/usage").with_query("days", days.to_string()) }
+
+/// Branch and `gh` availability. Git commands and credentials stay on the server.
+pub fn github_status(workspace_id: &str) -> Req { Req::get(format!("/api/workspaces/{}/github", path_segment(workspace_id))) }
+
+/// The current branch's reported CI checks, in the server's own confirmed context.
+pub fn github_checks(workspace_id: &str) -> Req { Req::get(format!("/api/workspaces/{}/github/checks", path_segment(workspace_id))) }
+
+/// The branch's current PR, or null; a URL never becomes a guessed PR number in a client.
+pub fn github_pr(workspace_id: &str) -> Req { Req::get(format!("/api/workspaces/{}/github/pr", path_segment(workspace_id))) }
+
+/// Push only the branch the server identified; the empty body mirrors the web panel.
+pub fn github_push(workspace_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/workspaces/{}/github/push", path_segment(workspace_id)), &json!({}))
+}
+
+/// Create a PR without pushing or merging. The server applies its own field validation.
+pub fn github_create_pr(workspace_id: &str, request: &PrCreateRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/workspaces/{}/github/pr", path_segment(workspace_id)), request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_routes_escape_workspace_ids_and_keep_action_bodies() {
+        let id = "proj/one?#";
+        let escaped = "proj%2Fone%3F%23";
+        for (request, suffix) in [
+            (github_status(id), "github"),
+            (github_checks(id), "github/checks"),
+            (github_pr(id), "github/pr"),
+            (github_push(id).unwrap(), "github/push"),
+        ] {
+            assert_eq!(request.path, format!("/api/workspaces/{escaped}/{suffix}"));
+        }
+        assert_eq!(github_push(id).unwrap().method, Method::Post);
+        assert_eq!(github_push(id).unwrap().body.as_deref(), Some("{}"));
+        let request = github_create_pr(id, &PrCreateRequest { title: "Fix CI".into(), base: "main".into(), body: "Tested locally".into() }).unwrap();
+        assert_eq!(request.method, Method::Post);
+        assert_eq!(request.path, format!("/api/workspaces/{escaped}/github/pr"));
+        assert_eq!(serde_json::from_str::<Value>(&request.body.unwrap()).unwrap(), json!({"title":"Fix CI","base":"main","body":"Tested locally"}));
+    }
+}

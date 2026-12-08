@@ -1,7 +1,10 @@
 //! Thin blocking HTTP transport over `awui-api`'s endpoint builders and response decoding.
 //! ureq owns sockets, timeouts, and redirects; no protocol shapes or server paths live here.
 //! The optional credential header is shared with streaming but never printed or returned.
-use awui_api::{self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, Health, InteractionAnswer, Response, ResumeOptions, ServerTheme, SessionsOverview, Workspace};
+use awui_api::{
+    self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, GithubCheck, GithubChecks, GithubPrResponse, GithubStatus,
+    Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PullRequestRef, Response, ResumeOptions, ServerTheme, SessionsOverview, Workspace,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -135,6 +138,34 @@ impl Client {
     /// The usage report: totals, per-day bars, harnesses, models and the chats that used the most.
     pub fn usage_report(&self, days: u32) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::usage_report(days), None))
+    }
+
+    /// Read branch and upstream facts without attempting to push or contact a harness.
+    pub fn github_status(&self, workspace_id: &str) -> Result<GithubStatus, ClientError> {
+        self.decode(self.execute(api::endpoints::github_status(workspace_id), None))
+    }
+
+    /// The server's confirmed CI rows, unwrapped for the native view model.
+    pub fn github_checks(&self, workspace_id: &str) -> Result<Vec<GithubCheck>, ClientError> {
+        let response: GithubChecks = self.decode(self.execute(api::endpoints::github_checks(workspace_id), None))?;
+        Ok(response.checks)
+    }
+
+    /// Read the branch's PR, or `None` when GitHub has none for this branch.
+    pub fn github_pr(&self, workspace_id: &str) -> Result<Option<PullRequestRef>, ClientError> {
+        let response: GithubPrResponse = self.decode(self.execute(api::endpoints::github_pr(workspace_id), None))?;
+        Ok(response.pr)
+    }
+
+    /// Push the server-identified branch once. Refreshed upstream facts are returned as data.
+    pub fn github_push(&self, workspace_id: &str) -> Result<GithubStatus, ClientError> {
+        self.decode(self.execute(api::endpoints::github_push(workspace_id)?, None))
+    }
+
+    /// Create only a pull request. No push, merge or harness call is implied by this method.
+    pub fn github_create_pr(&self, workspace_id: &str, title: &str, base: &str, body: &str) -> Result<PrCreateResult, ClientError> {
+        let request = PrCreateRequest { title: title.to_string(), base: base.to_string(), body: body.to_string() };
+        self.decode(self.execute(api::endpoints::github_create_pr(workspace_id, &request)?, None))
     }
 
     /// List projects and sessions, including live status and an approval's `asking` mark.
@@ -419,6 +450,62 @@ mod tests {
         assert_eq!(source["text"], "fn x()");
         assert_eq!(files["path"], "src/a&b.txt");
         receive.join().expect("two requests checked");
+    }
+
+    #[test]
+    fn github_methods_use_escaped_routes_and_decode_their_typed_responses() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let cases = [
+                ("GET", "/api/workspaces/proj%2Fone/github", r#"{"available":true,"branch":"feature-audit","upstream":"origin/feature-audit","ahead":2,"remoteBehind":1,"remoteUrl":"https://github.com/example/repo"}"#),
+                ("GET", "/api/workspaces/proj%2Fone/github/checks", r#"{"checks":[{"name":"tests","state":"pass","link":"https://github.com/example/repo/actions/42"}]}"#),
+                ("GET", "/api/workspaces/proj%2Fone/github/pr", r#"{"pr":{"url":"https://github.com/example/repo/pull/42","title":"Audit","state":"OPEN","isDraft":true}}"#),
+                ("POST", "/api/workspaces/proj%2Fone/github/push", r#"{"available":true,"branch":"feature-audit","upstream":"origin/feature-audit","ahead":0,"remoteUrl":"https://github.com/example/repo"}"#),
+                ("POST", "/api/workspaces/proj%2Fone/github/pr", r#"{"url":"https://github.com/example/repo/pull/42","title":"Audit flow","base":"main"}"#),
+            ];
+            for (method, path, body) in cases {
+                let (mut socket, _) = server.accept().expect("request");
+                let mut data = Vec::new();
+                let mut chunk = [0; 1024];
+                let expected_bytes = loop {
+                    let n = socket.read(&mut chunk).expect("request bytes");
+                    assert!(n > 0, "request ended before its headers");
+                    data.extend_from_slice(&chunk[..n]);
+                    let Some(header_end) = data.windows(4).position(|bytes| bytes == b"\r\n\r\n").map(|at| at + 4) else { continue };
+                    let headers = String::from_utf8_lossy(&data[..header_end]);
+                    let length = headers.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().expect("content length"))
+                    }).unwrap_or(0);
+                    break header_end + length;
+                };
+                while data.len() < expected_bytes {
+                    let n = socket.read(&mut chunk).expect("request body bytes");
+                    assert!(n > 0, "request ended before its declared body");
+                    data.extend_from_slice(&chunk[..n]);
+                }
+                let text = String::from_utf8_lossy(&data[..expected_bytes]);
+                assert!(text.starts_with(&format!("{method} {path} ")), "actual HTTP route: {text}");
+                if method == "POST" {
+                    assert!(text.contains("\r\ncontent-type: application/json\r\n"), "typed JSON request: {text}");
+                    assert!(text.ends_with("{}") || text.ends_with(r#"{"title":"Audit flow","base":"main","body":"Verified locally"}"#), "request body: {text}");
+                }
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        let status = client.github_status("proj/one").expect("status");
+        assert_eq!((status.remote_ahead, status.remote_behind), (2, 1));
+        assert_eq!(client.github_checks("proj/one").expect("checks")[0].name, "tests");
+        assert!(client.github_pr("proj/one").expect("PR").expect("present").is_draft);
+        assert_eq!(client.github_push("proj/one").expect("push").remote_ahead, 0);
+        let created = client.github_create_pr("proj/one", "Audit flow", "main", "Verified locally").expect("create");
+        assert_eq!(created.url, "https://github.com/example/repo/pull/42");
+        receive.join().expect("all five HTTP requests checked");
     }
 
     #[test]
