@@ -156,7 +156,7 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         head = head.on_press(move |st: &mut State| st.toggle(&toggle_key));
     }
     if !open {
-        head = head.child(kind_stack(p, th));
+        head = head.child(kind_stack(s, t, p));
     }
     head = head.child(text(p.label.as_str()).key("label").font(theme::heading()).color(th.text));
     if p.tool_count() > 0 {
@@ -204,20 +204,58 @@ fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
         .child(icon("g", icons::CHEVRON_DOWN, 14.0, ink))
 }
 
-/// The head's icon stack: one small glyph per kind the run used, first use first, "+N" after four.
-fn kind_stack(p: &Process, t: &Theme) -> El {
-    let kinds = p.kinds();
+/// The head's icon stack (`tool-kinds.ts`'s `iconStack` over the turn's own items): one bare glyph per kind the run used,
+/// first use first, in the quiet `--cat-run` ink so the stack reads as a summary rather than a second row of leads; an MCP
+/// server is a tinted monogram square, since its hue is what tells two servers apart; "+N" counts the rest. A demo scene
+/// has no record behind its turns, so its drawn calls stand in.
+fn kind_stack(s: &State, t: &Turn, p: &Process) -> El {
+    use awui_view::tool_kinds::{icon_stack, monogram, server_hue, tool_kinds, ToolKindChip};
+    let th = &s.theme;
+    let chips = match s.source.iter().find(|web| web.id == t.id) {
+        Some(web) => tool_kinds(&[web.process.as_slice(), web.work_after.as_slice()].concat()),
+        None => p.kinds().into_iter().map(|kind| {
+            let category = match kind {
+                Kind::Read => "read", Kind::Search => "search", Kind::Web => "web", Kind::Edit => "edit", Kind::Write => "write",
+                Kind::Command | Kind::Test => "command", Kind::Agent => "agent", Kind::Plan | Kind::Script | Kind::Mcp | Kind::Other => "other",
+            };
+            ToolKindChip { key: format!("{kind:?}"), category: category.into(), server: None, test: (kind == Kind::Test).then_some(true), plan: (kind == Kind::Plan).then_some(true), script: (kind == Kind::Script).then_some(true) }
+        }).collect(),
+    };
+    let stack = icon_stack(&chips, 3);
     // It arrives by fading in: the label beside it glides to its new place at the same time, and a stack that
     // popped in at full strength showed through the label for the first frames of every fold.
-    let mut stack = row().key("kinds").gap(5.0).center_y().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
-    for (i, k) in kinds.iter().take(3).enumerate() {
-        let (path, ink) = kind_mark(*k, t);
-        stack = stack.child(icon(format!("k{i}"), path, 14.0, ink));
+    let mut out = row().key("kinds").gap(1.0).center_y().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
+    for (i, chip) in stack.shown.iter().enumerate() {
+        out = out.child(match &chip.server {
+            Some(server) => {
+                let hue = match server_hue(server) { 0 => th.accent, 1 => th.ok, 2 => th.warn, _ => th.thinking };
+                el().key(format!("k{i}")).size(18.0, 18.0).radius(4.0).center().fill(hue.alpha(0.25))
+                    .child(text(monogram(server)).font(rune::TextStyle::new(10.0, 600.0).lh(12.0)).color(th.text))
+            }
+            None => el().key(format!("k{i}")).size(18.0, 20.0).center().child(icon("g", chip_glyph(chip), 14.0, th.muted)),
+        });
     }
-    if kinds.len() > 3 {
-        stack = stack.child(text(format!("+{}", kinds.len() - 3)).font(theme::label()).color(t.muted));
+    if stack.more > 0 {
+        out = out.child(text(format!("+{}", stack.more)).key("more").font(rune::TextStyle::new(11.0, 500.0).lh(14.0)).color(th.muted).pl(3.0));
     }
-    stack
+    out
+}
+
+/// A chip's glyph, by the same rule as a row's lead: the flags first (a test run, a plan, a script), then the category.
+fn chip_glyph(chip: &awui_view::tool_kinds::ToolKindChip) -> Glyph {
+    if chip.test == Some(true) { return icons::FLASK; }
+    if chip.plan == Some(true) { return icons::PLAN; }
+    if chip.script == Some(true) { return icons::BRACES; }
+    match chip.category.as_str() {
+        "read" => icons::FILE,
+        "search" => icons::SEARCH,
+        "fetch" | "web" => icons::GLOBE,
+        "edit" => icons::EDIT,
+        "write" => icons::FILE_PLUS,
+        "command" => icons::TERMINAL,
+        "agent" => icons::AGENTS,
+        _ => icons::TOOL,
+    }
 }
 
 /// The run's sign of life: eight rays that turn slowly (`rays`), still when motion is reduced.
