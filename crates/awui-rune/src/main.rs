@@ -18,6 +18,7 @@ mod compare_ui;
 mod race_ui;
 mod desktop;
 mod ripple;
+mod launch_ui;
 mod settings_ui;
 mod shortcuts_ui;
 mod usage_ui;
@@ -772,14 +773,18 @@ impl State {
     fn save_settings(&mut self) {
         let st = &mut self.settings;
         let Some(draft) = st.draft.as_ref() else { return };
-        if st.saving || !draft.dirty() {
+        if st.saving || !st.dirty() || launch_ui::first_issue(&st.launches).is_some() {
             return;
         }
         let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
             st.refusal = Some("This window has no server, so there is nothing to save to.".into());
             return;
         };
-        let patch = draft.patch();
+        let mut patch = draft.patch();
+        let launches = launch_ui::patches(&st.launches);
+        if !launches.is_empty() {
+            patch["harnessLaunch"] = serde_json::Value::Array(launches);
+        }
         st.saving = true;
         st.refusal = None;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2363,6 +2368,17 @@ fn main() {
                 s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
+                }
+            }),
+            ("settings-launch", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 2;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+                s.settings.launch_open = Some("claude".into());
+                if let Some(l) = s.settings.launches.iter_mut().find(|l| l.saved.id == "claude") {
+                    l.env.push(launch_ui::EnvEdit { name: rune::TextEdit::new("ANTHROPIC_BASE_URL"), value: rune::TextEdit::new("http://127.0.0.1:8080"), stored: false });
                 }
             }),
             ("settings-network", |s| {

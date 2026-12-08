@@ -10,7 +10,7 @@
 
 use awui_view::settings::{SettingsDraft, SettingsView};
 use awui_client::{ApiError, HarnessStatus, ServerSettings};
-use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextArea, TextInput};
 
 use crate::icons::Glyph;
@@ -54,6 +54,12 @@ pub struct SettingsState {
     pub restart_note: Option<String>,
     /// The typed values, kept as edit buffers (caret, selection, undo) and copied into the draft on every change.
     pub fields: Fields,
+    /// Each built-in harness's launch as typed (Settings → Agents' gear), in the server's order.
+    pub launches: Vec<crate::launch_ui::LaunchEdit>,
+    /// The harness whose launch editor is open under its row.
+    pub launch_open: Option<String>,
+    /// A buffer for a keystroke that arrives after its field went away.
+    pub spare: TextEdit,
 }
 
 /// The draft's text values as the fields hold them. A list is one entry per line, as the web's textareas take it.
@@ -118,6 +124,12 @@ impl SettingsState {
     /// Refill the fields from the draft: after a read, a save, or Discard replaced it.
     pub fn reseed(&mut self) {
         self.fields = self.draft.as_ref().map(Fields::of).unwrap_or_default();
+        self.launches = self.draft.as_ref().map(|d| crate::launch_ui::seed(&d.view().server.values.harness_launch)).unwrap_or_default();
+    }
+
+    /// Whether Save has anything to send: the draft's own keys or a launch.
+    pub fn dirty(&self) -> bool {
+        self.draft.as_ref().is_some_and(SettingsDraft::dirty) || self.launches.iter().any(crate::launch_ui::LaunchEdit::changed)
     }
 }
 
@@ -129,7 +141,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default() }
+        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, spare: TextEdit::default() }
     }
 }
 
@@ -155,7 +167,7 @@ pub fn sample_draft() -> SettingsDraft {
     })
     .collect();
     let server: ServerSettings = serde_json::from_str(r#"{
-        "editable": true, "writable": true, "canRestart": false, "restartPending": [], "envOverrides": [],
+        "editable": true, "writable": true, "canRestart": false, "restartPending": [], "envOverrides": [], "launchEditable": true,
         "harnessDefaultOrder": ["pi", "omp", "claude", "codex", "opencode", "hermes", "grok", "dsh"],
         "values": {
             "port": 4783, "host": "127.0.0.1", "username": "", "hasPassword": false,
@@ -165,6 +177,11 @@ pub fn sample_draft() -> SettingsDraft {
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
             "harnessOrder": [], "harnessesOff": [], "harnessCheckMinutes": 0,
+            "harnessLaunch": [
+                {"id": "pi", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
+                {"id": "claude", "command": "~/.local/bin/claude", "args": ["--verbose"], "envNames": ["CLAUDE_CONFIG_DIR"], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
+                {"id": "hermes", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": false, "takesEnv": false}
+            ],
             "normalizerEnabled": false, "normalizerBackend": "local-clef-flash", "normalizerEndpoint": "",
             "normalizerJevBaseUrl": "", "normalizerJevModel": "", "normalizerCloudflareAccountId": "",
             "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true,
@@ -393,17 +410,33 @@ fn section(s: &State) -> El {
         }
         "agents" => {
             let n = view.harnesses.len();
+            let editable = view.server.launch_editable.unwrap_or(view.editable);
             view.harnesses
                 .iter()
                 .enumerate()
                 .map(|(i, h)| {
                     let id = h.id.clone();
                     // A harness the server did not find can still be switched, but its line says why it will not start.
-                    let control = draft_switch(s, h.enabled, &h.name, move |d, on| {
+                    let switch = draft_switch(s, h.enabled, &h.name, move |d, on| {
                         d.set_harness_enabled(&id, on);
                     });
                     let hint = if h.available { format!("{} · {}", h.id, h.detail) } else { format!("{} · {}", h.id, if h.detail.is_empty() { "not installed" } else { &h.detail }) };
-                    setting_row(t, format!("agent-{}", h.id), &h.name, &hint, control, i + 1 == n)
+                    let launch = s.settings.launches.iter().position(|l| l.saved.id == h.id);
+                    let open = launch.is_some() && s.settings.launch_open.as_deref() == Some(h.id.as_str());
+                    let mut control = row().gap(8.0).center_y();
+                    if launch.is_some() {
+                        let id = h.id.clone();
+                        let gear = icon_button(format!("launch-gear-{}", h.id), icons::SETTINGS, &format!("{} launch", h.name), if open { t.text } else { t.muted }, t)
+                            .on_press(move |s: &mut State| s.settings.launch_open = if s.settings.launch_open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) });
+                        control = control.child(gear);
+                    }
+                    let line = row().w_full().min_h(ROW_H).px(16.0).py(10.0).gap(16.0).center_y().child(row_text(t, &h.name, &hint).grow(1.0).min_w(0.0)).child(control.child(switch));
+                    // The editor unfurls under its row: the row grows on the spring and the body fades in over it.
+                    let mut body = col().w_full().growth(GrowthSpec::default()).child(line);
+                    if let (true, Some(li)) = (open, launch) {
+                        body = body.child(crate::launch_ui::editor(s, li, &h.name, editable));
+                    }
+                    ruled(t, format!("agent-{}", h.id), body, i + 1 == n)
                 })
                 .collect()
         }
@@ -680,9 +713,12 @@ fn rail(s: &State) -> El {
 fn save_bar(s: &State) -> El {
     let t = &s.theme;
     let st = &s.settings;
-    let dirty = st.draft.as_ref().is_some_and(SettingsDraft::dirty);
+    let dirty = st.dirty();
+    let blocked = crate::launch_ui::first_issue(&st.launches);
     let (words, tint) = if let Some(refusal) = &st.refusal {
         (refusal.clone(), t.danger)
+    } else if let Some(issue) = &blocked {
+        (issue.clone(), t.danger)
     } else if st.saving {
         ("Saving…".to_string(), t.muted)
     } else if let Some(note) = &st.restart_note {
@@ -694,7 +730,7 @@ fn save_bar(s: &State) -> El {
     } else {
         ("Changes apply when you save.".to_string(), t.muted)
     };
-    let ready = dirty && !st.saving;
+    let ready = dirty && !st.saving && blocked.is_none();
     row()
         .key("settings-save")
         .w_full()
