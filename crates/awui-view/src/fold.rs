@@ -777,6 +777,7 @@ fn pending_request(request: &Value) -> Request {
     let lowered = options.iter().map(|choice| choice.to_lowercase()).collect::<Vec<_>>();
     let is_approval = kind == "confirm" || (kind == "select" && lowered.len() == 2 && lowered.contains(&"approve".to_string()) && lowered.contains(&"deny".to_string()));
     let choices = options;
+    let details = request.get("optionDetails").and_then(Value::as_array).map(|list| list.iter().take(MAX_CHOICES).map(|detail| cut(detail.as_str().unwrap_or(""), 500)).collect()).unwrap_or_default();
     Request {
         id: text_at(request, "id").to_string(),
         kind: if is_approval { RequestKind::Approval } else { RequestKind::Question { choices } },
@@ -784,6 +785,7 @@ fn pending_request(request: &Value) -> Request {
         detail: ["description", "detail"].iter().find_map(|key| request.get(*key).and_then(Value::as_str)).unwrap_or("").to_string(),
         subject: cut(subject(request), 1000),
         waited: request.get("waited").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32,
+        details,
     }
 }
 

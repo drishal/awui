@@ -328,6 +328,8 @@ pub struct Request {
     pub subject: String,
     /// Seconds it has waited, for the head's "2s".
     pub waited: u32,
+    /// A question's option descriptions (`optionDetails`), aligned with its choices by index; empty when it sent none.
+    pub details: Vec<String>,
 }
 
 /// The status a header or a row shows for a chat.
