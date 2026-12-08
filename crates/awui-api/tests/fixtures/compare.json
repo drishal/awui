@@ -1,0 +1,21 @@
+{
+  "raceId": "66666666-6666-4666-8666-666666666666",
+  "results": [
+    {
+      "harnessId": "fake",
+      "tree": { "id": "compare-fake-1a2b", "name": "compare", "branch": "awui/compare-fake-1a2b", "base": "HEAD", "path": "/tmp/awui-compare-http/project/.awui/worktrees/compare-fake-1a2b" },
+      "workspace": { "id": "ws-alpha", "path": "/tmp/awui-compare-http/project/.awui/worktrees/compare-fake-1a2b", "name": "compare-fake-1a2b" },
+      "snapshot": {"capabilities":{"jobsSurviveRestart":false,"readOnlyHarness":false,"supportsAccountSelection":false,"supportsBranches":true,"supportsCompact":true,"supportsExtensions":true,"supportsFollowUp":true,"supportsFork":true,"supportsHandoff":true,"supportsHtmlRender":false,"supportsInteractiveRequests":true,"supportsModelSelection":true,"supportsPermissionMode":true,"supportsProjectFolders":true,"supportsQueueEdit":true,"supportsReadOnlyOpen":true,"supportsRename":true,"supportsResumeCommand":true,"supportsRewind":true,"supportsSteer":true,"supportsThinkingLevel":true,"webOnly":false},"chain":[],"chainPaused":null,"chatId":"77777777-7777-4777-8777-777777777777","checkpoints":[],"config":{"model":"fake/echo","models":[],"permissionMode":"default","permissionModes":[],"thinkingLevel":"low","thinkingLevels":["off","low","high"]},"context":null,"contextHistory":[],"continueAt":null,"delegated":[],"extensionStatus":{},"generation":1,"harnessId":"fake","items":[{"at":1765000000000,"id":"user-1","kind":"user","source":"agent","status":"done","text":"edit"}],"lastEventId":1,"limitedAccounts":[],"lineage":null,"pending":[],"queue":{"followUp":[],"steering":[]},"runStartedAt":1765000000000,"sessionId":"fake:33333333-3333-4333-8333-333333333333","status":"running","title":"edit","todos":[],"usage":null,"viewers":0,"workspace":{"id":"ws-alpha","name":"compare-fake-1a2b","path":"/tmp/awui-compare-http/project/.awui/worktrees/compare-fake-1a2b"}},
+      "error": null,
+      "futureOutcomeField": true
+    },
+    {
+      "harnessId": "fake-b",
+      "tree": null,
+      "workspace": null,
+      "snapshot": null,
+      "error": "fatal: invalid reference: no-such-ref"
+    }
+  ],
+  "futureEnvelopeField": "kept"
+}

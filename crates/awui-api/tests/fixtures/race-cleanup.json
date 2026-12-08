@@ -1,0 +1,46 @@
+{
+  "race": {
+    "id": "66666666-6666-4666-8666-666666666666",
+    "workspaceId": "ws-alpha",
+    "workspaceName": "alpha",
+    "prompt": "edit",
+    "base": "HEAD",
+    "createdAt": 1765000000000,
+    "winnerChatId": "77777777-7777-4777-8777-777777777777",
+    "cleanedAt": 1765000001000,
+    "members": [
+      {
+        "chatId": "77777777-7777-4777-8777-777777777777",
+        "harnessId": "fake",
+        "model": "fake/echo",
+        "branch": "awui/compare-fake-1a2b",
+        "worktree": "compare-fake-1a2b",
+        "startedAt": 1765000000000,
+        "status": "running",
+        "winner": true,
+        "added": 3,
+        "removed": 1,
+        "files": [{ "path": "src/a.ts", "added": 3, "removed": 1, "binary": false }],
+        "dirty": false,
+        "unmerged": 0
+      }
+    ],
+    "futureRaceField": { "kept": true }
+  },
+  "results": [
+    {
+      "chatId": "88888888-8888-4888-8888-888888888888",
+      "removed": true,
+      "branchRemoved": true,
+      "reason": null,
+      "futureMemberField": true
+    },
+    {
+      "chatId": "99999999-9999-4999-8999-999999999999",
+      "removed": false,
+      "branchRemoved": false,
+      "reason": "uncommitted"
+    }
+  ],
+  "futureCleanupField": "kept"
+}

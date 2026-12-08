@@ -1,6 +1,7 @@
 //! HTTP endpoint construction, shared by native and browser transports. Credentials and
 //! retries are deliberately excluded: transports own transport-specific state.
 use crate::http::{ApiError, Method, Req, path_segment};
+use crate::work::{CompareRequest, RaceCleanupRequest, RaceWinnerRequest};
 use crate::pr::{PrDraftRequest, PrRepairRequest, PrWatchRequest};
 use crate::stack::{PrStackCreateRequest, PrStackMergeRequest};
 use crate::types::{InteractionAnswer, PrCreateRequest, ResumeOptions};
@@ -61,6 +62,24 @@ pub fn side_chats(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/side",
 
 /// All comparisons; a client shows only the current chat's workspace.
 pub fn races() -> Req { Req::get("/api/races") }
+
+/// One comparison as the panel reads it: each member's status, counts and answer.
+pub fn race(id: &str) -> Req { Req::get(format!("/api/races/{}", path_segment(id))) }
+
+/// One prompt in one isolated worktree per chosen harness. The server validates its fields.
+pub fn compare(request: &CompareRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, "/api/compare", request)
+}
+
+/// Mark the member kept, or also apply its change into the project's working tree.
+pub fn race_winner(id: &str, request: &RaceWinnerRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/races/{}/winner", path_segment(id)), request)
+}
+
+/// Remove the losers git agrees to drop; anything with uncommitted work is kept and said so.
+pub fn race_cleanup(id: &str, request: &RaceCleanupRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/races/{}/cleanup", path_segment(id)), request)
+}
 
 /// A chat's second opinions, each with a bounded report when the other agent replied.
 pub fn second_opinions(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/second-opinion", path_segment(chat_id))) }
@@ -169,6 +188,9 @@ mod stack_tests;
 #[cfg(test)]
 #[path = "pr_tests.rs"]
 mod pr_tests;
+#[cfg(test)]
+#[path = "compare_tests.rs"]
+mod compare_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,7 +5,7 @@
 //! Every record, including response envelopes, keeps unknown fields in `extra`. No detail or
 //! transcript lives here: the UI requests those separately, and only reads are required here.
 
-use crate::Timestamp;
+use crate::{ChatSnapshot, Timestamp, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -226,6 +226,145 @@ pub struct Race {
 #[serde(rename_all = "camelCase", default)]
 pub struct Races {
     pub races: Vec<Race>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// One agent the dialog picks. The first choice may carry the chat's own model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompareChoice {
+    pub harness_id: String,
+    pub model: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// `POST /api/compare { workspaceId, name, base, prompt, choices }`: the dialog's request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompareRequest {
+    pub workspace_id: String,
+    pub name: String,
+    pub base: String,
+    pub prompt: String,
+    pub choices: Vec<CompareChoice>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl CompareRequest {
+    /// The two or more available agents the dialog requires, and non-empty prompt and base.
+    /// Name validity is separate (`compare_name_ok`), as the dialog checks it in its own field.
+    pub fn ready(&self) -> bool {
+        (2..=4).contains(&self.choices.len())
+            && !self.prompt.trim().is_empty()
+            && !self.base.trim().is_empty()
+            && !self.workspace_id.trim().is_empty()
+    }
+}
+
+/// The task prefix the server accepts: lowercase letters, digits, and hyphens, 1-64 characters,
+/// starting with a letter or digit. The dialog greys its button with the same rule.
+pub fn compare_name_ok(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+/// One started worktree. Only its folder name crosses the wire; the project's paths never do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RaceTree {
+    pub id: String,
+    pub name: String,
+    pub branch: String,
+    pub base: String,
+    pub path: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// One chosen agent's outcome. A failure carries the worktree error; a success carries the
+/// opened chat and its snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompareOutcome {
+    pub harness_id: String,
+    pub tree: Option<RaceTree>,
+    pub workspace: Option<Workspace>,
+    pub snapshot: Option<ChatSnapshot>,
+    pub error: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// `POST /api/compare`'s answer. `race_id` is `None` when no worktree was created.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompareResponse {
+    pub race_id: Option<String>,
+    pub results: Vec<CompareOutcome>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// `POST /api/races/{id}/winner { chatId }`: mark the member kept, or also apply its change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RaceWinnerRequest {
+    pub chat_id: String,
+    /// `"apply"` also copies the winner's change; anything else keeps it in its worktree.
+    pub mode: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Picking a winner: mark it (keep), or also put its changes in the project's working tree (apply).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RaceWinnerResult {
+    pub race: Race,
+    pub mode: String,
+    pub applied: bool,
+    pub instructions: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// `POST /api/races/{id}/cleanup { discard: [chatId] }`: the losers the user ticked may
+/// lose their branch too, and `-d` only becomes `-D` for them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RaceCleanupRequest {
+    pub discard: Vec<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// What a cleanup did to one member, or why it left it alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RaceCleanupMember {
+    pub chat_id: String,
+    pub removed: bool,
+    pub branch_removed: bool,
+    /// `running`, `uncommitted`, `moved`, `unmerged`, `branch_kept`, `worktree_gone`,
+    /// `worktree_refused`, or `outside_project`; `None` when nothing was in the way.
+    pub reason: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// What a cleanup did across the race, with the race's new view.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RaceCleanupResult {
+    pub race: Race,
+    pub results: Vec<RaceCleanupMember>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
