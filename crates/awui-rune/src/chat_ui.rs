@@ -639,6 +639,7 @@ fn edit_summary(s: &State, t: &Turn) -> El {
         .child(el().grow(1.0))
         .child(
             Button::new("Review")
+                .on_press(|s: &mut State| s.open_review())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .build(&s.kit),
@@ -678,6 +679,10 @@ fn file_row(t: &Theme, i: usize, f: &FileChange) -> El {
         .gap(10.0)
         .center_y()
         .hover(t.hover())
+        .role("button")
+        .label(format!("Review {}", f.name))
+        .focusable(true)
+        .on_press(|s: &mut State| s.open_review())
         .child(icon("lead", icons::FILE, 14.0, t.muted))
         .child(text(f.dir.as_str()).font(theme::mono_small_plain()).color(t.muted))
         .child(text(f.name.as_str()).font(theme::mono_target()).color(t.text).truncate())

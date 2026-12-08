@@ -125,7 +125,7 @@ pub fn panel(s: &State) -> El {
         .gap(6.0)
         .center_y()
         .child(text("Active work").font(theme::heading()).color(t.text_2).truncate().grow(1.0).pl(6.0))
-        .child(icon_button("collapse-context", toggle_glyph(), "Collapse context panel", t.muted, t).on_press(|s: &mut State| s.ctx_open = false))
+        .child(icon_button("collapse-context", toggle_glyph(), "Collapse context panel", t.muted, t).on_press(|s: &mut State| s.open_context()))
         .child(el().w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
 
     let scroller = col()
@@ -371,11 +371,11 @@ pub fn rail(s: &State) -> El {
     let waiting = agent_rows(&s.turns).iter().filter(|a| !a.done).count() + s.requests.len();
     let mut buttons = col().key("context-rails").gap(4.0).items_center();
     if chapters.len() >= 3 {
-        buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State| s.ctx_open = true));
+        buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State| s.open_context()));
     }
     buttons = buttons
-        .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State| s.ctx_open = true))
-        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", 0, false, t, |s: &mut State| s.ctx_open = true));
+        .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State| s.open_context()))
+        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", 0, false, t, |s: &mut State| s.open_context()));
     row()
         .key("context-rail")
         .w(40.0)
@@ -389,7 +389,7 @@ pub fn rail(s: &State) -> El {
                 .items_center()
                 .pt(10.0)
                 .gap(6.0)
-                .child(icon_button("expand-context", toggle_glyph(), "Expand context panel", t.muted, t).size(34.0, 34.0).on_press(|s: &mut State| s.ctx_open = true))
+                .child(icon_button("expand-context", toggle_glyph(), "Expand context panel", t.muted, t).size(34.0, 34.0).on_press(|s: &mut State| s.open_context()))
                 .child(buttons),
         )
 }

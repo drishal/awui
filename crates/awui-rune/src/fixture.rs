@@ -2,6 +2,29 @@
 //! produces for `showcase`, `ask` and `slow tool`, so a screenshot of this app can be put beside one
 //! of the web UI's own (`/tmp/awui-ref` in docs/ui.md's sandbox) and compared row for row.
 
+/// Source-only project files for the two still scenes, embedded at compile time. A displayed
+/// project path never becomes a filesystem read on the developer's checkout.
+pub(crate) fn source(path: &str) -> Option<&'static str> {
+    match path {
+        "src/theme.rs" => Some(include_str!("theme.rs")),
+        "src/appearance.rs" => Some("//! Appearance tokens for the file viewer.\npub fn code_bg(theme: Theme) -> Color {\n    theme.code_bg()\n}\n\n// Syntax colours come from the active scheme.\n"),
+        _ => None,
+    }
+}
+
+/// A new Rust file: the empty old hunk range and its addition rows are the actual model shape
+/// of a full-file diff, rather than deriving a change from the FileChange count alone.
+pub(crate) fn write_diff() -> Vec<DiffRow> {
+    vec![
+        row(DiffKind::Hunk, 0, 0, "@@ -0,0 +1,6 @@"),
+        row(DiffKind::Add, 0, 1, "//! Appearance tokens for the file viewer."),
+        row(DiffKind::Add, 0, 2, "pub fn code_bg(theme: Theme) -> Color {"),
+        row(DiffKind::Add, 0, 3, "    theme.code_bg()"),
+        row(DiffKind::Add, 0, 4, "}"),
+        row(DiffKind::Add, 0, 5, ""),
+        row(DiffKind::Add, 0, 6, "// Syntax colours come from the active scheme."),
+    ]
+}
 use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 
 fn row(kind: DiffKind, old: u32, new: u32, text: &str) -> DiffRow {
@@ -20,6 +43,22 @@ fn server_diff() -> Vec<DiffRow> {
         row(DiffKind::Add, 0, 13, "server.listen(port, host);"),
         row(DiffKind::Context, 13, 14, ""),
     ]
+}
+
+
+/// Two real changes: the same TypeScript edit on another path, plus a whole Rust file.
+pub(crate) fn review_turn() -> Turn {
+    let mut turn = showcase();
+    let Some(process) = &mut turn.process else { return turn; };
+    let main = process.steps.pop();
+    process.steps.push(crate::model::Step::Tool(ToolCall::new("theme-edit", Kind::Edit, "Edited", "src/main.rs").diff(server_diff())));
+    if let Some(main) = main { process.steps.push(main); }
+    process.steps.push(crate::model::Step::Tool(ToolCall::new("write", Kind::Write, "Wrote", "src/appearance.rs").diff(write_diff())));
+    turn.files = vec![
+        FileChange { dir: "src/".into(), name: "main.rs".into(), added: 3, removed: 2 },
+        FileChange { dir: "src/".into(), name: "appearance.rs".into(), added: 6, removed: 0 },
+    ];
+    turn
 }
 
 /// The showcase run: one call of every kind, the way the fake harness answers `showcase`.

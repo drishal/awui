@@ -1,0 +1,459 @@
+//! Source and diff rendering behind one adapter: only this module names OpenCode code-view types.
+//! Awui keeps its own requests, model, chrome, icons and design tokens. No OpenCode source is vendored.
+
+use rune::{Color, El, Transition, col, el, row, text};
+use rune_kit::diff::{DiffMode, FileDiff};
+
+use crate::model::{DiffKind, DiffRow, FileChange};
+use crate::theme::{self, Theme, srgb_mix};
+use crate::ui::{hairline, icon, icon_button, icons};
+use crate::State;
+
+pub(crate) struct FilePane {
+    doc: opencode_code_view::CodeDocState,
+    path: String,
+}
+
+impl FilePane {
+    pub(crate) fn new(path: impl Into<String>, source: &str) -> FilePane {
+        let path = path.into();
+        let doc = opencode_code_view::CodeDocState::new(&path, source);
+        FilePane { doc, path }
+    }
+
+    pub(crate) fn fail(&mut self, error: String) {
+        self.doc.set_failed("Could not open this file".to_string(), error);
+    }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn metadata(&self) -> String {
+        let lines = self.doc.line_count();
+        let language = match self.path.rsplit('.').next() {
+            Some("rs") => "Rust",
+            Some("ts") => "TypeScript",
+            Some("tsx") => "TypeScript/React",
+            Some(_) => "Source",
+            None => "Plain text",
+        };
+        format!("{language} · {lines} lines · {} B", self.doc.size_bytes())
+    }
+}
+
+pub(crate) struct ReviewFile {
+    pub(crate) change: FileChange,
+    pub(crate) diff: Vec<DiffRow>,
+}
+
+#[derive(Default)]
+pub(crate) struct ReviewPane {
+    doc: opencode_code_view::DiffDocState,
+    split: bool,
+}
+
+impl ReviewPane {
+    pub(crate) fn replace(&mut self, files: &[ReviewFile]) {
+        self.doc = diff_state(files);
+        self.doc.set_mode(if self.split { DiffMode::Split } else { DiffMode::Unified });
+    }
+
+    pub(crate) fn set_split(&mut self, split: bool) {
+        self.split = split;
+        self.doc.set_mode(if split { DiffMode::Split } else { DiffMode::Unified });
+    }
+}
+
+fn path(change: &FileChange) -> String {
+    format!("{}{}", change.dir, change.name)
+}
+
+/// Match each tool to its change with the whole target, including slashless paths and parent dirs.
+pub(crate) fn review_files(turns: &[crate::model::Turn]) -> Vec<ReviewFile> {
+    let mut files: Vec<ReviewFile> = Vec::new();
+    for turn in turns {
+        for change in &turn.files {
+            match files.iter_mut().find(|f| path(&f.change) == path(change)) {
+                Some(file) => {
+                    file.change.added = file.change.added.max(change.added);
+                    file.change.removed = file.change.removed.max(change.removed);
+                }
+                None => files.push(ReviewFile { change: change.clone(), diff: Vec::new() }),
+            }
+        }
+        let Some(process) = &turn.process else { continue };
+        for call in process.tools() {
+            if call.diff.is_empty() { continue; }
+            if let Some(file) = files.iter_mut().find(|f| path(&f.change) == call.target) {
+                file.diff.extend(call.diff.clone());
+            }
+        }
+    }
+    files
+}
+
+fn diff_state(files: &[ReviewFile]) -> opencode_code_view::DiffDocState {
+    let diffs = files.iter().filter(|f| !f.diff.is_empty()).map(|f| file_diff(&f.change, &f.diff)).collect();
+    opencode_code_view::DiffDocState::new(diffs)
+}
+
+/// Keep recorded hunks rather than deriving a false before/after history from summary counts.
+fn file_diff(change: &FileChange, rows: &[DiffRow]) -> FileDiff {
+    let path = path(change);
+    let full_new = rows.iter().all(|row| match row.kind {
+        DiffKind::Hunk => row.text.starts_with("@@ -0,0 +"),
+        _ => row.kind == DiffKind::Add,
+    });
+    if full_new {
+        let source = rows.iter().filter(|row| row.kind == DiffKind::Add).map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n") + "\n";
+        // `FileDiff::fold` preserves each original line and word ranges while giving the viewer
+        // the full text its expansion API requires; a parsed patch alone does not unfold context.
+        return FileDiff::from_texts(path, "", &source).fold(0);
+    }
+    if !rows.iter().any(|r| r.kind == DiffKind::Hunk) {
+        let text = |old: bool| {
+            let lines: Vec<&str> = rows.iter().filter(|r| match r.kind {
+                DiffKind::Context => true,
+                DiffKind::Remove => old,
+                DiffKind::Add => !old,
+                DiffKind::Hunk => false,
+            }).map(|r| r.text.as_str()).collect();
+            if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" }
+        };
+        return FileDiff::from_texts(path, &text(true), &text(false)).fold(4);
+    }
+    let mut patch = format!("--- a/{path}\n+++ b/{path}\n");
+    let mut open = false;
+    for row in rows {
+        match row.kind {
+            DiffKind::Hunk if row.text.starts_with("@@ ") => {
+                patch.push_str(&row.text);
+                patch.push('\n');
+                open = true;
+            }
+            DiffKind::Context | DiffKind::Add | DiffKind::Remove if open => {
+                patch.push(match row.kind { DiffKind::Context => ' ', DiffKind::Add => '+', _ => '-' });
+                patch.push_str(&row.text);
+                patch.push('\n');
+            }
+            _ => {}
+        }
+    }
+    rune_kit::diff::parse(&patch).pop().unwrap_or_else(|| FileDiff::from_texts(path, "", ""))
+}
+
+/// Every value here comes from awui's theme. The dependency needs no assets or theme registry.
+fn palette(t: &Theme) -> opencode_ui::palette::Pal {
+    let dark = t.raise_mix > 0.0;
+    let mut p = *opencode_ui::palette::pal(dark);
+    // This is a bespoke palette, not a named OpenCode scheme; these fields identify its cache.
+    p.theme = usize::MAX;
+    p.generation = (t.bg.r.to_bits() as u64) << 32 | t.text.r.to_bits() as u64;
+    p.dark = dark;
+    p.bg_base = t.code_bg();
+    p.bg_deep = t.bg;
+    p.layer1 = t.surface;
+    p.layer2 = t.surface_2;
+    p.layer3 = t.card();
+    p.contrast = t.raised();
+    p.text = t.text;
+    p.muted = t.muted;
+    p.faint = t.faint();
+    p.accent = t.accent;
+    p.icon = t.text_2;
+    p.icon_muted = t.muted;
+    p.icon_faint = t.faint();
+    p.icon_contrast = t.accent_fg;
+    p.border = t.hairline();
+    p.border_muted = t.hairline_strong();
+    p.hover = t.hover();
+    p.pressed = t.active();
+    p.row_active = t.active();
+    p.info = t.info;
+    p.ring = t.accent;
+    p.shadow = t.bg.alpha(0.3);
+    p.shadow_far = t.bg.alpha(0.6);
+    p.frost = t.surface.alpha(0.92);
+    p.success = t.ok;
+    p.danger = t.danger;
+    p.warning = t.warn;
+    p.bg_accent = srgb_mix(t.code_bg(), t.accent, 0.14);
+    p.interactive = t.accent;
+    p.search_bg = t.selection;
+    p.inline_code_bg = t.code_bg();
+    p.selection = t.selection;
+    p.timeline_selection = t.selection;
+    p.cancelled = t.warn;
+    p.on_fill = t.accent_fg;
+    p.dim = rune::Color::BLACK.alpha(0.3);
+    p.switch_thumb = t.text;
+    p.lift = t.raised();
+    p.diff_add = t.ok;
+    p.diff_del = t.danger;
+    p.accent_hover = t.link;
+    p.code_bg = t.code_bg();
+    p.standard = opencode_ui::palette::Standard { surface: t.card(), text: t.text, weak: t.muted, hover: t.hover(), icon: t.muted };
+    p.danger_bg = srgb_mix(t.surface, t.danger, 0.12);
+    p.danger_border = t.danger;
+    p.code = Some(code(t));
+    p.syntax = code(t);
+    p.diff = opencode_ui::palette::DiffInk {
+        add_text: t.ok,
+        del_text: t.danger,
+        add_icon: t.ok,
+        del_icon: t.danger,
+        add_line: t.ok.alpha(0.07),
+        del_line: t.danger.alpha(0.07),
+        add_row: srgb_mix(t.code_bg(), t.ok, 0.07),
+        del_row: srgb_mix(t.code_bg(), t.danger, 0.09),
+        // The web has only row tints. These token-derived word tints are the crate's
+        // required approximation, not OpenCode's unrelated green/red ramp.
+        add_word: t.ok.alpha(0.18),
+        del_word: t.danger.alpha(0.18),
+        add_word_text: t.text_2,
+        del_word_text: t.text_2,
+        add_bar: t.ok,
+        del_bar: t.danger,
+        separator: t.surface,
+        hover: t.hover(),
+        selected: t.selection,
+        empty: srgb_mix(t.code_bg(), t.text, 0.025),
+    };
+    p.q.border_strong = t.hairline_strong();
+    p.q.selected = t.selection;
+    p.q.neutral = t.surface_2;
+    p.q.neutral_ring = t.hairline();
+    p.q.submit = t.accent;
+    p.q.submit_ring = t.accent;
+    p.q.submit_text = t.accent_fg;
+    p.q.focus = t.accent;
+    p.q.contrast_text = t.text;
+    p.q.layer4 = t.surface_2;
+    p.v2.bg_inverse = t.inverse_bg;
+    p.v2.text_inverse = t.inverse_fg;
+    p.v2.icon_inverse = t.inverse_fg;
+    p.v2.icon_accent = t.accent;
+    p.v2.icon_accent_hover = t.link;
+    p.v2.border_inverse = t.inverse_bg;
+    p.v2.border_focus = t.accent;
+    p.v2.contrast_hover = t.hover();
+    p.v2.contrast_pressed = t.active();
+    for (state, color) in [(&mut p.v2.success, t.ok), (&mut p.v2.danger, t.danger), (&mut p.v2.warning, t.warn), (&mut p.v2.info, t.info)] {
+        state.fg = color;
+        state.icon = color;
+    }
+    p
+}
+
+/// Reproduce the web tokenizer's token tints, rather than OpenCode's syntax palette.
+fn code(t: &Theme) -> opencode_ui::palette::Code {
+    opencode_ui::palette::Code {
+        comment: t.muted,
+        string: srgb_mix(t.ok, t.text, 0.15),
+        keyword: srgb_mix(t.thinking, t.text, 0.12),
+        primitive: srgb_mix(t.link, t.text, 0.15),
+        property: srgb_mix(t.link, t.text, 0.15),
+        ty: srgb_mix(t.info, t.text, 0.15),
+        constant: srgb_mix(t.orange, t.text, 0.15),
+        punctuation: t.text_2,
+        variable: t.text_2,
+        parameter: t.text_2,
+        info: t.accent,
+        operator: t.text_2,
+        regexp: srgb_mix(t.orange, t.text, 0.15),
+    }
+}
+
+fn frame(t: &Theme, body: El) -> El {
+    let width = rune::memo::layout_with("file-slot", |r| r[2]).unwrap_or(600.0);
+    // The reader is centred in its own well and keeps a 12px edge, like a work card not a modal.
+    let w = (width * 0.96).max(420.0);
+    el()
+        .key("file-slot")
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .center()
+        .fill(t.bg)
+        .child(
+            row()
+                .key("file-pane")
+                .w(w)
+                .h_full()
+                .radius(12.0)
+                .clip_rounded(12.0)
+                .border(1.0, t.hairline())
+                .fill(t.surface)
+                .child(body),
+        )
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, theme::LEAVE)
+}
+
+/// The viewer occupies the same work slot as the context panel, with a centred 12px card inside.
+pub(crate) fn panel(s: &State) -> El {
+    let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
+    let width = (root_w - crate::ui::SIDEBAR_W - crate::context_ui::PANEL_W - crate::context_ui::PANEL_W).max(420.0);
+    if matches!(s.file_open, Some(crate::FileOpen::Review)) { review_panel(s, width) } else { file_panel(s, width) }
+}
+
+fn head(t: &Theme, title: &str, file: bool) -> El {
+    row().key("pane-head").w_full().h(52.0).pl(18.0).pr(14.0).gap(10.0).center_y()
+        .child(icon("mark", icons::FILE, 15.0, t.muted))
+        .child(text(title.to_owned()).font(if file { theme::mono_target() } else { theme::title() }).color(t.text).truncate().grow(1.0).min_w(0.0))
+        .child(icon_button("close-file", icons::X, "Close file viewer", t.muted, t).on_press(|s: &mut State| s.close_file()))
+}
+
+pub(crate) fn file_panel(s: &State, width: f32) -> El {
+    let t = &s.theme;
+    let pal = palette(t);
+    let body = opencode_code_view::CodeViewer::<State>::new("file-code", |s| match s.file_open.as_ref() { Some(crate::FileOpen::File(f)) => &f.doc, _ => panic!("file is mounted") }, |s| match s.file_open.as_mut() { Some(crate::FileOpen::File(f)) => &mut f.doc, _ => panic!("file is mounted") }).build(s, &pal);
+    let head = head(t, s.file_open.as_ref().map(|f| match f { crate::FileOpen::File(file) => file.path(), _ => "Open a file" }).unwrap_or("Open a file"), true);
+    if let Some(files) = &s.project_files {
+        let mut list = col().key("project-files").w_full().grow(1.0).min_h(0.0).px(12.0).py(8.0)
+            .scroll(rune::ScrollSpec { stick_bottom: false });
+        if files.is_empty() {
+            list = list.child(text("No project files to open.").font(theme::small()).color(t.muted));
+        }
+        for (i, path) in files.iter().take(500).enumerate() {
+            list = list.child(row().key(format!("project-file-{i}")).w_full().h(38.0).px(10.0).gap(9.0).radius(8.0).center_y()
+                .role("button").label(format!("Open {path}")).focusable(true).hover(t.hover())
+                .on_press_tx(move |s: &mut State, _tx| {
+                    let path = s.project_files.as_ref().and_then(|f| f.get(i)).cloned().unwrap_or_default();
+                    if !path.is_empty() { s.read_file(&path); }
+                })
+                .child(icon("file", icons::FILE, 15.0, t.muted))
+                .child(text(path.clone()).font(theme::mono_target()).color(t.text).truncate()));
+        }
+        return frame(t, col().key("file-browser").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(list));
+    }
+    let meta = match s.file_open.as_ref() {
+        Some(crate::FileOpen::File(file)) => text(file.metadata()).key("source-meta").font(theme::label()).color(t.muted),
+        _ => text("").key("source-meta"),
+    };
+    let body_with_metadata = col().key("file-viewport").grow(1.0).min_h(0.0)
+        .child(row().key("meta-band").w_full().h(32.0).px(14.0).center_y().child(meta))
+        .child(hairline(t))
+        .child(body);
+    let body_with_metadata = if s.file_truncated {
+        body_with_metadata.child(text("Only the first part of this file is shown.").key("file-cut").font(theme::label()).color(t.muted).px(14.0).py(10.0))
+    } else {
+        body_with_metadata
+    };
+    frame(t, col().key("file-body").w(width).h_full().min_w(0.0)
+        .child(head).child(hairline(t)).child(body_with_metadata))
+}
+
+use rune_kit::diff::FileStatus;
+
+/// The only file chrome inside the dependency is drawn with awui's icon and type ramp.
+fn file_head(p: &opencode_ui::palette::Pal, path: &str, _status: FileStatus, adds: usize, dels: usize) -> El {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(dir, name)| (dir, name));
+    row()
+        .key("file-header")
+        .w_full()
+        .h(40.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+        .child(icon("file", icons::FILE, 15.0, p.muted))
+        .child(text(name.to_owned()).font(theme::mono_target()).color(p.text))
+        .child(text(dir.to_owned()).font(theme::mono_small_plain()).color(p.muted).truncate_fade().shrink().min_w(0.0))
+        .child(el().grow(1.0))
+        .child(text(format!("+{adds}")).font(theme::mono_small_plain()).color(p.success))
+        .child(text(format!("−{dels}")).font(theme::mono_small_plain()).color(p.danger))
+}
+pub(crate) fn review_panel(s: &State, width: f32) -> El {
+    let t = &s.theme;
+    let pal = palette(t);
+    let body = opencode_code_view::DiffViewer::<State>::new("review-diff", |s| &s.review_pane.doc, |s| &mut s.review_pane.doc)
+        .file_header(file_head)
+        .build(s, &pal);
+    let files = review_files(&s.turns);
+    let counts = format!("{} files · +{} −{}", files.len(), files.iter().map(|f| f.change.added).sum::<u32>(), files.iter().map(|f| f.change.removed).sum::<u32>());
+    let controls = row().key("review-meta").w_full().h(36.0).px(12.0).gap(8.0).center_y()
+        .child(text(counts).font(theme::label()).color(t.muted).grow(1.0))
+        .child(mode_button(t, "unified", "Unified", !s.review_pane.split))
+        .child(mode_button(t, "split", "Split", s.review_pane.split));
+    frame(t, col().key("review-body").w(width).h_full().min_w(0.0)
+        .child(head(t, "Review changes", false)).child(controls).child(hairline(t)).child(body))
+}
+
+fn mode_button(t: &Theme, key: &'static str, label: &'static str, selected: bool) -> El {
+    row().key(key).h(26.0).px(9.0).radius(6.0).center_y()
+        .role("button").label(label).focusable(true).expanded(selected)
+        .hover(if selected { t.active() } else { t.hover() })
+        .on_press(move |s: &mut State| s.set_review_split(key == "split"))
+        .fill(if selected { t.active() } else { Color::TRANSPARENT })
+        .child(text(label).font(theme::label()).color(if selected { t.text } else { t.muted }))
+}
+
+
+#[cfg(test)]
+mod tests {
+use crate::fixture;
+    use super::*;
+
+    #[test]
+    fn a_recorded_hunk_retains_word_pairing() {
+        let f = ReviewFile {
+            change: FileChange { dir: "src/".into(), name: "lib.rs".into(), added: 1, removed: 1 },
+            diff: vec![
+                DiffRow { kind: DiffKind::Hunk, old: 10, new: 10, text: "@@ -10,5 +10,6 @@".into() },
+                DiffRow { kind: DiffKind::Context, old: 10, new: 10, text: "fn bind() {".into() },
+                DiffRow { kind: DiffKind::Remove, old: 11, new: 0, text: "    let port = 3000;".into() },
+                DiffRow { kind: DiffKind::Add, old: 0, new: 11, text: "    let port = env_port();".into() },
+                DiffRow { kind: DiffKind::Context, old: 12, new: 12, text: "}".into() },
+            ],
+        };
+        let doc = diff_state(&[f]);
+        let d = &doc.files()[0];
+        assert_eq!(d.path(), "src/lib.rs");
+        assert_eq!((d.additions(), d.deletions()), (1, 1));
+        assert_eq!((d.hunks[0].old_start, d.hunks[0].new_start), (10, 10));
+        assert!(d.hunks[0].lines.iter().any(|l| !l.changes.is_empty()));
+    }
+
+    #[test]
+    fn headerless_write_rows_are_full_file_additions() {
+        let f = ReviewFile {
+            change: FileChange { dir: String::new(), name: "new.txt".into(), added: 2, removed: 0 },
+            diff: vec![
+                DiffRow { kind: DiffKind::Add, old: 0, new: 1, text: "one".into() },
+                DiffRow { kind: DiffKind::Add, old: 0, new: 2, text: "two".into() },
+            ],
+        };
+        let doc = diff_state(&[f]);
+        assert_eq!((doc.files()[0].additions(), doc.files()[0].deletions()), (2, 0));
+    }
+    #[test]
+    fn the_actual_file_change_is_not_a_generated_diff() {
+        let change = FileChange { dir: "src/".into(), name: "lib.rs".into(), added: 99, removed: 80 };
+        assert!(diff_state(&[ReviewFile { change, diff: Vec::new() }]).files().is_empty());
+    }
+
+    #[test]
+    fn the_two_scene_files_keep_their_actual_diffs_and_counts() {
+        let doc = diff_state(&review_files(&[fixture::review_turn()]));
+        assert_eq!(doc.files().len(), 2);
+        assert_eq!((doc.files()[0].path(), doc.files()[1].path()), ("src/main.rs", "src/appearance.rs"));
+        let totals = doc.files().iter().fold((0, 0), |(a, d), f| (a + f.additions(), d + f.deletions()));
+        assert_eq!(totals, (9, 2));
+        assert!(doc.files()[1].expandable(), "the entire added file can expand its context");
+        assert!(doc.files()[1].text(rune_kit::diff::Side::New).is_some());
+    }
+
+    #[test]
+    fn the_added_hunk_has_all_its_lines_not_only_a_gap() {
+        let f = ReviewFile {
+            change: FileChange { dir: String::new(), name: "new.rs".into(), added: 6, removed: 0 },
+            diff: fixture::write_diff(),
+        };
+        let doc = diff_state(&[f]);
+        assert_eq!((doc.files()[0].additions(), doc.files()[0].deletions()), (6, 0));
+        assert_eq!(doc.files()[0].hunks[0].lines.len(), 6);
+    }
+
+}

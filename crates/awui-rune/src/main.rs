@@ -13,6 +13,7 @@ mod menus_ui;
 mod palette_ui;
 mod sidebar_ui;
 mod find;
+mod code_ui;
 mod live;
 mod feed;
 mod frames;
@@ -70,6 +71,20 @@ struct Queued {
     text: String,
 }
 
+/// A source read finishes on its worker and keeps its request identity, so rapid file switches
+/// cannot replace a newer pane with a late answer. The server owns the path and byte bound.
+struct FileRead {
+    chat: Option<String>,
+    seq: u64,
+    file: code_ui::FilePane,
+    truncated: bool,
+}
+
+/// One file or review pane at a time ensures every opener has a close and never overlaps the rail.
+enum FileOpen {
+    File(code_ui::FilePane),
+    Review,
+}
 struct State {
     theme: Theme,
     kit: Kit,
@@ -123,6 +138,17 @@ struct State {
     palette_open: bool,
     palette: TextEdit,
     palette_sel: usize,
+    /// One file or review pane owns the Active work panel's slot, never both at once.
+    file_open: Option<FileOpen>,
+    review_pane: code_ui::ReviewPane,
+    file_rx: Option<std::sync::mpsc::Receiver<FileRead>>,
+    file_request: u64,
+    file_truncated: bool,
+    /// The chat owning an outstanding file read; it gates both stale answers and refresh fetches.
+    file_request_chat: Option<String>,
+    project_files: Option<Vec<String>>,
+    files_rx: Option<std::sync::mpsc::Receiver<(u64, Option<Vec<String>>)>>,
+    files_request: u64,
     /// The sidebar's three session groups, folded by their own heads, and the list they make.
     folded: [bool; 3],
     items: Vec<feed::SidebarItem>,
@@ -229,6 +255,15 @@ impl State {
             palette_open: false,
             palette: TextEdit::new(""),
             palette_sel: 0,
+            file_open: None,
+            review_pane: code_ui::ReviewPane::default(),
+            file_rx: None,
+            file_request_chat: None,
+            project_files: None,
+            files_rx: None,
+            files_request: 0,
+            file_request: 0,
+            file_truncated: false,
             folded,
             active_tab: 0,
             tab_rows: Vec::new(),
@@ -261,8 +296,130 @@ impl State {
             scale_hint: 1.0,
         }
     }
+}
 
-    /// The work recap's words and count, from the turns on screen: "Work recap · 2 files · 1 check".
+/// Files and the review occupy the context panel's slot; opening one never leaves two owners.
+impl State {
+    pub(crate) fn review_scene(&mut self) {
+        self.turns = vec![fixture::review_turn()];
+    }
+
+    fn open_file(&mut self, path: &str, source: &str) {
+        self.file_open = Some(FileOpen::File(code_ui::FilePane::new(path, source)));
+        self.ctx_open = false;
+        self.file_truncated = false;
+    }
+
+    fn open_review(&mut self) {
+        let files = code_ui::review_files(&self.turns);
+        self.review_pane.replace(&files);
+        self.file_open = Some(FileOpen::Review);
+        self.file_rx = None;
+        self.file_request_chat = None;
+        self.ctx_open = false;
+    }
+
+    fn set_review_split(&mut self, split: bool) {
+        if matches!(self.file_open, Some(FileOpen::Review)) {
+            self.review_pane.set_split(split);
+        }
+    }
+
+    fn close_file(&mut self) {
+        self.file_open = None;
+        self.file_rx = None;
+        self.file_request_chat = None;
+        self.files_rx = None;
+        self.project_files = None;
+    }
+
+    fn read_file(&mut self, path: &str) {
+        self.file_request = self.file_request.wrapping_add(1);
+        let seq = self.file_request;
+        self.file_request_chat = self.session.as_ref().map(|session| session.chat_id.clone());
+        self.file_rx = None;
+        self.project_files = None;
+        self.files_rx = None;
+        self.file_truncated = false;
+        self.ctx_open = false;
+        let path_owned = path.to_owned();
+        self.file_open = Some(FileOpen::File(code_ui::FilePane::new(&path_owned, "")));
+        let Some(session) = self.session.as_ref() else {
+            // A fixture is text-only project input; no displayed path becomes a local read.
+            let source = fixture::source(&path_owned).unwrap_or("");
+            self.file_open = Some(FileOpen::File(code_ui::FilePane::new(path, source)));
+            return;
+        };
+        let Some((client, workspace)) = session.file_client() else {
+            let Some(FileOpen::File(file)) = &mut self.file_open else { return };
+            file.fail("this chat has no project".to_string());
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.file_rx = Some(rx);
+        let chat = self.session.as_ref().map(|session| session.chat_id.clone());
+        // Only the authenticated handle crosses the worker. Blocking HTTP never stalls drawing.
+        std::thread::spawn(move || {
+            let _ = tx.send(match client.project_file(&workspace, &path_owned) {
+                Ok(value) => {
+                    let shown = value.get("path").and_then(|p| p.as_str()).unwrap_or("");
+                    let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    FileRead { chat: chat.clone(), seq, file: code_ui::FilePane::new(shown, text), truncated: value.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false) }
+                }
+                Err(error) => {
+                    let mut file = code_ui::FilePane::new(&path_owned, "");
+                    file.fail(error.to_string());
+                    FileRead { chat, seq, file, truncated: false }
+                }
+            });
+        });
+    }
+    fn reopen_file(&mut self) {
+        let path = match self.file_open.as_ref() {
+            Some(FileOpen::File(f)) => f.path().to_owned(),
+            _ => return,
+        };
+        self.read_file(&path);
+    }
+
+    fn open_context(&mut self) {
+        self.ctx_open = !self.ctx_open;
+        if self.ctx_open {
+            self.close_file();
+        }
+    }
+
+    fn open_file_list(&mut self) {
+        self.ctx_open = false;
+        self.file_rx = None;
+        self.file_request_chat = None;
+        self.file_request = self.file_request.wrapping_add(1);
+        self.file_open = Some(FileOpen::File(code_ui::FilePane::new("Open a file", "")));
+        self.files_request = self.files_request.wrapping_add(1);
+        let seq = self.files_request;
+        let Some(session) = self.session.as_ref() else {
+            self.project_files = Some(vec!["src/theme.rs".to_string(), "src/appearance.rs".to_string()]);
+            return;
+        };
+        let Some((client, workspace)) = session.file_client() else {
+            self.project_files = Some(Vec::new());
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.files_rx = Some(rx);
+        std::thread::spawn(move || {
+            let files = client.project_files(&workspace, "").ok().and_then(|v| v.get("files")?.as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).take(500).collect()));
+            let _ = tx.send((seq, files));
+        });
+    }
+
+    fn toggle_file(&mut self) {
+        if self.file_open.is_some() {
+            self.close_file();
+        } else {
+            self.open_file_list();
+        }
+    }
     fn recap(&self) -> Option<(String, String)> {
         let files: usize = self.turns.iter().map(|t| t.files.len()).sum();
         let checks = self
@@ -498,6 +655,7 @@ impl State {
         self.tabs.remove(i);
         if self.tab_rows.is_empty() {
             self.session = None;
+            self.close_file();
             self.open_row = None;
             self.active_tab = 0;
             self.turns.clear();
@@ -554,6 +712,7 @@ impl State {
                 self.active_tab = self.tab_rows.iter().position(|r| *r == index).unwrap_or(0);
                 self.tabs = self.tab_rows.iter().filter_map(|r| self.rows.get(*r).map(|row| row.title.clone())).collect();
                 self.apply_session();
+                self.reopen_file();
             }
             Err(error) => {
                 let now = self.now;
@@ -662,8 +821,49 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if changed && s.session.is_some() {
         s.apply_session();
+        // Refresh a source once per live-chat content revision, not on every token delta.
+        let chat_id = s.session.as_ref().map(|session| session.chat_id.clone());
+        if matches!(s.file_open, Some(FileOpen::File(_))) {
+            if s.file_rx.is_none() && s.file_request_chat != chat_id {
+                s.reopen_file();
+            }
+        } else if matches!(s.file_open, Some(FileOpen::Review)) {
+            let files = code_ui::review_files(&s.turns);
+            s.review_pane.replace(&files);
+        }
     }
 
+
+    // A live run may append another diff while Review is open. Rebuild only on a folded change.
+    if changed && matches!(s.file_open, Some(FileOpen::Review)) {
+        let files = code_ui::review_files(&s.turns);
+        s.review_pane.replace(&files);
+    }
+    if let Some(rx) = &s.file_rx {
+        if let Ok(read) = rx.try_recv() {
+            if read.seq == s.file_request && read.chat == s.file_request_chat {
+                s.file_open = Some(FileOpen::File(read.file));
+                s.file_truncated = read.truncated;
+            }
+            s.file_rx = None;
+            changed = true;
+        } else {
+            // A worker cannot hold this runtime's waker; wake until this one bounded read returns.
+            tx.wake_after(Duration::from_millis(16));
+        }
+    }
+
+    if let Some(rx) = &s.files_rx {
+        match rx.try_recv() {
+            Ok((seq, files)) if seq == s.files_request => {
+                s.project_files = Some(files.unwrap_or_default());
+                s.files_rx = None;
+                changed = true;
+            }
+            Ok(_) => s.files_rx = None,
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
     // The liquid bar steps 0 -> 100 % and back every 2.4 s; the fill springs to each step.
     if t - s.progress_at > 2.4 {
         s.progress_at = t;
@@ -839,6 +1039,14 @@ fn main() {
             ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),
             ("rec-testrun", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")))),
             ("rec-todo", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/todo.json")))),
+            ("file", |s| {
+                s.load_fixture("showcase");
+                s.open_file("src/theme.rs", include_str!("theme.rs"));
+            }),
+            ("review", |s| {
+                s.review_scene();
+                s.open_review();
+            }),
             ("showcase", |s| {
                 s.load_fixture("showcase");
             }),

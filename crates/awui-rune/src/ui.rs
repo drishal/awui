@@ -44,7 +44,13 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .fill(t.bg)
         .child(crate::sidebar_ui::sidebar(s))
         .child(centre(s, &mut layer));
-    body = body.child(if s.ctx_open { crate::context_ui::panel(s) } else { crate::context_ui::rail(s) });
+    body = body.child(if s.file_open.is_some() {
+        crate::code_ui::panel(s)
+    } else if s.ctx_open {
+        crate::context_ui::panel(s)
+    } else {
+        crate::context_ui::rail(s)
+    });
     if s.spike_open {
         body = body.child(spike_panel(s));
     }
@@ -191,6 +197,7 @@ fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
         .expanded(active)
         .fill(if active { t.bg } else { Color::TRANSPARENT })
         .hover(if active { t.bg } else { t.hover() })
+
         .on_press(move |s: &mut State| match s.tab_rows.get(i).copied() {
             Some(row) => s.open_row(row),
             None => s.active_tab = i,
@@ -263,15 +270,15 @@ fn chat_header(s: &State) -> El {
         .radius(8.0)
         .center_y()
         .role("button")
-        .label("Review, 2 files")
+        .label(format!("Review, {} files", s.turns.iter().map(|t| t.files.len()).sum::<usize>()))
         .focusable(true)
         .fill(t.accent.alpha(0.10))
         .border(1.0, t.accent.alpha(0.45))
         .hover(t.accent.alpha(0.18))
+        .on_press(|s: &mut State| s.open_review())
         .child(icon("review-glyph", icons::EDIT, 13.0, t.accent))
         .child(text("Review").font(theme::label()).color(t.accent))
-        .child(text("2").font(theme::label()).color(t.accent.alpha(0.8)));
-
+        .child(text(format!("{}", s.turns.iter().map(|t| t.files.len()).sum::<usize>())).font(theme::label()).color(t.accent.alpha(0.8)));
     row()
         .key("chat-header")
         .w_full()
@@ -282,7 +289,7 @@ fn chat_header(s: &State) -> El {
         .child(crumb)
         .child(el().grow(1.0))
         .child(review)
-        .child(icon_button("files", icons::FILE, "Files", t.muted, t))
+        .child(icon_button("files", icons::FILE, "Files", t.muted, t).on_press(|s: &mut State| s.toggle_file()))
         .child(icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t))
         .child(icon_button("git", icons::BRANCH, "Git", t.muted, t))
         .child(icon_button("find", icons::SEARCH, "Find in chat", t.muted, t))
