@@ -23,7 +23,7 @@ use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, Ripple, SCROLL_AT_MS, State, 
 
 /// The sidebar's own width (`--sidebar-w`), the chat column's (`--chat-col`), the chat header's
 /// (`--header-h`) and the tab strip's (`--tab-h`).
-const SIDEBAR_W: f32 = 292.0;
+pub(crate) const SIDEBAR_W: f32 = 292.0;
 pub(crate) const CHAT_COL: f32 = 960.0;
 const HEADER_H: f32 = 44.0;
 const TAB_H: f32 = 36.0;
@@ -67,6 +67,9 @@ pub mod icons {
     pub const CHEVRON_UP: &str = "M4 10l4-4 4 4";
     pub const SCREEN: &str = "M3.25 2.5h9.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5V4a1.5 1.5 0 0 1 1.5-1.5zM6 14h4M8 11.5v2.5";
     pub const DOWNLOAD: &str = "M8 2.75v7.5M4.75 7L8 10.25 11.25 7M3 13.25h10";
+    pub const FILTER: &str = "M2.5 3.5h11l-4.25 4.5v4L6.75 13V8L2.5 3.5z";
+    pub const WARNING: &str = "M8 2l6.25 11H1.75zM8 6.5v3M8 11.5v.01";
+    pub const PALETTE: &str = "M8 1.75a6.25 6.25 0 1 0 0 12.5c.9 0 1.4-.6 1.4-1.3 0-.9-.8-1.1-.8-1.9 0-.7.6-1.2 1.4-1.2h1.5A2.2 2.2 0 0 0 13.75 7.6C13.5 4.3 11 1.75 8 1.75zM5 8a.6.6 0 1 0 0-.01M6.5 5a.6.6 0 1 0 0-.01M10 4.75a.6.6 0 1 0 0-.01";
     pub const GAUGE: &str = "M2.75 11.5a5.25 5.25 0 1 1 10.5 0M8 11.5l3-3.5";
 }
 
@@ -78,7 +81,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(sidebar(s))
+        .child(crate::sidebar_ui::sidebar(s))
         .child(centre(s, &mut layer));
     if s.spike_open {
         body = body.child(spike_panel(s));
@@ -139,253 +142,6 @@ fn pill(key: impl Into<String>, label: &str, value: &str, chevron: bool, open: b
 }
 
 // ------------------------------------------------------------------ left column
-
-fn sidebar(s: &State) -> El {
-    let t = &s.theme;
-    let head = row()
-        .key("sidebar-head")
-        .w_full()
-        .h(30.0)
-        .px(6.0)
-        .gap(2.0)
-        .center_y()
-        .child(icon("awui-mark", icons::CHEVRON_DOWN, 12.0, t.muted))
-        .child(text("awui").font(theme::title()).color(t.text))
-        .child(el().grow(1.0))
-        .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.muted, t).on_press(|_: &mut State| {}))
-        .child(
-            icon_button("spike-toggle", icons::SIDEBAR, "Toggle the spike panel (F9)", if s.spike_open { t.accent } else { t.muted }, t)
-                .on_press(|s: &mut State| s.spike_open = !s.spike_open),
-        );
-
-    let new_chat = row()
-        .key("new-chat")
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .gap(9.0)
-        .radius(8.0)
-        .center_y()
-        .role("button")
-        .label("New chat")
-        .focusable(true)
-        .hover(t.hover())
-        .on_press(|s: &mut State| {
-            s.messages = feed::seed_transcript();
-            let (paused, no_stream) = (s.player.paused, s.player.no_stream);
-            s.player = feed::Player::new();
-            s.player.paused = paused;
-            s.player.no_stream = no_stream;
-            s.flown = false;
-        })
-        .child(icon("new-chat-glyph", icons::PLUS, 14.0, t.accent))
-        .child(text("New chat").font(theme::small()).color(t.text_2));
-
-    let search = row()
-        .key("search-sessions")
-        .w_full()
-        .h(32.0)
-        .px(8.0)
-        .gap(8.0)
-        .radius(8.0)
-        .center_y()
-        .role("button")
-        .label("Search sessions")
-        .focusable(true)
-        .fill(t.hover())
-        .hover(t.active())
-        .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
-        .child(text("Search sessions").font(theme::small()).color(t.muted))
-        .child(el().grow(1.0))
-        .child(text("Recent").font(theme::label()).color(t.muted))
-        .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
-
-    let team = row()
-        .key("team")
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .gap(9.0)
-        .radius(8.0)
-        .center_y()
-        .role("button")
-        .label("Team")
-        .focusable(true)
-        .hover(t.hover())
-        .child(icon("team-glyph", icons::ROOMS, 14.0, t.muted))
-        .child(text("Team").font(theme::small()).color(t.text_2));
-
-    let sessions_head = row()
-        .key("sessions-head")
-        .w_full()
-        .h(28.0)
-        .px(10.0)
-        .center_y()
-        .child(text("SESSIONS").font(theme::label()).color(t.muted))
-        .child(el().grow(1.0))
-        .child(text(format!("{}", s.rows.len())).font(theme::label()).color(t.faint()));
-
-    // One virtual list holds the heads and the rows together, so a folded group keeps its head.
-    //
-    // It is also one roving focus group (`El::focus_group`), which is what keeps 300 rows from
-    // being 300 Tab stops: Tab lands on the group once, ↑/↓ walk its heads and rows with Home and
-    // End at either end, and no wrapping. Rune spends one Tab stop per focus group, so a stop per
-    // group of rows would need three separate lists; this list is deliberately one scroller, so
-    // the whole list is one stop and fewer than asked, never more. The group's role is `list`
-    // because that is what tells Rune to rove on ↑/↓ only and to stop at the ends, as awui's
-    // sidebar does. The items are still focusable and pressable, so the keyboard keeps the heads'
-    // disclosure: Enter or Space on a focused head runs its own `on_press`, which folds the group.
-    let count = s.items.len();
-    let list = col()
-        .key("sessions-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(
-            col().key("sessions-rows")
-                .w_full()
-                .growth(GrowthSpec::default())
-                .role("list")
-                .label("Sessions")
-                .focus_group()
-                .virtual_rows(
-                    count,
-                    54.0,
-                    |s: &State, i| match s.items.get(i) {
-                        Some(SidebarItem::GroupHead { group, .. }) => format!("head-{group}").into(),
-                        Some(SidebarItem::Session(row)) => format!("session-{row}").into(),
-                        None => format!("none-{i}").into(),
-                    },
-                    |s: &State, i| match s.items.get(i).copied() {
-                        Some(SidebarItem::GroupHead { group, count }) => group_head(s, i, group, count),
-                        Some(SidebarItem::Session(row)) => session_row(s, i, row),
-                        None => el(),
-                    },
-                ),
-        );
-
-    let footer = row()
-        .key("sidebar-foot")
-        .w_full()
-        .h(34.0)
-        .px(10.0)
-        .gap(4.0)
-        .center_y()
-        .child(icon("usage-glyph", icons::CLOCK, 14.0, t.muted))
-        .child(text("Usage").font(theme::small()).color(t.muted))
-        .child(el().grow(1.0))
-        .child(icon_button("history", icons::GAUGE, "Usage report", t.muted, t))
-        .child(icon_button("settings", icons::SETTINGS, "Settings", t.muted, t));
-
-    col()
-        .key("sidebar")
-        .w(SIDEBAR_W)
-        .h_full()
-        .fill(t.surface)
-        .padding(12.0)
-        .gap(6.0)
-        .child(head)
-        .child(new_chat)
-        .child(search)
-        .child(team)
-        .child(el().w_full().h(6.0))
-        .child(sessions_head)
-        .child(list)
-        .child(hairline(t))
-        .child(footer)
-}
-
-/// A group's head: its chevron, its name and how many sessions it holds. Pressing it folds the
-/// group, by pointer or by Enter or Space while the list's roving group has the keyboard on it.
-fn group_head(s: &State, i: usize, group: usize, count: usize) -> El {
-    let t = &s.theme;
-    let name = GROUPS.get(group).copied().unwrap_or("Sessions");
-    let folded = s.folded.get(group).copied().unwrap_or(false);
-    row()
-        .key(format!("group-{i}"))
-        .w_full()
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .role("button")
-        .label(format!("{name} sessions, {count}"))
-        .expanded(!folded)
-        .focusable(true)
-        // An item of a list focus group draws no default ring (Rune reserves the ring for
-        // controls outside lists), so the head states its own keyboard focus with a fill. It is
-        // a fill, not a ring: a ring would sit outside this full-width head and be clipped to
-        // its top and bottom edges by the list's scroller.
-        .focus_fill(t.active())
-        .no_focus_ring()
-        .child(
-            el()
-                .size(12.0, 12.0)
-                .rotate(if folded { 0.0 } else { 90f32.to_radians() })
-                .motion(theme::SPRING)
-                .child(icon("group-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())),
-        )
-        .child(text(name).font(theme::label()).color(t.muted))
-        .child(el().grow(1.0))
-        .child(text(format!("{count}")).font(theme::label()).color(t.faint()))
-        .on_press(move |s: &mut State| s.toggle_fold(group))
-}
-
-/// One session row: its title and time on the first line, its harness and subject on the second.
-/// It is an item of the list's roving focus group, not a Tab stop of its own.
-fn session_row(s: &State, i: usize, index: usize) -> El {
-    let t = &s.theme;
-    let Some(r) = s.rows.get(index) else {
-        return el();
-    };
-    let (dot, status) = match r.state {
-        RowState::Working => (t.accent, "working"),
-        RowState::Asking => (t.warn, "needs you"),
-        RowState::Done => (t.ok, "done"),
-        RowState::Idle => (t.muted.alpha(0.55), "idle"),
-    };
-    let mut mark = el().size(7.0, 7.0).radius(3.5).fill(dot);
-    if r.state == RowState::Working {
-        mark = mark.looping(pulse());
-    }
-    row()
-        .key(format!("session-{i}"))
-        .w_full()
-        .h(54.0)
-        .px(10.0)
-        .gap(9.0)
-        .radius(8.0)
-        .hover(t.hover())
-        .role("button")
-        .label(format!("{} — {}, {}", r.title, r.subtitle, status))
-        .focusable(true)
-        // Same focus statement as a group head's: the list's focus group suppresses the default
-        // ring on its items, and a row shows keyboard focus as the active wash instead.
-        .focus_fill(t.active())
-        .no_focus_ring()
-        .on_press(|_: &mut State| {})
-        .child(mark)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    row()
-                        .w_full()
-                        .child(text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate())
-                        .child(el().grow(1.0))
-                        .child(text(r.time.as_str()).font(theme::label()).color(t.muted)),
-                )
-                .child(
-                    text(format!("{} · {}", r.harness, r.subtitle))
-                        .font(theme::label())
-                        .color(t.muted)
-                        .truncate(),
-                ),
-        )
-}
 
 // ------------------------------------------------------------- centre column
 

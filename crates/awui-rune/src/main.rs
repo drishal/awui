@@ -8,6 +8,7 @@ mod composer_ui;
 mod effort;
 mod fixture;
 mod model;
+mod sidebar_ui;
 mod find;
 mod live;
 mod feed;
@@ -243,6 +244,11 @@ impl State {
     /// A queued prompt is dropped: its row folds away.
     fn drop_queued(&mut self, id: &str) {
         self.queued.retain(|q| q.id != id);
+    }
+
+    /// The inbox row whose chat is on screen: the first live row, or the demo's own first.
+    fn active_tab_row(&self) -> usize {
+        self.rows.iter().position(|r| r.state == feed::RowState::Working).unwrap_or(0)
     }
 
     /// Whether the fold with this key is open.
@@ -714,6 +720,6 @@ fn demo_approvals() -> Vec<Approval> {
 
 
 /// awui's working pulse on a status dot (`--dur-pulse` 2.6 s, opacity 1 -> 0.55 -> 1).
-fn pulse() -> LoopSpec {
+pub(crate) fn pulse() -> LoopSpec {
     LoopSpec::opacity(theme::PULSE_SECONDS, 0.0, 0.55, 1.0)
 }

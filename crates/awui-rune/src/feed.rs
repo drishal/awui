@@ -97,14 +97,20 @@ pub struct DiffLine {
 }
 
 /// The sidebar's three groups, in the order they are listed: what is live, what finished, what sleeps.
-pub const GROUPS: [&str; 3] = ["Working", "Done", "Idle"];
+pub const GROUPS: [&str; 3] = ["Needs you", "Today", "Earlier"];
 
-/// Which group a row belongs to. A session that needs you is still live work, not history.
-pub fn group_of(state: RowState) -> usize {
-    match state {
-        RowState::Working | RowState::Asking => 0,
-        RowState::Done => 1,
-        RowState::Idle => 2,
+/// Which group a row belongs to: what needs the person first (the inbox rule), then the day's work,
+/// then what is older. A running session is still today's work, so it sits in "Today" and says
+/// "Working" at its end.
+pub fn group_of(row: &Row) -> usize {
+    if row.state == RowState::Asking {
+        return 0;
+    }
+    let t = row.time.as_str();
+    if t == "now" || t.ends_with('m') || t.ends_with('h') || row.state == RowState::Working {
+        1
+    } else {
+        2
     }
 }
 
@@ -120,13 +126,13 @@ pub enum SidebarItem {
 pub fn sidebar_items(rows: &[Row], folded: [bool; 3]) -> Vec<SidebarItem> {
     let mut items = Vec::with_capacity(rows.len() + GROUPS.len());
     for group in 0..GROUPS.len() {
-        let count = rows.iter().filter(|r| group_of(r.state) == group).count();
+        let count = rows.iter().filter(|r| group_of(r) == group).count();
         items.push(SidebarItem::GroupHead { group, count });
         if folded.get(group).copied().unwrap_or(false) {
             continue;
         }
         for (i, r) in rows.iter().enumerate() {
-            if group_of(r.state) == group {
+            if group_of(r) == group {
                 items.push(SidebarItem::Session(i));
             }
         }
