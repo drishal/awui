@@ -57,7 +57,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if !narrow && shown {
         body = body.child(crate::sidebar_ui::sidebar(s));
     } else if !narrow && window_w >= RAIL_MIN_W {
-        body = body.child(rail(s));
+        body = body.child(rail(s, &mut layer));
     }
     body = body.child(centre(s, &mut layer));
     body = body.child(if s.file_open.is_some() {
@@ -93,6 +93,13 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(crate::palette_ui::palette(s, cx.window_size()));
     }
     crate::toasts::stack(s, &mut layer);
+    // Under every open popover, a clear sheet the size of the window: a press anywhere outside the popover closes it.
+    if s.any_pop() {
+        layer.insert(
+            0,
+            el().key("pop-dismiss").absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut State| s.close_pops()),
+        );
+    }
     rune_kit::root(frame, layer)
 }
 
@@ -132,7 +139,7 @@ fn sidebar_sheet(s: &State, shown: bool, window_w: f32) -> El {
 /// The folded sidebar in a wide window (`SidebarRail`, app-frame.css): a 44 px column on the surface with a hairline edge. From the
 /// top: expand, new chat, search; then the needs-you and working counts, each glyph wearing its count as a corner badge; and at the
 /// bottom the footer's usage, theme and settings.
-fn rail(s: &State) -> El {
+fn rail(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     let asking = s.rows.iter().filter(|r| r.state == RowState::Asking).count();
     let working = s.rows.iter().filter(|r| r.state == RowState::Working).count();
@@ -158,11 +165,15 @@ fn rail(s: &State) -> El {
         wrap
     };
     let mut counts = col().key("rail-counts").gap(4.0).mt(6.0).items_center();
+    let peek = |which: RowState| move |s: &mut State| s.rail_peek = if s.rail_peek == Some(which) { None } else { Some(which) };
     if asking > 0 {
-        counts = counts.child(badged(button("rail-asking", icons::WARNING, &format!("{asking} need you"), t.warn), asking, true));
+        counts = counts.child(badged(button("rail-asking", icons::WARNING, &format!("{asking} need you"), t.warn).expanded(s.rail_peek == Some(RowState::Asking)).on_press(peek(RowState::Asking)), asking, true));
     }
     if working > 0 {
-        counts = counts.child(badged(button("rail-working", icons::RAYS, &format!("{working} working"), t.muted), working, false));
+        counts = counts.child(badged(button("rail-working", icons::RAYS, &format!("{working} working"), t.muted).expanded(s.rail_peek == Some(RowState::Working)).on_press(peek(RowState::Working)), working, false));
+    }
+    if let Some(which) = s.rail_peek {
+        layer.push(rail_peek(s, which));
     }
     row()
         .key("sidebar-rail-wrap")
@@ -189,6 +200,56 @@ fn rail(s: &State) -> El {
                 .child(button("rail-settings", icons::SETTINGS, "Settings", t.muted).on_press(|s: &mut State| s.open_settings())),
         )
         .child(el().w(1.0).h_full().fill(t.hairline()))
+}
+
+/// The rail's peek (`.menu-list.rail-peek`): the sessions behind a count, as a menu that pops from the right of its button,
+/// up to 300 wide and 320 tall (then it scrolls). Each row is the session's title over its project; choosing one opens it.
+fn rail_peek(s: &State, which: RowState) -> El {
+    let t = &s.theme;
+    let (anchor, label) = if which == RowState::Asking { ("rail-asking", "Waiting on you") } else { ("rail-working", "Running") };
+    let mut list = col().key("rail-peek-list").w_full().gap(2.0).max_h(308.0).scroll(ScrollSpec { stick_bottom: false });
+    let mut any = false;
+    for (index, r) in s.rows.iter().enumerate().filter(|(_, r)| r.state == which) {
+        any = true;
+        list = list.child(
+            col()
+                .key(format!("rail-peek-{index}"))
+                .role("menuitem")
+                .label(r.title.clone())
+                .focusable(true)
+                .w_full()
+                .min_h(32.0)
+                .px(10.0)
+                .py(5.0)
+                .gap(1.0)
+                .radius(8.0)
+                .hover(t.hover())
+                .on_press(move |s: &mut State| {
+                    s.close_pops();
+                    s.open_row(index);
+                })
+                .child(text(r.title.clone()).font(theme::body_medium_13()).color(t.text).truncate())
+                .child(text(r.subtitle.clone()).font(TextStyle::new(11.5, 400.0).lh(15.0)).color(t.muted).truncate()),
+        );
+    }
+    if !any {
+        list = list.child(text("Nothing here now.").font(theme::small()).color(t.muted).px(10.0).py(8.0));
+    }
+    col()
+        .key("rail-peek")
+        .role("menu")
+        .label(label)
+        .anchored(anchor.to_string(), Side::Right, Align::Start, 8.0)
+        .w(300.0)
+        .padding(6.0)
+        .radius(14.0)
+        .fill(t.raised())
+        .border(1.0, t.hairline())
+        .shadow(16.0, 28.0, t.bg.alpha(0.55))
+        .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
+        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .child(list)
 }
 
 /// The chat column's width: the window less the sidebar and whatever sits on the right (a work pane, the context

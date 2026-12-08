@@ -218,6 +218,8 @@ struct State {
     flown: bool,
     /// The model menu is open.
     menu_open: bool,
+    /// The folded sidebar rail's list of the sessions behind one of its counts (needs you, or working), while it is open.
+    rail_peek: Option<feed::RowState>,
     /// The effort and permission popovers, each anchored to its chip (one open at a time).
     effort_open: bool,
     perm_open: bool,
@@ -357,6 +359,7 @@ impl State {
             approvals: demo_approvals(),
             flown: false,
             menu_open: false,
+            rail_peek: None,
             effort_open: false,
             perm_open: false,
             permission: "Ask first".to_string(),
@@ -832,6 +835,12 @@ impl State {
         self.menu_open = false;
         self.effort_open = false;
         self.perm_open = false;
+        self.rail_peek = None;
+    }
+
+    /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
+    fn any_pop(&self) -> bool {
+        self.menu_open || self.effort_open || self.perm_open || self.rail_peek.is_some()
     }
 
     /// Whether the fold with this key is open.
@@ -1860,6 +1869,11 @@ fn main() {
                 s.load_fixture("rich");
                 s.ctx_open = true;
                 s.work = context_ui::sample_work();
+            }),
+            ("rail-peek", |s| {
+                s.load_fixture("rich");
+                s.sidebar_pref = Some(false);
+                s.rail_peek = Some(feed::RowState::Working);
             }),
             ("rail", |s| {
                 s.load_fixture("rich");
