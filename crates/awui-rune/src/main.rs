@@ -144,6 +144,8 @@ struct State {
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
     shortcuts_open: bool,
+    /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
+    sidebar_pref: Option<bool>,
     find: find_ui::FindState,
     /// The transcript is scrolled away from its end: the "Scroll to end" pill shows.
     scrolled_up: bool,
@@ -282,6 +284,7 @@ impl State {
             ctx_open: false,
             palette_open: false,
             shortcuts_open: false,
+            sidebar_pref: None,
             find: find_ui::FindState::default(),
             scrolled_up: false,
             rename: rename_ui::RenameState::default(),
@@ -1003,6 +1006,12 @@ impl State {
         (millis_now() as f64 - at as f64) / 1000.0
     }
 
+    /// Show or hide the sidebar: inline in a wide window, a sheet over the chat in a narrow one.
+    fn toggle_sidebar(&mut self) {
+        let shown = ui::sidebar_shown(self);
+        self.sidebar_pref = Some(!shown);
+    }
+
     /// Fold or unfold one of the sidebar's groups.
     fn toggle_fold(&mut self, group: usize) {
         if let Some(folded) = self.folded.get_mut(group) {
@@ -1334,6 +1343,10 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 s.new_chat();
                 return true;
             }
+            if key.is_command('b') {
+                s.toggle_sidebar();
+                return true;
+            }
             if key.is_command(',') {
                 s.open_settings();
                 return true;
@@ -1562,6 +1575,10 @@ fn main() {
                 s.load_fixture("rich");
                 FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
                 s.scrolled_up = true;
+            }),
+            ("sheet", |s| {
+                s.load_fixture("rich");
+                s.sidebar_pref = Some(true);
             }),
             ("rename", |s| {
                 s.load_fixture("showcase");

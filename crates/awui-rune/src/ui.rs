@@ -34,16 +34,26 @@ const SPIKE_W: f32 = 300.0;
 pub(crate) use crate::icons;
 use crate::icons::Glyph;
 
+/// Below this window width the sidebar folds away on its own and comes back as a sheet over the chat.
+const NARROW_W: f32 = 820.0;
+static NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the sidebar is on screen now: the person's choice, else shown only in a wide window.
+pub(crate) fn sidebar_shown(s: &State) -> bool {
+    s.sidebar_pref.unwrap_or(!NARROW.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let t = &s.theme;
     let mut layer = Vec::new();
-    let mut body = row()
-        .key("body")
-        .w_full()
-        .h_full()
-        .fill(t.bg)
-        .child(crate::sidebar_ui::sidebar(s))
-        .child(centre(s, &mut layer));
+    let narrow = cx.window_size().0 < NARROW_W;
+    NARROW.store(narrow, std::sync::atomic::Ordering::Relaxed);
+    let shown = sidebar_shown(s);
+    let mut body = row().key("body").w_full().h_full().fill(t.bg);
+    if !narrow && shown {
+        body = body.child(crate::sidebar_ui::sidebar(s));
+    }
+    body = body.child(centre(s, &mut layer));
     body = body.child(if s.file_open.is_some() {
         crate::code_ui::panel(s)
     } else if s.ctx_open {
@@ -55,6 +65,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         body = body.child(spike_panel(s));
     }
     let mut frame = col().key("root").w_full().h_full().fill(t.bg).child(body);
+    if narrow {
+        frame = frame.child(sidebar_sheet(s, shown));
+    }
     if s.overlay {
         frame = frame.child(overlay(s, cx));
     }
@@ -75,6 +88,29 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     }
     crate::toasts::stack(s, &mut layer);
     rune_kit::root(frame, layer)
+}
+
+/// The sidebar as a sheet over the chat in a narrow window: a scrim that closes it, and the sidebar sliding in from the left
+/// on the same spring the rest of the shell uses. Closed, it waits just off the edge, out of every hit test and tab order.
+fn sidebar_sheet(s: &State, shown: bool) -> El {
+    let t = &s.theme;
+    let mut sheet = el().key("sidebar-sheet").absolute(0.0, 0.0).w(SIDEBAR_W).h_full().offset(if shown { 0.0 } else { -(SIDEBAR_W + 8.0) }, 0.0).motion(theme::SPRING);
+    if shown {
+        sheet = sheet.child(crate::sidebar_ui::sidebar(s)).clip_rounded(0.0);
+    }
+    let mut layer = el().key("sidebar-layer").absolute(0.0, 0.0).w_full().h_full();
+    if shown {
+        layer = layer.child(
+            el()
+                .key("sidebar-scrim")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.4))
+                .on_press(|s: &mut State| s.sidebar_pref = Some(false)),
+        );
+    }
+    layer.child(sheet)
 }
 
 /// The chat column's width: the window less the sidebar and whatever sits on the right (a work pane, the context
@@ -352,6 +388,7 @@ fn chat_header(s: &State) -> El {
         .px(12.0)
         .gap(8.0)
         .center_y()
+        .child(icon_button("sidebar-toggle", icons::SIDEBAR, "Sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()))
         .child(crumb)
         .child(el().grow(1.0))
         .child(review)
