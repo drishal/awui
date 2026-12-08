@@ -198,7 +198,7 @@ fn body(s: &State) -> El {
         for (i, h) in list.iter().enumerate() {
             let id = h.get("harnessId").and_then(Value::as_str).unwrap_or("?");
             let tt = h.get("totals").unwrap_or(&Value::Null);
-            card = card.child(bar_row(t, format!("harness-{i}"), crate::live::harness_name(id).to_string(), (tokens(tt) / top) as f32, harness_hue(t, id), short_tokens(tokens(tt)), dollars(num(tt, "cost"), priced(tt))));
+            card = card.child(bar_row(t, format!("harness-{i}"), crate::inbox::harness_name(id).to_string(), (tokens(tt) / top) as f32, harness_hue(t, id), short_tokens(tokens(tt)), dollars(num(tt, "cost"), priced(tt))));
         }
         column = column.child(section_title(t, "Harnesses")).child(card);
     }
@@ -236,7 +236,7 @@ fn body(s: &State) -> El {
         column = column.child(section_title(t, "Chats that used the most")).child(card);
     }
     if let Some(unreadable) = report.get("unreadable").and_then(Value::as_array).filter(|l| !l.is_empty()) {
-        let names: Vec<_> = unreadable.iter().filter_map(Value::as_str).map(crate::live::harness_name).collect();
+        let names: Vec<_> = unreadable.iter().filter_map(Value::as_str).map(crate::inbox::harness_name).collect();
         column = column.child(text(format!("{} keep no session files, so their use is not counted.", names.join(", "))).font(theme::label()).color(t.muted).wrap());
     }
     column

@@ -11,14 +11,13 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::live;
 
 use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Side, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
 
 use crate::effort;
 use crate::model::RunState;
-use crate::feed::{self, Block, DiffKind, DiffLine, GROUPS, Message, Part, RowState, SidebarItem};
+use crate::feed::{self, Block, DiffKind, DiffLine, Message, Part, RowState};
 use crate::theme::{self, Theme};
 use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, SCROLL_AT_MS, State, millis_now, pulse};
 
@@ -479,12 +478,11 @@ fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
     body
 }
 
-/// The harness the screen's chat runs, as the chip beside its state names it: the row's own
-/// harness when a server is read, and the demo's `pi` otherwise.
+/// The harness the screen's chat runs, as people read it: the open row's when a server is read, the demo's Pi otherwise.
 fn harness_label(s: &State) -> &str {
-    match (s.live.is_some(), s.rows.first()) {
-        (true, Some(row)) => crate::live::harness_name(row.harness),
-        _ => "pi",
+    match (s.base.is_some(), s.open_row.and_then(|i| s.rows.get(i))) {
+        (true, Some(row)) => crate::inbox::harness_name(&row.harness),
+        _ => "Pi",
     }
 }
 
@@ -629,7 +627,7 @@ const START_EXAMPLES: [&str; 3] = [
 fn start_screen(s: &State) -> El {
     let t = &s.theme;
     let name = harness_label(s);
-    let heading = if s.live.is_some() && name == "awui" {
+    let heading = if s.base.is_some() && name == "Awui" {
         "Ask anything".to_string()
     } else {
         format!("What should {name} work on?")
@@ -1493,23 +1491,9 @@ pub(crate) fn approvals_card(s: &State) -> El {
     card
 }
 
-/// Approve or deny one request. A live request is answered on the server, and the row stays
-/// until the stream says the request is settled; the demo's own rows just leave.
-fn answer(s: &mut State, id: u32, approve: bool) {
-    let live = s
-        .approvals
-        .iter()
-        .find(|a| a.id == id)
-        .and_then(|a| a.live.clone());
-    if let Some((request_id, approved, denied)) = live {
-        if let Some((base, chat_id)) = s.live.clone() {
-            let body = if approve { approved } else { denied };
-            match live::answer(&base, &chat_id, &request_id, &body) {
-                Ok(()) => {}
-                Err(error) => eprintln!("awui: answer {request_id}: {error}"),
-            }
-        }
-    }
+/// Approve or deny one of the demo's requests: it just leaves. A server's requests are answered from the request card,
+/// through the chat's session.
+fn answer(s: &mut State, id: u32, _approve: bool) {
     s.approvals.retain(|x| x.id != id);
 }
 

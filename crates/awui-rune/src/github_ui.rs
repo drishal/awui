@@ -587,7 +587,7 @@ fn stack_card(s: &State, view: &PrStackView) -> El {
 /// description. While it writes the button says so; a harness that cannot open read-only is offered dimmed, as the web's is.
 fn write_button(s: &State) -> El {
     let facts = chat_facts(s);
-    let agent = crate::live::harness_name(&facts.harness_id);
+    let agent = crate::inbox::harness_name(&facts.harness_id);
     let writing = s.github.pr_busy == Some("draft");
     if writing {
         // While it writes, the same button stops it (the web's "Writing… ■"): the turning rays say it is working, the
@@ -639,7 +639,7 @@ fn watch_card(s: &State, view: &PrWatchView, failing: usize) -> El {
     }
     body = body.child(actions);
     if failing > 0 && g.repair_open {
-        let agent = crate::live::harness_name(&facts.harness_id);
+        let agent = crate::inbox::harness_name(&facts.harness_id);
         let offer = awui_view::pr::PrRepairView::default().offer_description(agent);
         let starting = g.pr_busy == Some("repair");
         body = body.child(

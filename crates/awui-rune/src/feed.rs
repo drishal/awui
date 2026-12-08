@@ -25,8 +25,8 @@ pub struct Row {
     pub subtitle: String,
     pub time: String,
     pub state: RowState,
-    /// The harness that owns the session, short as a sidebar mark.
-    pub harness: &'static str,
+    /// The harness that owns the session, by its id.
+    pub harness: String,
     /// The server's session id, and the chat that is live for it (empty in the invented inbox).
     pub id: String,
     pub live_chat: Option<String>,
@@ -81,7 +81,7 @@ pub fn inbox(count: usize) -> Vec<Row> {
                 subtitle: subject.to_string(),
                 time: AGE[((h >> 19) % 10) as usize].to_string(),
                 state,
-                harness,
+                harness: harness.to_string(),
                 id: String::new(),
                 live_chat: None,
                 workspace: String::new(),
@@ -105,50 +105,6 @@ pub enum DiffKind {
 pub struct DiffLine {
     pub kind: DiffKind,
     pub text: &'static str,
-}
-
-/// The sidebar's three groups, in the order they are listed: what is live, what finished, what sleeps.
-pub const GROUPS: [&str; 3] = ["Needs you", "Today", "Earlier"];
-
-/// Which group a row belongs to: what needs the person first (the inbox rule), then the day's work,
-/// then what is older. A running session is still today's work, so it sits in "Today" and says
-/// "Working" at its end.
-pub fn group_of(row: &Row) -> usize {
-    if row.state == RowState::Asking {
-        return 0;
-    }
-    let t = row.time.as_str();
-    if t == "now" || t.ends_with('m') || t.ends_with('h') || row.state == RowState::Working {
-        1
-    } else {
-        2
-    }
-}
-
-/// One item of the sidebar's list: a group's head, or one session by its inbox index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SidebarItem {
-    GroupHead { group: usize, count: usize },
-    Session(usize),
-}
-
-/// The sidebar's list: three folded groups over the same 300 rows, so the heads scroll with their
-/// sessions and the list stays one virtual list.
-pub fn sidebar_items(rows: &[Row], folded: [bool; 3]) -> Vec<SidebarItem> {
-    let mut items = Vec::with_capacity(rows.len() + GROUPS.len());
-    for group in 0..GROUPS.len() {
-        let count = rows.iter().filter(|r| group_of(r) == group).count();
-        items.push(SidebarItem::GroupHead { group, count });
-        if folded.get(group).copied().unwrap_or(false) {
-            continue;
-        }
-        for (i, r) in rows.iter().enumerate() {
-            if group_of(r) == group {
-                items.push(SidebarItem::Session(i));
-            }
-        }
-    }
-    items
 }
 
 /// The diff a tool card returns: the composer's blur gate, one line removed and two added.
@@ -783,40 +739,6 @@ mod tests {
             }
         }
         assert_eq!(parts.concat(), src, "byte for byte");
-    }
-
-    #[test]
-    fn the_sidebar_lists_three_groups_and_folds_one_away() {
-        let rows = inbox(300);
-        let items = sidebar_items(&rows, [false; 3]);
-        // Three heads plus every session.
-        assert_eq!(items.len(), 300 + 3);
-        let counts: Vec<usize> = items
-            .iter()
-            .filter_map(|i| match i {
-                SidebarItem::GroupHead { count, .. } => Some(*count),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(counts[0], 1, "only the one asking row needs the person; running rows are today's work");
-        assert_eq!(counts.iter().sum::<usize>(), 300);
-        // Folding the first group keeps its head and drops its sessions.
-        let folded = sidebar_items(&rows, [true, false, false]);
-        assert_eq!(folded.len(), items.len() - counts[0]);
-        assert!(matches!(folded[0], SidebarItem::GroupHead { group: 0, count: 1 }));
-        assert!(matches!(folded[1], SidebarItem::GroupHead { group: 1, .. }), "the next head follows its own");
-        // Every session appears exactly once, in its own group.
-        let shown: Vec<usize> = items
-            .iter()
-            .filter_map(|i| match i {
-                SidebarItem::Session(i) => Some(*i),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(shown.len(), 300);
-        let mut sorted = shown.clone();
-        sorted.sort_unstable();
-        assert_eq!(sorted, (0..300).collect::<Vec<_>>(), "every session is listed once");
     }
 
     #[test]

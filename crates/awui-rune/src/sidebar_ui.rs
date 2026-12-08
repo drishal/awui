@@ -1,6 +1,6 @@
 //! The left column: the inbox as `unified-navigation.css` draws it. A header (the agent, new chat,
-//! collapse), the search field with its view menu, then one virtual list of section heads ("Needs you",
-//! "Today", "Earlier") and session rows, and the footer.
+//! collapse), the search field with its view menu, then one virtual list of section heads (the web's unified inbox:
+//! Pinned, Needs you, Working, Done, Idle, Snoozed; `inbox.rs`) and session rows, and the footer.
 //!
 //! A row is two lines: the title at 14 / 500, and under it the project's badge (a letter on a hue the
 //! name picks), the project, and at the end the age, or the state when it is not idle: a turning mark
@@ -10,7 +10,8 @@
 use crate::icons::Glyph;
 use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
-use crate::feed::{GROUPS, RowState, SidebarItem};
+use crate::feed::RowState;
+use crate::inbox::{SECTIONS, Section, SidebarItem};
 use crate::theme::{self, Theme};
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
 use crate::State;
@@ -155,13 +156,15 @@ fn agent_chip(t: &Theme) -> El {
         .child(icon("agent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
 }
 
-/// A section's head: "Needs you" wears a warning mark, the others a quiet label; the count sits at the end.
+/// A section's head: its mark and name (Needs you's in the warning colour and full text, the others quiet), and the count at
+/// the end.
 /// Pressing it folds the section, by pointer or by Enter/Space while the roving group has the keyboard.
 fn section_head(s: &State, i: usize, group: usize, count: usize) -> El {
     let t = &s.theme;
-    let name = GROUPS.get(group).copied().unwrap_or("Sessions");
+    let section = SECTIONS.get(group).copied().unwrap_or(Section::Idle);
+    let name = section.label();
     let folded = s.folded.get(group).copied().unwrap_or(false);
-    let needs = group == 0;
+    let needs = section == Section::Needs;
     let mut r = row()
         .key(format!("group-{i}"))
         .w_full()
@@ -177,9 +180,7 @@ fn section_head(s: &State, i: usize, group: usize, count: usize) -> El {
         // its keyboard focus as a fill; a ring would be clipped to the head's edges by the scroller.
         .focus_fill(t.active())
         .no_focus_ring();
-    if needs {
-        r = r.child(icon("needs", icons::WARNING, 14.0, t.warn));
-    }
+    r = r.child(icon("section-mark", section.glyph(), 14.0, if needs { t.warn } else { t.muted }));
     r.child(text(name).font(theme::heading()).color(if needs { t.text } else { t.text_2 }))
         .child(el().grow(1.0))
         .child(text(format!("{count}")).font(theme::label()).color(t.muted))

@@ -28,7 +28,7 @@ mod terminal_ui;
 mod sidebar_ui;
 mod find;
 mod code_ui;
-mod live;
+mod inbox;
 mod feed;
 mod frames;
 mod icons;
@@ -55,6 +55,11 @@ static SCROLL_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// How far the transcript is from its end, in points (an `f32`'s bits): the scroll handler has no state, so it leaves this for the tick.
 static FROM_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The wall clock in epoch ms: the inbox's ages and snoozes are read against it.
+fn wall_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
+}
+
 fn millis_now() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
@@ -70,8 +75,6 @@ struct Approval {
     id: u32,
     title: String,
     detail: String,
-    /// Set when the request came from a server: its id and the two bodies the buttons post.
-    live: Option<(String, String, String)>,
 }
 
 /// A prompt in the queue.
@@ -122,9 +125,6 @@ struct State {
     working: bool,
     /// Background notices, newest in front.
     toasts: toasts::Stack,
-    /// Set by `--live`: the server this screen reads and the one chat it draws, so a send
-    /// goes to the real chat instead of the demo's own stream.
-    live: Option<(String, String)>,
     /// The open chats the tab strip names: the server's sessions when live, the demo's own
     /// three otherwise.
     tabs: Vec<String>,
@@ -133,7 +133,7 @@ struct State {
     /// The session id behind each tab, so a refreshed list finds its rows again.
     tab_ids: Vec<String>,
     /// The sidebar's refresh: a thread reads the listing every few seconds and sends it here.
-    rows_rx: Option<std::sync::mpsc::Receiver<(Vec<feed::Row>, Option<String>)>>,
+    rows_rx: Option<std::sync::mpsc::Receiver<awui_view::session_groups::SessionsOverview>>,
     /// Second launches of the desktop app (`desktop.rs`), and whether the window is in front (notifications wait for it not to be).
     activations: Option<std::sync::mpsc::Receiver<awui_desktop::single_instance::Activation>>,
     /// The tray's menu picks (`desktop::TRAY_ACTS`), taken on the first poll: the tray starts after the state.
@@ -141,9 +141,6 @@ struct State {
     pub window_focused: bool,
     /// config.yml's `status_place` (the bootstrap's `ui.statusPlace`, then whatever Settings saves): where the status stack sits.
     pub status_place: awui_api::StatusPlace,
-    /// The live chat's event stream, when `--live` opened one: the transcript follows the
-    /// server instead of the demo's own clock.
-    stream: Option<live::Stream>,
     /// The open chat on a real server: its record, its stream and its sends (`--live`).
     session: Option<session::Session>,
     /// The server's address under `--live`, and the sidebar row whose chat is open.
@@ -215,9 +212,10 @@ struct State {
     project_files: Option<Vec<String>>,
     files_rx: Option<std::sync::mpsc::Receiver<(u64, Option<Vec<String>>)>>,
     files_request: u64,
-    /// The sidebar's three session groups, folded by their own heads, and the list they make.
-    folded: [bool; 3],
-    items: Vec<feed::SidebarItem>,
+    /// The sidebar's inbox (`inbox.rs`): its sections, each folded by its own head, and the list they make.
+    inbox: inbox::Inbox,
+    folded: [bool; 6],
+    items: Vec<inbox::SidebarItem>,
     /// Which of the demo's open tabs is shown.
     active_tab: usize,
     /// The liquid bar's fill target (springs to it), and when it steps.
@@ -295,15 +293,16 @@ impl State {
         let mut draft = TextEdit::new("");
         draft.focused = true;
         let effort = effort::initial_state(EFFORT_STOPS[2], &EFFORT_STOPS);
-        let rows = feed::inbox(300);
-        let folded = [false; 3];
+        // The demo's invented inbox goes through the same overview path a server's listing does.
+        let demo = inbox::inbox(&inbox::demo_overview(&feed::inbox(300), wall_ms()), wall_ms());
+        let rows = demo.rows.clone();
+        let folded = inbox::initial_folds();
         State {
             theme,
             kit,
-            items: feed::sidebar_items(&rows, folded),
+            items: inbox::items(&demo, &folded),
+            inbox: demo,
             rows,
-            live: None,
-            stream: None,
             tabs: vec![
                 "Rewrite the sidebar filters".to_string(),
                 "Gate the composer blur".to_string(),
@@ -1288,14 +1287,17 @@ impl State {
 
     /// Take a fresh listing: rows and groups are redrawn, and the open chat, the tabs and the highlighted row are found
     /// again by id, so a list that reorders under the pointer never moves what is open.
-    fn apply_listing(&mut self, rows: Vec<feed::Row>) {
+    fn apply_listing(&mut self, overview: &awui_view::session_groups::SessionsOverview) {
+        let listed = inbox::inbox(overview, wall_ms());
+        let rows = listed.rows.clone();
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
         let open_id = self.open_row.and_then(|i| self.rows.get(i)).map(|r| r.id.clone());
         if DESKTOP.load(Ordering::Relaxed) && !self.window_focused {
             desktop::notify(desktop::alerts(&self.rows, &rows));
         }
         self.rows = rows;
-        self.items = feed::sidebar_items(&self.rows, self.folded);
+        self.items = inbox::items(&listed, &self.folded);
+        self.inbox = listed;
         let find = |rows: &[feed::Row], id: &str| rows.iter().position(|r| !id.is_empty() && r.id == id);
         self.open_row = open_chat
             .as_deref()
@@ -1489,7 +1491,7 @@ impl State {
         if let Some(folded) = self.folded.get_mut(group) {
             *folded = !*folded;
         }
-        self.items = feed::sidebar_items(&self.rows, self.folded);
+        self.items = inbox::items(&self.inbox, &self.folded);
     }
 
     /// The glass gate: no blur while a run streams or a scroll is settling (600 ms), as
@@ -1528,8 +1530,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         while let Ok(list) = rx.try_recv() {
             latest = Some(list);
         }
-        if let Some((rows, _)) = latest {
-            s.apply_listing(rows);
+        if let Some(overview) = latest {
+            s.apply_listing(&overview);
             changed = true;
         }
     }
@@ -2582,14 +2584,12 @@ fn start_state() -> State {
     // The first view backed by a real server: the sidebar's rows come from `--live`, and a
     // failure leaves the invented inbox in place with the reason on stderr, never a blank list.
     if let Some(Some(base)) = LIVE.get() {
-        match live::sessions(base) {
-            Ok((rows, live_chat)) => {
-                eprintln!("awui: --live {base}: {} sessions", rows.len());
-                s.live = live_chat.clone().map(|chat| (base.clone(), chat));
+        match inbox::fetch(base) {
+            Ok(overview) => {
+                eprintln!("awui: --live {base}: {} sessions", overview.sessions.len());
                 s.tabs = Vec::new();
-                s.items = feed::sidebar_items(&rows, s.folded);
-                s.rows = rows;
                 s.base = Some(base.clone());
+                s.apply_listing(&overview);
                 if let Some(place) = awui_client::Client::new(base.as_str())
                     .and_then(|c| c.bootstrap())
                     .ok()
@@ -2604,8 +2604,8 @@ fn start_state() -> State {
                 std::thread::spawn(move || {
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(4));
-                        if let Ok(list) = live::sessions(&url) {
-                            if tx.send(list).is_err() {
+                        if let Ok(overview) = inbox::fetch(&url) {
+                            if tx.send(overview).is_err() {
                                 break;
                             }
                         }
@@ -2691,9 +2691,9 @@ fn bench_request(args: &[String]) -> Option<f64> {
 /// The approval stack's three cards, used at start and by the reset button.
 fn demo_approvals() -> Vec<Approval> {
     vec![
-        Approval { id: 1, title: "Run the test suite".into(), detail: "npm test · 1 212 tests, 4 workers".into(), live: None },
-        Approval { id: 2, title: "Write thread.ts".into(), detail: "outside the project root: /tmp/scratch".into(), live: None },
-        Approval { id: 3, title: "Push the branch".into(), detail: "git push origin rust-spike-rune".into(), live: None },
+        Approval { id: 1, title: "Run the test suite".into(), detail: "npm test · 1 212 tests, 4 workers".into() },
+        Approval { id: 2, title: "Write thread.ts".into(), detail: "outside the project root: /tmp/scratch".into() },
+        Approval { id: 3, title: "Push the branch".into(), detail: "git push origin rust-spike-rune".into() },
     ]
 }
 
