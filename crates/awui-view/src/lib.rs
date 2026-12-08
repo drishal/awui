@@ -76,3 +76,5 @@ pub mod worktree_seed;
 pub mod instance_draft;
 
 pub mod acp_agent_rows;
+
+pub mod acp_add_flow;
