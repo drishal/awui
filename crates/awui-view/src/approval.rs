@@ -1,0 +1,98 @@
+//! `src/shared/approval.ts`: the exact requests a plain approval card can answer, and their Approve/Deny answers.
+//! The wire types belong to `awui-api`; this module only applies the shared rule to them.
+
+use awui_client::{InteractionAnswer, InteractionRequest};
+use serde::{Deserialize, Serialize};
+
+pub const DENIED_NO_ANSWER_PREFIX: &str = "denied: no answer in";
+
+/// A confirmation, or a choice containing exactly Approve and Deny (case-insensitive).
+pub fn is_approval(request: &InteractionRequest) -> bool {
+    if request.kind == "confirm" { return true; }
+    let options: Vec<String> = request.options.iter().map(|option| option.to_lowercase()).collect();
+    request.kind == "select" && options.len() == 2 && options.iter().any(|option| option == "approve") && options.iter().any(|option| option == "deny")
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalAnswers {
+    pub approve: InteractionAnswer,
+    pub deny: InteractionAnswer,
+}
+
+/// Preserve each select option's original spelling in its answer, not the normalized spelling used to recognize it.
+pub fn approval_answers(request: &InteractionRequest) -> Option<ApprovalAnswers> {
+    if !is_approval(request) { return None; }
+    if request.kind == "confirm" {
+        return Some(ApprovalAnswers { approve: InteractionAnswer::Confirm { confirmed: true }, deny: InteractionAnswer::Confirm { confirmed: false } });
+    }
+    let approve = request.options.iter().find(|option| option.to_lowercase() == "approve").cloned().unwrap_or_else(|| "Approve".into());
+    let deny = request.options.iter().find(|option| option.to_lowercase() == "deny").cloned().unwrap_or_else(|| "Deny".into());
+    Some(ApprovalAnswers { approve: InteractionAnswer::Select { value: approve }, deny: InteractionAnswer::Select { value: deny } })
+}
+
+/// The configured wait in whole minutes; sub-minute and expired timeouts still say one minute.
+pub fn approval_timeout_reason(request: &InteractionRequest) -> Option<String> {
+    if !is_approval(request) { return None; }
+    let expires_at = request.expires_at?;
+    let minutes = crate::words::js_round((expires_at - request.created_at) as f64 / 60_000.0).max(1.0);
+    Some(format!("{DENIED_NO_ANSWER_PREFIX} {minutes} min"))
+}
+
+/// Only the request's explicit Deny answer is a denial; cancellation and other answers are not.
+pub fn is_denial(request: &InteractionRequest, answer: &InteractionAnswer) -> bool {
+    let Some(answers) = approval_answers(request) else { return false; };
+    match answer {
+        InteractionAnswer::Confirm { confirmed } => matches!(answers.deny, InteractionAnswer::Confirm { .. }) && !confirmed,
+        InteractionAnswer::Select { value } => matches!(answers.deny, InteractionAnswer::Select { value: ref deny } if value == deny),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn request(kind: &str, options: &[&str]) -> InteractionRequest {
+        InteractionRequest {
+            id: "r".into(), kind: kind.into(), title: "Allow?".into(), message: None, options: options.iter().map(|s| (*s).into()).collect(),
+            option_details: vec![], placeholder: None, prefill: None, secret: None, expires_at: None, created_at: 0, extra: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn knows_an_approval_from_another_question() {
+        assert_eq!(approval_answers(&request("select", &["Approve", "Deny"])).unwrap().approve, InteractionAnswer::Select { value: "Approve".into() });
+        assert_eq!(approval_answers(&request("select", &["A", "B", "C"])), None);
+        assert_eq!(approval_answers(&request("input", &[])), None);
+        assert_eq!(approval_answers(&request("select", &["Approve", "Approve"])), None);
+    }
+
+    #[test]
+    fn confirmation_sends_true_or_false_not_select_options() {
+        let request = request("confirm", &[]);
+        assert!(is_approval(&request));
+        assert_eq!(approval_answers(&request), Some(ApprovalAnswers { approve: InteractionAnswer::Confirm { confirmed: true }, deny: InteractionAnswer::Confirm { confirmed: false } }));
+        assert!(is_denial(&request, &InteractionAnswer::Confirm { confirmed: false }));
+        assert!(!is_denial(&request, &InteractionAnswer::Confirm { confirmed: true }));
+        assert!(!is_denial(&request, &InteractionAnswer::Cancel));
+    }
+
+    #[test]
+    fn select_recognition_is_case_insensitive_but_answers_keep_original_options() {
+        let request = request("select", &["DENY", "Approve"]);
+        let answers = approval_answers(&request).unwrap();
+        assert_eq!(answers.deny, InteractionAnswer::Select { value: "DENY".into() });
+        assert!(is_denial(&request, &InteractionAnswer::Select { value: "DENY".into() }));
+        assert!(!is_denial(&request, &InteractionAnswer::Select { value: "deny".into() }));
+    }
+
+    #[test]
+    fn timeouts_round_whole_minutes_with_a_one_minute_floor() {
+        let timed = InteractionRequest { expires_at: Some(30_000), ..request("confirm", &[]) };
+        assert_eq!(approval_timeout_reason(&timed).as_deref(), Some("denied: no answer in 1 min"));
+        let timed = InteractionRequest { expires_at: Some(600_000), ..timed };
+        assert_eq!(approval_timeout_reason(&timed).as_deref(), Some("denied: no answer in 10 min"));
+        assert_eq!(approval_timeout_reason(&request("confirm", &[])), None);
+    }
+}
