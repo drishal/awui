@@ -5,6 +5,7 @@
 
 pub mod tabs;
 pub mod tab_order;
+pub mod team;
 pub mod breakdown;
 pub mod dashboard;
 pub mod context_panel;

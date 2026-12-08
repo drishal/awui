@@ -30,8 +30,27 @@ pub struct BotProfile {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
+    /// Team's profile fields are optional here so the sidebar's smaller payload stays unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatcher: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<i64>,
+    /// Protocol and audit fields Team passes back to its caller unchanged.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
-
 /// A herdr pane's live state, kept as its wire word for forward compatibility.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
