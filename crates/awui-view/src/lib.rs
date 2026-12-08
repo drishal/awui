@@ -52,6 +52,8 @@ pub mod todo_tree;
 pub mod stream_tail;
 pub mod script_output;
 pub mod prompt_blanks;
+pub mod output_facts;
+pub mod tool_row;
 pub mod tool_kinds;
 pub mod job_progress;
 pub mod jobs;
