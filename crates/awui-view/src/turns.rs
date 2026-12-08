@@ -404,7 +404,7 @@ fn is_approval(request: &InteractionRequest) -> bool {
 }
 
 /// Plan and todo calls use the same progressively updated checklist stretch in the fold, not one row per update.
-fn is_plan_call(name: &str, has_plan: bool) -> bool {
+pub(crate) fn is_plan_call(name: &str, has_plan: bool) -> bool {
     if has_plan { return true; }
     let lower = name.to_lowercase();
     lower.contains("todo")
