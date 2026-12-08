@@ -16,14 +16,19 @@ use crate::theme::{self, Theme};
 use crate::ui::{self, CHAT_COL, icon, icons};
 use crate::State;
 
-/// The fade above the dock's first card, in points (the mockup's 44 px of scrim).
-pub const SCRIM_H: f32 = 44.0;
+/// The strip above the dock's first card, in points: the page's colour, fading out over its top `FADE_H`. The "Scroll to end"
+/// pill sits in the solid part, so no line of the transcript ever shows through it or crosses it.
+pub const SCRIM_H: f32 = 60.0;
+pub const FADE_H: f32 = 18.0;
 
 /// The whole dock: stack, request cards, composer.
 pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     // The dock floats over the transcript: its own face is a scrim that is the page's colour from the bottom up to a
     // third of the way and then fades out, so a line of text slides under the card and is gone before the card's top edge.
     let bg = s.theme.bg;
+    // Angle 0 runs bottom to top, so the solid part ends `FADE_H` below the dock's top edge (last frame's height).
+    let dock_h = rune::memo::layout_with("dock", |r| r[3]).unwrap_or(150.0).max(SCRIM_H + 1.0);
+    let solid = 1.0 - FADE_H / dock_h;
     let mut dock = col()
         .key("dock")
         .w_full()
@@ -31,7 +36,7 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
         .pb(14.0)
         .pt(SCRIM_H)
         .items_center()
-        .linear_gradient(0.0, [(0.0, bg), (0.62, bg), (1.0, bg.alpha(0.0))]);
+        .linear_gradient(0.0, [(0.0, bg), (solid, bg), (1.0, bg.alpha(0.0))]);
     for r in &s.requests {
         dock = dock.child(crate::chat_ui::request_card(s, r)).child(el().h(8.0));
     }

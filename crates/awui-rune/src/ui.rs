@@ -229,7 +229,7 @@ fn end_pill(s: &State, y: f32) -> El {
 }
 
 /// What the dock is assumed to measure until the first layout has told us (the composer with nothing above it).
-const DOCK_H_GUESS: f32 = 150.0;
+const DOCK_H_GUESS: f32 = 166.0;
 
 /// The transcript and the composer over it: the composer's dock floats at the stage's bottom edge and the text scrolls under its
 /// scrim, so the reading height is the whole stage. The transcript ends in a spacer as tall as the dock so the last line can
@@ -245,7 +245,7 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
         stage = stage.child(find);
     }
     if s.scrolled_up {
-        stage = stage.child(end_pill(s, top + crate::composer_ui::SCRIM_H - 36.0));
+        stage = stage.child(end_pill(s, top + crate::composer_ui::FADE_H));
     }
     stage
 }
