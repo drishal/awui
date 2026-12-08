@@ -38,6 +38,11 @@ pub fn set_model(chat_id: &str, model: &str, thinking_level: Option<&str>) -> Re
 pub fn rename(chat_id: &str, title: &str) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/rename", path_segment(chat_id)), &json!({ "name": title }))
 }
+/// Compact only while the chat is idle; the server answers 202 and 409 `busy` otherwise. Instructions steer what to keep.
+pub fn compact(chat_id: &str, instructions: Option<&str>) -> Result<Req, ApiError> {
+    let body = match instructions { Some(text) if !text.trim().is_empty() => json!({ "instructions": text }), _ => json!({}) };
+    Req::json(Method::Post, format!("/api/chats/{}/compact", path_segment(chat_id)), &body)
+}
 pub fn close(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/dispose", path_segment(chat_id)), &json!({})) }
 /// Project-relative source paths for a file picker, bounded by the server's own file query.
 pub fn project_files(workspace_id: &str, query: &str) -> Req { Req::get(format!("/api/workspaces/{}/files", path_segment(workspace_id))).with_query("q", query) }
@@ -131,6 +136,14 @@ mod tests {
         assert_eq!(terminal_resize("w", "t", 120, 40).unwrap().path, "/api/workspaces/w/terminal/t/resize");
         assert_eq!(terminal_events("w", "t").path, "/api/workspaces/w/terminal/t/events");
         assert_eq!(terminal_close("w", "t").unwrap().method, Method::Delete);
+    }
+
+    #[test]
+    fn compact_posts_to_the_chat_with_optional_instructions() {
+        let plain = compact("chat/1", None).unwrap();
+        assert_eq!((plain.method, plain.path.as_str(), plain.body.as_deref()), (Method::Post, "/api/chats/chat%2F1/compact", Some("{}")));
+        assert_eq!(compact("c", Some("  ")).unwrap().body.as_deref(), Some("{}"));
+        assert_eq!(compact("c", Some("keep the plan")).unwrap().body.as_deref(), Some(r#"{"instructions":"keep the plan"}"#));
     }
 
     #[test]

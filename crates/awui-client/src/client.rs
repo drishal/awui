@@ -321,6 +321,11 @@ impl Client {
         result.get("title").and_then(Value::as_str).map(str::to_string).ok_or_else(|| ClientError::Decode("rename response has no string title".into()))
     }
 
+    /// Ask an idle chat to compact its context. The harness does the work; the chat's own events report it.
+    pub fn compact(&self, chat_id: &str, instructions: Option<&str>) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::compact(chat_id, instructions)?, None))
+    }
+
     /// Close a live chat without altering its harness session record.
     pub fn close(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::close(chat_id)?, None))

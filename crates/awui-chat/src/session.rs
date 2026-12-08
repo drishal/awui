@@ -92,6 +92,16 @@ impl Session {
         self.client.patch_config(&self.chat_id, &patch).map(|_| ()).map_err(|e| e.to_string())
     }
 
+    /// Rename the chat; the title the server kept (trimmed, bounded) comes back.
+    pub fn rename(&self, title: &str) -> Result<String, String> {
+        self.client.rename(&self.chat_id, title).map_err(|e| e.to_string())
+    }
+
+    /// Compact the chat's context. Only while idle: the server refuses a busy chat in its own words.
+    pub fn compact(&self) -> Result<(), String> {
+        self.client.compact(&self.chat_id, None).map_err(|e| e.to_string())
+    }
+
     pub fn stop(&self) -> Result<(), String> {
         self.client.stop(&self.chat_id).map_err(|e| e.to_string())
     }
