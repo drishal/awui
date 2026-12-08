@@ -94,6 +94,12 @@ struct State {
     /// The open chats the tab strip names: the server's sessions when live, the demo's own
     /// three otherwise.
     tabs: Vec<String>,
+    /// Under `--live`, the sidebar row each tab shows (parallel to `tabs`).
+    tab_rows: Vec<usize>,
+    /// The session id behind each tab, so a refreshed list finds its rows again.
+    tab_ids: Vec<String>,
+    /// The sidebar's refresh: a thread reads the listing every few seconds and sends it here.
+    rows_rx: Option<std::sync::mpsc::Receiver<(Vec<feed::Row>, Option<String>)>>,
     /// The live chat's event stream, when `--live` opened one: the transcript follows the
     /// server instead of the demo's own clock.
     stream: Option<live::Stream>,
@@ -202,6 +208,9 @@ impl State {
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
             folded,
             active_tab: 0,
+            tab_rows: Vec::new(),
+            tab_ids: Vec::new(),
+            rows_rx: None,
             progress: 0.12,
             progress_up: true,
             progress_at: 0.0,
@@ -354,6 +363,69 @@ impl State {
         self.working = folded.working;
     }
 
+    /// Take a fresh listing: rows and groups are redrawn, and the open chat, the tabs and the highlighted row are found
+    /// again by id, so a list that reorders under the pointer never moves what is open.
+    fn apply_listing(&mut self, rows: Vec<feed::Row>) {
+        let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
+        let open_id = self.open_row.and_then(|i| self.rows.get(i)).map(|r| r.id.clone());
+        self.rows = rows;
+        self.items = feed::sidebar_items(&self.rows, self.folded);
+        let find = |rows: &[feed::Row], id: &str| rows.iter().position(|r| !id.is_empty() && r.id == id);
+        self.open_row = open_chat
+            .as_deref()
+            .and_then(|chat| self.rows.iter().position(|r| r.live_chat.as_deref() == Some(chat)))
+            .or_else(|| open_id.as_deref().and_then(|id| find(&self.rows, id)));
+        // A chat that just started has no tab yet: its row arrives with the listing, and it takes one then.
+        if let Some(at) = self.open_row {
+            let id = self.rows[at].id.clone();
+            if !self.tab_ids.contains(&id) && !id.is_empty() {
+                self.tab_ids.push(id);
+            }
+        }
+        let mut rows_for_tabs = Vec::new();
+        let mut ids = Vec::new();
+        for id in &self.tab_ids {
+            if let Some(at) = find(&self.rows, id) {
+                rows_for_tabs.push(at);
+                ids.push(id.clone());
+            }
+        }
+        self.tab_rows = rows_for_tabs;
+        self.tab_ids = ids;
+        self.tabs = self.tab_rows.iter().filter_map(|r| self.rows.get(*r).map(|row| row.title.clone())).collect();
+        self.active_tab = self.open_row.and_then(|o| self.tab_rows.iter().position(|r| *r == o)).unwrap_or(0);
+    }
+
+    /// Close a tab: the neighbour on its left takes the screen (or the right one at the edge); the last tab leaves
+    /// the start screen's empty chat.
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tab_rows.len() {
+            return;
+        }
+        let was_active = self.active_tab == i;
+        self.tab_rows.remove(i);
+        self.tab_ids.remove(i);
+        self.tabs.remove(i);
+        if self.tab_rows.is_empty() {
+            self.session = None;
+            self.open_row = None;
+            self.active_tab = 0;
+            self.turns.clear();
+            self.requests.clear();
+            self.todos.clear();
+            self.working = false;
+        } else if was_active {
+            let next = i.saturating_sub(1).min(self.tab_rows.len() - 1);
+            let row = self.tab_rows[next];
+            self.tab_rows.remove(next);
+            self.tab_ids.remove(next);
+            self.tabs.remove(next);
+            self.open_row(row);
+        } else if self.active_tab > i {
+            self.active_tab -= 1;
+        }
+    }
+
     /// Start a chat in the project the open row belongs to (the first project when none is open).
     fn new_chat(&mut self) {
         let Some(base) = self.base.clone() else { return };
@@ -385,6 +457,12 @@ impl State {
             Ok(opened) => {
                 self.session = Some(opened);
                 self.open_row = Some(index);
+                if !self.tab_rows.contains(&index) {
+                    self.tab_rows.push(index);
+                }
+                self.tab_ids = self.tab_rows.iter().map(|r| self.rows.get(*r).map(|row| row.id.clone()).unwrap_or_default()).collect();
+                self.active_tab = self.tab_rows.iter().position(|r| *r == index).unwrap_or(0);
+                self.tabs = self.tab_rows.iter().filter_map(|r| self.rows.get(*r).map(|row| row.title.clone())).collect();
                 self.apply_session();
             }
             Err(error) => {
@@ -466,6 +544,22 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             let left = (s.player.next_turn_at - t).max(0.016);
             tx.wake_after(Duration::from_secs_f64(left));
         }
+    }
+
+    // The sidebar's refresh: only the newest listing matters.
+    if let Some(rx) = &s.rows_rx {
+        let mut latest = None;
+        while let Ok(list) = rx.try_recv() {
+            latest = Some(list);
+        }
+        if let Some((rows, _)) = latest {
+            s.apply_listing(rows);
+            changed = true;
+        }
+    }
+
+    if s.rows_rx.is_some() {
+        tx.wake_after(Duration::from_millis(500));
     }
 
     // A live chat: what the server sent since the last frame is folded into the record and drawn once.
@@ -776,13 +870,23 @@ fn start_state() -> State {
             Ok((rows, live_chat)) => {
                 eprintln!("awui: --live {base}: {} sessions", rows.len());
                 s.live = live_chat.clone().map(|chat| (base.clone(), chat));
-                let titles: Vec<String> = rows.iter().take(3).map(|row| row.title.clone()).collect();
-                if !titles.is_empty() {
-                    s.tabs = titles;
-                }
+                s.tabs = Vec::new();
                 s.items = feed::sidebar_items(&rows, s.folded);
                 s.rows = rows;
                 s.base = Some(base.clone());
+                let (tx, rx) = std::sync::mpsc::channel();
+                let url = base.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        if let Ok(list) = live::sessions(&url) {
+                            if tx.send(list).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                });
+                s.rows_rx = Some(rx);
                 // The newest live chat opens first, folded exactly as a streamed one is.
                 if let Some(at) = s.rows.iter().position(|r| r.live_chat.is_some()) {
                     s.open_row(at);

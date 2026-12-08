@@ -140,7 +140,7 @@ fn tab_strip(s: &State) -> El {
         if i > 0 {
             strip = strip.child(el().w(1.0).h(TAB_H).fill(t.hairline()));
         }
-        strip = strip.child(tab(s, i, title, i == 0));
+        strip = strip.child(tab(s, i, title, true));
     }
     col()
         .key("tab-strip-wrap")
@@ -156,7 +156,7 @@ fn tab_strip(s: &State) -> El {
                         .h(TAB_H)
                         .px(8.0)
                         .center_y()
-                        .child(icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t)),
+                        .child(icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t).on_press(|s: &mut State| s.new_chat())),
                 ),
         )
         .child(el().w_full().h(1.0).fill(t.hairline()))
@@ -179,12 +179,17 @@ fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
         .expanded(active)
         .fill(if active { t.bg } else { Color::TRANSPARENT })
         .hover(if active { t.bg } else { t.hover() })
-        .on_press(move |s: &mut State| s.active_tab = i)
+        .on_press(move |s: &mut State| match s.tab_rows.get(i).copied() {
+            Some(row) => s.open_row(row),
+            None => s.active_tab = i,
+        })
         .child(el().size(7.0, 7.0).radius(3.5).fill(if active { t.accent } else { t.muted.alpha(0.6) }))
         .child(text(title).font(theme::small()).color(if active { t.text } else { t.muted }).truncate())
         .child(el().grow(1.0));
     if close {
-        body = body.child(icon("tab-close", icons::X, 12.0, if active { t.muted } else { t.faint() }));
+        body = body.child(
+            icon_button(format!("tab-close-{i}"), icons::X, "Close tab", if active { t.muted } else { t.faint() }, t).on_press(move |s: &mut State| s.close_tab(i)),
+        );
     }
     if active {
         // The shown tab's accent underline, two pixels along its own bottom edge.
@@ -207,7 +212,7 @@ fn chat_header(s: &State) -> El {
     let t = &s.theme;
     // The header names the chat on screen: the active tab, which is the newest session when a
     // server is read. Its state is that session's, so the dot and the word agree with its row.
-    let title = s.tabs.first().map(String::as_str).unwrap_or("");
+    let title = s.tabs.get(s.active_tab).map(String::as_str).unwrap_or("");
     let state = s.run_state();
     let (dot, status) = match state {
         RunState::Working => (t.accent, "Working"),
