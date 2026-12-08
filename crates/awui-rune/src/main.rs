@@ -1494,7 +1494,7 @@ impl State {
 
     /// The glass gate: no blur while a run streams or a scroll is settling (600 ms), as
     /// `backdrop-live.ts` does.
-    fn blur_sigma(&self) -> f32 {
+    pub(crate) fn blur_sigma(&self) -> f32 {
         // A still page (`--no-stream`, or a paused run) never needs the gate: nothing moves.
         let moving = self.streaming() || (!self.player.no_stream && !self.player.paused && self.since_scroll() < 0.6);
         if moving { 0.0 } else { 6.0 }
