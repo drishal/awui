@@ -303,7 +303,7 @@ fn chat_header(s: &State) -> El {
         .child(review)
         .child(icon_button("files", icons::FILE, "Files", t.muted, t).on_press(|s: &mut State| s.toggle_file()))
         .child(icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t))
-        .child(icon_button("git", icons::BRANCH, "Git", t.muted, t))
+        .child(icon_button("git", icons::BRANCH, "GitHub", t.muted, t).on_press(|s: &mut State| s.toggle_github()))
         .child(icon_button("find", icons::SEARCH, "Find in chat", t.muted, t))
         .child(icon_button("more", icons::MORE, "More", t.muted, t))
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
@@ -446,7 +446,7 @@ fn transcript(s: &State) -> El {
     turns = turns.child(el().key("transcript-tail").w_full().h(8.0));
 
     if s.messages.is_empty() {
-        return el().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
+        return col().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
     }
     let old_prompts: Vec<String> = s.messages.iter().filter(|m| m.user).map(user_text).collect();
     let rail = old_prompts.len() >= RAIL_MIN_PROMPTS;
@@ -467,7 +467,7 @@ fn transcript(s: &State) -> El {
         .child(turns);
 
     if !rail {
-        return el().w_full().grow(1.0).min_h(0.0).items_center().child(scroll);
+        return col().w_full().grow(1.0).min_h(0.0).items_center().child(scroll);
     }
     // The rail sits outside the scroller, so it does not scroll away — the closest Rune has to
     // the web's absolutely placed rail in the conversation's right gutter. Centring the pair

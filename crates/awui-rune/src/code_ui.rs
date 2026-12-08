@@ -273,7 +273,7 @@ pub(crate) fn pane_width() -> f32 {
 
 /// The slot is exactly the pane's width, with an 8 px well around a 12 px card (a work card, not a modal);
 /// the body inside takes the card's inner width, which is the slot less the well and the hairline.
-fn frame(t: &Theme, body: El) -> El {
+pub(crate) fn frame(t: &Theme, body: El) -> El {
     el()
         .key("file-slot")
         .w(pane_width())
@@ -298,7 +298,11 @@ fn frame(t: &Theme, body: El) -> El {
 /// The viewer occupies the same work slot as the context panel, with a centred 12px card inside.
 pub(crate) fn panel(s: &State) -> El {
     let width = pane_width() - 18.0;
-    if matches!(s.file_open, Some(crate::FileOpen::Review)) { review_panel(s, width) } else { file_panel(s, width) }
+    match s.file_open {
+        Some(crate::FileOpen::Review) => review_panel(s, width),
+        Some(crate::FileOpen::Github) => crate::github_ui::panel(s, width),
+        _ => file_panel(s, width),
+    }
 }
 
 fn head(t: &Theme, title: &str, file: bool) -> El {

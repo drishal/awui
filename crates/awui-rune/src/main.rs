@@ -13,6 +13,7 @@ mod menus_ui;
 mod palette_ui;
 mod settings_ui;
 mod usage_ui;
+mod github_ui;
 mod sidebar_ui;
 mod find;
 mod code_ui;
@@ -86,6 +87,7 @@ struct FileRead {
 enum FileOpen {
     File(code_ui::FilePane),
     Review,
+    Github,
 }
 struct State {
     theme: Theme,
@@ -143,6 +145,8 @@ struct State {
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
     usage: usage_ui::UsageState,
+    github: github_ui::GithubState,
+    github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
     settings_rx: Option<std::sync::mpsc::Receiver<Result<Vec<settings_ui::AgentLine>, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
@@ -272,6 +276,8 @@ impl State {
             settings: settings_ui::SettingsState::default(),
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
             settings_rx: None,
+            github: github_ui::GithubState::default(),
+            github_rx: None,
             usage_rx: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
@@ -398,6 +404,66 @@ impl State {
             _ => return,
         };
         self.read_file(&path);
+    }
+
+    /// Open the GitHub pane in the work slot and read the project's status; a window with no server draws the sample.
+    fn open_github(&mut self) {
+        self.ctx_open = false;
+        self.file_rx = None;
+        self.file_open = Some(FileOpen::Github);
+        self.github_refresh();
+    }
+
+    fn toggle_github(&mut self) {
+        if matches!(self.file_open, Some(FileOpen::Github)) {
+            self.close_file();
+        } else {
+            self.open_github();
+        }
+    }
+
+    fn github_refresh(&mut self) {
+        self.github.error = None;
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            let (status, view) = github_ui::sample();
+            self.github.status = Some(status);
+            self.github.view = Some(view);
+            return;
+        };
+        self.github_call("read", move || github_ui::read(&client, &workspace));
+    }
+
+    /// One worker per call; the reply is matched by its kind, so a stale read never overwrites a push's answer.
+    fn github_call(&mut self, kind: &'static str, work: impl FnOnce() -> github_ui::Read + Send + 'static) {
+        self.github.busy = Some(kind);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.github_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send((kind, work()));
+        });
+    }
+
+    fn github_push(&mut self) {
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else { return };
+        if self.github.busy.is_some() {
+            return;
+        }
+        self.github_call("push", move || {
+            client.github_push(&workspace).map_err(|e| e.to_string())?;
+            github_ui::read(&client, &workspace)
+        });
+    }
+
+    fn github_create(&mut self) {
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else { return };
+        let (title, base, body) = (self.github.title.text.trim().to_string(), self.github.base.text.trim().to_string(), self.github.body.text.clone());
+        if self.github.busy.is_some() || title.is_empty() || base.is_empty() {
+            return;
+        }
+        self.github_call("create", move || {
+            client.github_create_pr(&workspace, &title, &base, &body).map_err(|e| e.to_string())?;
+            github_ui::read(&client, &workspace)
+        });
     }
 
     /// Open Settings and read the harnesses the server found; a window with no server keeps the sample lines.
@@ -909,6 +975,27 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    if let Some(rx) = &s.github_rx {
+        match rx.try_recv() {
+            Ok((kind, result)) => {
+                s.github_rx = None;
+                s.github.busy = None;
+                match result {
+                    Ok((status, view)) => {
+                        s.github.status = Some(status);
+                        s.github.view = Some(view);
+                        if kind == "create" {
+                            s.github.title = TextEdit::new("");
+                            s.github.body = TextEdit::new("");
+                        }
+                    }
+                    Err(error) => s.github.error = Some(error),
+                }
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
     if let Some(rx) = &s.settings_rx {
         match rx.try_recv() {
             Ok(result) => {
@@ -1234,6 +1321,7 @@ fn main() {
                 s.settings.open = true;
             }),
             ("usage", |s| s.open_usage()),
+            ("github", |s| s.open_github()),
             ("settings-agents", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
