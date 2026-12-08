@@ -512,6 +512,7 @@ dependencies = [
  "rand",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -538,6 +539,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-stream",
+ "ureq",
 ]
 
 [[package]]
