@@ -5,6 +5,7 @@
 
 
 pub mod attention;
+pub mod harness_status;
 pub mod tabs;
 pub mod tab_order;
 pub mod team;
