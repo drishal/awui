@@ -1,0 +1,21 @@
+//! Sans-IO client protocol for awui's native and browser transports.
+//! Transports supply I/O, time and randomness; this crate supplies requests, bounded decoding,
+//! SSE frames and the same replay/reconnect decisions without threads or clocks.
+#![forbid(unsafe_code)]
+
+pub mod endpoints;
+mod http;
+mod sse;
+mod stream;
+mod types;
+
+pub use http::{ApiError, IDEMPOTENCY_HEADER, MAX_BODY_BYTES, Method, Req, Response, ResponseBounds, decode, json_body, path_segment, read_bounded, server_error, validate_header};
+pub use sse::{FrameParser, MAX_FRAME_BYTES, ParseOutcome, SseFrame};
+pub use stream::{HEARTBEAT_DEAD_MS, Reconnect, StreamEvent, StreamRequest};
+pub use types::{
+    AgentInfo, AssistantItem, Bootstrap, BootstrapAuth, ChatConfig, ChatEvent, ChatItem, ChatSnapshot, ChatStatus,
+    ContextCategory, ContextPoint, ContextUsage, DiffLine, DiffStat, HarnessCapabilities, HarnessStatus, Health,
+    ImageRef, InteractionAnswer, InteractionRequest, ModelInfo, NoticeItem, PermissionMode, QueueState, RequestItem,
+    ResumeOptions, ServerTheme, SessionSummary, SessionUsage, SessionsOverview, Timestamp, TodoItem, ToolDiff,
+    ToolItem, ToolResultFacts, ToolStatus, UserItem, Workspace,
+};

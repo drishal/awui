@@ -126,7 +126,7 @@ fn malformed_first_frame_requests_a_fresh_snapshot_without_claiming_its_id() {
                 b"id: 999\nevent: chat\ndata: not-json\n\n".to_vec()
             } else {
                 [
-                    include_bytes!("fixtures/snapshot-frame.txt").as_slice(),
+                    include_bytes!("../../awui-api/tests/fixtures/snapshot-frame.txt").as_slice(),
                     b"\n",
                 ]
                 .concat()

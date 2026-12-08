@@ -1,7 +1,7 @@
 //! Golden decoding tests against responses recorded from an isolated real awui-serve.
 //! These are not invented response shapes: the fake harness asked for a tool, edit,
 //! recall and approval, and the SSE bytes came from the same server connection.
-use awui_client::{
+use awui_api::{
     Bootstrap, ChatEvent, ChatItem, ChatSnapshot, ChatStatus, SessionsOverview, StreamEvent,
 };
 use serde_json::Value;
@@ -65,7 +65,7 @@ fn tool_diff_notice_and_usage_decode_without_coercing_real_numbers() {
     assert_eq!(edit.diff.as_ref().unwrap().lines[0].kind, "del");
     assert_eq!(edit.diff.as_ref().unwrap().lines[1].kind, "add");
     assert_eq!(edit.diff_stat.as_ref().unwrap().added, 1);
-    assert_eq!(edit.status, awui_client::ToolStatus::Done);
+    assert_eq!(edit.status, awui_api::ToolStatus::Done);
     assert!(snapshot.items.iter().any(|item| matches!(item, ChatItem::Notice(notice) if notice.detail_format.as_deref() == Some("markdown"))));
     assert!(snapshot.items.iter().any(
         |item| matches!(item, ChatItem::Assistant(assistant) if !assistant.thinking.is_empty())

@@ -1,4 +1,4 @@
-# Native blocking HTTP/SSE client shared by terminal and headless command surfaces.
+# Blocking native ureq transport; shared sans-IO behavior lives in awui-api.
 [package]
 name = "awui-client"
 version.workspace = true
@@ -7,8 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+awui-api.workspace = true
 ureq = { version = "3", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-thiserror = "2"
 rand = "0.9"
