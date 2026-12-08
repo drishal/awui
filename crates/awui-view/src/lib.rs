@@ -60,3 +60,5 @@ pub mod sparkline;
 pub mod context_swatch;
 
 pub mod context_insight;
+
+pub mod hero_grid;
