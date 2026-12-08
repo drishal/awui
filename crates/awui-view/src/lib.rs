@@ -77,6 +77,7 @@ pub mod turn_time;
 pub mod turns;
 pub mod working_phase;
 pub mod toast_stack;
+pub mod preview;
 pub use pr::{
     PrDraftError, PrDraftResult, PrDraftView, PrRepairCheck, PrRepairView, PrTourFileView, PrTourPile, PrTourPileView, PrTourView, PrWatchAction,
     PR_STACK_GUIDANCE, PrStackLayerView, PrStackView, PrWatchView,
