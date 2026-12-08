@@ -5,7 +5,6 @@
 
 use awui_client::SessionsOverview;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
 
 /// Apply one mark, removing every previous mutable lifecycle field but keeping live activity metadata.
 /// The mark's `unread` and `inbox` stay when supplied: a refresh can mark a row already read locally.
