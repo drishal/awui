@@ -496,6 +496,7 @@ pub struct RequestItem {
 /// The transcript uses `kind`; item `type` is also accepted for forward-compatible transports.
 /// The item tag is inspected by a custom Deserialize implementation, never inferred from fields.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum ChatItem {
     User(UserItem),
     Assistant(AssistantItem),
@@ -672,7 +673,7 @@ pub enum InteractionAnswer {
 
 /// `ChatEvent` from the protocol. Every frame is sent as SSE `event: chat`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ChatEvent {
     Snapshot {
         snapshot: Box<ChatSnapshot>,
@@ -768,6 +769,17 @@ mod tests {
             ChatItem::from_value(json!({"kind":"future_widget","id":"future","payload":42}));
         assert_eq!(other.id(), Some("future"));
         assert!(matches!(other, ChatItem::Other(_)));
+    }
+
+    #[test]
+    fn wire_events_keep_their_camel_case_fields_and_items_serialize_flat() {
+        let delta: ChatEvent = serde_json::from_value(json!({"type":"delta","itemId":"a1","field":"text","append":"x"})).unwrap();
+        assert!(matches!(delta, ChatEvent::Delta { ref item_id, .. } if item_id == "a1"), "a delta must not fall into Other");
+        let resolved: ChatEvent = serde_json::from_value(json!({"type":"request_resolved","requestId":"q","outcome":"approved"})).unwrap();
+        assert!(matches!(resolved, ChatEvent::RequestResolved { .. }));
+        let item = ChatItem::from_value(json!({"kind":"user","id":"u1","text":"hi","at":1}));
+        let back = serde_json::to_value(&item).unwrap();
+        assert_eq!(back["id"], "u1", "an item serializes as its own JSON, not wrapped in its variant name");
     }
 
     #[test]
