@@ -16,9 +16,22 @@ use crate::theme::{self, Theme};
 use crate::ui::{self, CHAT_COL, icon, icons};
 use crate::State;
 
+/// The fade above the dock's first card, in points (the mockup's 44 px of scrim).
+pub const SCRIM_H: f32 = 44.0;
+
 /// The whole dock: stack, request cards, composer.
 pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
-    let mut dock = col().key("dock").w_full().px(20.0).pb(14.0).pt(6.0).items_center();
+    // The dock floats over the transcript: its own face is a scrim that is the page's colour from the bottom up to a
+    // third of the way and then fades out, so a line of text slides under the card and is gone before the card's top edge.
+    let bg = s.theme.bg;
+    let mut dock = col()
+        .key("dock")
+        .w_full()
+        .px(20.0)
+        .pb(14.0)
+        .pt(SCRIM_H)
+        .items_center()
+        .linear_gradient(0.0, [(0.0, bg), (0.62, bg), (1.0, bg.alpha(0.0))]);
     for r in &s.requests {
         dock = dock.child(crate::chat_ui::request_card(s, r)).child(el().h(8.0));
     }
@@ -217,17 +230,26 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .key("composer-input");
 
     let mut bar = row().key("composer-bar").w_full().h(40.0).gap(2.0).center_y();
-    // Beside a work pane the chat can be a narrow column: the second attach buttons, the stash and the context
-    // figure give way first (the web's container query does the same), the chips and Send never do.
-    let compact = ui::chat_width() < 700.0;
-    bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t));
-    if !compact {
+    // The row never overflows: as the chat column narrows, what gives way is chosen by how much it says, not by where it sits.
+    // Tier 0 shows everything; 1 drops the two extra attach buttons; 2 keeps the branch as a mark with no words, shows the
+    // permission as its shield alone and drops the context figure; 3 drops the branch, 4 drops the attach button and shortens the model name. The chips and Send never go
+    let tier = tier_for(ui::chat_width());
+    if tier <= 3 {
+        bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t));
+    }
+    if tier == 0 {
         bar = bar
             .child(ui::icon_button("screen", icons::SCREEN, "Attach a screenshot", t.muted, t))
             .child(ui::icon_button("stash", icons::DOWNLOAD, "Stash this draft", t.muted, t));
     }
-    bar = bar.child(el().w(8.0)).child(chip_group(s)).child(el().w(6.0)).child(permission_pill(s, compact)).child(el().grow(1.0));
-    if !compact {
+    bar = bar.child(el().w(8.0)).child(chip_group(s, tier)).child(el().w(6.0)).child(permission_pill(s, tier >= 2));
+    if tier <= 2 {
+        if let Some(chip) = branch_chip(s, tier >= 2) {
+            bar = bar.child(el().w(6.0)).child(chip);
+        }
+    }
+    bar = bar.child(el().grow(1.0).min_w(0.0));
+    if tier <= 1 {
         bar = bar.child(context_figure(s));
     }
     if s.working {
@@ -263,9 +285,55 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .child(menu_anchor)
 }
 
+/// How much of the composer's bar fits at a chat-column width, from the measured sizes of its parts (the chip group is about
+/// 330 px, the permission pill 110, the branch chip up to 160, the context figure 66, Send 50): 0 everything; 1 without the two extra
+/// attach buttons; 2 the permission as its shield, the branch as a mark, no context figure; 3 without the branch; 4 also without the attach button and a shorter model name.
+pub fn tier_for(width: f32) -> u8 {
+    match width {
+        w if w >= 1000.0 => 0,
+        w if w >= 900.0 => 1,
+        w if w >= 740.0 => 2,
+        w if w >= 540.0 => 3,
+        _ => 4,
+    }
+}
+
+/// The branch the chat is on (the git strip's `⎇ main`, folded into the bar so the dock is one card): the server's own
+/// answer once the GitHub status is read, the sample's with no server. It opens the GitHub pane. `mark_only` keeps just the icon.
+fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
+    let t = &s.theme;
+    let (name, ahead) = match (&s.github.status, s.session.is_some()) {
+        (Some(g), _) => (g.branch.clone()?, g.remote_ahead),
+        (None, false) => ("rust-spike-rune".to_string(), 2),
+        (None, true) => return None,
+    };
+    let shown = if name.chars().count() > 18 { format!("{}…", name.chars().take(17).collect::<String>()) } else { name.clone() };
+    let mut r = row()
+        .key("branch-chip")
+        .role("button")
+        .label(format!("Branch {name}"))
+        .focusable(true)
+        .h(36.0)
+        .px(10.0)
+        .gap(7.0)
+        .radius(10.0)
+        .center_y()
+        .fill(t.hover())
+        .hover(t.active())
+        .on_press(|s: &mut State| s.open_github())
+        .child(icon("branch", icons::FORK, 14.0, t.muted));
+    if !mark_only {
+        r = r.child(text(shown).font(theme::body_medium_13()).color(t.text).truncate().min_w(0.0));
+        if ahead > 0 {
+            r = r.child(text(format!("↑{ahead}")).font(theme::label()).color(t.muted));
+        }
+    }
+    Some(crate::ripple::on(r, "branch-chip", 10.0, t.text, 0.12))
+}
+
 /// The agent, model and effort as one group (`.chip-group`): a shared face, the model in the quiet ink
 /// and the effort in the firm one, each with its own chevron.
-fn chip_group(s: &State) -> El {
+fn chip_group(s: &State, tier: u8) -> El {
     let t = &s.theme;
     let seg = |key: &str, label: &str, value: &str, ink: Color, open: bool, lead: Option<Glyph>| {
         let mut r = row()
@@ -282,7 +350,7 @@ fn chip_group(s: &State) -> El {
         if let Some(path) = lead {
             r = r.child(icon("lead", path, 14.0, t.accent));
         }
-        r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink))
+        r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).truncate().min_w(0.0).max_w(if tier >= 4 { 80.0 } else { 170.0 }))
             .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
     };
     row()
@@ -383,5 +451,17 @@ fn send_button(s: &State) -> El {
             .on_press_tx(|s: &mut State, tx: &mut rune::Tx| ui::send(s, tx))
             .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
         crate::ripple::on(b, "composer-send", 20.0, t.accent_fg, 0.30)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_gives_things_up_as_the_column_narrows_and_never_the_other_way() {
+        let tiers: Vec<u8> = [1200.0, 1000.0, 950.0, 900.0, 800.0, 740.0, 700.0, 540.0, 500.0, 360.0].iter().map(|w| tier_for(*w)).collect();
+        assert_eq!(tiers, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+        assert!(tiers.windows(2).all(|p| p[0] <= p[1]));
     }
 }

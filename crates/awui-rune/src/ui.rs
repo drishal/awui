@@ -161,8 +161,28 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .items_center()
         .child(tab_strip(s))
         .child(chat_header(s))
-        .child(transcript(s))
-        .child(crate::composer_ui::dock(s, layer))
+        .child(stage(s, layer))
+}
+
+/// What the dock is assumed to measure until the first layout has told us (the composer with nothing above it).
+const DOCK_H_GUESS: f32 = 150.0;
+
+/// The transcript and the composer over it: the composer's dock floats at the stage's bottom edge and the text scrolls under its
+/// scrim, so the reading height is the whole stage. The transcript ends in a spacer as tall as the dock so the last line can
+/// always be scrolled clear of it. Both heights are last frame's layout, read back by key.
+fn stage(s: &State, layer: &mut Vec<El>) -> El {
+    let dock_h = rune::memo::layout_with("dock", |r| r[3]).unwrap_or(DOCK_H_GUESS);
+    let stage_h = rune::memo::layout_with("stage", |r| r[3]);
+    let dock = crate::composer_ui::dock(s, layer);
+    // Until the stage has a height the dock waits off to the side of it rather than flashing at the top.
+    let top = stage_h.map_or(-10_000.0, |h| (h - dock_h).max(0.0));
+    col()
+        .key("stage")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(transcript(s, dock_h))
+        .child(dock.absolute(0.0, top))
 }
 
 /// The open chats as tabs: the shown one takes the page's colour and an accent underline.
@@ -435,9 +455,9 @@ fn start_screen(s: &State) -> El {
     col.child(examples)
 }
 
-fn transcript(s: &State) -> El {
+fn transcript(s: &State, reserve: f32) -> El {
     if !s.turns.is_empty() {
-        return real_transcript(s);
+        return real_transcript(s, reserve);
     }
     let mut turns = col().key("turns").w_full().max_w(CHAT_COL).gap(26.0).growth(GrowthSpec::default());
     for (i, m) in s.messages.iter().enumerate() {
@@ -447,8 +467,8 @@ fn transcript(s: &State) -> El {
     if s.flown {
         turns = turns.child(queued_bubble(s));
     }
-    // An empty tail row, so `stick_bottom` lands the last line clear of the composer's edge.
-    turns = turns.child(el().key("transcript-tail").w_full().h(8.0));
+    // An empty tail row as tall as the dock that floats over the transcript, so `stick_bottom` lands the last line clear of it.
+    turns = turns.child(el().key("transcript-tail").w_full().h(reserve + 8.0));
 
     if s.messages.is_empty() {
         return col().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
@@ -487,7 +507,7 @@ fn transcript(s: &State) -> El {
 }
 
 /// The chat drawn from the view model (`chat_ui`), in the same scroller and with the same rail.
-fn real_transcript(s: &State) -> El {
+fn real_transcript(s: &State, reserve: f32) -> El {
     let scroll = col()
         .key("transcript")
         .w_full()
@@ -496,6 +516,8 @@ fn real_transcript(s: &State) -> El {
         .min_h(0.0)
         .px(20.0)
         .pt(24.0)
+        // Room for the dock that floats over this scroller, so the last line can be scrolled clear of it.
+        .pb(reserve + 8.0)
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(|_pos| {

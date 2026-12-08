@@ -1196,6 +1196,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(8));
     }
 
+    // A live chat's branch for the composer's chip: read the GitHub status once, quietly, without opening the pane.
+    if s.session.is_some() && s.github.status.is_none() && s.github.busy.is_none() && s.github.error.is_none() {
+        s.github_refresh();
+        changed = true;
+    }
     // Press ripples: the frame clock they read, and a frame every 16 ms while one is spreading.
     ripple::set_now(t);
     if ripple::tick(t) {
