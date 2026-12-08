@@ -2,6 +2,7 @@
 //! retries are deliberately excluded: transports own transport-specific state.
 use crate::http::{ApiError, Method, Req, path_segment};
 use crate::pr::{PrDraftRequest, PrRepairRequest, PrWatchRequest};
+use crate::stack::{PrStackCreateRequest, PrStackMergeRequest};
 use crate::types::{InteractionAnswer, PrCreateRequest, ResumeOptions};
 use serde_json::{Value, json};
 
@@ -112,6 +113,24 @@ pub fn pr_unwatch(chat_id: &str, request: &PrWatchRequest) -> Result<Req, ApiErr
 pub fn pr_repair(workspace_id: &str, request: &PrRepairRequest) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/workspaces/{}/pr-repair", path_segment(workspace_id)), request)
 }
+/// Read every saved stack in the workspace, newest stack first.
+pub fn pr_stacks(workspace_id: &str) -> Req { Req::get(format!("/api/workspaces/{}/pr-stack", path_segment(workspace_id))) }
+
+/// Create one layer, above a PR or on an explicit base. The request alone pushes or merges nothing.
+pub fn pr_stack_create(workspace_id: &str, request: &PrStackCreateRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/workspaces/{}/pr-stack", path_segment(workspace_id)), request)
+}
+
+/// Delete only awui's saved record. The server's route accepts no request body.
+pub fn pr_stack_delete(workspace_id: &str, stack_id: &str) -> Req {
+    Req::delete(format!("/api/workspaces/{}/pr-stack/{}", path_segment(workspace_id), path_segment(stack_id)))
+}
+
+/// Merge bottom-up, retaining any per-layer refusal in the response. Archive is opt-in.
+pub fn pr_stack_merge(workspace_id: &str, stack_id: &str, request: &PrStackMergeRequest) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/workspaces/{}/pr-stack/{}/merge", path_segment(workspace_id), path_segment(stack_id)), request)
+}
+
 
 fn terminal_route(workspace_id: &str, terminal_id: Option<&str>, suffix: &str) -> String {
     let workspace = path_segment(workspace_id);
@@ -142,6 +161,10 @@ pub fn terminal_close(workspace_id: &str, terminal_id: &str) -> Result<Req, ApiE
     Req::json(Method::Delete, terminal_route(workspace_id, Some(terminal_id), ""), &json!({}))
 }
 
+
+#[cfg(test)]
+#[path = "stack_tests.rs"]
+mod stack_tests;
 
 #[cfg(test)]
 #[path = "pr_tests.rs"]

@@ -8,11 +8,13 @@ mod http;
 mod pr;
 mod sse;
 mod settings;
+mod stack;
 mod stream;
 mod types;
 mod work;
 
 pub use pr::*;
+pub use stack::*;
 pub use work::*;
 
 pub use settings::*;

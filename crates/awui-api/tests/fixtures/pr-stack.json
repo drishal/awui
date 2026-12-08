@@ -1,0 +1,64 @@
+{
+  "stacks": [
+    {
+      "base": "main",
+      "createdAt": 1796739459471,
+      "id": "14ee8887-96af-a24d-db9b-0de4a512fab4",
+      "workspaceId": "project-stack-fixture",
+      "workspaceName": "repo",
+      "layers": [
+        {
+          "baseBranch": "layer-2",
+          "checks": [
+            {
+              "link": "https://github.com/example/repo/actions/105",
+              "name": "tests",
+              "state": "pass"
+            }
+          ],
+          "headBranch": "layer-3",
+          "pr": 105,
+          "state": "OPEN",
+          "title": "PR 105",
+          "url": "https://github.com/example/repo/pull/105",
+          "worktreeId": "checkout-105",
+          "futureLayerField": true
+        },
+        {
+          "baseBranch": "layer-1",
+          "checks": [
+            {
+              "link": "https://github.com/example/repo/actions/104",
+              "name": "tests",
+              "state": "pass"
+            }
+          ],
+          "headBranch": "layer-2",
+          "pr": 104,
+          "state": "OPEN",
+          "title": "PR 104",
+          "url": "https://github.com/example/repo/pull/104"
+        },
+        {
+          "baseBranch": "main",
+          "checks": [
+            {
+              "link": "https://github.com/example/repo/actions/103",
+              "name": "tests",
+              "state": "pass"
+            }
+          ],
+          "headBranch": "layer-1",
+          "pr": 103,
+          "state": "OPEN",
+          "title": "PR 103",
+          "url": "https://github.com/example/repo/pull/103"
+        }
+      ],
+      "futureStackField": {
+        "kept": true
+      }
+    }
+  ],
+  "futureListField": true
+}

@@ -33,6 +33,10 @@ impl Req {
     pub fn json(method: Method, path: impl Into<String>, body: &(impl Serialize + ?Sized)) -> Result<Self, ApiError> {
         Ok(Self { method, path: path.into(), query: Vec::new(), body: Some(json_body(body)?) })
     }
+    /// A body-free DELETE is different from a DELETE whose contract requires an empty JSON object.
+    pub fn delete(path: impl Into<String>) -> Self {
+        Self { method: Method::Delete, path: path.into(), query: Vec::new(), body: None }
+    }
 
     pub fn with_query(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.query.push((name.into(), value.into()));
