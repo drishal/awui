@@ -676,3 +676,9 @@ unit test; a `tests/atui` case that drives it by keys or clicks.
   only the pitch, install, and a docs index).
 - Never commit `.todo/`, `dist/`, `test-results/`, secrets, or exported session
   transcripts.
+- **Markdown notes go in `.todo/`, never in a commit.** Plans, goals, parity
+  ledgers, research, audits, layout maps, spike write-ups, and any report an
+  agent or a delegate writes are working notes: write them under `.todo/`
+  (gitignored; the Rust port's plan and ledger live in `.todo/notes/`) and do
+  not commit them. Only the user-facing manual (`README.md`, `docs/*.md` that
+  describe the product) and this file are committed markdown.
