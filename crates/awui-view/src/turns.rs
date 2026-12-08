@@ -156,8 +156,16 @@ pub struct ToolItem {
     pub at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<f64>,
+    /// Structured fields not needed by turn folding retain their protocol JSON.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl ToolItem {
+    /// A normalized call with no result yet. Tests and callers replace only the fields they know.
+    pub fn new(id: &str, name: &str, category: &str) -> Self {
+        Self { kind: "tool".into(), id: id.into(), name: name.into(), args: "{}".into(), status: "done".into(), output: String::new(), truncated: false, category: category.into(), summary: String::new(), paths: Vec::new(), diff_stat: None, diff: None, html_render: None, plan: None, at: None, ended_at: None, extra: Map::new() }
+    }
 }
 
 /// The chat protocol's discriminated item union, without discarding fields a native renderer may need later.
