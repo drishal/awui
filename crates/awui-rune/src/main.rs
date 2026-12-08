@@ -27,6 +27,7 @@ mod toasts;
 mod ui;
 mod term;
 
+use awui_chat::settings::SettingsDraft;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -152,7 +153,7 @@ struct State {
     term: terminal_ui::TermState,
     term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
-    settings_rx: Option<std::sync::mpsc::Receiver<Result<Vec<settings_ui::AgentLine>, String>>>,
+    settings_rx: Option<std::sync::mpsc::Receiver<settings_ui::SettingsMsg>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
@@ -506,14 +507,42 @@ impl State {
         });
     }
 
-    /// Open Settings and read the harnesses the server found; a window with no server keeps the sample lines.
+    /// Open Settings and read the server's settings with the harnesses it found; a window with no server draws the sample.
     fn open_settings(&mut self) {
         self.settings.open = true;
-        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else { return };
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings.draft.get_or_insert_with(settings_ui::sample_draft);
+            return;
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         self.settings_rx = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(client.bootstrap().map(|b| b.harnesses.iter().map(settings_ui::AgentLine::from_status).collect()).map_err(|e| e.to_string()));
+            let draft = client
+                .bootstrap()
+                .and_then(|b| client.settings().map(|server| SettingsDraft::from_responses(server, &b.harnesses)))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(settings_ui::SettingsMsg::Loaded(draft));
+        });
+    }
+
+    /// Send only what the draft changed. The server's answer is the new baseline, or its refusal stays beside Save.
+    fn save_settings(&mut self) {
+        let st = &mut self.settings;
+        let Some(draft) = st.draft.as_ref() else { return };
+        if st.saving || !draft.dirty() {
+            return;
+        }
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            st.refusal = Some("This window has no server, so there is nothing to save to.".into());
+            return;
+        };
+        let patch = draft.patch();
+        st.saving = true;
+        st.refusal = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.settings_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(settings_ui::SettingsMsg::Saved(client.save_settings(&patch)));
         });
     }
 
@@ -1076,10 +1105,27 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if let Some(rx) = &s.settings_rx {
         match rx.try_recv() {
-            Ok(result) => {
+            Ok(message) => {
                 s.settings_rx = None;
-                if let Ok(list) = result {
-                    s.settings.agents = Some(list);
+                match message {
+                    settings_ui::SettingsMsg::Loaded(Ok(draft)) => {
+                        s.settings.draft = Some(draft);
+                        s.settings.load_error = None;
+                    }
+                    settings_ui::SettingsMsg::Loaded(Err(error)) => s.settings.load_error = Some(error),
+                    settings_ui::SettingsMsg::Saved(result) => {
+                        s.settings.saving = false;
+                        match result {
+                            Ok(server) => {
+                                if let Some(draft) = s.settings.draft.as_mut() {
+                                    draft.saved(server, None);
+                                    s.settings.restart_note = draft.view().restart_message();
+                                }
+                                s.settings.saved = true;
+                            }
+                            Err(error) => s.settings.refusal = s.settings.draft.as_ref().map(|d| d.refusal(&error).message).or_else(|| Some(error.to_string())),
+                        }
+                    }
                 }
                 changed = true;
             }
@@ -1397,6 +1443,7 @@ fn main() {
             ("settings", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
+                s.settings.draft = Some(settings_ui::sample_draft());
             }),
             ("usage", |s| s.open_usage()),
             ("github", |s| s.open_github()),
@@ -1405,6 +1452,10 @@ fn main() {
                 s.load_fixture("showcase");
                 s.settings.open = true;
                 s.settings.section = 2;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.set_harness_enabled("grok", false);
+                }
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),
