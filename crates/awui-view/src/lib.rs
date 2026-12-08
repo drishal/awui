@@ -32,6 +32,7 @@ pub mod stream_tail;
 pub mod script_output;
 pub mod prompt_blanks;
 pub mod tool_kinds;
+pub mod job_progress;
 pub mod prompt_history;
 pub mod strings;
 pub mod highlight;
