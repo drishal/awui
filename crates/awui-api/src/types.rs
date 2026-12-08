@@ -30,7 +30,7 @@ pub struct Workspace {
     pub id: String,
     pub path: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direnv: Option<Value>,
 }
 

@@ -19,6 +19,18 @@ pub struct Checkout {
     pub branch: Option<String>,
     pub primary: bool,
 }
+/// A reusable bot profile, limited to the fields `botOf` and its row's hover facts consume. Other
+/// protocol fields remain harmless input data instead of forcing the sidebar to model Board state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BotProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+}
 
 /// A herdr pane's live state, kept as its wire word for forward compatibility.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,8 +49,11 @@ pub struct ChatLineage {
     pub parent_chat_id: String,
     pub parent_title: Option<String>,
     pub depth: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub task_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 }
 
@@ -72,26 +87,47 @@ pub struct ProjectSession {
     pub title: String,
     pub updated_at: Option<String>,
     pub workspace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub delegated_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub live_chat_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<ChatStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub settled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub snoozed_until: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inbox: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub asking: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lineage: Option<ChatLineage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_status: Option<AgentStatusLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub herdr: Option<HerdrStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub handover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub handover_command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -104,8 +140,11 @@ pub struct SessionsOverview {
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<ProjectSession>,
     pub errors: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub checkouts: BTreeMap<String, Checkout>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub orders: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub icons: BTreeMap<String, Value>,
 }
 
@@ -299,7 +338,7 @@ pub struct SnoozeOption {
 /// A short wake time with an en-US-style 12-hour clock, independent of the host locale.
 pub fn wake_label(at: f64, now: f64, utc_offset_ms: f64) -> String {
     let time = clock_words(at, utc_offset_ms);
-    let day = start_of_day(now, utc_offset_ms);
+    let day = day_start(now, utc_offset_ms);
     let delta = at - day;
     let day_words = if delta < DAY_MS { String::new() } else if delta < 2.0 * DAY_MS { "Tomorrow ".into() } else { format!("{} ", weekday(at, utc_offset_ms)) };
     format!("{day_words}{time}")
@@ -340,8 +379,8 @@ pub fn date_group(ms: f64, now: f64, week_starts_on: u32, utc_offset_ms: f64) ->
     }
     let day = civil_at(ms, utc_offset_ms);
     let today = civil_at(now, utc_offset_ms);
-    let day_start = start_of_day(days_from_civil(day.year, day.month, day.day) as f64 * DAY_MS, utc_offset_ms);
-    let today_start = start_of_day(days_from_civil(today.year, today.month, today.day) as f64 * DAY_MS, utc_offset_ms);
+    let day_start = day_start(days_from_civil(day.year, day.month, day.day) as f64 * DAY_MS, utc_offset_ms);
+    let today_start = self::day_start(days_from_civil(today.year, today.month, today.day) as f64 * DAY_MS, utc_offset_ms);
     let days = days_from_civil(today.year, today.month, today.day) - days_from_civil(day.year, day.month, day.day);
     if days <= 0 {
         return DateGroup { key: "today".into(), label: "Today".into() };
@@ -650,7 +689,8 @@ fn days_from_civil(year: i64, month: u32, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn start_of_day(ms: f64, offset_ms: f64) -> f64 { ((ms + offset_ms) / DAY_MS).floor() * DAY_MS - offset_ms }
+/// Midnight of the timestamp's local day in its fixed millisecond offset from UTC.
+pub(crate) fn day_start(ms: f64, offset_ms: f64) -> f64 { ((ms + offset_ms) / DAY_MS).floor() * DAY_MS - offset_ms }
 fn at_nine(now: f64, days: i64, offset_ms: f64) -> i64 {
     let today = civil_at(now, offset_ms);
     (days_from_civil(today.year, today.month, today.day + days) as f64 * DAY_MS + 9.0 * 3_600_000.0 - offset_ms) as i64
@@ -720,9 +760,19 @@ pub(crate) fn parse_utc_date(value: &str) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+    /// Test timestamps reuse the production civil conversion, never a process clock.
+    pub(crate) fn iso_utc(ms: f64) -> String {
+        let date = civil_at(ms, 0.0);
+        let hour = (ms / 3_600_000.0).rem_euclid(24.0) as i64;
+        let minute = (ms / 60_000.0).rem_euclid(60.0) as i64;
+        let second = (ms / 1000.0).rem_euclid(60.0) as i64;
+        let milliseconds = ms.rem_euclid(1000.0) as i64;
+        let fraction = if milliseconds == 0 { String::new() } else { format!(".{milliseconds:03}") };
+        format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z", date.year, date.month, date.day, hour, minute, second)
+    }
 
     fn ws(id: &str) -> Workspace { Workspace { id: id.into(), path: format!("/home/u/{id}"), name: id.into(), direnv: None } }
     fn s(id: &str, workspace_id: &str, harness_id: &str, updated_at: &str) -> ProjectSession {

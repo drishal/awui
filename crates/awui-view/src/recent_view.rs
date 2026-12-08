@@ -102,21 +102,7 @@ mod tests {
 
     const NOW: f64 = 1_795_694_400_000.0; // 2026-11-26T12:00:00Z
     const DAY: f64 = 86_400_000.0;
-    fn iso(days: f64) -> String {
-        let days_from_epoch = (NOW - days * DAY) as i64 / 86_400_000;
-        // Unit fixtures use whole days and a fixed UTC zone, so format the calendar without a host clock.
-        let z = days_from_epoch + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let mut year = yoe + era * 400;
-        let yday = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * yday + 2) / 153;
-        let day = yday - (153 * mp + 2) / 5 + 1;
-        let month = mp + if mp < 10 { 3 } else { -9 };
-        if month <= 2 { year += 1; }
-        format!("{year:04}-{month:02}-{day:02}T12:00:00Z")
-    }
+    fn iso(days: f64) -> String { crate::session_groups::tests::iso_utc(NOW - days * DAY) }
     fn ws(id: &str) -> Workspace { Workspace { id: id.into(), path: format!("/{id}"), name: id.into(), direnv: None } }
     fn session(id: &str, ws: &str, harness: &str, days: f64) -> ProjectSession { ProjectSession { id: id.into(), workspace_id: ws.into(), harness_id: harness.into(), title: id.into(), updated_at: Some(iso(days)), ..Default::default() } }
     fn opts() -> RecentOptions { GroupOptions { current_id: Some("webui".into()), harness_id: Some("pi".into()), now: Some(NOW), utc_offset_ms: Some(0.0), ..Default::default() } }
