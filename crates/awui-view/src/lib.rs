@@ -45,6 +45,7 @@ pub mod draft_segments;
 pub mod draft_history;
 pub mod draft_chips;
 pub mod image_tags;
+pub mod stash;
 
 pub mod header_order;
 pub mod agent_order;
