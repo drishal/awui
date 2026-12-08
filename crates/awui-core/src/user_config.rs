@@ -40,6 +40,82 @@ pub struct AcpAgentDef {
     pub args: Vec<String>,
 }
 
+/// The eight built-ins a config.yml launch block may name. Awui's read-only harness follows Pi's command, not a block of its own.
+pub const LAUNCH_HARNESS_IDS: [&str; 8] = ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh"];
+
+/// The variable that names a harness's executable; a set, nonblank value wins over config.yml.
+pub fn bin_env_of(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "pi" => "PI_BIN",
+        "omp" => "OMP_BIN",
+        "hermes" => "HERMES_BIN",
+        "claude" => "CLAUDE_BIN",
+        "codex" => "CODEX_BIN",
+        "opencode" => "OPENCODE_BIN",
+        "grok" => "GROK_BIN",
+        "dsh" => "DSH_BIN",
+        _ => return None,
+    })
+}
+
+/// One launch block exactly as the file states it. Environment order matters only to the JSON comparison used by restart detection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct HarnessLaunchFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<EnvMap>,
+}
+/// Insertion-ordered variables serialized as a mapping, never as a sequence of pairs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvMap(pub Vec<(String, String)>);
+
+impl std::ops::Deref for EnvMap {
+    type Target = [(String, String)];
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+impl serde::Serialize for EnvMap {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, value) in &self.0 { map.serialize_entry(name, value)?; }
+        map.end()
+    }
+}
+
+impl FromIterator<(String, String)> for EnvMap {
+    fn from_iter<T: IntoIterator<Item = (String, String)>>(iter: T) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+
+/// One harness's resolved child launch. Values never belong in an API response or a log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct LaunchSetting {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: EnvMap,
+}
+
+
+/// A valid environment name, and not one of the per-chat tool credentials awui owns.
+pub fn valid_harness_env_name(name: &str) -> Result<(), &'static str> {
+    let mut bytes = name.bytes();
+    let valid = matches!(bytes.next(), Some(first) if first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && name.len() <= 64;
+    if !valid {
+        return Err("must be a variable name: letters, digits, or '_', not starting with a digit");
+    }
+    if name.starts_with("AWUI_RENDER_") || name.starts_with("AWUI_ORCH_") {
+        return Err("AWUI_RENDER_ and AWUI_ORCH_ variables are awui's own, set per chat");
+    }
+    Ok(())
+}
 /// One model the person added by key (`models.<harness>.custom`), with an optional label.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CustomModel {
@@ -132,6 +208,8 @@ pub struct UserConfig {
     pub font: Option<String>,
     pub herdr: Option<bool>,
     pub settle_after_days: Option<i64>,
+    /// A built-in's `harnesses.<id>` launch, in the order the settings API lists them.
+    pub launch: Vec<(String, HarnessLaunchFile)>,
     /// The ACP agents under `harnesses.acp`, in the file's own order.
     pub acp_agents: Vec<AcpAgentDef>,
     /// `models:`: each harness's model prefs, by harness id.
@@ -311,6 +389,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.herdr = optional_bool(file, doc, "herdr")?;
     config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
     config.acp_agents = acp_agents(file, doc)?;
+    config.launch = launch(file, doc)?;
     config.models = models(file, doc)?;
     config.agent_profiles = agent_profiles(file, doc)?;
     config.normalizer = normalizer(file, doc)?;
@@ -345,11 +424,202 @@ fn orchestration(file: &Path, doc: &Value) -> Result<Option<OrchestrationBlock>,
     }))
 }
 
-/// `harnesses.acp.<id>: { command, args }`: the ACP apps this server starts itself.
-///
-/// Only what is needed to start one: a command and its arguments. An entry without a command is
-/// refused here rather than starting something that cannot run, and the id keeps the file's
-/// spelling because it is what a chat's `harnessId` names.
+/// A trimmed command: nonempty, bounded, and with no control characters.
+fn launch_command(file: &Path, value: &Value, where_: &str) -> Result<String, UserConfigError> {
+    let command = string_at(file, value, where_)?.trim().to_string();
+    if command.is_empty() || command.chars().count() > 4096 {
+        return Err(type_error(file, where_, "Expected 1-4096 characters"));
+    }
+    if command.chars().any(|c| c <= '\u{1f}') {
+        return Err(type_error(file, where_, "must not hold control characters"));
+    }
+    Ok(command)
+}
+
+/// The per-harness launch blocks. Hermes takes a launcher only; OpenCode takes a launcher and environment.
+fn launch(file: &Path, doc: &Value) -> Result<Vec<(String, HarnessLaunchFile)>, UserConfigError> {
+    let Some(harnesses) = doc.get("harnesses") else { return Ok(Vec::new()) };
+    let Some(map) = harnesses.as_mapping() else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for id in LAUNCH_HARNESS_IDS {
+        let Some(value) = map.get(id) else { continue };
+        let where_ = format!("harnesses.{id}");
+        let Some(block) = value.as_mapping() else { return Err(type_error(file, &where_, "Expected object")) };
+        for key in block.keys().filter_map(Value::as_str) {
+            let allowed = key == "command" || (id != "hermes" && key == "env") || (id != "hermes" && id != "opencode" && key == "args");
+            if !allowed {
+                return Err(type_error(file, &format!("{where_}.{key}"), "Unrecognized key"));
+            }
+        }
+        let command = match block.get("command") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(launch_command(file, value, &format!("{where_}.command"))?),
+        };
+        let args = if id == "hermes" || id == "opencode" {
+            None
+        } else {
+            match block.get("args") {
+                None | Some(Value::Null) => None,
+                Some(Value::Sequence(items)) => {
+                    if items.len() > 64 {
+                        return Err(type_error(file, &format!("{where_}.args"), "Array must contain at most 64 element(s)"));
+                    }
+                    let mut args = Vec::with_capacity(items.len());
+                    for (index, item) in items.iter().enumerate() {
+                        let where_ = format!("{where_}.args.{index}");
+                        let arg = string_at(file, item, &where_)?;
+                        if arg.chars().count() > 4096 {
+                            return Err(type_error(file, &where_, "String must contain at most 4096 character(s)"));
+                        }
+                        if arg.contains('\0') {
+                            return Err(type_error(file, &where_, "must not hold a NUL"));
+                        }
+                        args.push(arg);
+                    }
+                    Some(args)
+                }
+                Some(_) => return Err(type_error(file, &format!("{where_}.args"), "Expected array")),
+            }
+        };
+        let env = if id == "hermes" {
+            None
+        } else {
+            match block.get("env") {
+                None | Some(Value::Null) => None,
+                Some(Value::Mapping(items)) => {
+                    let mut env = EnvMap::default();
+                    for (name, value) in items {
+                        let Some(name) = name.as_str() else { return Err(type_error(file, &format!("{where_}.env"), "Expected string keys")) };
+                        let where_ = format!("{where_}.env.{name}");
+                        if let Err(message) = valid_harness_env_name(name) {
+                            return Err(type_error(file, &where_, message));
+                        }
+                        let value = string_at(file, value, &where_)?;
+                        if value.chars().count() > 8192 {
+                            return Err(type_error(file, &where_, "String must contain at most 8192 character(s)"));
+                        }
+                        if value.contains('\0') {
+                            return Err(type_error(file, &where_, "must not hold a NUL"));
+                        }
+                        env.0.push((name.to_string(), value));
+                    }
+                    Some(env)
+                }
+                Some(_) => return Err(type_error(file, &format!("{where_}.env"), "Expected object")),
+            }
+        };
+        out.push((id.to_string(), HarnessLaunchFile { command, args, env }));
+    }
+    Ok(out)
+}
+
+/// Resolve all launch blocks: `~/` expands in commands and own variables, and a `<ID>_BIN` override wins.
+pub fn launch_settings(config: Option<&UserConfig>, env: &Env, home: &Path) -> Vec<(String, LaunchSetting)> {
+    let mut out = Vec::new();
+    for id in LAUNCH_HARNESS_IDS {
+        let file = config.and_then(|config| config.launch.iter().find(|(name, _)| name == id)).map(|(_, launch)| launch);
+        let command = env.get(bin_env_of(id).unwrap_or("")).map(str::trim).filter(|value| !value.is_empty()).map(str::to_string).or_else(|| file.and_then(|launch| launch.command.clone()));
+        let args = file.and_then(|launch| launch.args.clone()).unwrap_or_default();
+        let own = file.and_then(|launch| launch.env.clone()).unwrap_or_default();
+        if command.is_none() && args.is_empty() && own.is_empty() {
+            continue;
+        }
+        let command = command.map(|command| crate::platform::expand_home(&command, home).to_string_lossy().to_string());
+        let env = own.0.into_iter().map(|(name, value)| (name, crate::platform::expand_home(&value, home).to_string_lossy().to_string())).collect();
+        out.push((id.to_string(), LaunchSetting { command, args, env }));
+    }
+    out
+}
+
+/// A block from a settings patch: strings stay strings, and env remains ordered. The strictness checks above run after a save too.
+fn launch_patch(value: &serde_json::Value, stored: Vec<(String, HarnessLaunchFile)>) -> Result<Vec<(String, HarnessLaunchFile)>, String> {
+    let Some(items) = value.as_array() else { return Err("harnessLaunch: must be a list".to_string()) };
+    if items.len() > 24 {
+        return Err("harnessLaunch: at most 24 entries".to_string());
+    }
+    let mut out = stored;
+    for entry in items {
+        let Some(entry) = entry.as_object() else { return Err("harnessLaunch: each entry must be an object".to_string()) };
+        if entry.keys().any(|key| !matches!(key.as_str(), "id" | "command" | "args" | "env")) {
+            return Err("harnessLaunch: unrecognized key".to_string());
+        }
+        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str).map(str::trim).filter(|id| LAUNCH_HARNESS_IDS.contains(id)) else {
+            return Err("harnessLaunch: every entry must name a built-in harness".to_string());
+        };
+        let command = match entry.get("command") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(command)) => {
+                let command = command.trim();
+                if command.chars().any(|c| c <= '\u{1f}') { return Err(format!("harnesses.{id}.command: must not hold control characters")) }
+                if command.chars().count() > 4096 { return Err(format!("harnesses.{id}.command: at most 4096 characters")) }
+                if command.is_empty() { None } else { Some(command.to_string()) }
+            }
+            Some(_) => return Err(format!("harnesses.{id}.command: must be a string")),
+        };
+        let args = match entry.get("args") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(items)) => {
+                if items.len() > 64 { return Err(format!("harnesses.{id}.args: at most 64 arguments")) }
+                let mut args = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(arg) = item.as_str().filter(|arg| arg.chars().count() <= 4096 && !arg.contains('\0')) else { return Err(format!("harnesses.{id}.args: each argument is a string up to 4096 characters, without NUL")) };
+                    args.push(arg.to_string());
+                }
+                args
+            }
+            Some(_) => return Err(format!("harnesses.{id}.args: must be a list of strings")),
+        };
+        let stored_env = out.iter().find(|(name, _)| name == id).and_then(|(_, launch)| launch.env.clone()).unwrap_or_default();
+        let mut env = Vec::new();
+        if let Some(values) = entry.get("env") {
+            let Some(values) = values.as_object() else { return Err(format!("harnesses.{id}.env: must be an object")) };
+            for (name, value) in values {
+                if let Err(message) = valid_harness_env_name(name) { return Err(format!("harnesses.{id}.env.{name}: {message}")) }
+                let Some(value) = value.as_str().filter(|value| value.chars().count() <= 8192 && !value.contains('\0')) else { return Err(format!("harnesses.{id}.env.{name}: must be a string up to 8192 characters, without NUL")) };
+                let kept = if value.is_empty() { stored_env.iter().find(|(stored, _)| stored == name).map(|(_, value)| value.clone()).unwrap_or_default() } else { value.to_string() };
+                if !kept.is_empty() { env.push((name.clone(), kept)); }
+            }
+        }
+        let launch = HarnessLaunchFile { command, args: (args.len() > 0 && id != "hermes" && id != "opencode").then_some(args), env: (env.len() > 0 && id != "hermes").then_some(EnvMap(env)) };
+        if let Some(existing) = out.iter_mut().find(|(name, _)| name == id) {
+            existing.1 = launch;
+        } else {
+            out.push((id.to_string(), launch));
+        }
+    }
+    Ok(out)
+}
+
+/// Render just the launch members of `harnesses:`; acp and instances are someone else's to preserve.
+pub fn launch_yaml(launch: &[(String, HarnessLaunchFile)]) -> Result<serde_json::Value, String> {
+    let mut harnesses = serde_json::Map::new();
+    for (id, file) in launch {
+        if file.command.is_none() && file.args.is_none() && file.env.is_none() { continue; }
+        harnesses.insert(id.clone(), serde_json::to_value(file).map_err(|error| error.to_string())?);
+    }
+    Ok(serde_json::Value::Object(harnesses))
+}
+
+/// Apply built-in launches without touching another member of `harnesses:` (ACP, instances, ordering).
+pub fn launch_entries_patch(value: &serde_json::Value, stored: Vec<(String, HarnessLaunchFile)>) -> Result<Vec<(String, HarnessLaunchFile)>, String> {
+    launch_patch(value, stored)
+}
+/// The launch rows Settings exposes. No environment values are included.
+pub fn launch_settings_values(config: &UserConfig, env: &Env) -> Vec<serde_json::Value> {
+    LAUNCH_HARNESS_IDS.iter().map(|id| {
+        let file = config.launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch);
+        serde_json::json!({
+            "id": id,
+            "command": file.and_then(|launch| launch.command.clone()).unwrap_or_default(),
+            "args": file.and_then(|launch| launch.args.clone()).unwrap_or_default(),
+            "envNames": file.and_then(|launch| launch.env.as_ref()).map(|env| env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+            "commandFromEnv": env.contains(bin_env_of(id).unwrap_or("")).then(|| bin_env_of(id).unwrap_or("")),
+            "takesArgs": *id != "hermes" && *id != "opencode",
+            "takesEnv": *id != "hermes",
+        })
+    }).collect()
+}
+/// `harnesses.acp`: custom agents' existing shape stays untouched by this launch port.
 fn acp_agents(file: &Path, doc: &Value) -> Result<Vec<AcpAgentDef>, UserConfigError> {
     let Some(harnesses) = doc.get("harnesses") else { return Ok(Vec::new()) };
     let Some(acp) = harnesses.get("acp") else { return Ok(Vec::new()) };
@@ -656,7 +926,8 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
         .auth
         .as_ref()
         .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()))
-        || config.normalizer.as_ref().is_some_and(NormalizerFileConfig::has_key);
+        || config.normalizer.as_ref().is_some_and(NormalizerFileConfig::has_key)
+        || config.launch.iter().any(|(_, launch)| launch.env.as_ref().is_some_and(|env| !env.is_empty()));
     if holds_secret {
         #[cfg(unix)]
         {
@@ -789,6 +1060,36 @@ mod tests {
     }
 
     #[test]
+    fn launch_blocks_expand_and_honor_the_executable_override() {
+        let doc: Value = serde_norway::from_str("harnesses:\n  claude:\n    command: ~/bin/claude\n    env:\n      CLAUDE_CONFIG_DIR: ~/.claude-work\n  opencode:\n    env:\n      OPENCODE_CONFIG: /etc/oc.json\n  hermes:\n    command: hermes-dev\n").unwrap();
+        let config = check_user_config(&doc, &file()).unwrap();
+        let values = launch_settings(Some(&config), &Env::from_pairs(&[("CLAUDE_BIN", " /opt/claude ")]), Path::new("/home/x"));
+        let claude = &values.iter().find(|(id, _)| id == "claude").unwrap().1;
+        assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
+        assert_eq!(claude.env.0, vec![("CLAUDE_CONFIG_DIR".to_string(), "/home/x/.claude-work".to_string())]);
+        let opencode = &values.iter().find(|(id, _)| id == "opencode").unwrap().1;
+        assert!(opencode.command.is_none());
+        assert_eq!(opencode.env.0, vec![("OPENCODE_CONFIG".to_string(), "/etc/oc.json".to_string())]);
+        assert_eq!(values.iter().find(|(id, _)| id == "hermes").unwrap().1.command.as_deref(), Some("hermes-dev"));
+        let rows = launch_settings_values(&config, &Env::default());
+        assert_eq!(rows.iter().find(|row| row["id"] == "hermes").unwrap()["takesEnv"], false);
+        assert_eq!(rows.iter().find(|row| row["id"] == "hermes").unwrap()["takesArgs"], false);
+        assert_eq!(rows.iter().find(|row| row["id"] == "opencode").unwrap()["takesArgs"], false);
+        assert!(!serde_json::Value::Array(rows).to_string().contains("/home/x/.claude-work"));
+    }
+
+    #[test]
+    fn launch_validation_refuses_its_own_variables_and_unsupported_fields() {
+        let doc: Value = serde_norway::from_str("harnesses:\n  claude:\n    env:\n      AWUI_RENDER_TOKEN: x\n").unwrap();
+        assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("AWUI_RENDER_"));
+        let doc: Value = serde_norway::from_str("harnesses:\n  hermes:\n    args: [\"--x\"]\n").unwrap();
+        assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("Unrecognized key"));
+        let doc: Value = serde_norway::from_str("harnesses:\n  opencode:\n    args: [\"--x\"]\n").unwrap();
+        assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("Unrecognized key"));
+        let doc: Value = serde_norway::from_str("harnesses:\n  pi:\n    command: \"\"\n").unwrap();
+        assert!(check_user_config(&doc, &file()).is_err());
+    }
+
     fn a_wrong_type_names_its_key() {
         let doc: Value = serde_norway::from_str("port: nope\n").unwrap();
         assert_eq!(

@@ -109,6 +109,8 @@ pub struct ServerConfig {
     pub allowed_tailscale_users: Vec<String>,
     /// The harnesses this server was built for (AWUI_HARNESSES, else the built-ins).
     pub harnesses: Vec<String>,
+    /// Each built-in's launch after its `*_BIN` override and `~/` expansion.
+    pub launch: Vec<(String, crate::user_config::LaunchSetting)>,
     /// The ACP agents `config.yml` defines: each one is a harness this server starts itself.
     pub acp_agents: Vec<crate::user_config::AcpAgentDef>,
     /// ~/.config/awui (config.yml, theme.yml), or None when ignored.
@@ -412,6 +414,7 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
             .into_iter()
             .map(|u| u.to_lowercase())
             .collect(),
+        launch: crate::user_config::launch_settings(file, env, &home),
         acp_agents: file.map(|config| config.acp_agents.clone()).unwrap_or_default(),
         harnesses: {
             let named = list(merged.non_empty("AWUI_HARNESSES"), ',');

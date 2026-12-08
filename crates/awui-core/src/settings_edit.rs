@@ -277,6 +277,48 @@ fn rendered_key(key: &str, value: serde_json::Value) -> Result<String, SettingsE
         .map_err(|error| SettingsError::schema(format!("{key}: could not be written: {error}")))
 }
 
+/// Update built-in launch blocks in place: an empty block disappears, while ACP agents,
+/// instances, list preferences, and comments outside the replaced blocks stay untouched.
+fn replace_launch_blocks(lines: &mut Vec<String>, launch: &[(String, crate::user_config::HarnessLaunchFile)]) -> Result<(), SettingsError> {
+    let replacements = crate::user_config::launch_yaml(launch).map_err(SettingsError::schema)?;
+    let replacements = replacements.as_object().expect("launch_yaml always returns an object");
+    for id in crate::user_config::LAUNCH_HARNESS_IDS {
+        let header = format!("harnesses:");
+        let section = block_range(lines, "harnesses");
+        let target = section.and_then(|(from, to)| {
+            (from + 1..to).find_map(|at| {
+                let prefix = format!("  {id}:");
+                (lines[at].trim_end() == prefix || lines[at].starts_with(&format!("{prefix} "))).then_some((at, {
+                    let mut end = at + 1;
+                    while end < to && (lines[end].starts_with("    ") || lines[end].trim().is_empty()) { end += 1; }
+                    end
+                }))
+            })
+        });
+        if let Some((from, to)) = target {
+            lines.drain(from..to);
+        }
+        let Some(value) = replacements.get(id) else { continue };
+        let rendered = rendered_key(id, value.clone())?;
+        let added: Vec<String> = rendered.lines().map(|line| format!("  {line}")).collect();
+        let at = match block_range(lines, "harnesses") {
+            Some((_, to)) => to,
+            None => {
+                lines.push(header);
+                lines.len()
+            }
+        };
+        lines.splice(at..at, added);
+    }
+    // The map goes with its last launch only when no ACP, instance, or ordering member remains.
+    if let Some((from, to)) = block_range(lines, "harnesses")
+        && !lines[from + 1..to].iter().any(|line| !line.trim().is_empty())
+    {
+        lines.drain(from..to);
+    }
+    Ok(())
+}
+
 fn model_keys_patch(
     value: Option<&serde_json::Value>,
     max: usize,
@@ -583,6 +625,11 @@ pub fn write_patch(
         .unwrap_or_default();
     let mut models = existing.models.clone();
     for (name, value) in patch {
+        if name == "harnessLaunch" {
+            let launch = crate::user_config::launch_entries_patch(value, existing.launch.clone()).map_err(SettingsError::schema)?;
+            replace_launch_blocks(&mut lines, &launch)?;
+            continue;
+        }
         if name == "modelPrefs" {
             let (harness, prefs) = model_prefs_patch(value)?;
             if prefs.favorites.is_empty() && prefs.hidden.is_empty() && prefs.custom.is_empty() {
@@ -716,6 +763,8 @@ pub struct RunningSettings {
     pub workspace_roots: Vec<PathBuf>,
     pub allowed_hosts: Vec<String>,
     pub allowed_tailscale_users: Vec<String>,
+    /// The effective launch at startup, including its private environment values (server-side only).
+    pub harness_launch: Vec<(String, crate::user_config::LaunchSetting)>,
 }
 
 impl RunningSettings {
@@ -731,6 +780,7 @@ impl RunningSettings {
             workspace_roots: config.workspace_roots.clone(),
             allowed_hosts: config.allowed_hosts.clone(),
             allowed_tailscale_users: config.allowed_tailscale_users.clone(),
+            harness_launch: config.launch.clone(),
         }
     }
 }
@@ -738,8 +788,7 @@ impl RunningSettings {
 /// config.yml's saved settings the running server does not use yet, for the dialog's
 /// `restartPending`: the fields this port's routes can set, in the dialog's own order.
 /// A variable `env` already sets wins over config.yml, so that field is never pending.
-/// The harness launch and instance fields the TypeScript server also names are left
-/// out: no route here saves them yet.
+/// Launch adapters hold their startup command, arguments and environment, so those changes wait too.
 pub fn needs_restart(
     running: &RunningSettings,
     after: &UserConfig,
@@ -818,6 +867,11 @@ pub fn needs_restart(
     if !env.contains("ALLOWED_TAILSCALE_USERS") && users != running.allowed_tailscale_users {
         out.push("allowedTailscaleUsers");
     }
+    // Adapters are built once: even a command whose environment override hides it waits,
+    // because its own arguments and variables still change a child after restart.
+    if crate::user_config::launch_settings(Some(after), env, home) != running.harness_launch {
+        out.push("harnessLaunch");
+    }
     out
 }
 
@@ -854,7 +908,7 @@ pub fn env_overrides(env: &Env) -> Vec<&'static str> {
 mod tests {
     use super::*;
     use crate::config::{BindHost, ServerConfig};
-    use crate::user_config::AuthBlock;
+    use crate::user_config::{AuthBlock, check_user_config};
 
     /// A server that started on the default port, loopback, with this machine's home as
     /// its only root and no logins (`tests/unit/settings.test.ts`'s `running`).
@@ -867,6 +921,7 @@ mod tests {
             workspace_roots: vec![PathBuf::from("/home/me")],
             allowed_hosts: Vec::new(),
             allowed_tailscale_users: Vec::new(),
+            harness_launch: Vec::new(),
         }
     }
 
@@ -878,6 +933,54 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_keeps_hidden_values_drops_unsupported_fields_and_preserves_acp() {
+        let file = scratch("launch");
+        std::fs::write(&file, "# keep\nharnesses:\n  claude:\n    env:\n      ANTHROPIC_API_KEY: hidden-value\n  acp:\n    custom:\n      command: custom\n").unwrap();
+        let saved = write_patch(&file, serde_json::json!({
+            "harnessLaunch": [{"id":"claude","command":" ~/bin/claude ","args":["--verbose"],"env":{"ANTHROPIC_API_KEY":"","CLAUDE_CONFIG_DIR":"~/.claude-work"}},
+                               {"id":"hermes","command":"hermes-dev","args":["--not-written"],"env":{"ALSO_NOT_WRITTEN":"x"}}]
+        }).as_object().unwrap()).unwrap();
+        assert_eq!(saved.launch.len(), 2);
+        let claude = &saved.launch.iter().find(|(id, _)| id == "claude").unwrap().1;
+        assert_eq!(claude.command.as_deref(), Some("~/bin/claude"));
+        assert_eq!(claude.env.as_ref().unwrap().len(), 2);
+        let hermes = &saved.launch.iter().find(|(id, _)| id == "hermes").unwrap().1;
+        assert!(hermes.args.is_none());
+        assert!(hermes.env.is_none());
+        assert_eq!(saved.acp_agents[0].id, "custom");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches("  claude:").count(), 1);
+        assert!(text.starts_with("# keep\n"));
+        assert!(text.contains("ANTHROPIC_API_KEY: hidden-value"));
+        assert!(text.contains("  acp:\n    custom:\n      command: custom"));
+        assert!(text.contains("hermes-dev"));
+        assert!(!text.contains("--not-written"));
+        assert!(!text.contains("ALSO_NOT_WRITTEN"));
+
+        // A name left out removes it; an entirely empty entry removes the whole block.
+        let saved = write_patch(&file, serde_json::json!({"harnessLaunch":[{"id":"claude","command":"","env":{}}],"theme":"dark"}).as_object().unwrap()).unwrap();
+        assert!(saved.launch.iter().find(|(id, _)| id == "claude").is_none());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("hidden-value"));
+        assert!(!text.contains("claude"));
+        assert!(text.contains("hermes-dev"));
+        assert!(text.contains("custom"));
+        assert!(text.contains("theme: \"dark\""));
+    }
+
+    #[test]
+    fn a_launch_change_waits_for_a_restart_with_the_same_effective_baseline() {
+        let dir = PathBuf::from(std::env::temp_dir()).join(format!("awui-launch-home-{}", std::process::id()));
+        let text = "harnesses:\n  claude:\n    command: ~/bin/claude\n    args: [--verbose]\n    env:\n      CLAUDE_CONFIG_DIR: ~/.claude-work\n";
+        let before = check_user_config(&serde_norway::from_str(text).unwrap(), Path::new("config.yml")).unwrap();
+        let mut running = running();
+        running.workspace_roots = vec![dir.clone()];
+        running.harness_launch = crate::user_config::launch_settings(Some(&before), &Env::default(), &dir);
+        let after = check_user_config(&serde_norway::from_str(&text.replace("--verbose", "--quiet")).unwrap(), Path::new("config.yml")).unwrap();
+        assert_eq!(needs_restart(&running, &after, &Env::default(), &dir), vec!["harnessLaunch"]);
+        assert!(needs_restart(&running, &before, &Env::default(), &dir).is_empty());
+    }
+
     fn a_scalar_is_set_and_removed_in_place() {
         let mut lines = vec!["# comment".to_string(), "port: 4800".to_string()];
         set_path(&mut lines, "text_scale", Some(LineValue::Scalar("1".to_string())));
@@ -1114,7 +1217,7 @@ mod tests {
             allowed_hosts: vec!["box.tail.ts.net".to_string()],
             allowed_tailscale_users: vec!["me@example.com".to_string()],
             harnesses: vec!["fake".to_string()],
-            acp_agents: Vec::new(),
+            launch: Vec::new(), acp_agents: Vec::new(),
             config_dir: Some(PathBuf::from("/home/me/.config/awui")),
             theme_file: PathBuf::from("/home/me/.config/awui/theme.yml"),
             theme_file_explicit: false,
