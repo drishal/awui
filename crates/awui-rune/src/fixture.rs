@@ -245,6 +245,7 @@ pub fn approval() -> Request {
         detail: "Reads files in this project".into(),
         subject: "The fake agent wants to read README.md".into(),
         waited: 2,
+        details: Vec::new(),
     }
 }
 
@@ -252,11 +253,12 @@ pub fn approval() -> Request {
 pub fn question() -> Request {
     Request {
         id: "q2".into(),
-        kind: RequestKind::Question { choices: vec!["Rune".into(), "GPUI".into(), "Keep the web UI".into()] },
-        title: "Which toolkit should the native client use?".into(),
+        kind: RequestKind::Question { choices: vec!["Rune (Recommended)".into(), "GPUI".into(), "Other (type your own)".into()] },
+        title: "Which toolkit should the native client use? (1/2)".into(),
         detail: "Pick one; you can change it later.".into(),
         subject: String::new(),
         waited: 5,
+        details: vec!["Ours: one scene graph, the web's tokens.".into(), "Zed's toolkit, a second design language.".into(), String::new()],
     }
 }
 

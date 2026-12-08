@@ -2290,6 +2290,7 @@ fn main() {
                     detail: "Reads files in this project".into(),
                     subject: "The fake agent wants to read README.md".into(),
                     waited: 2,
+                    details: Vec::new(),
                 });
                 s.ctx_open = true;
             }),

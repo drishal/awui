@@ -712,6 +712,11 @@ fn file_row(t: &Theme, i: usize, f: &FileChange) -> El {
 pub fn request_card(s: &State, r: &Request) -> El {
     let th = &s.theme;
     let id = r.id.clone();
+    // A question's "(1/2)" rides in the status line as a chip ("1 of 2"), off the question itself.
+    let split = match r.kind {
+        RequestKind::Question { .. } => awui_view::questions::split_step(&r.title),
+        RequestKind::Approval => awui_view::questions::SplitStep { text: r.title.clone(), step: None },
+    };
     let head = row()
         .key("req-strip")
         .w_full()
@@ -727,6 +732,11 @@ pub fn request_card(s: &State, r: &Request) -> El {
             .font(TextStyleHelper::strip())
             .color(th.warn),
         )
+        .children(split.step.as_ref().map(|step| {
+            // `.approval-chip`: a quiet pill on the hover wash.
+            row().key("req-step").px(7.0).py(1.0).radius(999.0).fill(th.hover())
+                .child(text(step.as_str()).font(rune::TextStyle::new(11.0, 600.0).lh(15.0)).color(th.text_2))
+        }))
         .child(text(format!("{}s", r.waited)).font(theme::label()).color(th.muted))
         .child(el().grow(1.0))
         .child(
@@ -752,7 +762,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
         .pb(10.0)
         .gap(6.0)
         .child(head)
-        .child(text(r.title.as_str()).font(theme::request_title()).color(th.text).wrap());
+        .child(text(split.text.as_str()).font(theme::request_title()).color(th.text).wrap());
     if !r.detail.is_empty() {
         body = body.child(text(r.detail.as_str()).font(theme::small()).color(th.muted).wrap());
     }
@@ -781,28 +791,25 @@ pub fn request_card(s: &State, r: &Request) -> El {
                 .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| st.answer_request(&a, crate::session::Answer::Approve)))
         }
         RequestKind::Question { choices } => {
-            let mut r2 = col().w_full().gap(6.0).pt(4.0);
-            for (i, c) in choices.iter().enumerate() {
-                let id2 = id.clone();
-                let choice = c.clone();
-                r2 = r2.child(
-                    row()
-                        .key(format!("choice-{i}"))
-                        .w_full()
-                        .h(38.0)
-                        .px(12.0)
-                        .radius(8.0)
-                        .center_y()
-                        .role("button")
-                        .label(c.as_str())
-                        .focusable(true)
-                        .fill(th.hover())
-                        .hover(th.active())
-                        .on_press(move |st: &mut State| st.answer_request(&id2, crate::session::Answer::Choice(choice.clone())))
-                        .child(text(c.as_str()).font(theme::small()).color(th.text)),
-                );
+            let request = awui_view::turns::InteractionRequest {
+                id: r.id.clone(),
+                kind: "select".into(),
+                title: r.title.clone(),
+                options: Some(choices.clone()),
+                extra: serde_json::Map::from_iter([("optionDetails".into(), serde_json::json!(r.details))]),
+            };
+            // 1-9 pick an option while the card holds focus (the web's card `onKeyDown`); typing elsewhere is untouched.
+            let (key_id, options) = (id.clone(), choices.clone());
+            let mut list = col().key("choice-list").w_full().gap(4.0).pt(4.0).on_key(move |st: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                let rune::Key::Text(typed) = &k.key else { return false };
+                let Some(option) = typed.parse::<usize>().ok().filter(|n| (1..=9).contains(n)).and_then(|n| options.get(n - 1)) else { return false };
+                st.answer_request(&key_id, crate::session::Answer::Choice(option.clone()));
+                true
+            });
+            for (i, c) in awui_view::questions::choices_of(&request).into_iter().enumerate() {
+                list = list.child(choice_row(th, &id, i, c));
             }
-            r2
+            list
         }
     };
     body = body.child(actions);
@@ -829,6 +836,54 @@ pub fn request_card(s: &State, r: &Request) -> El {
         .child(el().w_full().radius(15.0).clip_rounded(15.0).fill(th.dock()).child(body))
         .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+}
+
+/// One option as the web's `.choice` draws it: a numbered key tile (1-9 pick it), the label in 14/600 with a
+/// "Recommended" pill, and the option's description under it. The recommended row wears the accent's edge and wash
+/// so the eye lands there first; "Other (type your own)" reads quieter, since it asks for more rather than answering.
+fn choice_row(th: &Theme, request_id: &str, i: usize, c: awui_view::questions::Choice) -> El {
+    let ink = if c.recommended { th.accent } else { th.muted };
+    let key = el()
+        .size(20.0, 20.0)
+        .mt(1.0)
+        .radius(8.0)
+        .center()
+        .border(1.0, if c.recommended { th.accent } else { th.hairline_strong() })
+        .child(text(if i < 9 { format!("{}", i + 1) } else { String::new() }).font(rune::TextStyle::new(11.0, 600.0).lh(14.0).mono()).color(ink));
+    let mut label = row()
+        .gap(8.0)
+        .center_y()
+        .child(text(c.label.as_str()).font(rune::TextStyle::new(14.0, 600.0).lh(20.0)).color(if c.other { th.text_2 } else { th.text }).wrap());
+    if c.recommended {
+        label = label.child(
+            row().key("choice-tag").px(6.0).radius(999.0).fill(th.accent.alpha(0.16))
+                .child(text("Recommended").font(rune::TextStyle::new(11.0, 600.0).lh(16.0)).color(th.accent)),
+        );
+    }
+    let mut body = col().grow(1.0).gap(2.0).child(label);
+    if let Some(detail) = &c.detail {
+        body = body.child(text(detail.as_str()).font(rune::TextStyle::new(12.5, 400.0).lh(18.75)).color(th.muted).wrap());
+    }
+    let (id, value) = (request_id.to_string(), c.value.clone());
+    row()
+        .key(format!("choice-{i}"))
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(10.0)
+        .items_start()
+        .radius(10.0)
+        .role("button")
+        .label(if c.recommended { format!("{}, recommended", c.label) } else { c.label.clone() })
+        .focusable(true)
+        .border(1.0, if c.recommended { th.accent.alpha(0.40) } else { th.hairline() })
+        .fill(if c.recommended { th.accent.alpha(0.07) } else { Color::TRANSPARENT })
+        .hover(th.hover())
+        .motion(theme::PRESS)
+        .press_scale(0.99)
+        .on_press(move |st: &mut State| st.answer_request(&id, crate::session::Answer::Choice(value.clone())))
+        .child(key)
+        .child(body)
 }
 
 /// The three faces awui's `.btn` wears: the accent for the answer you want, an outline for the other,
