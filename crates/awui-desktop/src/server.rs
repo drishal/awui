@@ -35,6 +35,15 @@ impl Drop for ServerHandle {
     }
 }
 
+/// The state folder the server would use: config.yml and the environment read the way startup reads them, so the
+/// window locks and looks for server.json exactly where `awui` writes it.
+pub fn state_dir() -> Result<std::path::PathBuf, String> {
+    let env = Env::from_process();
+    let settings = read_user_config(config_dir(&env).as_deref()).map_err(|error| format!("awui: {error}"))?;
+    let config = load_config(&env, settings.as_ref().map(|read| &read.config)).map_err(|error| format!("awui: {error}"))?;
+    Ok(config.state_dir)
+}
+
 /// Reuse a healthy endpoint recorded in server.json. Otherwise start awui-serve
 /// on a dedicated runtime at 127.0.0.1 with an OS-assigned port. This never sends
 /// a signal or stops an adopted server. server.json records the real bound port before startup returns.
