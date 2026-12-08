@@ -47,6 +47,14 @@ impl fmt::Debug for ClientBuilder {
     }
 }
 
+/// A created project's shell. Only the server's opaque identifier crosses into its subsequent routes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalCreated {
+    pub id: String,
+    pub created_at: i64,
+}
+
 impl ClientBuilder {
     /// Add one caller-supplied header, such as `Cookie`, to every request including SSE.
     /// No cookie store exists: credentials are not persisted or replayed to another origin.
@@ -199,6 +207,27 @@ impl Client {
     }
 
     /// The request identity includes its origin, matching a full-URL HTTP request.
+    /// Create a project shell at the measured grid. Only the workspace and grid are accepted by the server.
+    pub fn terminal_create(&self, workspace_id: &str, cols: u16, rows: u16) -> Result<TerminalCreated, ClientError> {
+        check_terminal_grid(cols, rows)?;
+        self.decode(self.execute(api::endpoints::terminal_create(workspace_id, cols, rows)?, None))
+    }
+
+    /// Send one piece of user input. A terminal worker calls this serially so separate HTTP requests cannot reorder it.
+    pub fn terminal_write(&self, workspace_id: &str, terminal_id: &str, data: &str) -> Result<(), ClientError> {
+        validate_terminal_write(data)?;
+        self.discard(self.execute(api::endpoints::terminal_write(workspace_id, terminal_id, data)?, None))
+    }
+
+    pub fn terminal_resize(&self, workspace_id: &str, terminal_id: &str, cols: u16, rows: u16) -> Result<(), ClientError> {
+        check_terminal_grid(cols, rows)?;
+        self.discard(self.execute(api::endpoints::terminal_resize(workspace_id, terminal_id, cols, rows)?, None))
+    }
+
+    pub fn terminal_close(&self, workspace_id: &str, terminal_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::terminal_close(workspace_id, terminal_id)?, None))
+    }
+
     pub fn open_workspace_with_key_at(&self, base: &str, path: &str, idempotency_key: Option<&str>) -> Result<Workspace, ClientError> {
         self.decode(self.execute_at(api::endpoints::open_workspace(path)?, base, idempotency_key))
     }
@@ -292,6 +321,13 @@ impl Client {
         self.close(chat_id)
     }
 
+    /// The one configured credential header for terminal SSE. Diagnostics must not print its value.
+    pub fn terminal_config(&self) -> Result<(Option<(String, String)>, (String, u16, String)), ClientError> {
+        if let Some(header) = &self.inner.header { api::validate_header(&header.name, &header.value)?; }
+        Ok((self.inner.header.clone().map(|header| (header.name, header.value)), http_origin(&self.inner.base)?))
+    }
+
+
     pub(crate) fn stream_config(&self) -> StreamConfig {
         // StopHandle calls Agent::shutdown on a clone: its socket handle interrupts a
         // blocked read without borrowing the client's private transport.
@@ -332,6 +368,7 @@ impl Client {
                     api::Method::Post => self.inner.agent.post(&url),
                     api::Method::Patch => self.inner.agent.patch(&url),
                     api::Method::Get => unreachable!("the GET branch is above"),
+                    api::Method::Delete => self.inner.agent.delete(&url).force_send_body(),
                 }
                 .header("Accept", "application/json")
                 .header("Content-Type", "application/json");
@@ -404,6 +441,28 @@ fn valid_base(base: &str) -> Result<String, ClientError> {
     Ok(base.trim_end_matches('/').to_string())
 }
 
+fn check_terminal_grid(cols: u16, rows: u16) -> Result<(), ClientError> {
+    if (10..=400).contains(&cols) && (4..=120).contains(&rows) { Ok(()) } else { Err(ClientError::Decode("terminal grid must be 10-400 columns and 4-120 rows".into())) }
+}
+
+fn validate_terminal_write(data: &str) -> Result<(), ClientError> {
+    if data.chars().count() > 16_384 { return Err(ClientError::Decode("terminal input exceeds 16,384 characters".into())); }
+    if data.contains('\0') { return Err(ClientError::Decode("terminal input contains NUL".into())); }
+    Ok(())
+}
+
+/// Parse the client's already validated origin for its terminal SSE socket. The normal HTTP
+/// lifecycle still goes through ureq; this small reader exists so close can interrupt a live read.
+fn http_origin(base: &str) -> Result<(String, u16, String), ClientError> {
+    let url = ureq::http::Uri::try_from(base).map_err(|error| ClientError::Transport(format!("invalid server URL: {error}")))?;
+    let scheme = url.scheme_str().unwrap_or("");
+    if scheme != "http" { return Err(ClientError::Transport("terminal streaming requires an http origin in this build".into())); }
+    let port = url.port_u16().unwrap_or(80);
+    let authority = url.authority().expect("Client validates an origin authority");
+    let host = authority.host().trim_start_matches('[').trim_end_matches(']');
+    let at = if authority.as_str().contains('@') { return Err(ClientError::Transport("server URL must not contain userinfo".into())); } else { format!("{scheme}://{authority}") };
+    Ok((host.to_string(), port, at))
+}
 /// Keep ureq's early body limit: a large Content-Length must not allocate before it is refused.
 fn read_response(mut response: ureq::http::Response<ureq::Body>) -> Result<(u16, Vec<u8>), ClientError> {
     let status = response.status().as_u16();

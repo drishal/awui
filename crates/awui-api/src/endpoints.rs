@@ -60,6 +60,37 @@ pub fn github_create_pr(workspace_id: &str, request: &PrCreateRequest) -> Result
     Req::json(Method::Post, format!("/api/workspaces/{}/github/pr", path_segment(workspace_id)), request)
 }
 
+
+fn terminal_route(workspace_id: &str, terminal_id: Option<&str>, suffix: &str) -> String {
+    let workspace = path_segment(workspace_id);
+    match terminal_id {
+        Some(id) => format!("/api/workspaces/{workspace}/terminal/{}{suffix}", path_segment(id)),
+        None => format!("/api/workspaces/{workspace}/terminal"),
+    }
+}
+
+/// Open one project shell. The server chooses its shell and environment; only the measured grid crosses the wire.
+pub fn terminal_create(workspace_id: &str, cols: u16, rows: u16) -> Result<Req, ApiError> {
+    Req::json(Method::Post, terminal_route(workspace_id, None, ""), &json!({ "cols": cols, "rows": rows }))
+}
+
+/// One terminal's ordered user input. No command, shell or environment is accepted by this route.
+pub fn terminal_write(workspace_id: &str, terminal_id: &str, data: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, terminal_route(workspace_id, Some(terminal_id), "/write"), &json!({ "data": data }))
+}
+
+pub fn terminal_resize(workspace_id: &str, terminal_id: &str, cols: u16, rows: u16) -> Result<Req, ApiError> {
+    Req::json(Method::Post, terminal_route(workspace_id, Some(terminal_id), "/resize"), &json!({ "cols": cols, "rows": rows }))
+}
+
+/// Terminal output is SSE, not WebSocket, on both current server implementations.
+pub fn terminal_events(workspace_id: &str, terminal_id: &str) -> Req { Req::get(terminal_route(workspace_id, Some(terminal_id), "/events")) }
+
+pub fn terminal_close(workspace_id: &str, terminal_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Delete, terminal_route(workspace_id, Some(terminal_id), ""), &json!({}))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +113,18 @@ mod tests {
         assert_eq!(request.method, Method::Post);
         assert_eq!(request.path, format!("/api/workspaces/{escaped}/github/pr"));
         assert_eq!(serde_json::from_str::<Value>(&request.body.unwrap()).unwrap(), json!({"title":"Fix CI","base":"main","body":"Tested locally"}));
+    }
+
+    #[test]
+    fn terminal_routes_escape_ids_and_keep_the_verified_http_contract() {
+        let create = terminal_create("project/one", 100, 30).unwrap();
+        assert_eq!(create.path, "/api/workspaces/project%2Fone/terminal");
+        assert_eq!(create.body.as_deref(), Some(r#"{"cols":100,"rows":30}"#));
+        let write = terminal_write("project/one", "term/id", "echo hello\n").unwrap();
+        assert_eq!(write.path, "/api/workspaces/project%2Fone/terminal/term%2Fid/write");
+        assert_eq!(write.body.as_deref(), Some(r#"{"data":"echo hello\n"}"#));
+        assert_eq!(terminal_resize("w", "t", 120, 40).unwrap().path, "/api/workspaces/w/terminal/t/resize");
+        assert_eq!(terminal_events("w", "t").path, "/api/workspaces/w/terminal/t/events");
+        assert_eq!(terminal_close("w", "t").unwrap().method, Method::Delete);
     }
 }

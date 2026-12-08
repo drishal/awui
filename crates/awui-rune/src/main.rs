@@ -24,6 +24,7 @@ mod icons;
 mod theme;
 mod toasts;
 mod ui;
+mod term;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;

@@ -1,0 +1,428 @@
+//! One awui terminal over authenticated HTTP plus SSE, on a single blocking worker.
+//! Ordered writes and resizes use a channel so concurrent HTTP requests cannot interleave.
+//! Events use bounded backpressure rather than dropping VT sequences or reading a whole stream.
+//! No WebSocket /start messages exist in awui's current TS or Rust server contract.
+use awui_client::{Client, SseFrame, TerminalStream, TerminalStreamStop};
+use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+
+use std::thread;
+use std::time::Duration;
+
+/// Output applies backpressure at the server's replay size. Never discard part of an escape sequence.
+pub const MAX_PENDING_OUTPUT: usize = 1024 * 1024;
+/// Bytes accepted by the server's bounded UTF-8 JSON write schema. Keep this below its 16 K char cap.
+const INPUT_MAX: usize = 16 * 1024;
+
+
+fn check_grid(cols: u16, rows: u16) -> Result<(), String> {
+    if (10..=400).contains(&cols) && (4..=120).contains(&rows) { Ok(()) } else { Err("terminal grid must be 10-400 columns and 4-120 rows".into()) }
+}
+
+/// Events preserve the exact distinction the server sends: Replay can repeat already-seen output
+/// after reconnect, so the painter must reset and must not forward terminal replies while feeding it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TermEvent {
+    Output(Vec<u8>),
+    Replay(Vec<u8>),
+    Exit(i32),
+    Error(String),
+}
+
+impl TermEvent {
+    /// Every text payload consumes pending capacity. Exit is control only and occupies no output bytes.
+    fn output_len(&self) -> usize {
+        match self { Self::Output(bytes) | Self::Replay(bytes) => bytes.len(), Self::Error(text) => text.len(), Self::Exit(_) => 0 }
+    }
+}
+
+#[derive(Debug)]
+enum Command {
+    Input(Vec<u8>),
+    Resize(u16, u16),
+}
+
+/// The terminal's public control and event channels. `close` owns the terminal lifecycle: it sends
+/// DELETE, stops the read and does not reconnect. Dropping the handle performs the same cleanup.
+pub struct TermHandle {
+    id: String,
+    commands: SyncSender<Command>,
+    events: Receiver<TermEvent>,
+    pending: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+    stop: Option<TerminalStreamStop>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl TermHandle {
+    /// Create a project PTY, then subscribe without starting a harness or supplying a command.
+    /// The dimensions are the painter's measured grid, not a default chosen after the shell starts.
+    pub fn open(client: Client, workspace_id: impl Into<String>, cols: u16, rows: u16) -> Result<Self, String> {
+        check_grid(cols, rows)?;
+        let workspace = workspace_id.into();
+        let created = client.terminal_create(&workspace, cols, rows).map_err(|error| error.to_string())?;
+        let (stream, stop) = match TerminalStream::open(&client, &workspace, &created.id) {
+            Ok(opened) => opened,
+            Err(error) => {
+                let _ = client.terminal_close(&workspace, &created.id);
+                return Err(error.to_string());
+            }
+        };
+        let pending = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (commands, command_rx) = mpsc::sync_channel::<Command>(256);
+        let (events, event_rx) = mpsc::sync_channel::<TermEvent>(256);
+        let worker = {
+            let pending = Arc::clone(&pending);
+            let closed = Arc::clone(&closed);
+            let id = created.id.clone();
+            thread::Builder::new().name(format!("awui-terminal-{}", created.id)).spawn(move || {
+                run(client, workspace, id, stream, command_rx, events, pending, closed);
+            }).map_err(|error| error.to_string())?
+        };
+        Ok(Self { id: created.id, commands, events: event_rx, pending, closed, stop: Some(stop), worker: Some(worker) })
+    }
+
+    /// The server's opaque id, useful for diagnostics. No path or credential is exposed.
+    pub fn id(&self) -> &str { &self.id }
+
+    /// Queue UTF-8 user input in call order. Invalid bytes are rejected because the server's JSON
+    /// protocol is text, not an arbitrary-byte WebSocket; legacy mouse encodings must use SGR text.
+    pub fn send_input(&self, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+        let bytes = bytes.as_ref();
+        if bytes.len() > INPUT_MAX { return Err(format!("terminal input exceeds {INPUT_MAX} bytes")); }
+        let text = std::str::from_utf8(bytes).map_err(|_| "terminal input must be UTF-8 text".to_string())?;
+        if text.contains('\0') { return Err("terminal input must not contain NUL".into()); }
+        self.send(Command::Input(text.as_bytes().to_vec()))
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        check_grid(cols, rows)?;
+        self.send(Command::Resize(cols, rows))
+    }
+
+    fn send(&self, command: Command) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) { return Err("terminal is closed".into()); }
+        self.commands.try_send(command).map_err(|error| match error {
+            TrySendError::Full(_) => "terminal command queue is full".into(),
+            TrySendError::Disconnected(_) => "terminal is closed".into(),
+        })
+    }
+
+    /// Poll without blocking the frame loop. Backpressure applies to output, never to small input commands.
+    pub fn try_recv(&self) -> Option<TermEvent> {
+        match self.events.try_recv() {
+            Ok(event) => {
+                self.pending.fetch_sub(event.output_len(), Ordering::AcqRel);
+                Some(event)
+            }
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
+        }
+    }
+
+    /// Blocking alternative for a headless consumer. A bounded timeout is not needed: channel EOF
+    /// follows worker exit, and `close` interrupts its socket instead of joining a stalled read.
+    pub fn recv(&self) -> Option<TermEvent> {
+        let event = self.events.recv().ok()?;
+        self.pending.fetch_sub(event.output_len(), Ordering::AcqRel);
+        Some(event)
+    }
+
+    /// Explicit close terminates this PTY and joins a reader that has been interrupted. The server
+    /// owns its process-tree cleanup; no client-side shell, command or process signal is involved.
+    pub fn close(mut self) {
+        self.shutdown();
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+
+    fn shutdown(&mut self) {
+        if self.closed.swap(true, Ordering::AcqRel) { return; }
+        if let Some(stop) = self.stop.take() { stop.shutdown(); }
+    }
+}
+
+impl Drop for TermHandle {
+    fn drop(&mut self) { self.shutdown(); }
+}
+
+/// A dedicated buffer per pending event makes the byte limit inexpensive and preserves frame boundaries.
+struct Events {
+    tx: SyncSender<TermEvent>,
+    pending: Arc<AtomicUsize>,
+}
+
+/// No output is admitted beyond one mebibyte, even with saturating arithmetic near usize::MAX.
+fn has_output_room(pending: usize, event_bytes: usize) -> bool { pending.saturating_add(event_bytes) <= MAX_PENDING_OUTPUT }
+
+impl Events {
+    /// Output bytes are counted only when the bounded channel accepts an event, never on refusal.
+
+    fn send(&self, event: TermEvent) -> Result<(), TermEvent> {
+        let size = event.output_len();
+        if size > 0 && !has_output_room(self.pending.load(Ordering::Acquire), size) { return Err(event); }
+        match self.tx.try_send(event) {
+            Ok(()) => { self.pending.fetch_add(size, Ordering::AcqRel); Ok(()) }
+            Err(TrySendError::Full(event)) => Err(event),
+            Err(TrySendError::Disconnected(_)) => Ok(()),
+        }
+    }
+}
+
+/// The same terminal id survives one retry. A lost stream is an Error event before recovery;
+/// an exit or explicit close is terminal, not a retryable connection failure.
+fn run(client: Client, workspace: String, id: String, initial: TerminalStream, commands: Receiver<Command>, events: SyncSender<TermEvent>, pending: Arc<AtomicUsize>, closed: Arc<AtomicBool>) {
+    let out = Events { tx: events, pending };
+    let mut state = Some(State::Read { stream: initial, retried: false });
+    loop {
+        if closed.load(Ordering::Acquire) { let _ = client.terminal_close(&workspace, &id); return; }
+        if state.as_ref().is_some_and(State::done) { std::thread::park_timeout(Duration::from_millis(250)); continue; }
+        let wait = if matches!(state, Some(State::Drain { .. })) || out.pending.load(Ordering::Acquire) >= MAX_PENDING_OUTPUT { Duration::from_millis(250) } else { Duration::ZERO };
+        match commands.recv_timeout(wait) {
+            Ok(Command::Input(data)) => {
+                let result = String::from_utf8(data).map_err(|error| error.to_string()).and_then(|data| client.terminal_write(&workspace, &id, &data).map_err(|error| error.to_string()));
+                if let Err(error) = result { report(&out, TermEvent::Error(error)); }
+                continue;
+            }
+            Ok(Command::Resize(cols, rows)) => {
+                if let Err(error) = client.terminal_resize(&workspace, &id, cols, rows) { report(&out, TermEvent::Error(error.to_string())); }
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        match state.take().expect("each loop installs a terminal state") {
+            State::Read { mut stream, retried } => {
+                let outcome = stream.next_frame().map_err(|error| error.to_string()).and_then(|frame| match frame {
+                    Some(frame) => event_of(&frame),
+                    None => Ok(None),
+                });
+                match outcome {
+                    Ok(Some(event)) => {
+                        let done = matches!(event, TermEvent::Exit(_));
+                        match out.send(event) {
+                            Ok(()) if done => state = Some(State::Done),
+                            Ok(()) => state = Some(State::Read { stream, retried }),
+                            // Control-room pressure must not discard the actual exit. Close instead of spinning forever.
+                            Err(_) if done => { let _ = client.terminal_close(&workspace, &id); state = Some(State::Closed); }
+                            Err(event) => state = Some(State::Drain { event, stream, retried }),
+                        }
+                    }
+                    Ok(None) => state = Some(State::Read { stream, retried }),
+                    Err(_error) if closed.load(Ordering::Acquire) => state = Some(State::Closed),
+                    Err(error) => {
+                        report(&out, TermEvent::Error(format!("terminal stream: {error}")));
+                        state = Some(if retried { State::Failed } else { State::Reconnect });
+                    }
+                }
+            },
+            State::Reconnect => match TerminalStream::open(&client, &workspace, &id) {
+                Ok((stream, _stop)) => state = Some(State::Read { stream, retried: true }),
+                Err(error) => { report(&out, TermEvent::Error(format!("terminal reconnect: {error}"))); state = Some(State::Failed); }
+            },
+            State::Drain { event, stream, retried } => match out.send(event) {
+                Ok(()) => state = Some(State::Read { stream, retried }),
+                Err(event) => state = Some(State::Drain { event, stream, retried }),
+            },
+            State::Done | State::Failed | State::Closed => {}
+        }
+    }
+}
+
+/// Every permitted worker state is explicit. In particular, retry cannot use uninitialized stream state.
+enum State {
+    Read { stream: TerminalStream, retried: bool },
+    Reconnect,
+    Drain { event: TermEvent, stream: TerminalStream, retried: bool },
+    Done,
+    Failed,
+    Closed,
+}
+
+impl State {
+    fn done(&self) -> bool { matches!(self, Self::Done | Self::Failed | Self::Closed) }
+}
+
+/// A malformed event does not block reading subsequent output, but is never silently accepted.
+fn report(events: &Events, event: TermEvent) { let _ = events.send(event); }
+/// One complete SSE payload, validated before any bytes enter the VT engine. Heartbeats are read
+/// only as liveness and have no output; an absent numeric exit code is a failure, not an invented 0.
+fn event_of(frame: &SseFrame) -> Result<Option<TermEvent>, String> {
+    match frame.event.as_str() {
+        "terminal" | "replay" => {
+            let body: Value = serde_json::from_str(&frame.data).map_err(|error| format!("invalid terminal {} frame: {error}", frame.event))?;
+            let text = body.get("text").and_then(Value::as_str).ok_or_else(|| format!("terminal {} frame has no text", frame.event))?;
+            if text.len() > MAX_PENDING_OUTPUT { return Err("terminal event exceeds 1 MiB".into()); }
+            Ok(Some(if frame.event == "replay" { TermEvent::Replay(text.as_bytes().to_vec()) } else { TermEvent::Output(text.as_bytes().to_vec()) }))
+        }
+        "exit" => {
+            let body: Value = serde_json::from_str(&frame.data).map_err(|error| format!("invalid terminal exit frame: {error}"))?;
+            let code = body.get("code").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok()).ok_or_else(|| "terminal exit has no i32 code".to_string())?;
+            Ok(Some(TermEvent::Exit(code)))
+        }
+        "heartbeat" => Ok(None),
+        other => Err(format!("unknown terminal event {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Mutex;
+
+    #[derive(Debug, Clone)]
+    struct Request { method: String, path: String, body: String }
+
+    /// A real local HTTP/SSE server, not an invented terminal WebSocket protocol. It answers create,
+    /// ordered writes, resize, two event attachments and the explicit DELETE used by close.
+    struct StandIn {
+        base: String,
+        requests: Arc<Mutex<Vec<Request>>>,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl StandIn {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let captured = Arc::clone(&requests);
+            let worker = thread::spawn(move || {
+                let mut events = 0_u8;
+                for incoming in listener.incoming() {
+                    let Ok(mut socket) = incoming else { break; };
+                    let request = read_request(&mut socket);
+                    let method = request.split_whitespace().next().unwrap().to_string();
+                    let path = request.split_whitespace().nth(1).unwrap().to_string();
+                    let body = String::from_utf8_lossy(request.split_once("\r\n\r\n").map(|(_, body)| body.as_bytes()).unwrap_or_default()).into_owned();
+                    captured.lock().unwrap().push(Request { method: method.clone(), path: path.clone(), body });
+                    if method == "POST" && path == "/api/workspaces/project/terminal" {
+                        respond(&mut socket, 201, r#"{"id":"term","createdAt":1}"#);
+                    } else if method == "DELETE" {
+                        respond(&mut socket, 200, r#"{"ok":true}"#);
+                        break;
+                    } else if method == "POST" && path.ends_with("/write") {
+                        respond(&mut socket, 200, r#"{"ok":true}"#);
+                    } else if method == "POST" && path.ends_with("/resize") {
+                        respond(&mut socket, 200, r#"{"ok":true}"#);
+                    } else if method == "GET" && path.ends_with("/events") {
+                        events += 1;
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                        if events == 1 {
+                            socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\n\"}\n\n").unwrap();
+                            socket.write_all(b"event: terminal\ndata: {\"text\":\"before\"}\n\n").unwrap();
+                            // Dropping an idle live stream triggers exactly one reattachment.
+                            socket.shutdown(std::net::Shutdown::Both).unwrap();
+                        } else {
+                            socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\nbeforeagain\"}\n\n").unwrap();
+                            socket.write_all(b"event: terminal\ndata: {\"text\":\"after\"}\n\n").unwrap();
+                            socket.write_all(b"event: exit\ndata: {\"code\":7}\n\n").unwrap();
+                            loop {
+                                let mut byte = [0_u8; 1];
+                                if socket.read(&mut byte).unwrap_or(0) == 0 { break; }
+                            }
+                        }
+                    } else {
+                        respond(&mut socket, 404, r#"{"error":"wrong route"}"#);
+                    }
+                }
+            });
+            Self { base, requests, worker: Some(worker) }
+        }
+
+        fn finish(mut self) -> Vec<Request> {
+            let handle = self.worker.take().unwrap();
+            handle.join().unwrap();
+            Arc::try_unwrap(self.requests).unwrap().into_inner().unwrap()
+        }
+    }
+
+
+    fn read_request(socket: &mut TcpStream) -> String {
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let mut expected = None;
+        loop {
+            let n = socket.read(&mut chunk).unwrap_or(0);
+            if n == 0 { break; }
+            bytes.extend_from_slice(&chunk[..n]);
+            if expected.is_none() {
+                if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&bytes[..end]);
+                    let length = head.lines().find_map(|line| line.strip_prefix("content-length:").or_else(|| line.strip_prefix("Content-Length:"))).and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(0);
+                    expected = Some(end + 4 + length);
+                }
+            }
+            if expected.is_some_and(|length| bytes.len() >= length) { break; }
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn respond(socket: &mut TcpStream, status: u16, body: &str) {
+        socket.write_all(format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn the_real_http_sse_contract_is_ordered_and_reconnects_once() {
+        let server = StandIn::start();
+        assert!(TermHandle::open(Client::new(&server.base).unwrap(), "project", 9, 30).is_err());
+        let client = Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
+        let handle = TermHandle::open(client, "project", 100, 30).unwrap();
+        handle.send_input(b"first\n").unwrap();
+        handle.resize(120, 40).unwrap();
+        handle.send_input(b"second\n").unwrap();
+        let mut exit = None;
+        let mut output = Vec::new();
+        let mut replay = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while output.len() < 2 || replay.len() < 2 || exit.is_none() {
+            assert!(std::time::Instant::now() < deadline, "did not receive replay, live output and one retry");
+            if let Some(event) = handle.recv() {
+                match event {
+                    TermEvent::Output(bytes) => output.push(String::from_utf8(bytes).unwrap()),
+                    TermEvent::Replay(bytes) => replay.push(String::from_utf8(bytes).unwrap()),
+                    TermEvent::Exit(code) => exit = Some(code),
+                    // The first EOF is an observable loss of the live connection, before recovery.
+                    TermEvent::Error(error) if error.contains("terminal stream") || error.contains("terminal event") => {}
+                    TermEvent::Error(error) => panic!("request failed: {error}"),
+                }
+            }
+        }
+        handle.close();
+        let requests = server.finish();
+        assert_eq!(exit, Some(7));
+        assert_eq!(output, ["before", "after"]);
+        assert_eq!(replay, ["start\r\n", "start\r\nbeforeagain"]);
+        let writes: Vec<_> = requests.iter().filter(|request| request.path.ends_with("/write")).map(|request| request.body.as_str()).collect();
+        assert_eq!(writes, [r#"{"data":"first\n"}"#, r#"{"data":"second\n"}"#]);
+        assert!(requests.iter().any(|request| request.method == "POST" && request.path.ends_with("/resize") && request.body == r#"{"cols":120,"rows":40}"#));
+        assert!(requests.iter().any(|request| request.method == "DELETE" && request.path.ends_with("/term")));
+        assert_eq!(requests.iter().filter(|request| request.path.ends_with("/events")).count(), 2);
+        assert_eq!(requests.iter().filter(|request| request.path == "/api/workspaces/project/terminal").count(), 1);
+        assert!(requests.iter().all(|request| request.path.starts_with("/api/workspaces/project/terminal")));
+    }
+
+    #[test]
+    fn terminal_event_shapes_validate_exit_without_inventing_an_exit_code() {
+        let frame = SseFrame { id: None, event: "terminal".into(), data: r#"{"text":"x"}"#.into(), retry_ms: None };
+        assert_eq!(event_of(&frame).unwrap(), Some(TermEvent::Output(b"x".to_vec())));
+        assert!(event_of(&SseFrame { event: "exit".into(), data: r#"{"code":null}"#.into(), ..frame.clone() }).is_err());
+        let frame = SseFrame { id: None, event: "terminal".into(), data: r#"{"text":"x"}"#.into(), retry_ms: None };
+        assert_eq!(event_of(&frame).unwrap(), Some(TermEvent::Output(b"x".to_vec())));
+        assert!(event_of(&SseFrame { event: "exit".into(), data: r#"{"code":null}"#.into(), ..frame.clone() }).is_err());
+        assert_eq!(event_of(&SseFrame { event: "heartbeat".into(), ..frame }).unwrap(), None);
+    }
+
+    #[test]
+    fn the_event_queue_accounts_for_bytes_not_only_message_count() {
+        assert!(!has_output_room(MAX_PENDING_OUTPUT, 1));
+        assert!(has_output_room(MAX_PENDING_OUTPUT - 1, 1));
+        assert!(!has_output_room(MAX_PENDING_OUTPUT, MAX_PENDING_OUTPUT + 1));
+        assert!(has_output_room(0, MAX_PENDING_OUTPUT));
+    }
+}

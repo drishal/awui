@@ -11,5 +11,8 @@ pub use awui_api::{
     ResumeOptions, ServerTheme, SessionSummary, SessionUsage, SessionsOverview, SseFrame, Timestamp, TodoItem, ToolDiff, ToolItem, ToolResultFacts,
     ToolStatus, UserItem, Workspace,
 };
-pub use client::{Client, ClientBuilder, ClientError};
+pub use client::{Client, ClientBuilder, ClientError, TerminalCreated};
+mod terminal;
+
 pub use stream::{ChatStream, StopHandle, StreamEvent, spawn_chat_stream, spawn_chat_stream_with_client};
+pub use terminal::{TerminalStream, TerminalStreamStop};
