@@ -25,7 +25,7 @@ use rune::{AppSpec, Cx, El, Key, KeyEvent, LoopSpec, TextEdit, Tx, Waker};
 use rune_kit::{Kit, PaletteSeed};
 
 use crate::feed::{Message, Row};
-use crate::model::{Request, Turn};
+use crate::model::{Request, Todo, Turn};
 use crate::theme::Theme;
 
 /// Where the transcript last scrolled: a wall-clock instant, since `El::on_scroll_offset`
@@ -78,6 +78,8 @@ struct State {
     open: std::collections::HashSet<String>,
     /// Prompts waiting for the run to settle, in the order they will be sent.
     queued: Vec<Queued>,
+    /// The agent's checklist, drawn as the stack's Todos row.
+    todos: Vec<Todo>,
     /// A run is going: the composer offers Steer, Follow-up and Stop.
     working: bool,
     /// Set by `--live`: the server this screen reads and the one chat it draws, so a send
@@ -176,6 +178,7 @@ impl State {
             requests: Vec::new(),
             open: std::collections::HashSet::new(),
             queued: Vec::new(),
+            todos: Vec::new(),
             working: false,
             draft,
             player: feed::Player::new(),
@@ -244,6 +247,7 @@ impl State {
                 process: None,
                 answer: String::new(),
                 files: Vec::new(),
+                plan: None,
                 running: true,
             });
         }
@@ -551,6 +555,20 @@ fn main() {
             ("showcase-open", |s| {
                 s.load_fixture("showcase");
                 s.open.insert("proc-p1".to_string());
+            }),
+            ("agents", |s| {
+                s.load_fixture("agents");
+                s.open.insert("proc-p1".to_string());
+                s.open.insert("agents-a1".to_string());
+            }),
+            ("planned", |s| {
+                s.load_fixture("planned");
+                s.todos = fixture::todos();
+            }),
+            ("todos-open", |s| {
+                s.load_fixture("planned");
+                s.todos = fixture::todos();
+                s.open.insert("todos".to_string());
             }),
             ("tools-open", |s| {
                 s.load_fixture("showcase");

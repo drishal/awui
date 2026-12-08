@@ -133,9 +133,21 @@ impl ToolCall {
     }
 }
 
+/// One delegated run inside an agents block ("scout: Find where the server starts").
+#[derive(Clone, Debug)]
+pub struct AgentRun {
+    pub name: String,
+    pub task: String,
+    /// "1 tool · 2.3k tok · 1s · $0.0012".
+    pub meta: String,
+    pub done: bool,
+}
+
 /// A step inside a process card.
 #[derive(Clone, Debug)]
 pub enum Step {
+    /// A delegation: "Ran 2 agents: scout, worker", opened onto one row per run.
+    Agents { id: String, title: String, runs: Vec<AgentRun> },
     Tool(ToolCall),
     /// A thought between calls: a one-line preview, the whole text when opened.
     Thought { id: String, text: String, secs: f32 },
@@ -162,8 +174,16 @@ impl Process {
         })
     }
 
+    /// What "Used N tools" counts: every call, and every delegated run (an agent is a tool of the lead's).
     pub fn tool_count(&self) -> usize {
-        self.tools().count()
+        self.steps
+            .iter()
+            .map(|s| match s {
+                Step::Tool(_) => 1,
+                Step::Agents { runs, .. } => runs.len(),
+                _ => 0,
+            })
+            .sum()
     }
 
     pub fn failed(&self) -> usize {
@@ -185,6 +205,20 @@ impl Process {
     }
 }
 
+/// A plan the agent proposed: drawn as its own card above the answer, with Revise and Implement.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub title: String,
+    pub items: Vec<String>,
+}
+
+/// One line of the agent's checklist.
+#[derive(Clone, Debug)]
+pub struct Todo {
+    pub text: String,
+    pub done: bool,
+}
+
 /// A changed file in the edit summary under the answer.
 #[derive(Clone, Debug)]
 pub struct FileChange {
@@ -204,6 +238,7 @@ pub struct Turn {
     /// The answer as Markdown; it streams in, so it can be unfinished.
     pub answer: String,
     pub files: Vec<FileChange>,
+    pub plan: Option<Plan>,
     /// The turn's run is still going.
     pub running: bool,
 }

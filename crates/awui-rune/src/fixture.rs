@@ -2,7 +2,7 @@
 //! produces for `showcase`, `ask` and `slow tool`, so a screenshot of this app can be put beside one
 //! of the web UI's own (`/tmp/awui-ref` in docs/ui.md's sandbox) and compared row for row.
 
-use crate::model::{DiffKind, DiffRow, FileChange, Kind, Process, Request, RequestKind, Status, Step, ToolCall, Turn};
+use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 
 fn row(kind: DiffKind, old: u32, new: u32, text: &str) -> DiffRow {
     DiffRow { kind, old, new, text: text.to_string() }
@@ -49,6 +49,7 @@ pub fn showcase() -> Turn {
             FileChange { dir: "src/".into(), name: "server.ts".into(), added: 3, removed: 2 },
             FileChange { dir: "notes/".into(), name: "todo.md".into(), added: 4, removed: 0 },
         ],
+        plan: None,
         running: false,
     }
 }
@@ -67,6 +68,7 @@ pub fn running() -> Turn {
         process: Some(Process { id: "p1".into(), label: "Running tests".into(), steps, live: true }),
         answer: String::new(),
         files: Vec::new(),
+        plan: None,
         running: true,
     }
 }
@@ -84,6 +86,7 @@ pub fn failed() -> Turn {
         process: Some(Process { id: "p1".into(), label: "Worked for 12s".into(), steps, live: false }),
         answer: "The build is clean, but one stream test fails: the resume test sees a gap it should replay as a snapshot.\n".into(),
         files: Vec::new(),
+        plan: None,
         running: false,
     }
 }
@@ -97,8 +100,63 @@ pub fn plain() -> Turn {
         process: None,
         answer: "It sets how hard the model thinks before it answers. Five stops, from **none** to **max**; the bead settles on a stop with a small wobble, and the liquid track fills to it.\n".into(),
         files: Vec::new(),
+        plan: None,
         running: false,
     }
+}
+
+/// A delegation: two agents ran in parallel and both finished.
+pub fn agents() -> Turn {
+    let steps = vec![
+        Step::Agents {
+            id: "a1".into(),
+            title: "Ran 2 agents: scout, worker".into(),
+            runs: vec![
+                AgentRun { name: "scout".into(), task: "Find where the server starts".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
+                AgentRun { name: "worker".into(), task: "Summarize the startup path".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
+            ],
+        },
+        Step::Thought { id: "th1".into(), text: "Considering: Echo: subagents".into(), secs: 0.6 },
+    ];
+    Turn {
+        id: "turn-agents".into(),
+        prompt: "subagents".into(),
+        time: "9:42 am".into(),
+        process: Some(Process { id: "p1".into(), label: "Worked for 2s".into(), steps, live: false }),
+        answer: "Echo: subagents\n\n- line 1 with **markdown**\n".into(),
+        files: Vec::new(),
+        plan: None,
+        running: false,
+    }
+}
+
+/// A turn that ends with a plan the person can approve.
+pub fn planned() -> Turn {
+    Turn {
+        id: "turn-planned".into(),
+        prompt: "planned".into(),
+        time: "9:44 am".into(),
+        process: None,
+        answer: "Echo: planned\n".into(),
+        files: Vec::new(),
+        plan: Some(Plan {
+            title: "Plan".into(),
+            items: ["Read `src/app.ts`", "Split the handler", "Add a test", "Run the suite", "Update the README", "Check the build", "Tidy the imports", "Write the commit", "Push it", "Tell the user"]
+                .iter()
+                .map(|x| x.to_string())
+                .collect(),
+        }),
+        running: false,
+    }
+}
+
+/// The checklist the status stack's Todos row holds.
+pub fn todos() -> Vec<Todo> {
+    vec![
+        Todo { text: "Normalize each harness's diff".into(), done: true },
+        Todo { text: "Ship the diff view".into(), done: false },
+        Todo { text: "Tidy the tool cards".into(), done: false },
+    ]
 }
 
 /// The approval the fake harness raises for `ask`.
@@ -133,6 +191,8 @@ pub fn named(name: &str) -> Option<(Vec<Turn>, Vec<Request>)> {
         "quiz" => Some((vec![plain()], vec![question()])),
         "running" => Some((vec![plain(), running()], vec![])),
         "failed" => Some((vec![failed()], vec![])),
+        "agents" => Some((vec![agents()], vec![])),
+        "planned" => Some((vec![planned()], vec![])),
         "all" => Some((vec![plain(), showcase(), failed(), running()], vec![approval()])),
         _ => None,
     }

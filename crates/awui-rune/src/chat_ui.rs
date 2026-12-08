@@ -12,7 +12,7 @@
 use rune::{Color, El, GrowthSpec, LineCap, LoopSpec, Shape, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
-use crate::model::{DiffKind, DiffRow, FileChange, Kind, Process, Request, RequestKind, Status, Step, ToolCall, Turn};
+use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, ToolCall, Turn};
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icons};
 use crate::State;
@@ -63,6 +63,9 @@ fn turn(s: &State, t: &Turn) -> El {
         .child(prompt(s, t));
     if let Some(p) = &t.process {
         body = body.child(process_card(s, t, p));
+    }
+    if let Some(plan) = &t.plan {
+        body = body.child(plan_card(s, t, plan));
     }
     if !t.answer.is_empty() {
         body = body.child(answer(s, t));
@@ -217,6 +220,7 @@ fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
     match step {
         Step::Tool(call) => tool_row(s, t, p, call),
         Step::Thought { id, text: body, secs } => thought_row(s, id, body, *secs),
+        Step::Agents { id, title, runs } => agents_block(s, id, title, runs),
         Step::Settled { id, text: body, approved } => settled_row(s, id, body, *approved, i),
     }
 }
@@ -436,6 +440,86 @@ fn thought_row(s: &State, id: &str, body: &str, secs: f32) -> El {
     r
 }
 
+/// A delegation: one head ("Ran 2 agents: scout, worker", how many finished) that opens onto a nested
+/// group, one row per run with its name as a chip, its task, and what it cost.
+fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) -> El {
+    let th = &s.theme;
+    let key = format!("agents-{id}");
+    let open = s.is_open(&key);
+    let toggle_key = key.clone();
+    let done = runs.iter().filter(|r| r.done).count();
+    let head = row()
+        .key(format!("{key}-head"))
+        .w_full()
+        .min_h(33.0)
+        .pl(10.0)
+        .pr(12.0)
+        .py(5.0)
+        .gap(10.0)
+        .center_y()
+        .role("button")
+        .label(title.to_string())
+        .expanded(open)
+        .focusable(true)
+        .hover(th.hover())
+        .on_press(move |st: &mut State| st.toggle(&toggle_key))
+        .child(el().w(14.0).h(14.0).child(icon("lead", icons::AGENTS, 14.0, th.thinking)))
+        .child(text(title).font(theme::small()).color(th.text).truncate())
+        .child(el().grow(1.0))
+        .child(text(format!("{done} done")).font(theme::small()).color(th.muted))
+        .child(chevron(format!("{key}-chev"), open, th, true));
+    let mut r = col().key(key).w_full().growth(GrowthSpec::default()).child(head);
+    if open {
+        let mut group = col()
+            .key("group")
+            .w_full()
+            .transition(Transition::opacity())
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            .child(
+                row()
+                    .w_full()
+                    .h(30.0)
+                    .pl(10.0)
+                    .pr(12.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(icon("g", icons::AGENTS, 13.0, th.muted))
+                    .child(text("Parallel").font(theme::small()).color(th.text_2))
+                    .child(text(format!("·  {} agents", runs.len())).font(theme::small()).color(th.muted))
+                    .child(el().grow(1.0))
+                    .child(text(format!("{done}/{} done", runs.len())).font(theme::label()).color(th.muted)),
+            );
+        for (i, run) in runs.iter().enumerate() {
+            group = group.child(hairline(th)).child(
+                row()
+                    .key(format!("run-{i}"))
+                    .w_full()
+                    .min_h(33.0)
+                    .pl(10.0)
+                    .pr(12.0)
+                    .gap(10.0)
+                    .center_y()
+                    .hover(th.hover())
+                    .child(icon("ok", if run.done { icons::CHECK } else { icons::RAYS }, 14.0, if run.done { th.ok } else { th.accent }))
+                    .child(
+                        row()
+                            .h(20.0)
+                            .px(8.0)
+                            .radius(10.0)
+                            .center_y()
+                            .fill(th.thinking.alpha(0.20))
+                            .child(text(run.name.as_str()).font(theme::label()).color(th.thinking)),
+                    )
+                    .child(text(run.task.as_str()).font(theme::small()).color(th.text_2).truncate().grow(1.0))
+                    .child(text(run.meta.as_str()).font(theme::mono_small()).color(th.muted))
+                    .child(icon("chev", icons::CHEVRON_DOWN, 14.0, th.muted.alpha(0.7))),
+            );
+        }
+        r = r.child(group);
+    }
+    r
+}
+
 fn settled_row(s: &State, id: &str, body: &str, approved: bool, _i: usize) -> El {
     let th = &s.theme;
     let ink = if approved { th.ok } else { th.danger };
@@ -470,6 +554,51 @@ fn answer(s: &State, t: &Turn) -> El {
         );
     }
     col_
+}
+
+/// The plan the agent proposed: a labelled card with the title large, the steps numbered, and the two
+/// answers a person can give (Revise, Implement).
+fn plan_card(s: &State, t: &Turn, p: &Plan) -> El {
+    let th = &s.theme;
+    let mut list = col().w_full().gap(5.0);
+    for (i, item) in p.items.iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("plan-{i}"))
+                .w_full()
+                .gap(10.0)
+                .child(el().w(22.0).child(text(format!("{}.", i + 1)).font(theme::body()).color(th.muted)))
+                .child(text(item.replace('`', "")).font(theme::body()).color(th.text).wrap()),
+        );
+    }
+    col()
+        .key(format!("plan-{}", t.id))
+        .w_full()
+        .px(16.0)
+        .pt(12.0)
+        .pb(12.0)
+        .gap(8.0)
+        .radius(14.0)
+        .fill(th.card())
+        .border(1.0, th.hairline())
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(icon("plan", icons::PLAN, 13.0, th.accent))
+                .child(text("PLAN").font(rune::TextStyle::new(11.0, 700.0).lh(14.0)).color(th.accent)),
+        )
+        .child(text(p.title.as_str()).font(rune::TextStyle::new(22.0, 700.0).lh(28.0)).color(th.text))
+        .child(list)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .pt(6.0)
+                .justify_end()
+                .child(button(th, "revise", "Revise", Tone::Outline, |_: &mut State| {}))
+                .child(button(th, "implement", "Implement", Tone::Primary, |_: &mut State| {})),
+        )
 }
 
 /// "Edited 2 files +7 −2" with a Review button and one row per file: the directory dim, the name firm.

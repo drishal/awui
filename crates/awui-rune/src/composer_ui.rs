@@ -49,7 +49,7 @@ fn stack_card(t: &Theme, key: &str) -> El {
 fn status_stack(s: &State) -> Option<El> {
     let t = &s.theme;
     let recap = s.recap();
-    if s.queued.is_empty() && recap.is_none() {
+    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() {
         return None;
     }
     let mut stack = col().key("status-stack").w_full().max_w(CHAT_COL).gap(6.0).growth(GrowthSpec::default());
@@ -71,6 +71,9 @@ fn status_stack(s: &State) -> Option<El> {
             card = card.child(ui::hairline(t)).child(queue_row(s, i, &q.id, &q.text));
         }
         stack = stack.child(card);
+    }
+    if !s.todos.is_empty() {
+        stack = stack.child(todos_card(s));
     }
     if let Some((label, count)) = recap {
         let open = s.is_open("recap");
@@ -108,6 +111,54 @@ fn status_stack(s: &State) -> Option<El> {
         stack = stack.child(card);
     }
     Some(stack)
+}
+
+/// The agent's checklist as one stack row ("Todos 1/3") that opens onto the items, done ones struck through.
+fn todos_card(s: &State) -> El {
+    let t = &s.theme;
+    let open = s.is_open("todos");
+    let done = s.todos.iter().filter(|x| x.done).count();
+    let head = row()
+        .key("todos-head")
+        .w_full()
+        .h(32.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .role("button")
+        .label("Todos")
+        .expanded(open)
+        .focusable(true)
+        .hover(t.hover())
+        .on_press(|st: &mut State| st.toggle("todos"))
+        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
+        .child(text("Todos").font(theme::small()).color(t.text_2))
+        .child(el().grow(1.0))
+        .child(text(format!("{done}/{}", s.todos.len())).font(theme::label()).color(t.muted));
+    let mut card = stack_card(t, "todos-card").child(head);
+    if open {
+        let mut body = col()
+            .key("todos-body")
+            .w_full()
+            .px(12.0)
+            .pb(10.0)
+            .gap(6.0)
+            .transition(Transition::opacity())
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        for (i, todo) in s.todos.iter().enumerate() {
+            body = body.child(
+                row()
+                    .key(format!("todo-{i}"))
+                    .w_full()
+                    .gap(9.0)
+                    .center_y()
+                    .child(icon("box", if todo.done { icons::CHECK_SQUARE } else { icons::SQUARE }, 14.0, if todo.done { t.ok } else { t.muted }))
+                    .child(text(todo.text.as_str()).font(theme::small()).color(if todo.done { t.muted } else { t.text }).truncate()),
+            );
+        }
+        card = card.child(body);
+    }
+    card
 }
 
 /// One queued prompt: a clock mark, the text, and (on hover) send-now and remove. The matched key is the
