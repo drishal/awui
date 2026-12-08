@@ -15,6 +15,7 @@ rune-motion = { git = "https://github.com/anomalyco/rune", rev = "9e142df3d93a4c
 # One view reads a real server (--live): its JSON, and nothing else. The crate is a demo, so
 # this is the only dependency it adds, and it is the one the rest of the workspace already uses.
 serde_json = "1"
+awui-client = { path = "../awui-client" }
 
 # Cargo does not inherit [patch.crates-io] from a git dependency, so the
 # patched winit/wgpu/parley/accesskit crates are pinned here at the same rev.

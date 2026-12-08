@@ -378,7 +378,7 @@ fn send_button(s: &State) -> El {
     if s.working {
         btn.fill(t.danger.alpha(0.16))
             .border(1.0, t.danger.alpha(0.6))
-            .on_press(|st: &mut State| st.working = false)
+            .on_press(|st: &mut State| st.stop_run())
             .child(icon("stop", icons::STOP, 16.0, t.danger))
     } else {
         btn.fill(t.accent)

@@ -795,17 +795,19 @@ pub(crate) fn send(s: &mut State, tx: &mut rune::Tx) {
     if draft.is_empty() {
         return;
     }
-    // A live screen sends to the real chat: the server accepts it and streams the answer,
-    // which this demo does not subscribe to yet. The prompt is drawn either way, and a
-    // refusal is said out loud rather than swallowed.
-    if let Some((base, chat_id)) = s.live.clone() {
-        match live::send_prompt(&base, &chat_id, &draft) {
-            Ok(()) => {}
-            Err(error) => eprintln!("awui: send to {chat_id}: {error}"),
+    // A live chat sends to the server; the prompt appears when the stream says it was accepted, and a refusal is
+    // a notice, never a silent drop.
+    if let Some(session) = &s.session {
+        match session.send(&draft) {
+            Ok(()) => {
+                s.draft = TextEdit::new("");
+                s.draft.focused = true;
+            }
+            Err(error) => {
+                let now = s.now;
+                s.toasts.push("send-failed", &format!("Could not send: {error}"), crate::toasts::Kind::Danger, now);
+            }
         }
-        feed::push_capped(&mut s.messages, Message::prompt(&draft));
-        s.draft = TextEdit::new("");
-        s.draft.focused = true;
         return;
     }
     feed::push_capped(&mut s.messages, Message::prompt(&draft));

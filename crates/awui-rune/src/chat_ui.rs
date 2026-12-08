@@ -757,13 +757,14 @@ pub fn request_card(s: &State, r: &Request) -> El {
                 .center_y()
                 .child(button(th, "reason", "Add reason…", Tone::Quiet, |_st: &mut State| {}))
                 .child(el().grow(1.0))
-                .child(button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| st.answer_request(&d, false)))
-                .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| st.answer_request(&a, true)))
+                .child(button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| st.answer_request(&d, crate::session::Answer::Deny)))
+                .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| st.answer_request(&a, crate::session::Answer::Approve)))
         }
         RequestKind::Question { choices } => {
             let mut r2 = col().w_full().gap(6.0).pt(4.0);
             for (i, c) in choices.iter().enumerate() {
                 let id2 = id.clone();
+                let choice = c.clone();
                 r2 = r2.child(
                     row()
                         .key(format!("choice-{i}"))
@@ -777,7 +778,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
                         .focusable(true)
                         .fill(th.hover())
                         .hover(th.active())
-                        .on_press(move |st: &mut State| st.answer_request(&id2, true))
+                        .on_press(move |st: &mut State| st.answer_request(&id2, crate::session::Answer::Choice(choice.clone())))
                         .child(text(c.as_str()).font(theme::small()).color(th.text)),
                 );
             }

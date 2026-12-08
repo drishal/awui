@@ -27,6 +27,9 @@ pub struct Row {
     pub state: RowState,
     /// The harness that owns the session, short as a sidebar mark.
     pub harness: &'static str,
+    /// The server's session id, and the chat that is live for it (empty in the invented inbox).
+    pub id: String,
+    pub live_chat: Option<String>,
 }
 
 const HARNESSES: [&str; 5] = ["pi", "omp", "claude", "codex", "opencode"];
@@ -75,6 +78,8 @@ pub fn inbox(count: usize) -> Vec<Row> {
                 time: AGE[((h >> 19) % 10) as usize].to_string(),
                 state,
                 harness,
+                id: String::new(),
+                live_chat: None,
             }
         })
         .collect()

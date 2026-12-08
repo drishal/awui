@@ -246,7 +246,7 @@ fn session_row(s: &State, i: usize, index: usize) -> El {
         .hover(t.hover())
         .focus_fill(t.active())
         .no_focus_ring()
-        .on_press(|_: &mut State| {})
+        .on_press(move |s: &mut State| s.open_row(index))
         .child(
             col()
                 .grow(1.0)

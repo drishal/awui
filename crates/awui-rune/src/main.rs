@@ -16,6 +16,7 @@ mod live;
 mod feed;
 mod frames;
 mod icons;
+mod session;
 mod theme;
 mod toasts;
 mod ui;
@@ -96,6 +97,11 @@ struct State {
     /// The live chat's event stream, when `--live` opened one: the transcript follows the
     /// server instead of the demo's own clock.
     stream: Option<live::Stream>,
+    /// The open chat on a real server: its record, its stream and its sends (`--live`).
+    session: Option<session::Session>,
+    /// The server's address under `--live`, and the sidebar row whose chat is open.
+    base: Option<String>,
+    open_row: Option<usize>,
     draft: TextEdit,
     /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
     player: feed::Player,
@@ -186,6 +192,9 @@ impl State {
             todos: Vec::new(),
             working: false,
             toasts: toasts::Stack::default(),
+            session: None,
+            base: None,
+            open_row: None,
             draft,
             player: feed::Player::new(),
             card_open: false,
@@ -266,7 +275,7 @@ impl State {
 
     /// The inbox row whose chat is on screen: the first live row, or the demo's own first.
     fn active_tab_row(&self) -> usize {
-        self.rows.iter().position(|r| r.state == feed::RowState::Working).unwrap_or(0)
+        self.open_row.unwrap_or_else(|| self.rows.iter().position(|r| r.state == feed::RowState::Working).unwrap_or(0))
     }
 
     /// What the header says: a waiting request first, then a run that is going, else idle.
@@ -308,8 +317,57 @@ impl State {
 
     /// Settle a request: the card leaves on its exit curve. A request from a server is answered there
     /// first (`awui-client`), and the stream's next snapshot is what removes it for good.
-    fn answer_request(&mut self, id: &str, _approve: bool) {
-        self.requests.retain(|r| r.id != id);
+    /// Answer a request: on a live chat it goes to the server and the card stays until the stream says it is
+    /// resolved (a refusal is a notice, not a silent drop); on a fixture the card just leaves.
+    fn answer_request(&mut self, id: &str, answer: session::Answer) {
+        match &self.session {
+            Some(session) => {
+                if let Err(error) = session.answer(id, answer) {
+                    let now = self.now;
+                    self.toasts.push("answer-failed", &format!("Could not answer: {error}"), toasts::Kind::Danger, now);
+                }
+            }
+            None => self.requests.retain(|r| r.id != id),
+        }
+    }
+
+    /// Stop the run: the server settles it, and the status event turns the button back into Send.
+    fn stop_run(&mut self) {
+        match &self.session {
+            Some(session) => {
+                if let Err(error) = session.stop() {
+                    let now = self.now;
+                    self.toasts.push("stop-failed", &format!("Could not stop: {error}"), toasts::Kind::Danger, now);
+                }
+            }
+            None => self.working = false,
+        }
+    }
+
+    /// Draw the open chat from its record: the turns, what waits on the person, the checklist, whether it runs.
+    fn apply_session(&mut self) {
+        let Some(session) = &self.session else { return };
+        let folded = fold::fold(&session.value);
+        self.turns = folded.turns;
+        self.requests = folded.requests;
+        self.todos = folded.todos;
+        self.working = folded.working;
+    }
+
+    /// Open the chat behind a sidebar row, when the server has one live for it.
+    fn open_row(&mut self, index: usize) {
+        let (Some(base), Some(chat)) = (self.base.clone(), self.rows.get(index).and_then(|r| r.live_chat.clone())) else { return };
+        match session::Session::open(&base, &chat) {
+            Ok(opened) => {
+                self.session = Some(opened);
+                self.open_row = Some(index);
+                self.apply_session();
+            }
+            Err(error) => {
+                let now = self.now;
+                self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
+            }
+        }
     }
 
     /// Seed the chat from a named fixture (`--fixture showcase`).
@@ -385,31 +443,16 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    // A live stream: what the server sent since the last frame, drawn once per frame.
+    // A live chat: what the server sent since the last frame is folded into the record and drawn once.
     let mut streaming = false;
-    if let Some(stream) = &s.stream {
-        if let Some(items) = stream.drain() {
-            s.messages = live::messages_from_items(&items);
-            // The open requests the record holds: the card is the server's, not the demo's.
-            s.approvals = live::approvals(&items)
-                .into_iter()
-                .enumerate()
-                .map(|(at, request)| Approval {
-                    id: at as u32 + 1,
-                    title: request.title,
-                    detail: request.detail,
-                    live: Some((request.request_id, request.approve, request.deny)),
-                })
-                .collect();
+    if let Some(session) = &mut s.session {
+        if session.drain() {
             changed = true;
         }
-        if let Some(reason) = stream.ended() {
-            eprintln!("awui: stream: {reason}");
-            s.stream = None;
-            changed = true;
-        } else {
-            streaming = true;
-        }
+        streaming = true;
+    }
+    if changed && s.session.is_some() {
+        s.apply_session();
     }
 
     // The liquid bar steps 0 -> 100 % and back every 2.4 s; the fill springs to each step.
@@ -714,24 +757,10 @@ fn start_state() -> State {
                 }
                 s.items = feed::sidebar_items(&rows, s.folded);
                 s.rows = rows;
-                // The transcript reads the newest live chat: a session on disk has no chat to
-                // open here, and the synthetic transcript stays if there is none.
-                if let Some(chat_id) = live_chat.clone() {
-                    let mut record = Vec::new();
-                    match live::transcript(base, &chat_id) {
-                        Ok((items, messages)) => {
-                            eprintln!("awui: --live {base} {chat_id}: {} messages", messages.len());
-                            record = items;
-                            s.messages = messages;
-                        }
-                        Err(error) => eprintln!("awui: --live {base} {chat_id}: {error}"),
-                    }
-                    // Follow the chat: an accepted prompt, a streamed answer and a status
-                    // change all arrive here, and the frame loop drains them.
-                    match live::Stream::open(base, &chat_id, record) {
-                        Ok(stream) => s.stream = Some(stream),
-                        Err(error) => eprintln!("awui: --live {base} {chat_id}: {error}"),
-                    }
+                s.base = Some(base.clone());
+                // The newest live chat opens first, folded exactly as a streamed one is.
+                if let Some(at) = s.rows.iter().position(|r| r.live_chat.is_some()) {
+                    s.open_row(at);
                 }
                 s.player.no_stream = true;
             }
