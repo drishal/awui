@@ -101,7 +101,9 @@ pub fn panel(s: &State) -> El {
     let agents = agent_rows(&s.turns);
     let asking = s.requests.len();
     let jobs = awui_chat::model::background_jobs(&s.turns);
-    let idle = agents.is_empty() && asking == 0 && jobs.is_empty();
+    // The server's delegated-task card supersedes the transcript-derived one when it has rows (it knows the child chats).
+    let agents = if s.work.section("tasks").is_some() { Vec::new() } else { agents };
+    let idle = agents.is_empty() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();
 
     let mut cards = col().key("context-cards").w_full().gap(6.0).growth(GrowthSpec::default());
     if chapters.len() >= 3 {
@@ -118,6 +120,9 @@ pub fn panel(s: &State) -> El {
     }
     if asking > 0 {
         cards = cards.child(questions_card(s, asking));
+    }
+    for section in &s.work.sections {
+        cards = cards.child(work_card(s, section));
     }
     cards = cards.child(usage_card(s));
 
@@ -305,6 +310,50 @@ fn jobs_card(s: &State, jobs: &[awui_chat::model::BackgroundJob]) -> El {
     card(s, "jobs", "Background jobs", Some(jobs.len()), running.then_some(t.accent), rows)
 }
 
+/// One server-backed section (delegated tasks, side chats, comparisons, second opinions, review comments), drawn like the
+/// transcript-derived cards beside it: a lead glyph, the title, a meta line, and the status word with its tone at the end.
+fn work_card(s: &State, section: &awui_chat::work::WorkSection) -> El {
+    use awui_chat::work::StatusTone;
+    let t = &s.theme;
+    let glyph = match section.id {
+        "tasks" => icons::AGENTS,
+        "sideChats" => icons::CHAT,
+        "races" => icons::FLASK,
+        "opinions" => icons::SWAP,
+        _ => icons::EDIT,
+    };
+    let mut rows = list();
+    for (i, r) in section.rows.iter().enumerate() {
+        let ink = match r.readout.tone {
+            StatusTone::Working => t.accent,
+            StatusTone::Waiting => t.warn,
+            StatusTone::Done => t.ok,
+            StatusTone::Failed => t.danger,
+            StatusTone::Quiet => t.muted,
+        };
+        let meta = match &r.note {
+            Some(note) => format!("{} · {note}", r.meta),
+            None => r.meta.clone(),
+        };
+        rows = rows.child(context_row(format!("{}-{i}", section.id), icon("g", glyph, 13.0, t.muted), &r.title, Some(&meta), Some(status(r.readout.word, ink)), false, t));
+    }
+    if section.count > section.rows.len() {
+        rows = rows.child(text(format!("{} more", section.count - section.rows.len())).font(row_meta()).color(t.muted).px(6.0).py(4.0));
+    }
+    card(s, section.id, section.label, Some(section.count), section.attention.then_some(t.accent), rows)
+}
+
+/// Recorded responses for the headless `work` scene: the same fixtures the data layer's tests read.
+pub(crate) fn sample_work() -> awui_chat::work::WorkView {
+    use awui_client::{DelegatedTasks, Races, ReviewThreads, SecondOpinions, SideChats};
+    let tasks: DelegatedTasks = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-tasks.json")).unwrap_or_default();
+    let sides: SideChats = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-side-chats.json")).unwrap_or_default();
+    let races: Races = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-races.json")).unwrap_or_default();
+    let opinions: SecondOpinions = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-opinions.json")).unwrap_or_default();
+    let threads: ReviewThreads = serde_json::from_str(include_str!("../../awui-api/tests/fixtures/work-review-threads.json")).unwrap_or_default();
+    awui_chat::work::WorkView::from_responses(&tasks.tasks, &sides.side_chats, &races.races, "ws-alpha", &opinions.opinions, &threads.threads)
+}
+
 fn questions_card(s: &State, count: usize) -> El {
     let t = &s.theme;
     let body = col()
@@ -404,7 +453,7 @@ pub fn rail(s: &State) -> El {
     }
     buttons = buttons
         .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State| s.open_context()))
-        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", 0, false, t, |s: &mut State| s.open_context()));
+        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", s.work.race_count, false, t, |s: &mut State| s.open_context()));
     row()
         .key("context-rail")
         .w(40.0)

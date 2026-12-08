@@ -144,6 +144,12 @@ struct State {
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
     shortcuts_open: bool,
+    /// The server-backed Active work sections (tasks, side chats, comparisons, opinions, review comments) for the open chat,
+    /// the chat they were read for, when, and the worker reading them now.
+    work: awui_chat::work::WorkView,
+    work_chat: Option<String>,
+    work_at: u64,
+    work_rx: Option<std::sync::mpsc::Receiver<(String, awui_chat::work::WorkView)>>,
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
     find: find_ui::FindState,
@@ -284,6 +290,10 @@ impl State {
             ctx_open: false,
             palette_open: false,
             shortcuts_open: false,
+            work: awui_chat::work::WorkView::default(),
+            work_chat: None,
+            work_at: 0,
+            work_rx: None,
             sidebar_pref: None,
             find: find_ui::FindState::default(),
             scrolled_up: false,
@@ -1284,6 +1294,44 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.github_refresh();
         changed = true;
     }
+    // Active work's server-backed cards: read when a chat opens, and again every few seconds while the panel is up.
+    if let Some(rx) = &s.work_rx {
+        match rx.try_recv() {
+            Ok((chat, view)) => {
+                s.work_rx = None;
+                if s.session.as_ref().is_some_and(|x| x.chat_id == chat) {
+                    s.work = view;
+                    changed = true;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(50)),
+            Err(_) => s.work_rx = None,
+        }
+    }
+    if s.work_rx.is_none() {
+        if let Some((client, workspace)) = s.session.as_ref().and_then(|x| x.file_client()) {
+            let chat = s.session.as_ref().map(|x| x.chat_id.clone()).unwrap_or_default();
+            let fresh = s.work_chat.as_deref() == Some(chat.as_str());
+            if !fresh || (s.ctx_open && millis_now().saturating_sub(s.work_at) > 6000) {
+                if !fresh {
+                    s.work = awui_chat::work::WorkView::default();
+                }
+                s.work_chat = Some(chat.clone());
+                s.work_at = millis_now();
+                let (wtx, rx) = std::sync::mpsc::channel();
+                s.work_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let tasks = client.chat_tasks(&chat).unwrap_or_default();
+                    let sides = client.side_chats(&chat).unwrap_or_default();
+                    let races = client.races().unwrap_or_default();
+                    let opinions = client.second_opinions(&chat).unwrap_or_default();
+                    let threads = client.review_threads(&chat).unwrap_or_default();
+                    let _ = wtx.send((chat, awui_chat::work::WorkView::from_responses(&tasks, &sides, &races, &workspace, &opinions, &threads)));
+                });
+                tx.wake_after(Duration::from_millis(50));
+            }
+        }
+    }
     // The transcript's distance from its end, read once a frame from what the scroll handler left.
     let up = f32::from_bits(FROM_END.load(Ordering::Relaxed)) > 160.0;
     if up != s.scrolled_up {
@@ -1575,6 +1623,11 @@ fn main() {
                 s.load_fixture("rich");
                 FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
                 s.scrolled_up = true;
+            }),
+            ("work", |s| {
+                s.load_fixture("rich");
+                s.ctx_open = true;
+                s.work = context_ui::sample_work();
             }),
             ("sheet", |s| {
                 s.load_fixture("rich");
