@@ -661,10 +661,32 @@ impl State {
             return;
         }
         let (server, chat) = (session.base.clone(), session.chat_id.clone());
+        // A client of its own, so stopping this call never touches the pane's other requests.
+        let client = match awui_client::Client::builder(server).with_timeout(Duration::from_secs(150)).build() {
+            Ok(client) => client,
+            Err(error) => {
+                self.github.error = Some(error.to_string());
+                return;
+            }
+        };
+        self.github.draft_stop = Some(client.interrupter());
         self.github_pr_call("draft", move || {
-            let response = awui_client::Client::builder(server).with_timeout(Duration::from_secs(150)).build().and_then(|client| client.pr_draft(&chat, &base));
+            let response = client.pr_draft(&chat, &base);
             github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::from_response(&response))
         });
+    }
+
+    /// Stop "Write with": the call's connection closes (the server stops its hidden writer), the form is free at once,
+    /// and the answer that never comes is not waited for. What was typed in the title and description stays.
+    fn github_draft_stop(&mut self) {
+        if self.github.pr_busy != Some("draft") {
+            return;
+        }
+        if let Some(stop) = self.github.draft_stop.take() {
+            stop.interrupt();
+        }
+        self.github_pr_rx = None;
+        self.github.pr_busy = None;
     }
 
     /// Open (or rebuild) the reading guide for PR `pr`. Only a rebuild replaces the server's recorded diff; a window with no
@@ -1498,6 +1520,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Ok(reply) => {
                 s.github_pr_rx = None;
                 s.github.pr_busy = None;
+                s.github.draft_stop = None;
                 match reply {
                     github_ui::PrReply::Watch(Ok(watch)) => s.github.watch = watch,
                     github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::Draft(draft)) => {
@@ -2092,6 +2115,15 @@ fn main() {
                     view.can_create_pr = true;
                 }
                 s.github_draft();
+            }),
+            ("github-writing", |s| {
+                s.open_github();
+                if let Some(view) = s.github.view.as_mut() {
+                    view.pr = None;
+                    view.checks.clear();
+                    view.can_create_pr = true;
+                }
+                s.github.pr_busy = Some("draft");
             }),
             ("terminal", |s| s.open_terminal()),
             ("terminal-select", |s| {

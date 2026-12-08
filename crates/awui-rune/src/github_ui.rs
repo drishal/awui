@@ -54,6 +54,8 @@ pub struct GithubState {
     pub stack_push: bool,
     /// Archive the checkouts of layers that merge (off unless asked, as the web's).
     pub merge_archive: bool,
+    /// Ends the "Write with" call in flight: its connection closes and the server stops the hidden writer with it.
+    pub draft_stop: Option<awui_client::Interrupter>,
 }
 
 /// The reading guide for one PR: the server's guide as a view, the file in view, and what is in flight.
@@ -82,7 +84,7 @@ pub enum PrReply {
 
 impl Default for GithubState {
     fn default() -> Self {
-        GithubState { status: None, view: None, error: None, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None, tour: None, stack: None, stack_open: false, above: TextEdit::new(""), stack_push: false, merge_archive: false }
+        GithubState { status: None, view: None, error: None, busy: None, title: TextEdit::new(""), body: TextEdit::new(""), base: TextEdit::new("main"), watch: None, repair_open: false, written: None, pr_busy: None, tour: None, stack: None, stack_open: false, above: TextEdit::new(""), stack_push: false, merge_archive: false, draft_stop: None }
     }
 }
 
@@ -587,9 +589,24 @@ fn write_button(s: &State) -> El {
     let facts = chat_facts(s);
     let agent = crate::live::harness_name(&facts.harness_id);
     let writing = s.github.pr_busy == Some("draft");
-    let label = if writing { "Writing…".to_string() } else { format!("Write with {agent}") };
+    if writing {
+        // While it writes, the same button stops it (the web's "Writing… ■"): the turning rays say it is working, the
+        // square what a press does.
+        let t = &s.theme;
+        let b = Button::new("Writing…")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .leading(icon("write-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6)))
+            .trailing(icon("write-stop", icons::STOP, 12.0, t.text_2))
+            .on_press(|s: &mut State| s.github_draft_stop())
+            .build(&s.kit)
+            .key("github-write")
+            .label(format!("Stop {agent} writing the description"));
+        return crate::ripple::on(b, "github-write", 8.0, t.text, 0.12);
+    }
+    let label = format!("Write with {agent}");
     let ready = facts.can_write && s.github.busy.is_none() && s.github.pr_busy.is_none();
-    button(s, "github-write", &label, ButtonVariant::Ghost, |s| s.github_draft()).opacity(if ready || writing { 1.0 } else { 0.45 }).label(if facts.can_write {
+    button(s, "github-write", &label, ButtonVariant::Ghost, |s| s.github_draft()).opacity(if ready { 1.0 } else { 0.45 }).label(if facts.can_write {
         format!("{agent} reads this branch's commits and diff, and this chat, in a hidden read-only chat")
     } else {
         format!("{agent} cannot be opened read-only, so it cannot write unattended")
