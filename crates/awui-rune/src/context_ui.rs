@@ -8,6 +8,7 @@
 //! page, and a card's face lifts one step off it (`--dock-face` dark, `--surface` light). Folds are per card
 //! and remembered for the window's life, like the web's `context.folds`.
 
+use awui_view::chapters::{Chapter, ChapterMark};
 use rune::{Color, El, GrowthSpec, LineCap, Path, ScrollSpec, Shape, TextStyle, Transition, col, el, row, text};
 
 use crate::icons::Glyph;
@@ -52,21 +53,21 @@ fn folded(s: &State, id: &str) -> bool {
     s.is_open(&format!("ctx-folded-{id}"))
 }
 
-/// One genuine prompt turn as a chapter: its number, a label, and the mark a waiting turn wears.
-struct Chapter {
-    ordinal: usize,
-    label: String,
-    waiting: bool,
-}
-
+/// The genuine prompt turns as chapters, by the ported `chapters.ts`: true ordinals, the web's label, and its mark
+/// (waiting on you, or how the last turn stopped). A demo scene has no record, so its drawn turns stand in.
 fn chapters(s: &State) -> Vec<Chapter> {
+    if !s.source.is_empty() {
+        return awui_view::chapters::chapters(&s.source);
+    }
     s.turns
         .iter()
         .enumerate()
         .map(|(i, turn)| Chapter {
+            id: turn.id.clone(),
             ordinal: i + 1,
             label: crate::ui::rail_label(&turn.prompt),
-            waiting: turn.process.as_ref().is_some_and(|p| p.steps.iter().any(|st| matches!(st, Step::Waiting { .. }))),
+            mark: turn.process.as_ref().is_some_and(|p| p.steps.iter().any(|st| matches!(st, Step::Waiting { .. })))
+                .then(|| ChapterMark { kind: "waiting".into(), text: "Waiting for you".into() }),
         })
         .collect()
 }
@@ -271,8 +272,16 @@ fn chapters_card(s: &State, chapters: &[Chapter]) -> El {
     let mut rows = list();
     for (i, c) in chapters.iter().enumerate() {
         let ordinal = text(format!("{:02}", c.ordinal)).font(TextStyle::new(10.5, 500.0).lh(14.0).mono()).color(t.muted);
-        // The waiting turn's mark is an amber dot with a halo; nothing else here carries a mark.
-        let aside = c.waiting.then(|| el().key("mark").size(6.0, 6.0).radius(3.0).fill(t.warn).border(2.0, t.warn.alpha(0.2)));
+        // `.chapter-mark`: waiting is the amber dot with its halo, an error one solid danger dot, a stop a hollow ring
+        // (an ending the person chose, not a breakage).
+        let aside = c.mark.as_ref().map(|mark| {
+            let dot = el().key("mark").size(6.0, 6.0).radius(3.0).label(mark.text.clone());
+            match mark.kind.as_str() {
+                "waiting" => dot.fill(t.warn).border(2.0, t.warn.alpha(0.2)),
+                "error" => dot.fill(t.danger),
+                _ => dot.border(1.5, t.muted),
+            }
+        });
         rows = rows.child(context_row(format!("chapter-{i}"), ordinal, &c.label, None, aside, i == last, t));
     }
     card(s, "chapters", "Chapters", Some(chapters.len()), None, rows)

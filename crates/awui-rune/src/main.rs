@@ -26,7 +26,6 @@ mod usage_ui;
 mod github_ui;
 mod terminal_ui;
 mod sidebar_ui;
-mod find;
 mod code_ui;
 mod inbox;
 mod feed;
@@ -114,6 +113,9 @@ struct State {
     messages: Vec<Message>,
     /// The chat as the real transcript draws it (`chat_ui`): turns, and what waits on a person.
     turns: Vec<Turn>,
+    /// The same record grouped by the web's turn rules (`fold::Folded::source`), for the ported readers: find in chat and
+    /// the chapters. Empty for a demo scene, whose drawn turns have no record behind them.
+    source: Vec<awui_view::turns::Turn>,
     requests: Vec<Request>,
     /// Which folds are open, by key: a process card, a call, a thought.
     open: std::collections::HashSet<String>,
@@ -310,6 +312,7 @@ impl State {
             ],
             messages: feed::seed_transcript(),
             turns: Vec::new(),
+            source: Vec::new(),
             requests: Vec::new(),
             open: std::collections::HashSet::new(),
             queued: Vec::new(),
@@ -1216,6 +1219,7 @@ impl State {
         let Some(session) = &self.session else { return };
         let folded = fold::fold(&session.value);
         self.turns = folded.turns;
+        self.source = folded.source;
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -1340,6 +1344,7 @@ impl State {
             self.open_row = None;
             self.active_tab = 0;
             self.turns.clear();
+            self.source.clear();
             self.requests.clear();
             self.todos.clear();
             self.working = false;
@@ -1460,6 +1465,7 @@ impl State {
     fn load_record(&mut self, json: &str) {
         let folded = fold::fold(&serde_json::from_str(json).expect("a recorded chat is JSON"));
         self.turns = folded.turns;
+        self.source = folded.source;
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;

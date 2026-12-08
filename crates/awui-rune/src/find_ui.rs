@@ -1,12 +1,18 @@
 //! Find in this chat (`FindBar.tsx`, `find.ts`): Ctrl+F or the palette opens a small card at the transcript's top right with
-//! the query, "n of m", and previous / next. Matching is `find.rs` over each turn's prompt and answer (case-insensitive, no
-//! overlaps, every occurrence counted); stepping scrolls the matching turn into view and the turn wears a wash, the current
-//! one a stronger one. The web paints the exact words with the CSS Custom Highlight API; this client has no DOM to range over,
+//! the query, "n of m", and previous / next. Matching is the ported `find.ts` (`awui_view::find`) over the web's own turns:
+//! each prompt and answer, and the folded work as its rows say it (case-insensitive, no overlaps, every occurrence
+//! counted). Stepping scrolls the matching turn into view, opens its run when the match is inside it, and the turn wears a
+//! wash, the current one a stronger one. The web paints the exact words with the CSS Custom Highlight API; this client has no DOM to range over,
 //! so it marks the turn that holds the match rather than the glyphs.
 //!
 //! Enter steps forward, Shift+Enter back, Escape closes and returns focus to the composer.
 
-use rune::{Color, El, TextEdit, TextStyle, Transition, col, el, row, text};
+use std::collections::HashMap;
+
+use awui_view::find::{find_offsets, find_turns, folds_to_open, ToolSentence};
+use awui_view::model::Turn;
+use awui_view::turns::ToolItem;
+use rune::{Color, El, TextEdit, TextStyle, Transition, col, row, text};
 use rune_kit::TextInput;
 
 use crate::theme;
@@ -33,11 +39,32 @@ pub fn hits(s: &State) -> Vec<String> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for t in &s.turns {
-        let n = crate::find::offsets(&t.prompt, query).len() + crate::find::offsets(&t.answer, query).len();
-        out.extend(std::iter::repeat_n(t.id.clone(), n));
+    if s.source.is_empty() {
+        // A demo scene has drawn turns and no record behind them: its prompts and answers are all there is to search.
+        for t in &s.turns {
+            let n = find_offsets(&t.prompt, query).len() + find_offsets(&t.answer, query).len();
+            out.extend(std::iter::repeat_n(t.id.clone(), n));
+        }
+        return out;
+    }
+    let said = sentences(&s.turns);
+    for found in find_turns(&s.source, query, 60, |item| sentence(&said, item)) {
+        out.extend(std::iter::repeat_n(found.turn_id, found.count));
     }
     out
+}
+
+/// Each drawn call's words by its id: the folded work is searched as its rows read, not as its raw arguments.
+fn sentences(turns: &[Turn]) -> HashMap<&str, ToolSentence> {
+    turns.iter().filter_map(|t| t.process.as_ref()).flat_map(|p| p.tools()).map(|call| {
+        let text = [call.verb.as_str(), call.target.as_str(), call.tail.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ");
+        let facts = if call.fact.is_empty() { Vec::new() } else { vec![call.fact.clone()] };
+        (call.id.as_str(), ToolSentence { text, facts, error: Some(call.error.clone()).filter(|e| !e.is_empty()) })
+    }).collect()
+}
+
+fn sentence(said: &HashMap<&str, ToolSentence>, item: &ToolItem) -> ToolSentence {
+    said.get(item.id.as_str()).cloned().unwrap_or_else(|| ToolSentence { text: item.summary.clone(), facts: Vec::new(), error: None })
 }
 
 /// Which wash a turn wears: 0 none, 1 it holds a match, 2 it holds the current one.
@@ -75,7 +102,15 @@ pub fn step(s: &mut State, dir: i32, tx: &mut rune::Tx) {
     }
     let n = found.len() as i32;
     s.find.at = (s.find.at as i32 + dir).rem_euclid(n) as usize;
-    tx.scroll_into_view(format!("turn-{}", found[s.find.at]));
+    let turn_id = found[s.find.at].clone();
+    // A match inside the run's rows is only visible with the run open, as the web opens the fold that holds it.
+    let said = sentences(&s.turns);
+    let query = s.find.text.text.trim().to_string();
+    if folds_to_open(&s.source, &query, |item| sentence(&said, item)).contains(&turn_id)
+        && let Some(p) = s.turns.iter().find(|t| t.id == turn_id).and_then(|t| t.process.as_ref()) {
+        s.open.insert(format!("proc-{}", p.id));
+    }
+    tx.scroll_into_view(format!("turn-{turn_id}"));
 }
 
 /// The card: a search mark, the field, the count, previous and next, close. Absent while closed.
