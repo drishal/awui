@@ -50,10 +50,7 @@ impl ChatStream {
             Ok(count) => {
                 self.last_alive = Instant::now();
                 self.core.push(&block[..count]);
-                let event = self.core.next();
-                println!("chunk {count} buffered {}, next {:?}", self.core.bytes_remaining(), event);
-                event
-
+                self.core.next()
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
