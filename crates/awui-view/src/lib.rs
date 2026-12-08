@@ -10,6 +10,7 @@ pub mod sidebar_layout;
 pub mod status_place;
 pub mod pane_widths;
 pub mod arrivals;
+pub mod resume_command;
 pub mod tabs;
 pub mod tab_order;
 pub mod team;

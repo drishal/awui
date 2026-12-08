@@ -25,6 +25,6 @@ pub use types::{
     AgentInfo, AssistantItem, Bootstrap, BootstrapAuth, ChatConfig, ChatEvent, ChatItem, ChatSnapshot, ChatStatus,
     ContextCategory, ContextPoint, ContextUsage, DiffLine, DiffStat, GithubCheck, GithubCheckState, GithubChecks, GithubPrResponse,
     GithubStatus, HarnessCapabilities, HarnessStatus, Health, ImageRef, InteractionAnswer, InteractionRequest, ModelInfo, NoticeItem,
-    PermissionMode, PrCreateRequest, PrCreateResult, PullRequestRef, PullRequestState, QueueState, RequestItem, ResumeOptions, ServerTheme,
+    PermissionMode, PrCreateRequest, PrCreateResult, PullRequestRef, PullRequestState, QueueState, RequestItem, ResumeCommand, ResumeOptions, ServerTheme,
     SessionSummary, SessionUsage, SessionsOverview, Timestamp, TodoItem, ToolDiff, ToolItem, ToolResultFacts, ToolStatus, UserItem, Workspace,
 };

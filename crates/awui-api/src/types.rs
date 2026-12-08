@@ -18,6 +18,20 @@ pub struct ResumeOptions {
     pub reclaim: bool,
     pub ignore_herdr: bool,
 }
+
+/// The shell line resuming a session in its harness's own CLI, plus the live-writer warning.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeCommand {
+    pub command: String,
+    /// Close the current awui chat before resuming so only one process writes the session.
+    pub live: bool,
+    /// A previous handover locked the session until one send reclaims it.
+    #[serde(default)]
+    pub held: Option<bool>,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, Value>,
+}
 use std::collections::BTreeMap;
 
 /// An epoch timestamp in milliseconds, or the time of an item's completion.

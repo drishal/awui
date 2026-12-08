@@ -1,0 +1,18 @@
+{"module":"resume-command","cases":[
+{"fn":"resumeCopyText","args":[{"command":"cd /home/me/proj-1 && claude --resume abc","live":false},false],"out":"To resume it in a terminal, run: cd /home/me/proj-1 && claude --resume abc"},
+{"fn":"resumeCopyText","args":[{"command":"cd /home/me/proj-1 && claude --resume abc","live":false},true],"out":"Copied: cd /home/me/proj-1 && claude --resume abc"},
+{"fn":"resumeCopyText","args":[{"command":"cd /home/me/proj-1 && claude --resume abc","live":true},false],"out":"To resume it in a terminal, run: cd /home/me/proj-1 && claude --resume abc — close the chat here first, so only one process writes the session."},
+{"fn":"resumeCopyText","args":[{"command":"cd /home/me/proj-1 && claude --resume abc","live":true},true],"out":"Copied: cd /home/me/proj-1 && claude --resume abc — close the chat here first, so only one process writes the session."},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/a b' && pi --resume 'it'\\''s $id'","live":false},false],"out":"To resume it in a terminal, run: cd '/srv/a b' && pi --resume 'it'\\''s $id'"},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/a b' && pi --resume 'it'\\''s $id'","live":false},true],"out":"Copied: cd '/srv/a b' && pi --resume 'it'\\''s $id'"},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/a b' && pi --resume 'it'\\''s $id'","live":true},false],"out":"To resume it in a terminal, run: cd '/srv/a b' && pi --resume 'it'\\''s $id' — close the chat here first, so only one process writes the session."},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/a b' && pi --resume 'it'\\''s $id'","live":true},true],"out":"Copied: cd '/srv/a b' && pi --resume 'it'\\''s $id' — close the chat here first, so only one process writes the session."},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/已読 😀' && fake --resume x","live":false},false],"out":"To resume it in a terminal, run: cd '/srv/已読 😀' && fake --resume x"},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/已読 😀' && fake --resume x","live":false},true],"out":"Copied: cd '/srv/已読 😀' && fake --resume x"},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/已読 😀' && fake --resume x","live":true},false],"out":"To resume it in a terminal, run: cd '/srv/已読 😀' && fake --resume x — close the chat here first, so only one process writes the session."},
+{"fn":"resumeCopyText","args":[{"command":"cd '/srv/已読 😀' && fake --resume x","live":true},true],"out":"Copied: cd '/srv/已読 😀' && fake --resume x — close the chat here first, so only one process writes the session."},
+{"fn":"resumeCopyText","args":[{"command":"","live":false},false],"out":"To resume it in a terminal, run: "},
+{"fn":"resumeCopyText","args":[{"command":"","live":false},true],"out":"Copied: "},
+{"fn":"resumeCopyText","args":[{"command":"","live":true},false],"out":"To resume it in a terminal, run:  — close the chat here first, so only one process writes the session."},
+{"fn":"resumeCopyText","args":[{"command":"","live":true},true],"out":"Copied:  — close the chat here first, so only one process writes the session."}
+]}
