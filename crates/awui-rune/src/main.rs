@@ -827,6 +827,9 @@ fn main() {
                 s.load_fixture("showcase");
                 s.open.insert("proc-p1".to_string());
             }),
+            ("rich", |s| {
+                s.load_fixture("rich");
+            }),
             ("agents", |s| {
                 s.load_fixture("agents");
                 s.open.insert("proc-p1".to_string());

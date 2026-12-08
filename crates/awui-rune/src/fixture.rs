@@ -150,6 +150,21 @@ pub fn planned() -> Turn {
     }
 }
 
+/// An answer that exercises the Markdown the transcript draws: a heading, prose with inline code and a link, a
+/// list, a fenced block and a table.
+pub fn rich() -> Turn {
+    Turn {
+        id: "turn-rich".into(),
+        prompt: "explain the resume path".into(),
+        time: "9:50 am".into(),
+        process: None,
+        answer: "## How a resume works\n\nA session with **no live chat** is opened through `POST /api/chats/resume`; see the [security notes](https://example.com) for what that checks.\n\n1. Look the session up by id\n2. Start the harness\n3. Replay its transcript\n\n```rust\nlet chat = client.resume_chat(&harness, &workspace, &session)?;\nprintln!(\"{chat}\");\n```\n\n| Harness | Resume |\n|---|---|\n| pi | rewind-to |\n| claude | session file |\n".into(),
+        files: Vec::new(),
+        plan: None,
+        running: false,
+    }
+}
+
 /// The checklist the status stack's Todos row holds.
 pub fn todos() -> Vec<Todo> {
     vec![
@@ -193,6 +208,7 @@ pub fn named(name: &str) -> Option<(Vec<Turn>, Vec<Request>)> {
         "failed" => Some((vec![failed()], vec![])),
         "agents" => Some((vec![agents()], vec![])),
         "planned" => Some((vec![planned()], vec![])),
+        "rich" => Some((vec![rich()], vec![])),
         "all" => Some((vec![plain(), showcase(), failed(), running()], vec![approval()])),
         _ => None,
     }
