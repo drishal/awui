@@ -373,8 +373,15 @@ impl State {
 
     /// Open the chat behind a sidebar row, when the server has one live for it.
     fn open_row(&mut self, index: usize) {
-        let (Some(base), Some(chat)) = (self.base.clone(), self.rows.get(index).and_then(|r| r.live_chat.clone())) else { return };
-        match session::Session::open(&base, &chat) {
+        let (Some(base), Some(row)) = (self.base.clone(), self.rows.get(index).cloned()) else { return };
+        // A live chat is followed as it is; a session without one is resumed in its harness, on this explicit open.
+        let opened = match &row.live_chat {
+            Some(chat) => session::Session::open(&base, chat),
+            None if !row.id.is_empty() => session::Session::resume(&base, &row.harness_id, &row.workspace, &row.id),
+            None => return,
+        };
+        eprintln!("awui: opening {} ({})", row.title, if row.live_chat.is_some() { "live" } else { "resume" });
+        match opened {
             Ok(opened) => {
                 self.session = Some(opened);
                 self.open_row = Some(index);
@@ -382,6 +389,7 @@ impl State {
             }
             Err(error) => {
                 let now = self.now;
+                eprintln!("awui: open {}: {error}", row.title);
                 self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
             }
         }

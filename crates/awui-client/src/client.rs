@@ -167,6 +167,20 @@ impl Client {
         )
     }
 
+    /// Open a chat on a session that has no live chat: the server resumes it in its harness (the session's own
+    /// file stays the only transcript). This starts the harness, so callers do it on an explicit choice.
+    pub fn resume_chat(
+        &self,
+        harness_id: &str,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<ChatSnapshot, ClientError> {
+        self.post_json(
+            "/api/chats/resume",
+            &json!({ "harnessId": harness_id, "workspaceId": workspace_id, "sessionId": session_id }),
+        )
+    }
+
     /// Read a complete chat, including its items and the stream cursor to subscribe after.
     pub fn get_chat(&self, chat_id: &str) -> Result<ChatSnapshot, ClientError> {
         self.get_json(&format!("/api/chats/{}", path_segment(chat_id)))

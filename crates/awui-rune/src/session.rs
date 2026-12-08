@@ -46,6 +46,13 @@ impl Session {
         Session::open(base, &chat.chat_id)
     }
 
+    /// Resume a session that has no live chat, then follow it.
+    pub fn resume(base: &str, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<Session, String> {
+        let client = Client::new(base).map_err(|e| e.to_string())?;
+        let chat = client.resume_chat(harness_id, workspace_id, session_id).map_err(|e| e.to_string())?;
+        Session::open(base, &chat.chat_id)
+    }
+
     /// Apply what arrived since the last frame; true when the record changed.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;
