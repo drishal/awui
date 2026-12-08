@@ -5,6 +5,7 @@
 
 pub mod breakdown;
 pub mod approval;
+pub mod model_prefs;
 pub mod github;
 pub mod fold;
 pub mod model;
