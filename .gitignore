@@ -29,3 +29,6 @@ graphify-out/
 /target/
 crates/*/target/
 /target-spike/
+
+# migration notes, ledgers and plans live in .todo/, never in the repo
+/parity/*.md
