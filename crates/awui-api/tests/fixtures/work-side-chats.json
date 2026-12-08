@@ -1,0 +1,20 @@
+{
+  "sideChats": [
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "chatId": "44444444-4444-4444-8444-444444444444",
+      "sessionId": "fake:55555555-5555-4555-8555-555555555555",
+      "title": "First question",
+      "status": "done",
+      "anchorTurn": null,
+      "throughTurn": 1,
+      "contextMode": "fork",
+      "readOnly": true,
+      "toolActivity": false,
+      "createdAt": 1765000000000,
+      "updatedAt": 1765000001000,
+      "futureSideField": ["kept"]
+    }
+  ],
+  "futureEnvelopeField": true
+}

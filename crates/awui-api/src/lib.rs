@@ -9,6 +9,9 @@ mod sse;
 mod settings;
 mod stream;
 mod types;
+mod work;
+
+pub use work::*;
 
 pub use settings::*;
 pub use http::{ApiError, IDEMPOTENCY_HEADER, MAX_BODY_BYTES, Method, Req, Response, ResponseBounds, decode, json_body, path_segment, read_bounded, server_error, validate_header};

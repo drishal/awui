@@ -51,6 +51,21 @@ pub fn project_file(workspace_id: &str, path: &str) -> Req { Req::get(format!("/
 /// Tokens and cost across sessions for the last `days` days (1-90), by day, harness, model and chat.
 pub fn usage_report(days: u32) -> Req { Req::get("/api/usage").with_query("days", days.to_string()) }
 
+/// A chat's delegated work; the route opens no child and carries no transcript.
+pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks", path_segment(chat_id))) }
+
+/// A parent's side chats, newest use first. Opening one is a separate, write-side operation.
+pub fn side_chats(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/side", path_segment(chat_id))) }
+
+/// All comparisons; a client shows only the current chat's workspace.
+pub fn races() -> Req { Req::get("/api/races") }
+
+/// A chat's second opinions, each with a bounded report when the other agent replied.
+pub fn second_opinions(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/second-opinion", path_segment(chat_id))) }
+
+/// A chat's pinned review comments. Sending, resolving or deleting them is not part of this read.
+pub fn review_threads(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/review-threads", path_segment(chat_id))) }
+
 /// Branch and `gh` availability. Git commands and credentials stay on the server.
 pub fn github_status(workspace_id: &str) -> Req { Req::get(format!("/api/workspaces/{}/github", path_segment(workspace_id))) }
 
@@ -124,7 +139,36 @@ mod tests {
         assert_eq!(request.path, format!("/api/workspaces/{escaped}/github/pr"));
         assert_eq!(serde_json::from_str::<Value>(&request.body.unwrap()).unwrap(), json!({"title":"Fix CI","base":"main","body":"Tested locally"}));
     }
+    fn assert_get_without_body(request: &Req, path: &str) {
+        assert_eq!(request.method, Method::Get);
+        assert_eq!(request.path, path);
+        assert!(request.body.is_none());
+    }
 
+    #[test]
+    fn chat_tasks_read_the_escaped_parents_tasks_route() {
+        assert_get_without_body(&chat_tasks("chat/one?#"), "/api/chats/chat%2Fone%3F%23/tasks");
+    }
+
+    #[test]
+    fn side_chats_read_the_escaped_parents_side_route() {
+        assert_get_without_body(&side_chats("chat/one?#"), "/api/chats/chat%2Fone%3F%23/side");
+    }
+
+    #[test]
+    fn races_read_the_project_wide_collection_without_a_query_or_body() {
+        assert_get_without_body(&races(), "/api/races");
+    }
+
+    #[test]
+    fn second_opinions_read_the_escaped_chats_opinion_route() {
+        assert_get_without_body(&second_opinions("chat/one?#"), "/api/chats/chat%2Fone%3F%23/second-opinion");
+    }
+
+    #[test]
+    fn review_threads_read_the_escaped_chats_review_route() {
+        assert_get_without_body(&review_threads("chat/one?#"), "/api/chats/chat%2Fone%3F%23/review-threads");
+    }
     #[test]
     fn terminal_routes_escape_ids_and_keep_the_verified_http_contract() {
         let create = terminal_create("project/one", 100, 30).unwrap();

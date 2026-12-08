@@ -1,0 +1,16 @@
+{
+  "opinions": [
+    {
+      "id": "99999999-9999-4999-8999-999999999999",
+      "turn": 1,
+      "from": "fake",
+      "to": "fake-b",
+      "chatId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "ask": "Was that right?",
+      "askedAt": 1765000000000,
+      "report": "Echo: A second opinion on one turn",
+      "futureOpinionField": {"kept": true}
+    }
+  ],
+  "futureEnvelopeField": 42
+}

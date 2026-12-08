@@ -3,7 +3,8 @@
 //! The optional credential header is shared with streaming but never printed or returned.
 use awui_api::{
     self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, GithubCheck, GithubChecks, GithubPrResponse, GithubStatus,
-    Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PullRequestRef, Response, ResumeOptions, ServerTheme, SessionsOverview, Workspace,
+    DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PullRequestRef, Race, Response, ResumeOptions, ReviewThread, SecondOpinion,
+    ServerTheme, SessionsOverview, SideChat, Workspace,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -157,6 +158,36 @@ impl Client {
     pub fn usage_report(&self, days: u32) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::usage_report(days), None))
     }
+    /// Read this chat's delegated tasks, unwrapped for the Active work view model.
+    pub fn chat_tasks(&self, chat_id: &str) -> Result<Vec<DelegatedTask>, ClientError> {
+        let response: api::DelegatedTasks = self.decode(self.execute(api::endpoints::chat_tasks(chat_id), None))?;
+        Ok(response.tasks)
+    }
+
+    /// Read the parent's side-chat metadata without starting or resuming any child.
+    pub fn side_chats(&self, chat_id: &str) -> Result<Vec<SideChat>, ClientError> {
+        let response: api::SideChats = self.decode(self.execute(api::endpoints::side_chats(chat_id), None))?;
+        Ok(response.side_chats)
+    }
+
+    /// Read all comparison summaries; the view model filters by the current workspace.
+    pub fn races(&self) -> Result<Vec<Race>, ClientError> {
+        let response: api::Races = self.decode(self.execute(api::endpoints::races(), None))?;
+        Ok(response.races)
+    }
+
+    /// Read the chat's second opinions and the bounded reply each currently reports.
+    pub fn second_opinions(&self, chat_id: &str) -> Result<Vec<SecondOpinion>, ClientError> {
+        let response: api::SecondOpinions = self.decode(self.execute(api::endpoints::second_opinions(chat_id), None))?;
+        Ok(response.opinions)
+    }
+
+    /// Read pinned comments only. Resolving, deleting, or sending them requires a separate write feature.
+    pub fn review_threads(&self, chat_id: &str) -> Result<Vec<ReviewThread>, ClientError> {
+        let response: api::ReviewThreads = self.decode(self.execute(api::endpoints::review_threads(chat_id), None))?;
+        Ok(response.threads)
+    }
+
 
     /// Read branch and upstream facts without attempting to push or contact a harness.
     pub fn github_status(&self, workspace_id: &str) -> Result<GithubStatus, ClientError> {
@@ -581,6 +612,41 @@ mod tests {
         let created = client.github_create_pr("proj/one", "Audit flow", "main", "Verified locally").expect("create");
         assert_eq!(created.url, "https://github.com/example/repo/pull/42");
         receive.join().expect("all five HTTP requests checked");
+    }
+
+    #[test]
+    fn work_reads_are_get_only_and_decode_recorded_route_shapes() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let cases = [
+                ("/api/chats/chat%2Fone%3F%23/tasks", include_str!("../../awui-api/tests/fixtures/work-tasks.json")),
+                ("/api/chats/chat%2Fone%3F%23/side", include_str!("../../awui-api/tests/fixtures/work-side-chats.json")),
+                ("/api/races", include_str!("../../awui-api/tests/fixtures/work-races.json")),
+                ("/api/chats/chat%2Fone%3F%23/second-opinion", include_str!("../../awui-api/tests/fixtures/work-opinions.json")),
+                ("/api/chats/chat%2Fone%3F%23/review-threads", include_str!("../../awui-api/tests/fixtures/work-review-threads.json")),
+            ];
+            for (path, body) in cases {
+                let (mut socket, _) = server.accept().expect("request");
+                let mut data = [0; 1024];
+                let n = socket.read(&mut data).expect("request bytes");
+                assert!(n > 0, "request ended before its headers");
+                let text = String::from_utf8_lossy(&data[..n]);
+                assert!(text.starts_with(&format!("GET {path} ")), "read-only route: {text}");
+                assert!(!text.contains("\r\ncontent-length:"), "a read carries no request body: {text}");
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        assert_eq!(client.chat_tasks("chat/one?#").expect("tasks")[0].title, "Panel row");
+        assert_eq!(client.side_chats("chat/one?#").expect("side chats")[0].title, "First question");
+        assert_eq!(client.races().expect("races")[0].members.len(), 2);
+        assert_eq!(client.second_opinions("chat/one?#").expect("opinions")[0].to, "fake-b");
+        assert_eq!(client.review_threads("chat/one?#").expect("review threads")[0].anchor.line, Some(12));
+        receive.join().expect("all five GET requests checked");
     }
 
     #[test]
