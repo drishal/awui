@@ -472,7 +472,7 @@ fn agents_step(item: &Value, info: &Value) -> Step {
             meta.push(short_number(n));
         }
         if let Some(n) = run.get("durationMs").and_then(Value::as_u64) {
-            meta.push(span(n as f64));
+            meta.push(run_span(n as f64));
         }
         if let Some(n) = run.get("cost").and_then(Value::as_f64) {
             meta.push(format!("${n:.4}"));
@@ -844,7 +844,7 @@ fn clock(item: &Value) -> String {
     format!("{}:{minute:02} {}", match hour % 12 { 0 => 12, h => h }, if hour < 12 { "am" } else { "pm" })
 }
 
-fn duration(ms: f64) -> String {
+pub fn duration(ms: f64) -> String {
     let seconds = (ms / 1000.0).round().max(0.0) as u64;
     if seconds == 0 { return "<1s".to_string(); }
     if seconds < 60 { return format!("{seconds}s"); }
@@ -856,8 +856,20 @@ fn duration(ms: f64) -> String {
     format!("{}h {}m", minutes / 60, minutes % 60)
 }
 
-fn span(ms: f64) -> String {
+/// A run's duration as the agents step shows it: tenths of a second under ten seconds ("1.2s"),
+/// where a whole second hides what is worth seeing, else the duration.
+fn run_span(ms: f64) -> String {
     if ms < 10_000.0 { format!("{:.1}s", ms.max(0.0) / 1000.0) } else { duration(ms) }
+}
+
+/// "40m", "3h 12m", "2d 4h": a span of time, shortest form that stays readable
+/// (`src/web/cold-resume.ts`'s `span`, which the web's usage.ts imports).
+pub fn span(ms: f64) -> String {
+    let min = (ms / 60_000.0).round().max(0.0) as i64;
+    if min < 60 { return format!("{min}m"); }
+    let h = min / 60;
+    if h < 48 { return format!("{h}h {}m", min % 60); }
+    format!("{}d {}h", h / 24, h % 24)
 }
 
 fn plural(n: usize, word: &str) -> String {
