@@ -34,6 +34,7 @@ pub mod prompt_blanks;
 pub mod tool_kinds;
 pub mod prompt_history;
 pub mod strings;
+pub mod highlight;
 pub mod words;
 pub mod pr;
 pub mod race;
