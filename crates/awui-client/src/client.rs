@@ -113,6 +113,17 @@ pub struct Client {
     inner: std::sync::Arc<ClientInner>,
 }
 
+/// Ends a client's calls in flight (`Client::interrupter`); the only way to stop a blocking call early.
+#[derive(Debug)]
+pub struct Interrupter(ureq::Agent);
+
+impl Interrupter {
+    /// Close every connection the client holds, failing its blocked call now rather than at its timeout.
+    pub fn interrupt(self) {
+        self.0.shutdown();
+    }
+}
+
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client").field("base", &self.inner.base).finish_non_exhaustive()
@@ -468,6 +479,13 @@ impl Client {
         Ok((self.inner.header.clone().map(|header| (header.name, header.value)), http_origin(&self.inner.base)?))
     }
 
+
+    /// A handle that ends this client's calls in flight from another thread: the blocked call fails with a transport
+    /// error and its connection closes, so the server sees the request go away (a pull request writer stops with it).
+    /// The client and its clones refuse new calls afterwards, so a cancellable call gets a client of its own.
+    pub fn interrupter(&self) -> Interrupter {
+        Interrupter(self.inner.agent.clone())
+    }
 
     pub(crate) fn stream_config(&self) -> StreamConfig {
         // StopHandle calls Agent::shutdown on a clone: its socket handle interrupts a

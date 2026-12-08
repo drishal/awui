@@ -4,7 +4,7 @@ mod client;
 mod stream;
 
 pub use awui_api::*;
-pub use client::{Client, ClientBuilder, ClientError, TerminalCreated};
+pub use client::{Client, ClientBuilder, ClientError, Interrupter, TerminalCreated};
 mod terminal;
 
 pub use stream::{ChatStream, StopHandle, StreamEvent, spawn_chat_stream, spawn_chat_stream_with_client};
