@@ -10,8 +10,8 @@
 
 use awui_view::settings::{SettingsDraft, SettingsView};
 use awui_client::{ApiError, HarnessStatus, ServerSettings};
-use rune::{Color, El, ScrollSpec, TextStyle, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant};
+use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, TextArea, TextInput};
 
 use crate::icons::Glyph;
 use crate::theme::{self, Theme};
@@ -52,6 +52,73 @@ pub struct SettingsState {
     pub refusal: Option<String>,
     /// A saved setting that waits for a restart, in the Save bar's words.
     pub restart_note: Option<String>,
+    /// The typed values, kept as edit buffers (caret, selection, undo) and copied into the draft on every change.
+    pub fields: Fields,
+}
+
+/// The draft's text values as the fields hold them. A list is one entry per line, as the web's textareas take it.
+#[derive(Clone, Debug, Default)]
+pub struct Fields {
+    pub port: TextEdit,
+    pub username: TextEdit,
+    pub password: TextEdit,
+    pub roots: TextEdit,
+    pub hosts: TextEdit,
+    pub tailscale: TextEdit,
+    pub endpoint: TextEdit,
+    pub jev_url: TextEdit,
+    pub jev_model: TextEdit,
+    pub cf_account: TextEdit,
+    pub min_choice: TextEdit,
+    pub min_noul: TextEdit,
+    pub timeout: TextEdit,
+}
+
+impl Fields {
+    pub fn of(d: &SettingsDraft) -> Self {
+        let v = &d.values;
+        Fields {
+            port: TextEdit::new(d.port.clone()),
+            username: TextEdit::new(v.username.clone()),
+            password: TextEdit::new(d.password.clone()),
+            roots: TextEdit::new(v.workspace_roots.join("\n")),
+            hosts: TextEdit::new(v.allowed_hosts.join("\n")),
+            tailscale: TextEdit::new(v.allowed_tailscale_users.join("\n")),
+            endpoint: TextEdit::new(v.normalizer_endpoint.clone()),
+            jev_url: TextEdit::new(v.normalizer_jev_base_url.clone()),
+            jev_model: TextEdit::new(v.normalizer_jev_model.clone()),
+            cf_account: TextEdit::new(v.normalizer_cloudflare_account_id.clone()),
+            min_choice: TextEdit::new(d.normalizer_min_choice_probability.clone()),
+            min_noul: TextEdit::new(d.normalizer_min_noul.clone()),
+            timeout: TextEdit::new(d.normalizer_timeout_ms.clone()),
+        }
+    }
+
+    /// Write the typed values into the draft: lists trimmed per line with the blank lines dropped (the web's `lines`).
+    fn apply(&self, d: &mut SettingsDraft) {
+        let lines = |e: &TextEdit| e.text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+        d.port = self.port.text.clone();
+        d.password = self.password.text.clone();
+        d.normalizer_min_choice_probability = self.min_choice.text.clone();
+        d.normalizer_min_noul = self.min_noul.text.clone();
+        d.normalizer_timeout_ms = self.timeout.text.clone();
+        let v = &mut d.values;
+        v.username = self.username.text.clone();
+        v.workspace_roots = lines(&self.roots);
+        v.allowed_hosts = lines(&self.hosts);
+        v.allowed_tailscale_users = lines(&self.tailscale);
+        v.normalizer_endpoint = self.endpoint.text.clone();
+        v.normalizer_jev_base_url = self.jev_url.text.clone();
+        v.normalizer_jev_model = self.jev_model.text.clone();
+        v.normalizer_cloudflare_account_id = self.cf_account.text.clone();
+    }
+}
+
+impl SettingsState {
+    /// Refill the fields from the draft: after a read, a save, or Discard replaced it.
+    pub fn reseed(&mut self) {
+        self.fields = self.draft.as_ref().map(Fields::of).unwrap_or_default();
+    }
 }
 
 /// What a worker sends back: the first read of the server's settings, or the answer to a save.
@@ -62,7 +129,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None }
+        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default() }
     }
 }
 
@@ -140,29 +207,70 @@ fn flip(s: &mut State, slot: usize) {
     s.settings.flags[slot] = !s.settings.flags[slot];
 }
 
-/// A row: name and hint at the start, the control at the end, a hairline under all but the last.
+/// A row: name and hint at the start, the control at the end, a hairline under all but the last. The hairline is the
+/// row's own last child, so a hint that wraps to a second line grows the row instead of running under the rule.
 fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> El {
-    let mut r = row()
-        .key(key)
-        .w_full()
-        .min_h(ROW_H)
-        .px(16.0)
-        .py(10.0)
-        .gap(16.0)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(label.to_string()).font(TextStyle::new(14.0, 500.0).lh(20.0)).color(t.text))
-                .child(text(hint.to_string()).font(TextStyle::new(12.5, 400.0).lh(17.0)).color(t.muted).wrap()),
-        )
-        .child(control);
-    if !last {
-        r = r.child(el().w_full().absolute(0.0, ROW_H - 1.0).h(1.0).fill(t.hairline()));
+    let line = row().w_full().min_h(ROW_H).px(16.0).py(10.0).gap(16.0).center_y().child(row_text(t, label, hint).grow(1.0).min_w(0.0)).child(control);
+    ruled(t, key, line, last)
+}
+
+/// A row whose control is wider than its words (a list, one entry per line): the name and hint over the control (`is-stack`).
+fn stack_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> El {
+    let body = col().w_full().px(16.0).py(12.0).gap(8.0).child(row_text(t, label, hint).w_full()).child(control);
+    ruled(t, key, body, last)
+}
+
+fn row_text(t: &Theme, label: &str, hint: &str) -> El {
+    let words = col().gap(2.0).child(text(label.to_string()).font(TextStyle::new(14.0, 500.0).lh(20.0)).color(t.text));
+    if hint.is_empty() { words } else { words.child(text(hint.to_string()).font(TextStyle::new(12.5, 400.0).lh(17.0)).color(t.muted).wrap()) }
+}
+
+fn ruled(t: &Theme, key: String, body: El, last: bool) -> El {
+    let r = col().key(key).w_full().child(body);
+    if last { r } else { r.child(el().w_full().h(1.0).fill(t.hairline())) }
+}
+
+/// A field changed: keep the port to digits (the web's `inputMode="numeric"` filter), then copy every field into the draft.
+fn sync(s: &mut State) {
+    let st = &mut s.settings;
+    if st.fields.port.text.contains(|c: char| !c.is_ascii_digit()) {
+        st.fields.port = TextEdit::new(st.fields.port.text.chars().filter(char::is_ascii_digit).collect::<String>());
     }
-    r
+    if let Some(d) = st.draft.as_mut() {
+        st.fields.apply(d);
+        st.saved = false;
+        st.refusal = None;
+        st.restart_note = None;
+    }
+}
+
+/// A one-line field bound to the draft through `sync`.
+fn input(edit: &TextEdit, label: &str, placeholder: &str, width: f32, get: fn(&mut State) -> &mut TextEdit) -> TextInput {
+    TextInput::new(edit).label(label.to_string()).placeholder(placeholder.to_string()).width(Some(width)).on_edit(get).on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
+}
+
+/// A list field: one entry per line, full width under its row's words.
+fn list(s: &State, key: &str, edit: &TextEdit, label: &str, placeholder: &str, get: fn(&mut State) -> &mut TextEdit) -> El {
+    TextArea::new(edit)
+        .label(label.to_string())
+        .placeholder(placeholder.to_string())
+        .width(None)
+        .auto_grow(2, 6)
+        .on_edit(get)
+        .on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
+        .build(&s.kit)
+        .key(key.to_string())
+}
+
+/// What each backend does with the output, in the web's words (`NORMALIZER_EGRESS`).
+fn egress(backend: &awui_client::NormalizerBackend) -> &'static str {
+    use awui_client::NormalizerBackend as B;
+    match backend {
+        B::CommandCodeJev => "Sends the tool output to Command Code's Provider API and its TypeSafe upstream; Command Code has no zero-data-retention option for Jev. Remote.",
+        B::Jev => "Sends the tool output to TypeSafe, or to the proxy URL you set. Remote.",
+        B::WorkersAiClefFlash => "Sends the tool output to Cloudflare Workers AI. Remote.",
+        _ => "Stays on this machine: nothing is sent anywhere. It needs the endpoint below before it can be turned on.",
+    }
 }
 
 fn switch(s: &State, slot: usize, label: &str) -> El {
@@ -300,23 +408,90 @@ fn section(s: &State) -> El {
                 .collect()
         }
         "tools" => {
+            use awui_client::NormalizerBackend as B;
             let n = &view.normalizer;
-            vec![
+            let f = &s.settings.fields;
+            let backend = values.normalizer_backend.clone();
+            let mut rows = vec![
                 setting_row(
                     t,
                     "normalizer".into(),
-                    "Tool-card decisions",
-                    "Ask a small model to name what a command's output means. Off by default; spends a little.",
-                    draft_switch(s, n.enabled, "Tool-card decisions", |d, on| d.values.normalizer_enabled = on),
+                    "Decide test cards with a model",
+                    if n.enabled { egress(&backend) } else { "Off: nothing is sent anywhere. Turning it on is the only thing that may send tool output off this machine." },
+                    draft_switch(s, n.enabled, "Decide test cards with a model", |d, on| d.values.normalizer_enabled = on),
                     false,
                 ),
-                setting_row(t, "normalizer-backend".into(), "Backend", "Where the question goes. Its key stays on the server.", value(t, n.backend.as_str()), false),
+                setting_row(
+                    t,
+                    "normalizer-backend".into(),
+                    "Backend",
+                    egress(&backend),
+                    segmented(
+                        t,
+                        "backend-pick",
+                        &["Local", "Command Code", "Jev", "Workers AI"],
+                        match backend {
+                            B::CommandCodeJev => 1,
+                            B::Jev => 2,
+                            B::WorkersAiClefFlash => 3,
+                            _ => 0,
+                        },
+                        |s, i| edit(s, |d| d.values.normalizer_backend = [B::LocalClefFlash, B::CommandCodeJev, B::Jev, B::WorkersAiClefFlash][i].clone()),
+                    ),
+                    false,
+                ),
+            ];
+            match backend {
+                B::CommandCodeJev | B::Jev => rows.push(setting_row(
+                    t,
+                    "normalizer-jev".into(),
+                    "Jev endpoint and model",
+                    if backend == B::Jev {
+                        "Any System One-compatible proxy. The default is https://api.typesafe.ai/v1/systemone with jev-latest; pin jev-1.14.0 to hold the version."
+                    } else {
+                        "Command Code's Provider API is fixed: https://api.commandcode.ai/provider/v1/systemone with model typesafe/jev-1.14.0. These fields apply to the Jev backend."
+                    },
+                    col()
+                        .gap(6.0)
+                        .child(input(&f.jev_url, "Jev endpoint", "https://api.typesafe.ai/v1/systemone", 280.0, |s| &mut s.settings.fields.jev_url).build(&s.kit).key("field-jev-url"))
+                        .child(input(&f.jev_model, "Jev model", "jev-latest", 280.0, |s| &mut s.settings.fields.jev_model).build(&s.kit).key("field-jev-model")),
+                    false,
+                )),
+                B::WorkersAiClefFlash => rows.push(setting_row(
+                    t,
+                    "normalizer-cloudflare".into(),
+                    "Workers AI account",
+                    "The account id Cloudflare's dashboard shows; the request goes to its ai/run path for @cf/cloudflare/clef-flash.",
+                    input(&f.cf_account, "Cloudflare account id", "account id", 280.0, |s| &mut s.settings.fields.cf_account).build(&s.kit).key("field-cf-account"),
+                    false,
+                )),
+                _ => rows.push(setting_row(
+                    t,
+                    "normalizer-endpoint".into(),
+                    "Local endpoint",
+                    "Where your own Clef-flash answers. Nothing leaves this machine with this backend; the switch above cannot turn on without it.",
+                    input(&f.endpoint, "Local endpoint", "http://127.0.0.1:8000/v1/systemone", 280.0, |s| &mut s.settings.fields.endpoint).build(&s.kit).key("field-endpoint"),
+                    false,
+                )),
+            }
+            rows.extend([
+                setting_row(
+                    t,
+                    "normalizer-thresholds".into(),
+                    "How sure it must be",
+                    "A card is drawn only when the model's own probability for it is at least this high, on both questions. Below it the call keeps its ordinary row.",
+                    row()
+                        .gap(6.0)
+                        .child(input(&f.min_choice, "Minimum probability for a card", "0.7", 72.0, |s| &mut s.settings.fields.min_choice).build(&s.kit).key("field-min-choice"))
+                        .child(input(&f.min_noul, "Minimum probability for the test question", "0.7", 72.0, |s| &mut s.settings.fields.min_noul).build(&s.kit).key("field-min-noul")),
+                    false,
+                ),
                 setting_row(
                     t,
                     "normalizer-cache".into(),
-                    "Remember decisions",
-                    "Keep one answer per output, so the same result never asks twice.",
-                    draft_switch(s, n.cache, "Remember decisions", |d, on| d.values.normalizer_cache = on),
+                    "Remember answers",
+                    "Identical outputs are not asked twice. What is stored is the answer, never the output.",
+                    draft_switch(s, n.cache, "Remember answers", |d, on| d.values.normalizer_cache = on),
                     false,
                 ),
                 setting_row(
@@ -325,46 +500,121 @@ fn section(s: &State) -> El {
                     "Allow free text",
                     "Let the model write its own label when no listed choice fits.",
                     draft_switch(s, n.allow_free_text, "Allow free text", |d, on| d.values.normalizer_allow_free_text = on),
+                    false,
+                ),
+                setting_row(
+                    t,
+                    "normalizer-timeout".into(),
+                    "Give up after",
+                    "Milliseconds (100–5000). Empty uses the backend's own default. Past it the row keeps its ordinary look.",
+                    input(&f.timeout, "Timeout in milliseconds", "backend default", 120.0, |s| &mut s.settings.fields.timeout).build(&s.kit).key("field-timeout"),
                     true,
                 ),
-            ]
+            ]);
+            rows
         }
         "network" => {
             let everywhere = values.host.as_str() == "0.0.0.0";
-            let remote = if view.remote_sign_in.has_password {
-                if view.remote_sign_in.username.is_empty() { "On".to_string() } else { format!("On · {}", view.remote_sign_in.username) }
-            } else {
-                "Off".to_string()
-            };
-            vec![
+            let f = &s.settings.fields;
+            let has_password = view.remote_sign_in.has_password;
+            let removing = s.settings.draft.as_ref().is_some_and(|d| d.remove_password);
+            let mut rows = vec![
                 setting_row(
                     t,
                     "host".into(),
-                    "Listening on",
-                    "Local only unless you sign in from elsewhere. Takes effect after a restart.",
-                    segmented(t, "host-pick", &["This computer", "Every device"], usize::from(everywhere), |s, i| {
+                    "Listen on",
+                    if everywhere { "Every network this machine is on (0.0.0.0); other devices sign in." } else { "This machine only (127.0.0.1): no sign-in needed here." },
+                    segmented(t, "host-pick", &["This machine", "All networks"], usize::from(everywhere), |s, i| {
                         edit(s, |d| d.values.host = if i == 1 { awui_client::ListenHost::Everywhere } else { awui_client::ListenHost::Loopback });
                     }),
                     false,
                 ),
                 setting_row(t, "address".into(), "Address", "Where this server answers now.", value(t, &view.listen_address), false),
-                setting_row(t, "remote".into(), "Remote sign-in", "A password for other devices, over your own network. Set it with `npm run set-password`.", value(t, &remote), true),
-            ]
+                setting_row(t, "port".into(), "Port", "", input(&f.port, "Port", "4783", 96.0, |s| &mut s.settings.fields.port).build(&s.kit).key("field-port"), false),
+                setting_row(
+                    t,
+                    "username".into(),
+                    "Username",
+                    "For signing in from other devices.",
+                    input(&f.username, "Username", "", 220.0, |s| &mut s.settings.fields.username).build(&s.kit).key("field-username"),
+                    false,
+                ),
+                setting_row(
+                    t,
+                    "password".into(),
+                    "Password",
+                    if has_password { "Set. Type a new one to change it." } else { "Not set." },
+                    input(&f.password, "Password", if has_password { "••••••••" } else { "Not set" }, 220.0, |s| &mut s.settings.fields.password)
+                        .secure()
+                        .read_only(removing)
+                        .build(&s.kit)
+                        .key("field-password")
+                        .opacity(if removing { 0.5 } else { 1.0 }),
+                    !has_password,
+                ),
+            ];
+            if has_password {
+                rows.push(setting_row(
+                    t,
+                    "remove-password".into(),
+                    "Remove the password from config.yml",
+                    "Other devices can no longer sign in with it.",
+                    crate::controls::switch(s, "switch-remove-password".into(), removing, "Remove the password from config.yml", move |s: &mut State| {
+                        s.settings.fields.password = TextEdit::new("");
+                        edit(s, |d| {
+                            d.remove_password = !removing;
+                            d.password.clear();
+                        });
+                    }),
+                    true,
+                ));
+            }
+            rows
         }
         _ => {
-            let roots = if view.workspace_roots.is_empty() { "None".to_string() } else { view.workspace_roots.join("  ") };
+            let f = &s.settings.fields;
             vec![
-                setting_row(t, "roots".into(), "Workspace roots", "The folders a chat may open.", value(t, &roots), false),
+                stack_row(t, "roots".into(), "Workspace roots", "The folders projects may be opened in.", list(s, "field-roots", &f.roots, "Workspace roots", "Your home folder", |s| &mut s.settings.fields.roots), false),
+                stack_row(
+                    t,
+                    "hosts".into(),
+                    "Allowed hosts",
+                    "Names this server answers to besides localhost.",
+                    list(s, "field-hosts", &f.hosts, "Allowed hosts", "e.g. machine.tailnet.ts.net", |s| &mut s.settings.fields.hosts),
+                    false,
+                ),
+                stack_row(
+                    t,
+                    "tailscale".into(),
+                    "Allowed Tailscale users",
+                    "Empty lets anyone on the tailnet who signs in.",
+                    list(s, "field-tailscale", &f.tailscale, "Allowed Tailscale users", "one login per line", |s| &mut s.settings.fields.tailscale),
+                    false,
+                ),
                 setting_row(t, "state".into(), "State folder", "Where awui keeps its own notes, never your sessions.", value(t, view.state_folder.as_deref().unwrap_or("kept by the server")), true),
             ]
         }
     };
     let mut body = col().key("settings-section").w_full().max_w(880.0).gap(14.0);
     body = body.child(text(name.to_string()).font(TextStyle::new(17.0, 600.0).lh(24.0)).color(t.text));
+    match key {
+        "network" => body = body.child(note(t, "Takes effect when the server restarts.")),
+        "access" => body = body.child(note(t, "One per line. Takes effect when the server restarts.")),
+        _ => {}
+    }
     if let Some(error) = &s.settings.load_error {
         body = body.child(text(format!("Could not read the server's settings: {error}")).font(theme::small()).color(t.danger).wrap());
     }
-    body.child(card(t, rows))
+    body = body.child(card(t, rows));
+    if key == "access" && !view.env_overrides.is_empty() {
+        body = body.child(note(t, &format!("Set by the environment, so config.yml cannot change: {}.", view.env_overrides.join(", "))));
+    }
+    body
+}
+
+/// A section's note under its name (`form-note`).
+fn note(t: &Theme, words: &str) -> El {
+    text(words.to_string()).font(theme::small()).color(t.muted).wrap()
 }
 
 fn rail(s: &State) -> El {
@@ -462,6 +712,7 @@ fn save_bar(s: &State) -> El {
                         if let Some(d) = s.settings.draft.as_mut() {
                             d.discard();
                         }
+                        s.settings.reseed();
                         s.settings.refusal = None;
                         s.settings.saved = false;
                     })
@@ -569,5 +820,22 @@ mod tests {
             draft.set_harness_enabled(id, false);
         }
         assert!(!draft.set_harness_enabled(&ids[ids.len() - 1], false), "one agent must stay on");
+    }
+
+    #[test]
+    fn typed_lists_and_numbers_reach_the_patch_as_the_web_sends_them() {
+        let mut draft = sample_draft();
+        let mut fields = Fields::of(&draft);
+        assert_eq!(fields.roots.text, "~/projects");
+        fields.roots = TextEdit::new("  ~/projects \n\n~/work  ");
+        fields.port = TextEdit::new("4800");
+        fields.username = TextEdit::new(" me ");
+        fields.timeout = TextEdit::new("");
+        fields.apply(&mut draft);
+        let patch = draft.patch();
+        assert_eq!(patch["workspaceRoots"], serde_json::json!(["~/projects", "~/work"]));
+        assert_eq!(patch["port"], serde_json::json!(4800));
+        assert_eq!(patch["username"], serde_json::json!("me"));
+        assert!(patch.get("normalizerTimeoutMs").is_none(), "an empty timeout that was already empty is no change");
     }
 }

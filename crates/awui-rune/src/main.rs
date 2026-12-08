@@ -748,7 +748,10 @@ impl State {
     fn open_settings(&mut self) {
         self.settings.open = true;
         let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
-            self.settings.draft.get_or_insert_with(settings_ui::sample_draft);
+            if self.settings.draft.is_none() {
+                self.settings.draft = Some(settings_ui::sample_draft());
+                self.settings.reseed();
+            }
             return;
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1754,6 +1757,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 match message {
                     settings_ui::SettingsMsg::Loaded(Ok(draft)) => {
                         s.settings.draft = Some(draft);
+                        s.settings.reseed();
                         s.settings.load_error = None;
                     }
                     settings_ui::SettingsMsg::Loaded(Err(error)) => s.settings.load_error = Some(error),
@@ -1766,6 +1770,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                                     s.status_place = draft.values.status_place.clone().unwrap_or(awui_api::StatusPlace::Auto);
                                     s.settings.restart_note = draft.view().restart_message();
                                 }
+                                s.settings.reseed();
                                 s.settings.saved = true;
                             }
                             Err(error) => s.settings.refusal = s.settings.draft.as_ref().map(|d| d.refusal(&error).message).or_else(|| Some(error.to_string())),
@@ -2215,6 +2220,7 @@ fn main() {
                 s.load_fixture("showcase");
                 s.settings.open = true;
                 s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
             }),
             ("usage", |s| s.open_usage()),
             ("ripple", |s| {
@@ -2222,6 +2228,7 @@ fn main() {
                 s.settings.open = true;
                 s.settings.section = 2;
                 s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
                 }
@@ -2329,9 +2336,34 @@ fn main() {
                 s.settings.open = true;
                 s.settings.section = 2;
                 s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
                 }
+            }),
+            ("settings-network", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 4;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+            }),
+            ("settings-access", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 5;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.values.workspace_roots = vec!["~/projects".into(), "~/work/clients".into()];
+                }
+                s.settings.reseed();
+            }),
+            ("settings-tools", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 3;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),
