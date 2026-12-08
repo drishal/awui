@@ -47,6 +47,9 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
         dock = dock.child(ui::approvals_card(s));
     }
+    if let Some(hint) = cold_card(s) {
+        dock = dock.child(hint).child(el().h(6.0));
+    }
     // In the panel, the stack and its hide chip leave the dock: the panel's slot draws the cards.
     let in_panel = status_in_panel(s);
     let chip = status_count(s).filter(|_| !in_panel).map(|count| status_chip(s, count));
@@ -60,6 +63,50 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
         Some(chip) => dock.child(chip),
         None => dock,
     }
+}
+
+/// The cold-resume hint (`ColdResumeHint.tsx`): the chat sat idle past its prompt cache, so its next prompt re-sends a big
+/// prefix. It offers a compaction and nothing else, and only while nothing runs or waits on the person; "Don't ask again"
+/// is this device's answer, kept in its prefs. One row tall while the sentence fits, the stack's card face around it.
+fn cold_card(s: &State) -> Option<El> {
+    use awui_view::cold_resume::{cold_resume_hint, cold_resume_text, ColdResumeInput, COLD_RESUME_OFF_KEY};
+    if s.working || !s.requests.is_empty() {
+        return None;
+    }
+    let input = ColdResumeInput { off: s.prefs.flag(COLD_RESUME_OFF_KEY), ..s.cold.clone()? };
+    let hint = cold_resume_hint(&input, s.wall_now())?;
+    let t = &s.theme;
+    let compact = rune_kit::Button::new("Compact first")
+        .variant(rune_kit::ButtonVariant::Outline)
+        .control_size(rune_kit::ControlSize::Small)
+        .on_press(|s: &mut State| s.compact_chat())
+        .build(&s.kit)
+        .key("cold-compact");
+    let dismiss = rune_kit::Button::new("Don't ask again")
+        .variant(rune_kit::ButtonVariant::Ghost)
+        .control_size(rune_kit::ControlSize::Small)
+        .on_press(|s: &mut State| s.prefs.set_flag(COLD_RESUME_OFF_KEY, true))
+        .build(&s.kit)
+        .key("cold-dismiss");
+    Some(
+        stack_card(t, "cold-resume")
+            .role("status")
+            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            .child(
+                row()
+                    .w_full()
+                    .min_h(30.0)
+                    .pl(12.0)
+                    .pr(4.0)
+                    .py(1.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(cold_resume_text(&hint)).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
+                    .child(compact)
+                    .child(dismiss),
+            ),
+    )
 }
 
 // ---------------------------------------------------------------- status stack

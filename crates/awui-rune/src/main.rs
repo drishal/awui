@@ -28,6 +28,7 @@ mod terminal_ui;
 mod sidebar_ui;
 mod code_ui;
 mod inbox;
+mod prefs;
 mod feed;
 mod frames;
 mod icons;
@@ -55,6 +56,19 @@ static SCROLL_AT_MS: AtomicU64 = AtomicU64::new(0);
 static FROM_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The wall clock in epoch ms: the inbox's ages and snoozes are read against it.
+/// The chat facts the cold-resume hint weighs: when it last did anything, its cache usage, the context its next prompt
+/// carries, and whether its harness can compact. The device's "Don't ask again" is read when the hint is drawn.
+fn cold_input(value: &serde_json::Value, items: &[awui_view::turns::ChatItem]) -> awui_view::cold_resume::ColdResumeInput {
+    awui_view::cold_resume::ColdResumeInput {
+        last_activity_at: awui_view::cold_resume::last_activity(items),
+        usage: value.get("usage").cloned().and_then(|usage| serde_json::from_value(usage).ok()),
+        context_tokens: value.get("context").and_then(|context| context.get("tokens")).and_then(serde_json::Value::as_f64),
+        supports_compact: value.get("capabilities").and_then(|caps| caps.get("supportsCompact")).and_then(serde_json::Value::as_bool).unwrap_or(false),
+        off: false,
+        now: None,
+    }
+}
+
 fn wall_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
@@ -118,6 +132,10 @@ struct State {
     source: Vec<awui_view::turns::Turn>,
     /// Delegated runs the chat drives right now (`job-progress.ts`), for the status stack's job row.
     jobs: Option<awui_view::job_progress::JobProgress>,
+    /// What the cold-resume hint reads from the open chat (`cold-resume.ts`); the clock is applied when it is drawn.
+    cold: Option<awui_view::cold_resume::ColdResumeInput>,
+    /// This device's own choices ("Don't ask again"), kept beside the client rather than in the server's config.
+    prefs: prefs::Prefs,
     requests: Vec<Request>,
     /// Which folds are open, by key: a process card, a call, a thought.
     open: std::collections::HashSet<String>,
@@ -316,6 +334,8 @@ impl State {
             turns: Vec::new(),
             source: Vec::new(),
             jobs: None,
+            cold: None,
+            prefs: prefs::Prefs::load(),
             requests: Vec::new(),
             open: std::collections::HashSet::new(),
             queued: Vec::new(),
@@ -1193,6 +1213,11 @@ impl State {
     }
 
     /// Compact the chat's context. Only while idle; a refusal is a notice in the server's words.
+    /// The wall clock in milliseconds, for hints that compare against the server's own timestamps.
+    fn wall_now(&self) -> f64 {
+        wall_ms()
+    }
+
     fn compact_chat(&mut self) {
         let now = self.now;
         match &self.session {
@@ -1224,6 +1249,7 @@ impl State {
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
+        self.cold = Some(cold_input(&session.value, &folded.items));
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -1350,6 +1376,7 @@ impl State {
             self.turns.clear();
             self.source.clear();
             self.jobs = None;
+            self.cold = None;
             self.requests.clear();
             self.todos.clear();
             self.working = false;
@@ -2161,6 +2188,17 @@ fn main() {
                 // Two delegated agents still running and one done, as the status stack's job row draws them.
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
                 s.jobs = Some(awui_view::job_progress::JobProgress { total: 3, running: 2, queued: 0, done: 1, failed: 0, stopped: 0, active: 2, mode: "inline".into() });
+            }),
+            ("cold", |s| {
+                // A 260k-token chat idle for an hour and a half past its cache: the dock offers to compact first.
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
+                s.prefs = prefs::Prefs::memory();
+                s.cold = Some(awui_view::cold_resume::ColdResumeInput {
+                    last_activity_at: Some(wall_ms() - 100.0 * 60_000.0),
+                    context_tokens: Some(260_000.0),
+                    supports_compact: true,
+                    ..Default::default()
+                });
             }),
             ("rec-quiz", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/quiz.json")))),
             ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),
