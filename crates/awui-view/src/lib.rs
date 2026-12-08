@@ -16,6 +16,7 @@ pub mod approval_consequence;
 pub mod approval_fold;
 pub mod questions;
 pub mod indicator;
+pub mod hold;
 pub mod model_prefs;
 pub mod waterfall;
 pub mod github;

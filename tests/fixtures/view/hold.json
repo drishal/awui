@@ -1,0 +1,8 @@
+{"module":"hold","cases":[
+{"fn":"run","args":[{"ms":600,"actions":[["tick",0,false],["down",1000,true],["tick",1000,true],["tick",1300,true],["tick",1400,true],["tick",1600,true],["tick",1700,true],["up",null,false],["tick",1700,false]]}],"out":[0,true,0,0.5,0.6666666666666666,1,1,false,0]},
+{"fn":"run","args":[{"ms":600,"actions":[["down",0,true],["tick",300,true],["up",null,false],["tick",400,false],["down",500,true],["tick",1050,true],["up",null,false],["tick",1200,false]]}],"out":[true,0.5,false,0,true,0.9166666666666666,false,0]},
+{"fn":"run","args":[{"ms":600,"actions":[["down",0,true],["tick",300,true],["cancel",null,false],["tick",700,false],["down",900,true],["tick",1500,true],["cancel",null,false],["tick",1600,false]]}],"out":[true,0.5,false,0,true,1,false,0]},
+{"fn":"run","args":[{"ms":600,"actions":[["down",100,true],["down",200,true],["tick",650,true],["tick",700,true],["tick",900,true],["up",null,false],["down",2000,true],["tick",2500,true],["up",null,false],["down",3000,true],["tick",3600,true],["up",null,false]]}],"out":[true,true,0.9166666666666666,1,1,false,true,0.8333333333333334,false,true,1,false]},
+{"fn":"run","args":[{"ms":1000,"actions":[["down",0,true],["tick",-100,true],["tick",999.5,true],["tick",1000,true],["tick",2500,true]]}],"out":[true,0,0.9995,1,1]},
+{"fn":"run","args":[{"ms":0,"actions":[["down",0,true],["tick",-1,true],["tick",0,true],["tick",1,true]]}],"out":[true,0,null,1]}
+]}
