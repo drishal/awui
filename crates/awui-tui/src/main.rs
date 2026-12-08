@@ -18,7 +18,7 @@ use app::App;
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
-use input::{Action, Focus, key};
+use input::{Action, Focus, decide};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -76,11 +76,11 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
             match event {
                 Event::Key(event) => {
                     if event.kind == KeyEventKind::Release { continue; }
-                    let status = app.status();
-                    let name = key_name(&event);
-                    let ch = match event.code { KeyCode::Char(character) => Some(character), _ => None };
-                    let action = key(&name, ch, event.modifiers.contains(KeyModifiers::CONTROL), app.focus, &status);
-                    app.action(action, areas.chat.height as usize);
+                    let state = app.key_state();
+                    let working = app.status().working;
+                    let decision = decide(state, &key_name(&event), match event.code { KeyCode::Char(character) => Some(character), _ => None }, event.modifiers.contains(KeyModifiers::CONTROL), working);
+                    app.focus = decision.focus;
+                    app.action(decision.action, areas.chat.height as usize);
                 }
                 Event::Mouse(mouse) if mouse.column < areas.sidebar.width => match mouse.kind {
                     MouseEventKind::Down(_) => {

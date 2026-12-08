@@ -1,7 +1,8 @@
 //! The live client state and its server calls. The terminal shell translates events
-//! to `Action`s; this module executes them without knowing crossterm or ratatui.
+//! to `Action`s; ready-state decisions stay separate from asynchronous server work.
 use std::collections::HashSet;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::input::KeyState;
 use awui_chat::fold::{Folded, fold};
 use awui_chat::model::{RequestKind, Step};
 use awui_chat::session::{Answer, Session};
@@ -129,7 +130,10 @@ impl App {
 
     pub fn status(&self) -> Status {
         let request = self.folded.as_ref().and_then(|folded| folded.requests.first());
-        Status { working: self.folded.as_ref().is_some_and(|folded| folded.working), approval: request.is_some() && self.focus == Focus::Composer, choices: request_status(request) }
+        Status { working: self.folded.as_ref().is_some_and(|folded| folded.working), approval: request.is_some(), choices: request_status(request) }
+    }
+    pub fn key_state(&self) -> KeyState {
+        KeyState { focus: self.focus, has_chat: self.session.is_some(), draft_empty: self.draft.text.is_empty() }
     }
 
     pub fn transcript(&self, width: usize) -> Vec<Visible> {

@@ -12,6 +12,42 @@ pub enum Action {
     Enter, Space, Character(char), Backspace, Delete, Left, Right, Home, Paste(String),
     Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), ProcessPrevious, ProcessNext,
 }
+/// startup sequence can then be replayed as key/actions in a regression test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyState {
+    pub focus: Focus,
+    pub has_chat: bool,
+    pub draft_empty: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyDecision {
+    pub action: Action,
+    pub focus: Focus,
+}
+
+/// Apply deterministic local effects as well as translating a key. App confirms
+/// new-chat readiness before this trusts the returned focus.
+pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working: bool) -> KeyDecision {
+    let status = Status { working, approval: false, choices: 0 };
+    // Creating a chat selects its row. Tab goes forward from that row into its
+    // composer instead of cycling straight back to the sessions pane.
+    if name == "n" && ch == Some('n') && state.draft_empty {
+        return KeyDecision { action: Action::New, focus: state.focus };
+    }
+    let action = key(name, ch, ctrl, state.focus, &status);
+    let focus = match action {
+        Action::FocusNext if state.has_chat => match state.focus {
+            Focus::Composer => Focus::Sessions,
+            Focus::Sessions => Focus::Composer,
+            Focus::Processes => Focus::Composer,
+        },
+        Action::FocusBack if state.has_chat => Focus::Composer,
+        _ => state.focus,
+    };
+    KeyDecision { action, focus }
+}
+
 
 pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Status) -> Action {
     match (name, ctrl) {
@@ -57,6 +93,26 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn new_tab_prompt_keeps_typing_in_the_new_chat() {
+        let mut state = KeyState { focus: Focus::Sessions, draft_empty: true, ..KeyState::default() };
+        let first = decide(state, "n", Some('n'), false, false);
+        assert_eq!(first.action, Action::New, "n must not become composer text");
+        state = KeyState { has_chat: true, focus: first.focus, ..state };
+        let tab = decide(state, "tab", None, false, false);
+        assert_eq!(tab.action, Action::FocusNext);
+        assert_eq!(tab.focus, Focus::Composer);
+        state.focus = tab.focus;
+        for ch in "first prompt".chars() {
+            let decision = decide(state, &ch.to_string(), Some(ch), false, false);
+            assert_eq!(decision.action, Action::Character(ch), "the first prompt must stay editable after Tab");
+            state.focus = decision.focus;
+        }
+        let enter = decide(state, "enter", None, false, false);
+        assert_eq!(enter.action, Action::Enter);
+        assert_eq!(enter.focus, Focus::Composer, "sending must not depend on an accidental session-opening key");
+    }
     #[test]
     fn typing_never_leaks_into_request_or_navigation_shortcuts() {
         let status = Status { working: true, approval: true, choices: 0 };
