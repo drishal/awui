@@ -3,13 +3,22 @@
 //! finishes or stops to ask while the window is in the background. Only an ordinary launch is a desktop launch:
 //! `--live`, `--demo`, and Rune's headless flags (`--scene`, `--snap`, `--tree`, `--script`) keep the window
 //! standalone, so a snapshot never takes the instance lock or starts a server.
+//!
+//! The tray (Rune's own: StatusNotifierItem on Linux, the status bar on macOS, the notification area on Windows) is
+//! the way back to a window its close button hid: config.yml's `desktop_background` (on by default) keeps the app
+//! and its runs going with the window shut, as the Electron shell did. Its menu is Electron's minus Force reload,
+//! which a native window has no use for.
 
-use std::sync::Mutex;
-use std::sync::mpsc::Receiver;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
 
 use awui_desktop::server::ServerHandle;
 use awui_desktop::single_instance::{Activation, Instance, InstanceGuard};
 
+use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+
+use crate::State;
 use crate::feed::{Row, RowState};
 
 /// What `main` keeps alive for the window's lifetime: dropping it stops an owned server and frees the socket.
@@ -20,6 +29,92 @@ pub struct Shell {
 
 /// The second-launch requests, handed from `main` to the state once (`AppSpec::init` is a plain fn).
 pub static ACTIVATIONS: Mutex<Option<Receiver<Activation>>> = Mutex::new(None);
+
+/// What the tray asks of the window beyond bringing it forward.
+pub enum TrayAct {
+    NewChat,
+}
+
+/// The tray's requests, drained by `poll` (which runs while the window is hidden too, when the handle wakes it).
+pub static TRAY_ACTS: Mutex<Option<Receiver<TrayAct>>> = Mutex::new(None);
+
+/// The running app, for bringing a hidden window back (`Tx::focus_window` ignores a hidden one).
+static APP: OnceLock<AppHandle<State>> = OnceLock::new();
+
+/// config.yml's `desktop_background`, read at start and kept in step with what Settings saves.
+pub static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
+
+const ICON: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.png"));
+
+/// Show the window (creating it again if the close button hid it) and bring it forward.
+pub fn bring_forward() {
+    if let Some(app) = APP.get() {
+        app.open();
+    }
+}
+
+/// The tray's menu, in the Electron shell's order.
+fn menu() -> Vec<TrayItem> {
+    vec![TrayItem::action("open", "Open awui"), TrayItem::Separator, TrayItem::action("new", "New chat"), TrayItem::Separator, TrayItem::action("quit", "Quit awui")]
+}
+
+/// What a tray event does; split from the tray so a test can drive it without a tray host.
+fn on_tray(event: TrayEvent, app: &AppHandle<State>, acts: &Mutex<Sender<TrayAct>>) {
+    match event {
+        TrayEvent::Activate { token: Some(token) } => app.activate(token),
+        TrayEvent::Activate { token: None } => app.open(),
+        TrayEvent::Menu(id) => match id.as_str() {
+            "open" => app.open(),
+            "new" => {
+                if let Ok(tx) = acts.lock() {
+                    let _ = tx.send(TrayAct::NewChat);
+                }
+                app.open();
+                app.wake();
+            }
+            "quit" => app.quit(),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// Put the icon in the tray and remember the app's handle. `None` (said once on stderr) leaves the window without a
+/// tray, and then closing it quits, since nothing could bring it back.
+pub fn tray(app: AppHandle<State>) -> Option<Tray> {
+    let _ = APP.set(app.clone());
+    KEEP_RUNNING.store(awui_desktop::server::keeps_running(), Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Ok(mut slot) = TRAY_ACTS.lock() {
+        *slot = Some(rx);
+    }
+    let icon = match TrayIcon::from_png(ICON) {
+        Ok(icon) => icon,
+        Err(error) => {
+            eprintln!("awui: tray icon: {error:?}");
+            KEEP_RUNNING.store(false, Ordering::Relaxed);
+            return None;
+        }
+    };
+    let acts = Mutex::new(tx);
+    let spec = TraySpec::new("awui", "awui", icon).tooltip("awui").menu(menu());
+    match Tray::new(spec, move |event| on_tray(event, &app, &acts)) {
+        Ok(tray) => Some(tray),
+        Err(error) => {
+            eprintln!("awui: no tray: {error:?}");
+            KEEP_RUNNING.store(false, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
+/// The close button: hide to the tray while `desktop_background` is on, else quit.
+pub fn close_request(_s: &mut State, tx: &mut rune::Tx) -> rune::CloseResponse {
+    if !KEEP_RUNNING.load(Ordering::Relaxed) {
+        tx.quit();
+    }
+    rune::CloseResponse::Close
+}
 
 /// Whether this argument list asks for an ordinary desktop launch.
 pub fn wanted(args: &[String]) -> bool {
@@ -99,5 +194,17 @@ mod tests {
         assert!(!wanted(&args(&["--scene", "compare", "--snap", "x.png"])));
         assert!(!wanted(&args(&["--live", "http://127.0.0.1:4783"])));
         assert!(!wanted(&args(&["--demo"])));
+    }
+
+    #[test]
+    fn the_tray_menu_offers_open_new_chat_and_quit() {
+        let ids: Vec<String> = menu()
+            .into_iter()
+            .filter_map(|item| match item {
+                TrayItem::Action { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["open", "new", "quit"]);
     }
 }

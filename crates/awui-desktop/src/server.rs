@@ -44,6 +44,12 @@ pub fn state_dir() -> Result<std::path::PathBuf, String> {
     Ok(config.state_dir)
 }
 
+/// config.yml's `desktop_background` (on unless set off): whether closing the window leaves the app in the tray.
+pub fn keeps_running() -> bool {
+    let env = Env::from_process();
+    read_user_config(config_dir(&env).as_deref()).ok().flatten().and_then(|read| read.config.desktop_background).unwrap_or(true)
+}
+
 /// Reuse a healthy endpoint recorded in server.json. Otherwise start awui-serve
 /// on a dedicated runtime at 127.0.0.1 with an OS-assigned port. This never sends
 /// a signal or stops an adopted server. server.json records the real bound port before startup returns.

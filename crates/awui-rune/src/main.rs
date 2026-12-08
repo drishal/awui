@@ -134,6 +134,8 @@ struct State {
     rows_rx: Option<std::sync::mpsc::Receiver<(Vec<feed::Row>, Option<String>)>>,
     /// Second launches of the desktop app (`desktop.rs`), and whether the window is in front (notifications wait for it not to be).
     activations: Option<std::sync::mpsc::Receiver<awui_desktop::single_instance::Activation>>,
+    /// The tray's menu picks (`desktop::TRAY_ACTS`), taken on the first poll: the tray starts after the state.
+    tray_acts: Option<std::sync::mpsc::Receiver<desktop::TrayAct>>,
     pub window_focused: bool,
     /// config.yml's `status_place` (the bootstrap's `ui.statusPlace`, then whatever Settings saves): where the status stack sits.
     pub status_place: awui_api::StatusPlace,
@@ -366,6 +368,7 @@ impl State {
             tab_ids: Vec::new(),
             rows_rx: None,
             activations: desktop::ACTIVATIONS.lock().ok().and_then(|mut slot| slot.take()),
+            tray_acts: None,
             window_focused: true,
             status_place: awui_api::StatusPlace::Auto,
             progress: 0.12,
@@ -1469,6 +1472,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.now = t;
     s.scale_hint = tx.scale();
     let mut changed = false;
+    if s.tray_acts.is_none() && DESKTOP.load(Ordering::Relaxed) {
+        s.tray_acts = desktop::TRAY_ACTS.lock().ok().and_then(|mut slot| slot.take());
+    }
 
     // Stream: one frame of the demo clock. It lands this frame's tokens in the answer's own
     // message, and the next turn starts only after that answer settled plus the pause.
@@ -1501,9 +1507,24 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(rx) = &s.activations {
         if rx.try_recv().is_ok() {
             while rx.try_recv().is_ok() {}
+            desktop::bring_forward();
             tx.focus_window("main");
         }
         tx.wake_after(Duration::from_millis(500));
+    }
+
+    // The tray asked for a new chat (it has already brought the window back).
+    if let Some(rx) = &s.tray_acts {
+        let mut new_chat = false;
+        while let Ok(act) = rx.try_recv() {
+            match act {
+                desktop::TrayAct::NewChat => new_chat = true,
+            }
+        }
+        if new_chat {
+            s.new_chat();
+            changed = true;
+        }
     }
 
     // A live chat: what the server sent since the last frame is folded into the record and drawn once.
@@ -1769,6 +1790,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                                     draft.saved(server, None);
                                     s.status_place = draft.values.status_place.clone().unwrap_or(awui_api::StatusPlace::Auto);
                                     s.settings.restart_note = draft.view().restart_message();
+                                    if DESKTOP.load(Ordering::Relaxed) {
+                                        desktop::KEEP_RUNNING.store(draft.values.desktop_background, Ordering::Relaxed);
+                                    }
                                 }
                                 s.settings.reseed();
                                 s.settings.saved = true;
@@ -2062,7 +2086,7 @@ fn main() {
     }
     // One UI font and one mono font, the same files in both spikes, so the comparison is of
     // renderers and not of typefaces. `include_bytes!` keeps the binary self-contained.
-    rune::App::new(AppSpec::<State> {
+    let mut app = rune::App::new(AppSpec::<State> {
         fonts: FONTS,
         families: ("Inter", "JetBrains Mono"),
         scenes: &[
@@ -2406,8 +2430,16 @@ fn main() {
     .on_frame_encoded(|f| {
         let at = f.at().duration_since(process_start()).as_secs_f64();
         frames::record(at, f.refresh_hz());
-    })
-    .run();
+    });
+    // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).
+    let tray = if shell.is_some() {
+        app = app.keep_running().on_close_request(desktop::close_request);
+        desktop::tray(app.handle())
+    } else {
+        None
+    };
+    app.run();
+    drop(tray);
     // The window is gone: an owned server stops and the instance socket is removed (an adopted server keeps running).
     drop(shell);
 }
