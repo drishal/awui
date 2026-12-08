@@ -25,5 +25,6 @@ pub mod claude;
 pub mod codex;
 pub mod claude_sessions;
 
+pub mod normalizer;
 #[cfg(test)]
 pub mod testing;
