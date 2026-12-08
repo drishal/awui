@@ -81,6 +81,11 @@ pub fn race_cleanup(id: &str, request: &RaceCleanupRequest) -> Result<Req, ApiEr
     Req::json(Method::Post, format!("/api/races/{}/cleanup", path_segment(id)), request)
 }
 
+/// One member's change to a file against the race's fork point, bounded by the server's own read.
+pub fn race_member_diff(id: &str, chat_id: &str, path: &str) -> Req {
+    Req::get(format!("/api/races/{}/members/{}/diff", path_segment(id), path_segment(chat_id))).with_query("path", path)
+}
+
 /// A chat's second opinions, each with a bounded report when the other agent replied.
 pub fn second_opinions(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/second-opinion", path_segment(chat_id))) }
 
@@ -243,6 +248,15 @@ mod tests {
     #[test]
     fn review_threads_read_the_escaped_chats_review_route() {
         assert_get_without_body(&review_threads("chat/one?#"), "/api/chats/chat%2Fone%3F%23/review-threads");
+    }
+
+    #[test]
+    fn race_member_diff_reads_the_escaped_members_diff_route_with_the_file_query() {
+        let request = race_member_diff("proj/one?#", "chat/one?#", "src/a.ts");
+        assert_eq!(request.method, Method::Get);
+        assert_eq!(request.path, "/api/races/proj%2Fone%3F%23/members/chat%2Fone%3F%23/diff");
+        assert_eq!(request.query, [("path".into(), "src/a.ts".into())]);
+        assert!(request.body.is_none());
     }
     #[test]
     fn terminal_routes_escape_ids_and_keep_the_verified_http_contract() {

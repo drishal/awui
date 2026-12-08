@@ -5,7 +5,7 @@
 //! Every record, including response envelopes, keeps unknown fields in `extra`. No detail or
 //! transcript lives here: the UI requests those separately, and only reads are required here.
 
-use crate::{ChatSnapshot, Timestamp, Workspace};
+use crate::{ChatSnapshot, Timestamp, ToolDiff, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -230,6 +230,17 @@ pub struct Races {
     pub extra: BTreeMap<String, Value>,
 }
 
+
+/// `GET /api/races/{id}/members/{chatId}/diff?path=<path>`: one member's change to a
+/// file against the fork point. `diff` is `None` when the file has no change now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RaceMemberDiff {
+    pub path: String,
+    pub diff: Option<ToolDiff>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
 /// One agent the dialog picks. The first choice may carry the chat's own model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

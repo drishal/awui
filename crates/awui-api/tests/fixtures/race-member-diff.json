@@ -1,0 +1,16 @@
+{
+  "path": "src/a.ts",
+  "diff": {
+    "lines": [
+      { "kind": "hunk", "text": "@@ -1,3 +1,4 @@ heading" },
+      { "kind": "ctx", "text": "first", "line": 1 },
+      { "kind": "del", "text": "second", "line": 2 },
+      { "kind": "add", "text": "second changed", "line": 2 },
+      { "kind": "add", "text": "third new", "line": 3 },
+      { "kind": "ctx", "text": "fourth", "line": 4 }
+    ],
+    "added": 2,
+    "removed": 1
+  },
+  "futureDiffField": { "kept": true }
+}

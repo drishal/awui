@@ -1,7 +1,7 @@
 //! Decode fixtures recorded against the Rust compare HTTP handlers. Dynamic ids and times are
 //! fixed; the real handler words, the snapshot shape, the refusals and envelopes remain unchanged.
 
-use awui_api::{ChatStatus, CompareResponse, Race, RaceCleanupResult, RaceMemberStatus, RaceWinnerResult};
+use awui_api::{ChatStatus, CompareResponse, Race, RaceCleanupResult, RaceMemberDiff, RaceMemberStatus, RaceWinnerResult, ToolDiff};
 use serde_json::{Value, json};
 
 fn fixture(name: &str) -> Value {
@@ -10,6 +10,7 @@ fn fixture(name: &str) -> Value {
         "race" => include_str!("fixtures/race.json"),
         "race-winner" => include_str!("fixtures/race-winner.json"),
         "race-cleanup" => include_str!("fixtures/race-cleanup.json"),
+        "race-member-diff" => include_str!("fixtures/race-member-diff.json"),
         _ => panic!("unknown compare fixture {name}"),
     };
     serde_json::from_str(text).unwrap()
@@ -72,4 +73,23 @@ fn recorded_cleanup_keeps_each_losers_removal_reason_and_future_fields() {
     assert!(!kept.branch_removed);
     assert_eq!(kept.reason.as_deref(), Some("uncommitted"));
     assert_eq!(cleanup.extra["futureCleanupField"], "kept");
+}
+
+#[test]
+fn recorded_member_diff_decodes_the_bounded_rows_and_keeps_future_fields() {
+    let diff: RaceMemberDiff = serde_json::from_value(fixture("race-member-diff")).unwrap();
+    assert_eq!(diff.path, "src/a.ts");
+    let tool = diff.diff.as_ref().unwrap();
+    assert_eq!(tool.added, 2);
+    assert_eq!(tool.removed, 1);
+    assert_eq!(tool.lines[0].kind, "hunk");
+    assert_eq!(tool.lines[2].kind, "del");
+    assert_eq!(tool.lines[2].line, Some(2));
+    assert_eq!(tool.lines[3].kind, "add");
+    assert_eq!(diff.extra["futureDiffField"], json!({"kept": true}));
+
+    // The handler answers `diff: null` when the file has no change against the fork point.
+    let unchanged: RaceMemberDiff = serde_json::from_value(json!({"path": "src/b.ts", "diff": null})).unwrap();
+    assert_eq!(unchanged.diff, None::<ToolDiff>);
+    assert_eq!(unchanged.path, "src/b.ts");
 }
