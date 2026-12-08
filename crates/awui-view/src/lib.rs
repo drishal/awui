@@ -27,6 +27,7 @@ pub mod plain_title;
 pub mod session_groups;
 pub mod json_tree;
 pub mod list_continue;
+pub mod todo_tree;
 pub mod stream_tail;
 pub mod prompt_blanks;
 pub mod prompt_history;
