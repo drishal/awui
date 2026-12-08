@@ -1668,6 +1668,10 @@ fn main() {
                 s.ctx_open = true;
                 s.work = context_ui::sample_work();
             }),
+            ("rail", |s| {
+                s.load_fixture("rich");
+                s.sidebar_pref = Some(false);
+            }),
             ("sheet", |s| {
                 s.load_fixture("rich");
                 s.sidebar_pref = Some(true);

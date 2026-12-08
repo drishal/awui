@@ -19,6 +19,11 @@ const ROW_H: f32 = 56.0;
 const HEAD_H: f32 = 32.0;
 
 pub fn sidebar(s: &State) -> El {
+    sidebar_at(s, SIDEBAR_W)
+}
+
+/// The sidebar at a given width: its own 292 px inline, the phone drawer's `min(88vw, 340px)` as a sheet.
+pub fn sidebar_at(s: &State, width: f32) -> El {
     let t = &s.theme;
     let head = row()
         .key("sidebar-head")
@@ -118,7 +123,7 @@ pub fn sidebar(s: &State) -> El {
 
     col()
         .key("sidebar")
-        .w(SIDEBAR_W)
+        .w(width)
         .h_full()
         .fill(t.surface)
         .px(12.0)

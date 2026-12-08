@@ -34,8 +34,11 @@ const SPIKE_W: f32 = 300.0;
 pub(crate) use crate::icons;
 use crate::icons::Glyph;
 
-/// Below this window width the sidebar folds away on its own and comes back as a sheet over the chat.
+/// Below this window width the sidebar folds away on its own and comes back as a sheet over the chat (the web's 819 px drawer).
 const NARROW_W: f32 = 820.0;
+/// From this width a folded sidebar leaves the web's 44 px rail (`SidebarRail`); between the two it folds to nothing.
+const RAIL_MIN_W: f32 = 1100.0;
+const RAIL_W: f32 = 44.0;
 static NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the sidebar is on screen now: the person's choice, else shown only in a wide window.
@@ -46,12 +49,15 @@ pub(crate) fn sidebar_shown(s: &State) -> bool {
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let t = &s.theme;
     let mut layer = Vec::new();
-    let narrow = cx.window_size().0 < NARROW_W;
+    let window_w = cx.window_size().0;
+    let narrow = window_w < NARROW_W;
     NARROW.store(narrow, std::sync::atomic::Ordering::Relaxed);
     let shown = sidebar_shown(s);
     let mut body = row().key("body").w_full().h_full().fill(t.bg);
     if !narrow && shown {
         body = body.child(crate::sidebar_ui::sidebar(s));
+    } else if !narrow && window_w >= RAIL_MIN_W {
+        body = body.child(rail(s));
     }
     body = body.child(centre(s, &mut layer));
     body = body.child(if s.file_open.is_some() {
@@ -66,7 +72,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     }
     let mut frame = col().key("root").w_full().h_full().fill(t.bg).child(body);
     if narrow {
-        frame = frame.child(sidebar_sheet(s, shown));
+        frame = frame.child(sidebar_sheet(s, shown, window_w));
     }
     if s.overlay {
         frame = frame.child(overlay(s, cx));
@@ -90,13 +96,21 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     rune_kit::root(frame, layer)
 }
 
-/// The sidebar as a sheet over the chat in a narrow window: a scrim that closes it, and the sidebar sliding in from the left
-/// on the same spring the rest of the shell uses. Closed, it waits just off the edge, out of every hit test and tab order.
-fn sidebar_sheet(s: &State, shown: bool) -> El {
-    let t = &s.theme;
-    let mut sheet = el().key("sidebar-sheet").absolute(0.0, 0.0).w(SIDEBAR_W).h_full().offset(if shown { 0.0 } else { -(SIDEBAR_W + 8.0) }, 0.0).motion(theme::SPRING);
+/// The sidebar as the phone drawer over the chat in a narrow window (the web's `.sidebar` under 819 px): `min(88vw, 340px)` wide,
+/// sliding in over 0.16 s eased out (never sprung, as the web's `transform 0.16s ease`), with the float shadow, over a scrim that
+/// closes it. Closed, it waits just off the edge, out of every hit test and tab order.
+fn sidebar_sheet(s: &State, shown: bool, window_w: f32) -> El {
+    let w = (window_w * 0.88).min(340.0);
+    let mut sheet = el()
+        .key("sidebar-sheet")
+        .absolute(0.0, 0.0)
+        .w(w)
+        .h_full()
+        .offset(if shown { 0.0 } else { -(w + 12.0) }, 0.0)
+        .offset_motion(rune::Curve::tween(0.16, theme::EASE_OUT))
+        .shadow(8.0, 28.0, Color::p3(0.0, 0.0, 0.0).alpha(0.38));
     if shown {
-        sheet = sheet.child(crate::sidebar_ui::sidebar(s)).clip_rounded(0.0);
+        sheet = sheet.child(crate::sidebar_ui::sidebar_at(s, w)).clip_rounded(0.0);
     }
     let mut layer = el().key("sidebar-layer").absolute(0.0, 0.0).w_full().h_full();
     if shown {
@@ -106,11 +120,75 @@ fn sidebar_sheet(s: &State, shown: bool) -> El {
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.4))
+                .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
+                .transition(Transition::opacity())
+                .transition_motion(theme::ENTER, theme::LEAVE)
                 .on_press(|s: &mut State| s.sidebar_pref = Some(false)),
         );
     }
     layer.child(sheet)
+}
+
+/// The folded sidebar in a wide window (`SidebarRail`, app-frame.css): a 44 px column on the surface with a hairline edge. From the
+/// top: expand, new chat, search; then the needs-you and working counts, each glyph wearing its count as a corner badge; and at the
+/// bottom the footer's usage, theme and settings.
+fn rail(s: &State) -> El {
+    let t = &s.theme;
+    let asking = s.rows.iter().filter(|r| r.state == RowState::Asking).count();
+    let working = s.rows.iter().filter(|r| r.state == RowState::Working).count();
+    let button = |key: &str, glyph: Glyph, label: &str, ink: Color| icon_button(key.to_string(), glyph, label, ink, t).size(32.0, 32.0);
+    let badged = |b: El, count: usize, warn: bool| {
+        let mut wrap = el().size(32.0, 32.0).child(b);
+        if count > 0 {
+            let word = if count > 99 { "99+".to_string() } else { count.to_string() };
+            wrap = wrap.child(
+                row()
+                    .key("rail-badge")
+                    .absolute(17.0, -1.0)
+                    .min_w(15.0)
+                    .h(15.0)
+                    .px(4.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(if warn { t.surface } else { t.raised() })
+                    .border(1.0, if warn { t.warn.alpha(0.5) } else { t.hairline_strong() })
+                    .child(text(word).font(TextStyle::new(10.0, 600.0).lh(13.0)).color(if warn { t.warn } else { t.text_2 })),
+            );
+        }
+        wrap
+    };
+    let mut counts = col().key("rail-counts").gap(4.0).mt(6.0).items_center();
+    if asking > 0 {
+        counts = counts.child(badged(button("rail-asking", icons::WARNING, &format!("{asking} need you"), t.warn), asking, true));
+    }
+    if working > 0 {
+        counts = counts.child(badged(button("rail-working", icons::RAYS, &format!("{working} working"), t.muted), working, false));
+    }
+    row()
+        .key("sidebar-rail-wrap")
+        .w(RAIL_W)
+        .h_full()
+        .fill(t.surface)
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, theme::LEAVE)
+        .child(
+            col()
+                .key("sidebar-rail")
+                .grow(1.0)
+                .h_full()
+                .py(10.0)
+                .gap(4.0)
+                .items_center()
+                .child(button("rail-expand", icons::SIDEBAR, "Expand sidebar", t.muted).on_press(|s: &mut State| s.toggle_sidebar()))
+                .child(button("rail-new", icons::PLUS, "New chat", t.muted).on_press(|s: &mut State| s.new_chat()))
+                .child(button("rail-search", icons::SEARCH, "Search", t.muted).on_press(|s: &mut State| crate::palette_ui::open(s)))
+                .child(counts)
+                .child(el().grow(1.0))
+                .child(button("rail-usage", icons::GAUGE, "Usage", t.muted).on_press(|s: &mut State| s.open_usage()))
+                .child(button("rail-theme", icons::PALETTE, "Theme", t.muted))
+                .child(button("rail-settings", icons::SETTINGS, "Settings", t.muted).on_press(|s: &mut State| s.open_settings())),
+        )
+        .child(el().w(1.0).h_full().fill(t.hairline()))
 }
 
 /// The chat column's width: the window less the sidebar and whatever sits on the right (a work pane, the context
