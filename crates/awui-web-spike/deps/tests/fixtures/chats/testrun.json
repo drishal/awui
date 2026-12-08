@@ -1,0 +1,39 @@
+{
+ "items": [
+  {
+   "at": 1796703001678,
+   "id": "293247dc-9b44-4712-8b08-5d3463539352-i1",
+   "kind": "user",
+   "text": "testrun"
+  },
+  {
+   "args": "{\n  \"command\": \"npm test\"\n}",
+   "at": 1796703001678,
+   "category": "command",
+   "endedAt": 1796703001694,
+   "id": "fake-test-1",
+   "kind": "tool",
+   "name": "bash",
+   "output": " RUN  v5.0.3 /work\n\n \u276f tests/unit/sum.test.ts (2 tests | 1 failed) 10ms\n   \u00d7 keeps the order of two lists 7ms\n\n FAIL  tests/unit/sum.test.ts > keeps the order of two lists\nAssertionError: expected [ 1, 2 ] to deeply equal [ 2, 1 ]\n\n Test Files  1 failed (1)\n      Tests  1 failed | 1 passed (2)\n   Duration  220ms",
+   "paths": [],
+   "status": "done",
+   "summary": "npm test",
+   "toolKind": "test",
+   "truncated": false
+  },
+  {
+   "at": 1796703001727,
+   "endedAt": 1796703001954,
+   "id": "293247dc-9b44-4712-8b08-5d3463539352-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: testrun\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: testrun"
+  }
+ ],
+ "pending": [],
+ "script": "testrun",
+ "status": "idle",
+ "title": "testrun"
+}

@@ -1,0 +1,39 @@
+{
+ "items": [
+  {
+   "at": 1796703001671,
+   "id": "d91ca516-87ae-4d51-8bfb-b6a8b8e1d307-i1",
+   "kind": "user",
+   "text": "afterreply"
+  },
+  {
+   "at": 1796703001687,
+   "endedAt": 1796703001785,
+   "id": "d91ca516-87ae-4d51-8bfb-b6a8b8e1d307-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "The answer comes first.\n\nThen the agent keeps working.",
+   "thinking": ""
+  },
+  {
+   "args": "{\n  \"command\": \"npm run lint\"\n}",
+   "at": 1796703001800,
+   "category": "command",
+   "endedAt": 1796703001816,
+   "id": "fake-after-1",
+   "kind": "tool",
+   "name": "bash",
+   "output": "clean",
+   "paths": [],
+   "status": "done",
+   "summary": "npm run lint",
+   "toolKind": "command",
+   "truncated": false
+  }
+ ],
+ "pending": [],
+ "script": "afterreply",
+ "status": "idle",
+ "title": "afterreply"
+}

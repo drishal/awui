@@ -1,0 +1,228 @@
+{
+ "items": [
+  {
+   "at": 1796703001681,
+   "id": "30222c6a-0894-4d21-875d-de9234ac7c16-i1",
+   "kind": "user",
+   "text": "manycalls"
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-1.ts\"\n}",
+   "at": 1796703001682,
+   "category": "read",
+   "endedAt": 1796703001697,
+   "id": "fake-part-1",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 1",
+   "paths": [
+    "src/part-1.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-1.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-2.ts\"\n}",
+   "at": 1796703001713,
+   "category": "read",
+   "endedAt": 1796703001729,
+   "id": "fake-part-2",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 2",
+   "paths": [
+    "src/part-2.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-2.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-3.ts\"\n}",
+   "at": 1796703001745,
+   "category": "read",
+   "endedAt": 1796703001762,
+   "id": "fake-part-3",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 3",
+   "paths": [
+    "src/part-3.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-3.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-4.ts\"\n}",
+   "at": 1796703001777,
+   "category": "read",
+   "endedAt": 1796703001793,
+   "id": "fake-part-4",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 4",
+   "paths": [
+    "src/part-4.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-4.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-5.ts\"\n}",
+   "at": 1796703001809,
+   "category": "read",
+   "endedAt": 1796703001826,
+   "id": "fake-part-5",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 5",
+   "paths": [
+    "src/part-5.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-5.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-6.ts\"\n}",
+   "at": 1796703001842,
+   "category": "read",
+   "endedAt": 1796703001858,
+   "id": "fake-part-6",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 6",
+   "paths": [
+    "src/part-6.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-6.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-7.ts\"\n}",
+   "at": 1796703001874,
+   "category": "read",
+   "endedAt": 1796703001890,
+   "id": "fake-part-7",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 7",
+   "paths": [
+    "src/part-7.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-7.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-8.ts\"\n}",
+   "at": 1796703001906,
+   "category": "read",
+   "endedAt": 1796703001922,
+   "id": "fake-part-8",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 8",
+   "paths": [
+    "src/part-8.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-8.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-9.ts\"\n}",
+   "at": 1796703001938,
+   "category": "read",
+   "endedAt": 1796703001954,
+   "id": "fake-part-9",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 9",
+   "paths": [
+    "src/part-9.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-9.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-10.ts\"\n}",
+   "at": 1796703001971,
+   "category": "read",
+   "endedAt": 1796703001988,
+   "id": "fake-part-10",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 10",
+   "paths": [
+    "src/part-10.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-10.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-11.ts\"\n}",
+   "at": 1796703002004,
+   "category": "read",
+   "endedAt": 1796703002019,
+   "id": "fake-part-11",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 11",
+   "paths": [
+    "src/part-11.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-11.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"path\": \"src/part-12.ts\"\n}",
+   "at": 1796703002036,
+   "category": "read",
+   "endedAt": 1796703002051,
+   "id": "fake-part-12",
+   "kind": "tool",
+   "name": "read",
+   "output": "// part 12",
+   "paths": [
+    "src/part-12.ts"
+   ],
+   "status": "done",
+   "summary": "src/part-12.ts",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "at": 1796703002085,
+   "endedAt": 1796703002327,
+   "id": "30222c6a-0894-4d21-875d-de9234ac7c16-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: manycalls\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: manycalls"
+  }
+ ],
+ "pending": [],
+ "script": "manycalls",
+ "status": "idle",
+ "title": "manycalls"
+}

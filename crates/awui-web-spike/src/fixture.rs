@@ -1,0 +1,215 @@
+//! Turns and requests for stills and for working without a server: the same shapes the fake harness
+//! produces for `showcase`, `ask` and `slow tool`, so a screenshot of this app can be put beside one
+//! of the web UI's own (`/tmp/awui-ref` in docs/ui.md's sandbox) and compared row for row.
+
+use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
+
+fn row(kind: DiffKind, old: u32, new: u32, text: &str) -> DiffRow {
+    DiffRow { kind, old, new, text: text.to_string() }
+}
+
+/// The edit the showcase makes to `src/server.ts`: three lines in, two out.
+fn server_diff() -> Vec<DiffRow> {
+    vec![
+        row(DiffKind::Hunk, 0, 0, "@@ -10,5 +10,6 @@"),
+        row(DiffKind::Context, 10, 10, "import { createServer } from \"node:http\";"),
+        row(DiffKind::Remove, 11, 0, "const port = 3000;"),
+        row(DiffKind::Remove, 12, 0, "server.listen(port);"),
+        row(DiffKind::Add, 0, 11, "const port = Number(process.env.PORT ?? 3000);"),
+        row(DiffKind::Add, 0, 12, "const host = process.env.HOST ?? \"127.0.0.1\";"),
+        row(DiffKind::Add, 0, 13, "server.listen(port, host);"),
+        row(DiffKind::Context, 13, 14, ""),
+    ]
+}
+
+/// The showcase run: one call of every kind, the way the fake harness answers `showcase`.
+pub fn showcase() -> Turn {
+    let steps = vec![
+        Step::Tool(ToolCall::new("t1", Kind::Edit, "Edited", "src/server.ts").fact("+3 −2").diff(server_diff())),
+        Step::Tool(ToolCall::new("t2", Kind::Write, "Wrote", "notes/todo.md").fact("+4").output("- [ ] bind to HOST\n- [ ] document PORT\n- [ ] add a health route\n- [ ] ship")),
+        Step::Tool(
+            ToolCall::new("t3", Kind::Test, "Ran", "npm test -- --run tool-diff")
+                .fact("5 passed")
+                .output("✓ tests/unit/tool-diff.test.ts (5)\n\n Test Files  1 passed (1)\n      Tests  5 passed (5)\n   Duration  412ms"),
+        ),
+        Step::Tool(ToolCall::new("t4", Kind::Search, "Searched for", "listen\\(").tail("in src").fact("2 results in 2 files").output("src/server.ts:13: server.listen(port, host);\nsrc/net.ts:42: net.listen(0);")),
+        Step::Tool(ToolCall::new("t5", Kind::Read, "Read", "src/net.ts").fact("5 lines").output("export function bind(port: number) {\n  return net.createServer().listen(port);\n}")),
+        Step::Tool(ToolCall::new("t6", Kind::Web, "Fetched", "example.com/docs/listen").output("server.listen([port[, host[, backlog]]][, callback])")),
+        Step::Tool(ToolCall::new("t7", Kind::Plan, "Updated the plan", "")),
+        Step::Tool(ToolCall::new("t8", Kind::Mcp, "Asked tracker:", "triage ticket").monogram('T')),
+        Step::Thought { id: "th1".into(), text: "Considering: Echo: showcase".into(), secs: 1.2 },
+    ];
+    Turn {
+        id: "turn-showcase".into(),
+        prompt: "showcase".into(),
+        time: "9:28 am".into(),
+        process: Some(Process { id: "p1".into(), label: "Worked for 1s".into(), steps, live: false }),
+        answer: "Echo: showcase\n\n- line 1 with **markdown**\n".into(),
+        files: vec![
+            FileChange { dir: "src/".into(), name: "server.ts".into(), added: 3, removed: 2 },
+            FileChange { dir: "notes/".into(), name: "todo.md".into(), added: 4, removed: 0 },
+        ],
+        plan: None,
+        running: false,
+    }
+}
+
+/// A run that is still going: one call finished, one running, no answer yet.
+pub fn running() -> Turn {
+    let steps = vec![
+        Step::Tool(ToolCall::new("t1", Kind::Read, "Read", "src/server.ts").fact("42 lines")),
+        Step::Tool(ToolCall::new("t2", Kind::Search, "Searched for", "createServer").tail("in src").fact("3 results")),
+        Step::Tool(ToolCall::new("t3", Kind::Test, "Running", "npm test -- --run tool-diff").status(Status::Running)),
+    ];
+    Turn {
+        id: "turn-running".into(),
+        prompt: "run the tool-diff tests and fix what fails".into(),
+        time: "9:31 am".into(),
+        process: Some(Process { id: "p1".into(), label: "Running tests".into(), steps, live: true }),
+        answer: String::new(),
+        files: Vec::new(),
+        plan: None,
+        running: true,
+    }
+}
+
+/// A run with a failed call: the row is marked and carries its reason, the card tallies it.
+pub fn failed() -> Turn {
+    let steps = vec![
+        Step::Tool(ToolCall::new("t1", Kind::Command, "Ran", "cargo build -p awui-http").status(Status::Done).fact("exit 0")),
+        Step::Tool(ToolCall::new("t2", Kind::Test, "Couldn't run", "cargo test -p awui-http").fact("exit 101").error("1 test failed: chat_sse::resumes_after_gap").output("running 82 tests\n...\ntest chat_sse::resumes_after_gap ... FAILED")),
+    ];
+    Turn {
+        id: "turn-failed".into(),
+        prompt: "build and test the http crate".into(),
+        time: "9:40 am".into(),
+        process: Some(Process { id: "p1".into(), label: "Worked for 12s".into(), steps, live: false }),
+        answer: "The build is clean, but one stream test fails: the resume test sees a gap it should replay as a snapshot.\n".into(),
+        files: Vec::new(),
+        plan: None,
+        running: false,
+    }
+}
+
+/// A plain-text turn with no tool use.
+pub fn plain() -> Turn {
+    Turn {
+        id: "turn-plain".into(),
+        prompt: "what does the effort slider do?".into(),
+        time: "9:12 am".into(),
+        process: None,
+        answer: "It sets how hard the model thinks before it answers. Five stops, from **none** to **max**; the bead settles on a stop with a small wobble, and the liquid track fills to it.\n".into(),
+        files: Vec::new(),
+        plan: None,
+        running: false,
+    }
+}
+
+/// A delegation: two agents ran in parallel and both finished.
+pub fn agents() -> Turn {
+    let steps = vec![
+        Step::Agents {
+            id: "a1".into(),
+            title: "Ran 2 agents: scout, worker".into(),
+            runs: vec![
+                AgentRun { name: "scout".into(), task: "Find where the server starts".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
+                AgentRun { name: "worker".into(), task: "Summarize the startup path".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
+            ],
+        },
+        Step::Thought { id: "th1".into(), text: "Considering: Echo: subagents".into(), secs: 0.6 },
+    ];
+    Turn {
+        id: "turn-agents".into(),
+        prompt: "subagents".into(),
+        time: "9:42 am".into(),
+        process: Some(Process { id: "p1".into(), label: "Worked for 2s".into(), steps, live: false }),
+        answer: "Echo: subagents\n\n- line 1 with **markdown**\n".into(),
+        files: Vec::new(),
+        plan: None,
+        running: false,
+    }
+}
+
+/// A turn that ends with a plan the person can approve.
+pub fn planned() -> Turn {
+    Turn {
+        id: "turn-planned".into(),
+        prompt: "planned".into(),
+        time: "9:44 am".into(),
+        process: None,
+        answer: "Echo: planned\n".into(),
+        files: Vec::new(),
+        plan: Some(Plan {
+            title: "Plan".into(),
+            items: ["Read `src/app.ts`", "Split the handler", "Add a test", "Run the suite", "Update the README", "Check the build", "Tidy the imports", "Write the commit", "Push it", "Tell the user"]
+                .iter()
+                .map(|x| x.to_string())
+                .collect(),
+        }),
+        running: false,
+    }
+}
+
+/// An answer that exercises the Markdown the transcript draws: a heading, prose with inline code and a link, a
+/// list, a fenced block and a table.
+pub fn rich() -> Turn {
+    Turn {
+        id: "turn-rich".into(),
+        prompt: "explain the resume path".into(),
+        time: "9:50 am".into(),
+        process: None,
+        answer: "## How a resume works\n\nA session with **no live chat** is opened through `POST /api/chats/resume`; see the [security notes](https://example.com) for what that checks.\n\n1. Look the session up by id\n2. Start the harness\n3. Replay its transcript\n\n```rust\nlet chat = client.resume_chat(&harness, &workspace, &session)?;\nprintln!(\"{chat}\");\n```\n\n| Harness | Resume |\n|---|---|\n| pi | rewind-to |\n| claude | session file |\n".into(),
+        files: Vec::new(),
+        plan: None,
+        running: false,
+    }
+}
+
+/// The checklist the status stack's Todos row holds.
+pub fn todos() -> Vec<Todo> {
+    vec![
+        Todo { text: "Normalize each harness's diff".into(), done: true },
+        Todo { text: "Ship the diff view".into(), done: false },
+        Todo { text: "Tidy the tool cards".into(), done: false },
+    ]
+}
+
+/// The approval the fake harness raises for `ask`.
+pub fn approval() -> Request {
+    Request {
+        id: "q1".into(),
+        kind: RequestKind::Approval,
+        title: "Allow tool: read".into(),
+        detail: "Reads files in this project".into(),
+        subject: "The fake agent wants to read README.md".into(),
+        waited: 2,
+    }
+}
+
+/// The question the fake harness raises for `quiz`.
+pub fn question() -> Request {
+    Request {
+        id: "q2".into(),
+        kind: RequestKind::Question { choices: vec!["Rune".into(), "GPUI".into(), "Keep the web UI".into()] },
+        title: "Which toolkit should the native client use?".into(),
+        detail: "Pick one; you can change it later.".into(),
+        subject: String::new(),
+        waited: 5,
+    }
+}
+
+/// The turns a named fixture shows (`--fixture <name>`).
+pub fn named(name: &str) -> Option<(Vec<Turn>, Vec<Request>)> {
+    match name {
+        "showcase" => Some((vec![showcase()], vec![])),
+        "ask" => Some((vec![plain(), running()], vec![approval()])),
+        "quiz" => Some((vec![plain()], vec![question()])),
+        "running" => Some((vec![plain(), running()], vec![])),
+        "failed" => Some((vec![failed()], vec![])),
+        "agents" => Some((vec![agents()], vec![])),
+        "planned" => Some((vec![planned()], vec![])),
+        "rich" => Some((vec![rich()], vec![])),
+        "all" => Some((vec![plain(), showcase(), failed(), running()], vec![approval()])),
+        _ => None,
+    }
+}

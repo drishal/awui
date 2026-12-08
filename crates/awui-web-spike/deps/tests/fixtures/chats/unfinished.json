@@ -1,0 +1,24 @@
+{
+ "items": [
+  {
+   "at": 1796703001675,
+   "id": "72da2a5a-8d8d-4846-9bfd-83548c721cd5-i1",
+   "kind": "user",
+   "text": "unfinished"
+  },
+  {
+   "at": 1796703001691,
+   "endedAt": 1796703001936,
+   "id": "72da2a5a-8d8d-4846-9bfd-83548c721cd5-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: unfinished\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: unfinished"
+  }
+ ],
+ "pending": [],
+ "script": "unfinished",
+ "status": "idle",
+ "title": "unfinished"
+}

@@ -1,0 +1,40 @@
+{
+ "items": [
+  {
+   "at": 1796703001692,
+   "id": "ca2686a8-a3d7-4a8a-be68-7be9c3ae4fb9-i1",
+   "kind": "user",
+   "text": "longlog"
+  },
+  {
+   "args": "{\n  \"command\": \"npm run build\"\n}",
+   "at": 1796703001693,
+   "category": "command",
+   "endedAt": 1796703001709,
+   "exitCode": 0,
+   "id": "fake-long-1",
+   "kind": "tool",
+   "name": "bash",
+   "output": "build step 1 done\nbuild step 2 done\nbuild step 3 done\nbuild step 4 done\nbuild step 5 done\nbuild step 6 done\nbuild step 7 done\nbuild step 8 done\nbuild step 9 done\nbuild step 10 done\nbuild step 11 done\nbuild step 12 done\nbuild step 13 done\nbuild step 14 done\nbuild step 15 done\nbuild step 16 done\nbuild step 17 done\nbuild step 18 done\nbuild step 19 done\nbuild step 20 done\nbuild step 21 done\nbuild step 22 done\nbuild step 23 done\nbuild step 24 done\nbuild step 25 done\nbuild step 26 done\nbuild step 27 done\nbuild step 28 done\nbuild step 29 done\nbuild step 30 done\nbuild step 31 done\nbuild step 32 done\nbuild step 33 done\nbuild step 34 done\nbuild step 35 done\nbuild step 36 done\nbuild step 37 done\nbuild step 38 done\nbuild step 39 done\nbuild step 40 done",
+   "paths": [],
+   "status": "done",
+   "summary": "npm run build",
+   "toolKind": "command",
+   "truncated": false
+  },
+  {
+   "at": 1796703001740,
+   "endedAt": 1796703001969,
+   "id": "ca2686a8-a3d7-4a8a-be68-7be9c3ae4fb9-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: longlog\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: longlog"
+  }
+ ],
+ "pending": [],
+ "script": "longlog",
+ "status": "idle",
+ "title": "longlog"
+}

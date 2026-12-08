@@ -1,0 +1,24 @@
+{
+ "items": [
+  {
+   "at": 1796703001696,
+   "id": "c7aee9b7-d7d0-4e01-b249-eeb8bc22821f-i1",
+   "kind": "user",
+   "text": "hello there"
+  },
+  {
+   "at": 1796703001713,
+   "endedAt": 1796703001954,
+   "id": "c7aee9b7-d7d0-4e01-b249-eeb8bc22821f-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: hello there\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: hello there"
+  }
+ ],
+ "pending": [],
+ "script": "hello there",
+ "status": "idle",
+ "title": "hello there"
+}

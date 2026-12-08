@@ -1,0 +1,41 @@
+{
+ "items": [
+  {
+   "at": 1796703001638,
+   "id": "a78deb8d-0fd1-4947-a40d-b817438183f9-i1",
+   "kind": "user",
+   "text": "tool"
+  },
+  {
+   "args": "{\n  \"path\": \"README.md\"\n}",
+   "at": 1796703001639,
+   "category": "read",
+   "endedAt": 1796703001639,
+   "id": "fake-call-1",
+   "kind": "tool",
+   "name": "read",
+   "output": "# Fake README\nhello",
+   "paths": [
+    "README.md"
+   ],
+   "status": "done",
+   "summary": "README.md",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "at": 1796703001670,
+   "endedAt": 1796703001863,
+   "id": "a78deb8d-0fd1-4947-a40d-b817438183f9-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: tool\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: tool"
+  }
+ ],
+ "pending": [],
+ "script": "tool",
+ "status": "idle",
+ "title": "tool"
+}

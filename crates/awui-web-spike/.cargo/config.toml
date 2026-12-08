@@ -1,0 +1,7 @@
+[net]
+# Fetch git dependencies with the CLI so mirrors and proxies work like Git does.
+git-fetch-with-cli = true
+
+[target.wasm32-unknown-unknown]
+# Rust std RNG needs its JS entropy backend on wasm; host builds use the OS.
+rustflags = ["--cfg", "getrandom_backend=\"wasm_js\""]

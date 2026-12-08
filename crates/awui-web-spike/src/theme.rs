@@ -1,0 +1,351 @@
+//! The awui dark theme as Rune values.
+//!
+//! The colours are awui's own dark tokens (`src/web/styles/tokens.css`), and the springs are its
+//! motion tokens (`src/web/styles/motion.css`): one damped oscillator, 0.38 s, damping 0.72, so
+//! `Spring::new(0.38, 0.28)` (Rune takes SwiftUI's `bounce`, where 1 - bounce is the damping
+//! fraction). `PRESS` is the harder-damped press spring (2.8 % overshoot, settles by 62 %), and
+//! `EASE_OUT` is awui's `cubic-bezier(0.16, 1, 0.3, 1)` for what streams in and never springs.
+
+use rune::color::hex;
+use rune::{Color, Curve, Easing, Spring, TextStyle};
+
+/// awui's `--spring` as the browser runs it: the sampled `linear()` stops of
+/// `styles/motion.css`, pasted verbatim into a 0.38 s tween. This is the exact curve, and like
+/// a CSS transition it restarts on a retarget rather than keeping velocity.
+pub static SPRING_STOPS: [[f32; 2]; 16] = [
+    [0.0, 0.0],
+    [0.052, 0.261],
+    [0.088, 0.424],
+    [0.122, 0.569],
+    [0.158, 0.693],
+    [0.192, 0.796],
+    [0.23, 0.882],
+    [0.268, 0.948],
+    [0.308, 0.996],
+    [0.34, 1.023],
+    [0.372, 1.041],
+    [0.41, 1.051],
+    [0.452, 1.055],
+    [0.517, 1.049],
+    [0.768, 1.008],
+    [1.0, 1.0],
+];
+
+/// The same curve the browser runs: `--spring` over `--dur-spring` (0.38 s).
+pub const SPRING_CURVE: Curve = Curve::tween(0.38, Easing::Piecewise(&SPRING_STOPS));
+
+/// The same oscillator as a physics spring, for layout edges that must retarget with velocity.
+///
+/// awui's token is damping 0.72 sampled with an initial-velocity kick, so a plain
+/// `Spring::new(0.38, 0.28)` would be 1.6x too slow: Rune's duration is the perceptual
+/// 2*pi/omega, not the CSS timeline length. Fitted to awui's own numbers (the mark at 31 % of
+/// 0.38 s, 5.5 % past it at 45 %), this reaches the mark at 0.118 s and peaks at 1.04.
+/// `omega` and `zeta` in one place so the fitted spring stays a `const`.
+pub const SPRING: Spring = Spring::new(core::f32::consts::TAU / 28.95, 0.28);
+/// `--spring-press`: damping 0.82, the mark at 32 % of 0.22 s, settling by 62 %.
+pub const PRESS: Spring = Spring::new(core::f32::consts::TAU / 62.9, 0.18);
+/// What streams in during a run stays eased out, never sprung.
+pub const EASE_OUT: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
+/// The quick exit (a panel leaving).
+pub const EXIT: Easing = Easing::cubic(0.4, 0.0, 1.0, 1.0);
+
+/// The working clock: one slow swell for everything that says "running" (`--dur-pulse`).
+pub const PULSE_SECONDS: f64 = 2.6;
+
+/// The 0.38 s spring as an animation handle (a transition's enter or exit).
+pub const SPRING_ANIM: Curve = SPRING_CURVE;
+
+/// What arrives while a run streams: 180 ms eased out (`--dur-enter`).
+pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
+/// Leaving is quick and never sprung.
+pub const LEAVE: Curve = Curve::tween(0.16, EXIT);
+
+macro_rules! tokens {
+    ($($name:ident: $hex:literal / $light:literal,)*) => {
+        /// awui's dark palette, decoded once at startup. It is the whole documented token
+        /// table; a screen uses a subset, so some fields are unread here.
+        #[derive(Clone, Copy, Debug)]
+        #[allow(dead_code)]
+        pub struct Theme {
+            $(pub $name: Color,)*
+            /// `--raise-mix`: how much of the text colour lifts a raised surface (0 light, 0.16 dark).
+            pub raise_mix: f32,
+        }
+
+        impl Theme {
+            /// awui's dark scheme (`:root[data-theme="dark"]`).
+            pub fn dark() -> Theme {
+                Theme { $($name: hex_or($hex),)* raise_mix: 0.16 }
+            }
+
+            /// awui's light scheme (the `:root` base of `tokens.css`).
+            pub fn light() -> Theme {
+                Theme { $($name: hex_or($light),)* raise_mix: 0.0 }
+            }
+        }
+    };
+}
+
+tokens! {
+    bg: "#0e1014" / "#f2f3f6",
+    surface: "#171a20" / "#ffffff",
+    surface_2: "#22262e" / "#e8ecf1",
+    border: "#313137" / "#cfd6df",
+    control_border: "#67707a" / "#8a9099",
+    text: "#f5f6f7" / "#0f1115",
+    text_2: "#cfd3d6" / "#43454a",
+    muted: "#979da6" / "#61666b",
+    accent: "#7aaaff" / "#4176e6",
+    accent_fg: "#0f1115" / "#ffffff",
+    accent_hover: "#a3c4ff" / "#2f5fcc",
+    link: "#8ab6ff" / "#2f5fcc",
+    danger: "#f87171" / "#c81e1e",
+    warn: "#f7ad31" / "#b45309",
+    ok: "#4ed17e" / "#15803d",
+    info: "#5ccfe6" / "#0e7490",
+    thinking: "#b69cff" / "#6d4fc2",
+    orange: "#fb923c" / "#c2410c",
+    selection: "#34415b" / "#dbe7fd",
+    inverse_bg: "#f5f6f7" / "#141416",
+    inverse_fg: "#141416" / "#f5f6f7",
+}
+
+/// A token's sRGB hex, decoded. A malformed token is a programming error, so it panics loudly
+/// rather than painting black.
+fn hex_or(s: &str) -> Color {
+    match hex(s) {
+        Some(c) => c,
+        None => panic!("theme token {s:?} is not a hex colour"),
+    }
+}
+
+/// CSS `color-mix(in srgb, …)`: `t` of the way from `a` to `b` in gamma-encoded sRGB. Rune's own
+/// `Color::mix` is in linear light, which lifts every dark mix (a raised surface came out twice as bright
+/// as the web's), so every derived token mixes through this instead.
+pub fn srgb_mix(a: Color, b: Color, t: f32) -> Color {
+    let enc = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let dec = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let m = |x: f32, y: f32| dec(enc(x) + (enc(y) - enc(x)) * t);
+    Color { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: a.a + (b.a - a.a) * t }
+}
+
+impl Theme {
+    /// The built-in scheme for a polarity, then the server's own tokens laid over it. The server computed
+    /// them with `buildThemeVars` (contrast-checked), so nothing here re-derives from a base16 palette; a
+    /// token that is missing or not a `#rrggbb` hex keeps the built-in's value. No `vars` means the server
+    /// has no scheme and the built-in stays as it is.
+    #[cfg(feature = "native-theme")]
+    pub fn with_server(self, server: &awui_web_spike_client::ServerTheme) -> Theme {
+        if server.vars.is_empty() {
+            return self;
+        }
+        let mut t = match server.polarity.as_deref() {
+            Some("light") => Theme::light(),
+            Some("dark") => Theme::dark(),
+            _ => self,
+        };
+        let pick = |name: &str, into: &mut Color| {
+            if let Some(c) = server.vars.get(name).and_then(|v| hex(v)) {
+                *into = c;
+            }
+        };
+        pick("--bg", &mut t.bg);
+        pick("--surface", &mut t.surface);
+        pick("--surface-2", &mut t.surface_2);
+        pick("--border", &mut t.border);
+        pick("--control-border", &mut t.control_border);
+        pick("--text", &mut t.text);
+        pick("--text-2", &mut t.text_2);
+        // `--muted-text` is the AA-checked one; `--muted` is for glyphs and sits at 3:1.
+        pick("--muted-text", &mut t.muted);
+        pick("--accent", &mut t.accent);
+        pick("--accent-fg", &mut t.accent_fg);
+        pick("--accent-hover", &mut t.accent_hover);
+        pick("--link", &mut t.link);
+        pick("--danger", &mut t.danger);
+        pick("--warn", &mut t.warn);
+        pick("--ok", &mut t.ok);
+        pick("--info", &mut t.info);
+        pick("--thinking", &mut t.thinking);
+        pick("--orange", &mut t.orange);
+        pick("--selection", &mut t.selection);
+        pick("--inverse-bg", &mut t.inverse_bg);
+        pick("--inverse-fg", &mut t.inverse_fg);
+        t
+    }
+
+    /// Text that is dimmer than `muted`, for chrome that must not compete.
+    pub fn faint(&self) -> Color {
+        self.muted.alpha(0.72)
+    }
+
+    /// A hairline: awui mixes `--text` at 13 % (`--hairline-mix`).
+    pub fn hairline(&self) -> Color {
+        self.text.alpha(0.13)
+    }
+
+    /// A firmer edge: awui's `--hairline-strong` mixes `--text` at 21 %.
+    pub fn hairline_strong(&self) -> Color {
+        self.text.alpha(0.21)
+    }
+
+    /// A row's hover wash (`--hover`: `--text` at 6 % over what is under it).
+    pub fn hover(&self) -> Color {
+        self.text.alpha(0.06)
+    }
+
+    /// A pressed or chosen row (`--active`: `--text` at 10 %).
+    pub fn active(&self) -> Color {
+        self.text.alpha(0.10)
+    }
+
+    /// An in-page card: 62 % of the surface over the page (`--card`).
+    pub fn card(&self) -> Color {
+        srgb_mix(self.surface, self.bg, 0.38)
+    }
+
+    /// A code panel's fill (`--code-bg`: 45 % of `--surface-2` over the page).
+    pub fn code_bg(&self) -> Color {
+        srgb_mix(self.surface_2, self.bg, 0.55)
+    }
+
+    /// A user prompt's bubble (`--bubble`: the accent at 10 % over `--surface-2`).
+    pub fn bubble(&self) -> Color {
+        srgb_mix(self.surface_2, self.accent, 0.10)
+    }
+
+    /// The raised surface a card or a dock sits on (`--raised`: `--text` at 16 % over the surface).
+    pub fn raised(&self) -> Color {
+        srgb_mix(self.surface, self.text, self.raise_mix)
+    }
+
+    /// The glass dock's face (`--dock-face`: 70 % of the raised surface over a card).
+    pub fn dock(&self) -> Color {
+        srgb_mix(self.raised(), self.card(), 0.3)
+    }
+}
+
+/// The type ramp: awui's `--font-sans` sizes (Inter) and its mono stack (JetBrains Mono).
+/// `--chat-font` is 14.5 on a 1.62 line, `--chat-small` 13, `--label-size` 11.5, `--chat-code` 12.5.
+pub fn body() -> TextStyle {
+    TextStyle::new(14.5, 400.0).lh(23.5)
+}
+pub fn body_medium() -> TextStyle {
+    TextStyle::new(14.5, 500.0).lh(23.5)
+}
+/// A row's title and a card's own line: 13 at the medium weight.
+pub fn row_title() -> TextStyle {
+    TextStyle::new(13.5, 500.0).lh(19.0)
+}
+pub fn small() -> TextStyle {
+    TextStyle::new(13.0, 400.0).lh(19.5)
+}
+pub fn label() -> TextStyle {
+    TextStyle::new(11.5, 500.0).lh(16.0)
+}
+/// The sidebar's own title and the chat header's session name.
+pub fn title() -> TextStyle {
+    TextStyle::new(14.0, 600.0).lh(20.0)
+}
+pub fn heading() -> TextStyle {
+    TextStyle::new(13.0, 600.0).lh(19.0)
+}
+pub fn mono() -> TextStyle {
+    TextStyle::new(12.5, 400.0).lh(18.75).mono()
+}
+pub fn mono_small() -> TextStyle {
+    TextStyle::new(11.0, 400.0).lh(16.5).mono()
+}
+
+/// A composer chip's label: 13 at the medium weight.
+pub fn body_medium_13() -> TextStyle {
+    TextStyle::new(13.0, 500.0).lh(18.0)
+}
+/// A mono target in a call row (`.tool-target`: 12.5 at 550) and the quieter mono of what was only looked at.
+pub fn mono_target() -> TextStyle {
+    TextStyle::new(12.5, 550.0).lh(18.0).mono()
+}
+pub fn mono_small_plain() -> TextStyle {
+    TextStyle::new(12.5, 400.0).lh(18.0).mono()
+}
+/// An MCP server's one-letter mark.
+pub fn monogram() -> TextStyle {
+    TextStyle::new(9.0, 700.0).lh(12.0)
+}
+/// A request's question (16 at the semibold weight).
+pub fn request_title() -> TextStyle {
+    TextStyle::new(16.0, 600.0).lh(22.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every token decodes, and the page is the near-black awui paints.
+    #[test]
+    fn every_token_parses() {
+        let t = Theme::dark();
+        assert!(t.bg.luminance() < 0.01, "the page is near black");
+        assert!(t.text.luminance() > 0.9 * t.bg.luminance() + 0.8, "text is light");
+        assert_eq!(t.accent.a, 1.0);
+    }
+
+    /// The pasted curve is awui's: it reaches its mark at 30.8 % of 0.38 s, runs 5.5 % past it
+    /// at 45.2 %, and is back on it by 76.8 %.
+    #[test]
+    fn the_pasted_curve_is_awuis() {
+        let curve = Easing::Piecewise(&SPRING_STOPS);
+        let mark = curve.eval(0.308);
+        assert!((mark - 0.996).abs() < 0.003, "reaches its mark at 30.8 %: {mark}");
+        let overshoot = curve.eval(0.452);
+        assert!((overshoot - 1.055).abs() < 0.003, "+5.5 % at 45.2 %: {overshoot}");
+        assert!((curve.eval(1.0) - 1.0).abs() < 1e-5, "lands exactly");
+    }
+
+    /// The fitted physics spring keeps awui's shape within a few percent, so a retargeting
+    /// layout edge reads like the browser's curve.
+    #[test]
+    fn the_fitted_spring_reaches_the_mark_at_31_percent() {
+        let at = |t: f32| SPRING.sample(0.0, 0.0, 1.0, t).0;
+        let mark = at(0.38 * 0.31);
+        assert!((mark - 1.0).abs() < 0.06, "reaches its mark near 31 %: {mark}");
+        let peak = at(0.38 * 0.41);
+        assert!(peak > 1.02 && peak < 1.07, "overshoots a little: {peak}");
+        assert!((at(0.38 * 2.0) - 1.0).abs() < 0.01, "settles");
+    }
+}
+
+
+#[cfg(all(test, feature = "native-theme"))]
+mod server_tests {
+    use super::*;
+
+    fn mocha() -> awui_web_spike_client::ServerTheme {
+        let vars = [("--bg", "#1e1e2e"), ("--text", "#cdd6f4"), ("--accent", "#89b4fa"), ("--muted-text", "#9c9ea8"), ("--warn", "not-a-colour")];
+        awui_web_spike_client::ServerTheme {
+            source: "file".into(),
+            name: Some("Catppuccin Mocha".into()),
+            polarity: Some("dark".into()),
+            vars: vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        }
+    }
+
+    #[test]
+    fn a_scheme_replaces_the_tokens_it_names_and_keeps_the_rest() {
+        let t = Theme::light().with_server(&mocha());
+        assert_eq!(t.bg, hex("#1e1e2e").unwrap());
+        assert_eq!(t.accent, hex("#89b4fa").unwrap());
+        assert_eq!(t.muted, hex("#9c9ea8").unwrap());
+        // Not named: the dark built-in (the scheme says dark), not the light base it was called on.
+        assert_eq!(t.surface, Theme::dark().surface);
+        // Not a hex: ignored, never a black or a panic.
+        assert_eq!(t.warn, Theme::dark().warn);
+        assert_eq!(t.raise_mix, 0.16);
+    }
+
+    #[test]
+    fn no_scheme_leaves_the_built_in_alone() {
+        let t = Theme::light().with_server(&awui_web_spike_client::ServerTheme::default());
+        assert_eq!(t.bg, Theme::light().bg);
+    }
+}
