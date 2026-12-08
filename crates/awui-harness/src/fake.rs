@@ -1721,37 +1721,42 @@ impl FakeChat {
                 tokio::time::sleep(chunk_delay()).await;
             }
             if widethought {
-                for (command, output) in [
+                // The reference fake's order: a call, the narration between the calls, then the second call.
+                // The thinking streams in chunks, so the row reads itself out as it arrives.
+                let calls = [
                     ("ls -l /sys/class/sound/card0", "card0 -> ../../devices/usb5/5-1.1/5-1.1:1.1/sound/card0"),
                     ("udevadm info /sys/class/sound/card0", "E: ID_MODEL=ACCENTUM_Plus"),
-                ] {
+                ];
+                for (n, (command, output)) in calls.iter().enumerate() {
                     send(HarnessEvent::ToolStart {
-                        tool_call_id: format!("fake-wide-{}", command.len()),
+                        tool_call_id: format!("fake-wide-{n}"),
                         name: "bash".to_string(),
                         args: serde_json::json!({ "command": command }),
                     });
                     tokio::time::sleep(chunk_delay()).await;
                     send(HarnessEvent::ToolEnd {
-                        tool_call_id: format!("fake-wide-{}", command.len()),
+                        tool_call_id: format!("fake-wide-{n}"),
                         output: output.to_string(),
                         is_error: false,
                         details: None,
                     });
                     tokio::time::sleep(chunk_delay()).await;
+                    if n == 0 {
+                        // A code line far wider than the column, between the two calls.
+                        send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
+                        for chunk in chunks(WIDE_THOUGHT, 6) {
+                            tokio::time::sleep(chunk_delay()).await;
+                            send(HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: chunk });
+                        }
+                        send(HarnessEvent::AssistantEnd {
+                            text: String::new(),
+                            thinking: WIDE_THOUGHT.to_string(),
+                            error: None,
+                            usage: None,
+                        });
+                        tokio::time::sleep(chunk_delay()).await;
+                    }
                 }
-                // The narration between them: a code line far wider than the column.
-                send(HarnessEvent::AssistantStart { model: Some(FAKE_MODEL.to_string()) });
-                send(HarnessEvent::AssistantDelta {
-                    field: DeltaField::Thinking,
-                    delta: WIDE_THOUGHT.to_string(),
-                });
-                send(HarnessEvent::AssistantEnd {
-                    text: String::new(),
-                    thinking: WIDE_THOUGHT.to_string(),
-                    error: None,
-                    usage: None,
-                });
-                tokio::time::sleep(chunk_delay()).await;
             }
             if ticking {
                 let lines: Vec<String> = (1..=6)
