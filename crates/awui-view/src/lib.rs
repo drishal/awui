@@ -137,3 +137,5 @@ pub mod acp_agent_rows;
 
 pub mod acp_add_flow;
 pub mod work_recap;
+
+pub mod git_words;
