@@ -259,6 +259,17 @@ impl State {
         self.rows.iter().position(|r| r.state == feed::RowState::Working).unwrap_or(0)
     }
 
+    /// What the header says: a waiting request first, then a run that is going, else idle.
+    fn run_state(&self) -> model::RunState {
+        if !self.requests.is_empty() {
+            model::RunState::Asking
+        } else if self.working || self.turns.iter().any(|t| t.running) {
+            model::RunState::Working
+        } else {
+            model::RunState::Idle
+        }
+    }
+
     /// Open one popover and close the others; opening the open one closes it.
     fn pop(&mut self, which: u8) {
         let was = [self.menu_open, self.effort_open, self.perm_open];

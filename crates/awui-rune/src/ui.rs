@@ -17,6 +17,7 @@ use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec,
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
 
 use crate::effort;
+use crate::model::RunState;
 use crate::feed::{self, Block, DiffKind, DiffLine, GROUPS, Message, Part, RowState, SidebarItem};
 use crate::theme::{self, Theme};
 use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, Ripple, SCROLL_AT_MS, State, millis_now, pulse};
@@ -236,15 +237,20 @@ fn chat_header(s: &State) -> El {
     // The header names the chat on screen: the active tab, which is the newest session when a
     // server is read. Its state is that session's, so the dot and the word agree with its row.
     let title = s.tabs.first().map(String::as_str).unwrap_or("");
-    let state = match (s.live.is_some(), s.rows.first()) {
-        (true, Some(row)) => row.state,
-        _ => RowState::Done,
-    };
+    let state = s.run_state();
     let (dot, status) = match state {
-        RowState::Working => (t.accent, "Working"),
-        RowState::Asking => (t.warn, "Needs you"),
-        RowState::Done => (t.ok, "Done"),
-        RowState::Idle => (t.muted.alpha(0.55), "Idle"),
+        RunState::Working => (t.accent, "Working"),
+        RunState::Asking => (t.warn, "Needs you"),
+        RunState::Failed => (t.danger, "Failed"),
+        RunState::Idle => (t.ok, "Idle"),
+    };
+    // A working chat turns the run's rays; an asking one holds the amber dot still (the card is what moves).
+    let mark = match state {
+        RunState::Working => el()
+            .size(12.0, 12.0)
+            .child(el().shape(Shape::new().stroke_svg(icons::RAYS, 1.5, LineCap::Round, t.accent)))
+            .looping(rune::LoopSpec::rotation(2.6)),
+        _ => el().size(6.0, 6.0).radius(3.0).fill(dot),
     };
     let crumb = row()
         .key("breadcrumb")
@@ -259,19 +265,10 @@ fn chat_header(s: &State) -> El {
                 .key("state")
                 .gap(5.0)
                 .center_y()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-                .child(text(status).font(theme::label()).color(t.muted)),
+                .child(mark)
+                .child(text(status).font(theme::label()).color(if state == RunState::Idle { t.muted } else { dot })),
         )
-        .child(
-            row()
-                .key("harness-chip")
-                .h(20.0)
-                .px(7.0)
-                .radius(6.0)
-                .center_y()
-                .fill(t.accent.alpha(0.14))
-                .child(text(harness_label(s)).font(theme::label()).color(t.accent)),
-        );
+        .child(text(harness_label(s)).font(theme::label()).color(t.muted));
 
     let review = row()
         .key("review-chip")
