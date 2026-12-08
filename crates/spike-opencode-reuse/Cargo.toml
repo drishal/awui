@@ -1,0 +1,70 @@
+# This spike owns its workspace so awui's Rune pin and other crates stay unchanged.
+[workspace]
+
+[package]
+name = "spike-opencode-reuse"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = ["terminal-spike"]
+code-view-spike = ["dep:opencode-code-view", "dep:opencode-ui", "dep:rune", "dep:rune-kit"]
+terminal-spike = ["dep:terminal", "dep:rune"]
+
+[dependencies]
+opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530", optional = true }
+opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530", optional = true }
+terminal = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530", optional = true }
+rune = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60", features = ["tooling"], optional = true }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60", optional = true }
+
+[[bin]]
+name = "spike-opencode-reuse"
+path = "src/main.rs"
+required-features = ["code-view-spike"]
+
+[[bin]]
+name = "terminal-spike"
+path = "src/terminal.rs"
+required-features = ["terminal-spike"]
+
+# Cargo does not inherit a git dependency's patch table. This mirrors opencode-rune's
+# Rune patch, excluding libmimalloc-sys because this app does not use mimalloc.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+[profile.dev.package.rune]
+debug = false
+opt-level = 3
+
+[profile.dev.package.rune-text]
+debug = false
+opt-level = 3
+
+[profile.dev.package.rune-image]
+debug = false
+opt-level = 3
+
+[profile.dev.package.parley_engine]
+debug = false
+opt-level = 3
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"

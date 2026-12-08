@@ -1,0 +1,2 @@
+# Build output is outside this crate in target-spike; never commit another target tree.
+target/
