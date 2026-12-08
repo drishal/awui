@@ -74,14 +74,25 @@ and **Enter/Space** folds or opens its details. **PageUp/PageDown** scroll the c
 **Home/End** go to its edges. The mouse selects sessions and scrolls or opens work.
 
 The transcript draws prompts, process summaries, tool kinds, answers, edit summaries,
-and request cards from the shared `awui-chat` view model. In the composer, type and
-**Enter** sends; bracketed paste keeps newlines in the draft. An empty session-list
-starts a chat on Enter. **y/n** approve or deny an approval; **1–9** choose a question
-option. **Esc** or **Ctrl+C** stops a running chat. Otherwise **Ctrl+C** quits without
-stopping the server-side work. Colours come from the server's `/api/theme` variables;
-a missing scheme or malformed token leaves that colour on the terminal's default foreground.
+and request cards from the shared `awui-chat` view model. Long responses wrap with
+hanging indentation. New output follows the bottom until you scroll up; **End** or
+**G** resumes following. An opened process lists its call rows by kind (read, edit,
+command, test, search) and includes a failed call's reason before expanding it.
+In the composer, type and **Enter** sends; bracketed paste keeps newlines in the
+draft. An empty session-list starts a chat on Enter. **y/n** approve or deny an
+approval; **1–9** choose a question option. **Esc** or **Ctrl+C** stops a running
+chat. Otherwise **Ctrl+C** quits without stopping the server-side work. Colours
+come from the server's `/api/theme` variables; a missing scheme or malformed token
+leaves that colour on the terminal's default foreground.
 
-**Not in this cut:** vim mode, the full command palette and pickers, markdown rendering
+**m** opens the chat's model picker, **p** its permission-mode picker, and **e** its
+effort picker when levels are available. Each is a centred popup with **↑/↓** (or
+**j/k**), **Enter**, and **Esc**, reading and changing the current chat's config.
+The status line displays the selected model, permission mode, effort, and the
+available picker shortcuts. **?** opens a scrollable help overlay generated from
+the commands used by the keyboard handler, so its table matches actual behavior.
+
+**Not in this cut:** vim mode, the full command palette, markdown rendering
 beyond emphasis, minimap, word-level diffs, images, tabs, history recall, terminal/image
 protocols, and the Tern client. Long drafts scroll vertically in a bounded input box;
 there is no multiline editing cursor or horizontal word navigation yet.
