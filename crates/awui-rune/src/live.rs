@@ -409,6 +409,30 @@ pub fn rows_from_sessions(json: &str) -> Result<Vec<Row>, LiveError> {
 
 /// The rows a listing describes, and the first live chat among them: the transcript reads that
 /// one, because a session on disk has no chat this process can open.
+/// "now", "5m", "3h", "2d" for an ISO-8601 UTC time (`2026-12-08T05:12:14.023Z`), as the web's sidebar words an
+/// age; anything unreadable is empty rather than a raw timestamp.
+pub fn age_words(iso: &str, now_secs: i64) -> String {
+    let n = |a: usize, b: usize| iso.get(a..b).and_then(|x| x.parse::<i64>().ok());
+    let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(sec)) = (n(0, 4), n(5, 7), n(8, 10), n(11, 13), n(14, 16), n(17, 19)) else {
+        return String::new();
+    };
+    // Days since 1970-01-01 (Howard Hinnant's civil-from-days, inverted).
+    let (y2, m2) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let then = days * 86_400 + h * 3600 + mi * 60 + sec;
+    let age = (now_secs - then).max(0);
+    match age {
+        0..=59 => "now".to_string(),
+        60..=3599 => format!("{}m", age / 60),
+        3600..=86_399 => format!("{}h", age / 3600),
+        _ => format!("{}d", age / 86_400),
+    }
+}
+
 pub fn listing(json: &str) -> Result<(Vec<Row>, Option<String>), LiveError> {
     let value: serde_json::Value =
         serde_json::from_str(json).map_err(|error| fail(format!("the listing is not JSON: {error}")))?;
@@ -418,6 +442,12 @@ pub fn listing(json: &str) -> Result<(Vec<Row>, Option<String>), LiveError> {
         .ok_or_else(|| fail("the listing has no sessions"))?;
     let mut rows = Vec::new();
     let mut live_chat = None;
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let names: std::collections::HashMap<&str, &str> = value
+        .get("workspaces")
+        .and_then(|w| w.as_array())
+        .map(|list| list.iter().filter_map(|w| Some((w.get("id")?.as_str()?, w.get("name")?.as_str()?))).collect())
+        .unwrap_or_default();
     for session in sessions.iter().take(300) {
         let Some(title) = session.get("title").and_then(|title| title.as_str()) else {
             continue;
@@ -438,16 +468,11 @@ pub fn listing(json: &str) -> Result<(Vec<Row>, Option<String>), LiveError> {
         }
         rows.push(Row {
             title: title.to_string(),
-            subtitle: session
-                .get("workspaceId")
-                .and_then(|id| id.as_str())
-                .unwrap_or("")
-                .to_string(),
-            time: session
-                .get("updatedAt")
-                .and_then(|at| at.as_str())
-                .unwrap_or("")
-                .to_string(),
+            subtitle: {
+                let id = session.get("workspaceId").and_then(|id| id.as_str()).unwrap_or("");
+                names.get(id).copied().unwrap_or(id).to_string()
+            },
+            time: age_words(session.get("updatedAt").and_then(|at| at.as_str()).unwrap_or(""), now_secs),
             state,
             harness: harness_name(harness),
             id: session.get("id").and_then(|id| id.as_str()).unwrap_or("").to_string(),
@@ -811,5 +836,21 @@ data: {"type":"item","item":{"id":"c","kind":"user","text":"three"}}"#,
         assert!(rows_from_sessions(r#"{"sessions":[]}"#).is_err(), "an empty list is not a listing");
         assert!(rows_from_sessions("not json").is_err());
         assert!(rows_from_sessions(r#"{"nope":1}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod age_tests {
+    use super::age_words;
+
+    #[test]
+    fn ages_read_like_the_web_sidebar() {
+        // 2026-12-08T05:12:14Z is 1_796_706_734 seconds after the epoch.
+        let at = 1_796_706_734;
+        assert_eq!(age_words("2026-12-08T05:12:14.023Z", at + 20), "now");
+        assert_eq!(age_words("2026-12-08T05:12:14.023Z", at + 5 * 60 + 3), "5m");
+        assert_eq!(age_words("2026-12-08T05:12:14.023Z", at + 3 * 3600), "3h");
+        assert_eq!(age_words("2026-12-08T05:12:14.023Z", at + 2 * 86_400), "2d");
+        assert_eq!(age_words("junk", at), "");
     }
 }

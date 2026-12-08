@@ -459,7 +459,9 @@ fn short_number(n: u64) -> String {
 }
 
 fn change_files(item: &Value, files: &mut Vec<FileChange>, totals: &mut HashMap<String, (u32, u32)>, shared: &mut BTreeSet<String>) {
-    let changes = matches!(string_at(item, "category"), "edit" | "write") || item.get("diff").is_some() || item.get("diffStat").is_some() || item.get("facts").is_some_and(|facts| facts.get("diff").is_some() || facts.get("diffStat").is_some());
+    // A key that is present but null (the server writes `diff: null` on a read) is not a change.
+    let set = |v: &Value, key: &str| v.get(key).is_some_and(|x| !x.is_null());
+    let changes = matches!(string_at(item, "category"), "edit" | "write") || set(item, "diff") || set(item, "diffStat") || item.get("facts").is_some_and(|facts| set(facts, "diff") || set(facts, "diffStat"));
     if !changes || status_of(item) == Status::Failed {
         return;
     }
