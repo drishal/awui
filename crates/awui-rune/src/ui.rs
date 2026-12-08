@@ -336,9 +336,8 @@ fn rail_label(prompt: &str) -> String {
 }
 
 /// The turn rail: a thin column of ticks for a long chat, one per prompt, the newest lit.
-fn turn_rail(s: &State) -> El {
+fn turn_rail(s: &State, prompts: &[String]) -> El {
     let t = &s.theme;
-    let prompts: Vec<&Message> = s.messages.iter().filter(|m| m.user).collect();
     // The web rail is the chat column's right gutter, centred vertically with 4 px gaps
     // (`conversation.css`: absolute, right 8px, top 50%, translateY(-50%), gap 4px).
     // `.rail-mark` is a 26 px column ending at the tick's right edge; the marks stack on 12 px
@@ -346,7 +345,7 @@ fn turn_rail(s: &State) -> El {
     let mut rail = col().key("turn-rail").w(26.0).h_full().gap(4.0).items_start().justify_center().pr(4.0);
     let last = prompts.len().saturating_sub(1);
     for (at, message) in prompts.iter().enumerate() {
-        let label = rail_label(&user_text(message));
+        let label = rail_label(message);
         // A tick, not a dot: `.rail-tick` is 12x3 and grows to 18 wide when it is the active
         // turn (`conversation.css`).
         let active = at == last;
@@ -448,8 +447,8 @@ fn transcript(s: &State) -> El {
     if s.messages.is_empty() {
         return el().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
     }
-    let prompts = s.messages.iter().filter(|m| m.user).count();
-    let rail = prompts >= RAIL_MIN_PROMPTS;
+    let old_prompts: Vec<String> = s.messages.iter().filter(|m| m.user).map(user_text).collect();
+    let rail = old_prompts.len() >= RAIL_MIN_PROMPTS;
 
     let scroll = col()
         .key("transcript")
@@ -478,7 +477,7 @@ fn transcript(s: &State) -> El {
         .min_h(0.0)
         .items_center()
         .child(scroll)
-        .child(turn_rail(s))
+        .child(turn_rail(s, &old_prompts))
 }
 
 /// The chat drawn from the view model (`chat_ui`), in the same scroller and with the same rail.
@@ -498,7 +497,13 @@ fn real_transcript(s: &State) -> El {
         })
         .child(crate::chat_ui::turns(s));
     // A column, so the scroller's `grow` is a share of a bounded height and it clips to it.
-    col().w_full().grow(1.0).min_h(0.0).items_center().child(scroll)
+    let stage = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).items_center().child(scroll);
+    let prompts: Vec<String> = s.turns.iter().map(|t| t.prompt.clone()).collect();
+    if prompts.len() < RAIL_MIN_PROMPTS {
+        return stage;
+    }
+    // The rail sits outside the scroller so it does not scroll away; centring the pair keeps the column put.
+    row().w_full().grow(1.0).min_h(0.0).items_center().child(stage.h_full()).child(turn_rail(s, &prompts))
 }
 
 fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
