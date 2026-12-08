@@ -8,9 +8,14 @@ import { newChat, send, signInAndOpen } from "./helpers.js";
 
 /** Open the last turn's work, which a reloaded (settled) turn draws folded. */
 async function openFold(page: Page) {
+  // A run still going holds its fold open by itself and folds it away as it settles, which would take the
+  // row out from under the next click: read a finished turn, then open it, and it stays open.
+  await expect(page.locator(".process-card").last().locator(".process-time")).toHaveCount(0);
   const toggle = page.locator(".process-card").last().getByTestId("process-toggle");
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // The body unfurls: until it settles its rows are clipped, and a click on one would land on the card.
+  await expect(page.locator(".process-card").last().locator(".collapse.is-settled")).toHaveCount(1);
 }
 
 test("a background job shows its progress above the composer and in the wait that watches it", async ({ page }) => {
