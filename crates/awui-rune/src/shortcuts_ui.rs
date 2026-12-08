@@ -19,6 +19,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
             Entry(&[&["Ctrl", "K"]], "Commands, sessions, models, and settings"),
             Entry(&[&["Ctrl", "N"]], "New chat"),
             Entry(&[&["Ctrl", ","]], "Settings"),
+            Entry(&[&["Ctrl", "F"]], "Find in this chat (Enter: next, Shift+Enter: previous)"),
             Entry(&[&["Ctrl", "/"]], "These shortcuts"),
             Entry(&[&["Esc"]], "Close a dialog, menu, or panel"),
         ],

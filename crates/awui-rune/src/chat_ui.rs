@@ -74,6 +74,12 @@ fn turn(s: &State, t: &Turn) -> El {
     if !t.files.is_empty() && !t.running {
         body = body.child(edit_summary(s, t));
     }
+    // Find in chat: the turn that holds a match is ringed a little outside its box, the current one brightly and the others faintly.
+    body = match crate::find_ui::wash(s, &t.id) {
+        2 => body.radius(12.0).outline(2.0, 8.0, s.theme.accent),
+        1 => body.radius(12.0).outline(1.0, 8.0, s.theme.accent.alpha(0.35)),
+        _ => body,
+    };
     body.transition(arrive()).transition_motion(theme::ENTER, theme::LEAVE)
 }
 

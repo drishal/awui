@@ -176,13 +176,11 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
     let dock = crate::composer_ui::dock(s, layer);
     // Until the stage has a height the dock waits off to the side of it rather than flashing at the top.
     let top = stage_h.map_or(-10_000.0, |h| (h - dock_h).max(0.0));
-    col()
-        .key("stage")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(transcript(s, dock_h))
-        .child(dock.absolute(0.0, top))
+    let mut stage = col().key("stage").w_full().grow(1.0).min_h(0.0).child(transcript(s, dock_h)).child(dock.absolute(0.0, top));
+    if let Some(find) = crate::find_ui::bar(s) {
+        stage = stage.child(find);
+    }
+    stage
 }
 
 /// The open chats as tabs: the shown one takes the page's colour and an accent underline.

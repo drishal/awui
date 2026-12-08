@@ -12,6 +12,7 @@ mod fixture;
 mod menus_ui;
 mod palette_ui;
 mod controls;
+mod find_ui;
 mod ripple;
 mod settings_ui;
 mod shortcuts_ui;
@@ -140,6 +141,7 @@ struct State {
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
     shortcuts_open: bool,
+    find: find_ui::FindState,
     palette: TextEdit,
     palette_sel: usize,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
@@ -273,6 +275,7 @@ impl State {
             ctx_open: false,
             palette_open: false,
             shortcuts_open: false,
+            find: find_ui::FindState::default(),
             palette: TextEdit::new(""),
             palette_sel: 0,
             settings: settings_ui::SettingsState::default(),
@@ -1246,6 +1249,10 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             if s.palette_open && palette_ui::key(s, &key.key) {
                 return true;
             }
+            if key.is_command('f') && !key.mods.shift {
+                find_ui::open(s);
+                return true;
+            }
             if key.is_command('n') {
                 s.new_chat();
                 return true;
@@ -1467,6 +1474,12 @@ fn main() {
                 ripple::start_at("save-button", 28.0, 18.0, 64.0, 36.0, -0.22);
                 ripple::start_at("switch-Grok Build", 24.0, 10.0, 34.0, 20.0, -0.15);
                 ripple::start_at("switch-Pi", 8.0, 10.0, 34.0, 20.0, -0.30);
+            }),
+            ("find", |s| {
+                s.load_fixture("rich");
+                find_ui::open(s);
+                s.find.text = rune::TextEdit::new("session");
+                s.find.text.focused = false;
             }),
             ("shortcuts", |s| {
                 s.load_fixture("showcase");
