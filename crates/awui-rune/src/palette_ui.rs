@@ -23,6 +23,7 @@ pub enum Act {
     Review,
     Usage,
     GitHub,
+    Terminal,
     Settings,
     /// Flip between the light and dark scheme.
     Scheme,
@@ -48,7 +49,7 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Compact", glyph: icons::QUEUE, detail: "Free context for a longer run", keys: &[], section: "This chat", act: Act::Nothing },
     Item { label: "Find in chat", glyph: icons::SEARCH, detail: "Find text inside this chat", keys: &["Ctrl", "F"], section: "This chat", act: Act::Nothing },
     Item { label: "Review changes", glyph: icons::FILE, detail: "Inspect files changed in this chat", keys: &[], section: "Its work", act: Act::Review },
-    Item { label: "Open a terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Its work", act: Act::Nothing },
+    Item { label: "Open a terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Its work", act: Act::Terminal },
     Item { label: "Pull request", glyph: icons::FORK, detail: "Inspect or create a pull request", keys: &[], section: "Its work", act: Act::GitHub },
     Item { label: "Compare agents", glyph: icons::SWAP, detail: "Compare isolated agent runs", keys: &[], section: "Its work", act: Act::Nothing },
     Item { label: "Active work", glyph: icons::SIDEBAR, detail: "Fold or open the context panel", keys: &[], section: "The app", act: Act::ToggleContext },
@@ -96,6 +97,7 @@ pub fn run(s: &mut State, index: usize) {
             Act::Review => s.open_review(),
             Act::Usage => s.open_usage(),
             Act::GitHub => s.open_github(),
+            Act::Terminal => s.open_terminal(),
             Act::Settings => s.open_settings(),
             Act::Scheme => {
                 let light = !s.settings.light;

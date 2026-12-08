@@ -14,6 +14,7 @@ mod palette_ui;
 mod settings_ui;
 mod usage_ui;
 mod github_ui;
+mod terminal_ui;
 mod sidebar_ui;
 mod find;
 mod code_ui;
@@ -89,6 +90,7 @@ enum FileOpen {
     File(code_ui::FilePane),
     Review,
     Github,
+    Terminal,
 }
 struct State {
     theme: Theme,
@@ -147,6 +149,8 @@ struct State {
     settings: settings_ui::SettingsState,
     usage: usage_ui::UsageState,
     github: github_ui::GithubState,
+    term: terminal_ui::TermState,
+    term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
     settings_rx: Option<std::sync::mpsc::Receiver<Result<Vec<settings_ui::AgentLine>, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
@@ -279,6 +283,8 @@ impl State {
             settings_rx: None,
             github: github_ui::GithubState::default(),
             github_rx: None,
+            term: terminal_ui::TermState::default(),
+            term_rx: None,
             usage_rx: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
@@ -351,6 +357,8 @@ impl State {
     }
 
     fn close_file(&mut self) {
+        self.term.reset();
+        self.term_rx = None;
         self.file_open = None;
         self.file_rx = None;
         self.file_request_chat = None;
@@ -413,6 +421,37 @@ impl State {
         self.file_rx = None;
         self.file_open = Some(FileOpen::Github);
         self.github_refresh();
+    }
+
+    /// Open a shell in the work slot. The PTY is created on a worker (a blocking POST), and handed back through `term_rx`.
+    fn open_terminal(&mut self) {
+        self.ctx_open = false;
+        self.file_rx = None;
+        self.term.reset();
+        self.file_open = Some(FileOpen::Terminal);
+        let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
+        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width(), root.1);
+        self.term.size = (cols, rows);
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            let (screen, grid) = terminal_ui::sample(cols, rows);
+            self.term.screen = Some(screen);
+            self.term.grid = Some(grid);
+            return;
+        };
+        self.term.opening = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.term_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(term::transport::TermHandle::open(client, workspace, cols, rows));
+        });
+    }
+
+    fn toggle_terminal(&mut self) {
+        if matches!(self.file_open, Some(FileOpen::Terminal)) {
+            self.close_file();
+        } else {
+            self.open_terminal();
+        }
     }
 
     fn toggle_github(&mut self) {
@@ -976,6 +1015,44 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    if let Some(rx) = &s.term_rx {
+        match rx.try_recv() {
+            Ok(result) => {
+                s.term_rx = None;
+                s.term.opening = false;
+                match result {
+                    Ok(handle) => {
+                        let (cols, rows) = s.term.size;
+                        match term::screen::Screen::new(cols, rows) {
+                            Ok(screen) => {
+                                s.term.screen = Some(screen);
+                                s.term.handle = Some(handle);
+                            }
+                            Err(error) => s.term.error = Some(error),
+                        }
+                    }
+                    Err(error) => s.term.error = Some(error),
+                }
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
+    if matches!(s.file_open, Some(FileOpen::Terminal)) {
+        // The pane follows the window: a resize re-fits the shell, then output is drawn as it arrives.
+        let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
+        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width(), root.1);
+        if s.term.screen.is_some() && s.term.size != (cols, rows) {
+            s.term.fit(cols, rows);
+            changed = true;
+        }
+        if s.term.pump() {
+            changed = true;
+        }
+        if s.term.handle.is_some() {
+            tx.wake_after(Duration::from_millis(16));
+        }
+    }
     if let Some(rx) = &s.github_rx {
         match rx.try_recv() {
             Ok((kind, result)) => {
@@ -1323,6 +1400,7 @@ fn main() {
             }),
             ("usage", |s| s.open_usage()),
             ("github", |s| s.open_github()),
+            ("terminal", |s| s.open_terminal()),
             ("settings-agents", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;

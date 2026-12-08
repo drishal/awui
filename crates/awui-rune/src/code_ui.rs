@@ -301,6 +301,7 @@ pub(crate) fn panel(s: &State) -> El {
     match s.file_open {
         Some(crate::FileOpen::Review) => review_panel(s, width),
         Some(crate::FileOpen::Github) => crate::github_ui::panel(s, width),
+        Some(crate::FileOpen::Terminal) => crate::terminal_ui::panel(s, width),
         _ => file_panel(s, width),
     }
 }

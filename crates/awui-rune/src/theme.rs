@@ -110,6 +110,11 @@ tokens! {
     inverse_fg: "#141416" / "#f5f6f7",
 }
 
+/// A `#rrggbb` string as a colour; the terminal's own SGR colours arrive this way.
+pub fn hex_color(s: &str) -> Color {
+    hex_or(s)
+}
+
 /// A token's sRGB hex, decoded. A malformed token is a programming error, so it panics loudly
 /// rather than painting black.
 fn hex_or(s: &str) -> Color {

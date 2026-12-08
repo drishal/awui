@@ -302,7 +302,7 @@ fn chat_header(s: &State) -> El {
         .child(el().grow(1.0))
         .child(review)
         .child(icon_button("files", icons::FILE, "Files", t.muted, t).on_press(|s: &mut State| s.toggle_file()))
-        .child(icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t))
+        .child(icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t).on_press(|s: &mut State| s.toggle_terminal()))
         .child(icon_button("git", icons::BRANCH, "GitHub", t.muted, t).on_press(|s: &mut State| s.toggle_github()))
         .child(icon_button("find", icons::SEARCH, "Find in chat", t.muted, t))
         .child(icon_button("more", icons::MORE, "More", t.muted, t))
