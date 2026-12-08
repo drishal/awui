@@ -144,6 +144,14 @@ impl Client {
             timeout: DEFAULT_TIMEOUT,
         }
     }
+    /// Project-relative source paths for a file picker, bounded by the server's own file query.
+    pub fn project_files(&self, workspace_id: &str, query: &str) -> Result<Value, ClientError> {
+        self.get_json(&format!("/api/workspaces/{}/files?q={}", path_segment(workspace_id), query_value(query)))
+    }
+    /// A project-relative source file. The server resolves and confines the path inside its workspace.
+    pub fn project_file(&self, workspace_id: &str, path: &str) -> Result<Value, ClientError> {
+        self.get_json(&format!("/api/workspaces/{}/file?path={}", path_segment(workspace_id), query_value(path)))
+    }
 
     /// List projects and sessions, including live status and an approval's `asking` mark.
     /// Confirm this is awui, not an unrelated program on the recorded port.
@@ -559,6 +567,11 @@ pub(crate) fn path_segment(segment: &str) -> String {
     out
 }
 
+/// Escape one query value with the same unreserved set as a route segment.
+fn query_value(value: &str) -> String {
+    path_segment(value)
+}
+
 pub(crate) fn validate_header(name: &str, value: &str) -> Result<(), ClientError> {
     let name_ok = !name.is_empty()
         && name
@@ -652,6 +665,37 @@ mod tests {
             .build()
             .unwrap_err();
         assert!(!error.to_string().contains("secret-value"));
+    }
+
+    #[test]
+    fn file_query_keeps_ampersands_inside_the_path_value() {
+        assert_eq!(query_value("src/a&b.txt"), "src%2Fa%26b.txt");
+    }
+
+    #[test]
+    fn file_reads_stay_in_the_projects_routes_and_decode_source() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            for expected in ["/api/workspaces/proj%2Fone/files?q=a%26b", "/api/workspaces/proj%2Fone/file?path=src%2Fa%26b.txt"] {
+                let (mut socket, _) = server.accept().expect("request");
+                let mut data = [0; 1024];
+                let n = socket.read(&mut data).expect("route");
+                let text = String::from_utf8_lossy(&data[..n]);
+                assert!(text.starts_with("GET "), "the getter uses the project's GET route: {text}");
+                assert!(text.split_whitespace().nth(1).is_some_and(|route| route == expected), "the actual path is preserved: {text}");
+                let body = r#"{"path":"src/a&b.txt","binary":false,"truncated":false,"size":3,"lines":1,"text":"fn x()"}"#;
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        let files = client.project_files("proj/one", "a&b").expect("list");
+        let source = client.project_file("proj/one", "src/a&b.txt").expect("source");
+        assert_eq!(source["text"], "fn x()");
+        assert_eq!(files["path"], "src/a&b.txt");
+        receive.join().expect("two requests checked");
     }
 
     #[test]

@@ -73,6 +73,11 @@ impl Session {
         }
         changed
     }
+    /// Only the cloneable HTTP handle leaves the UI thread; the live stream does not.
+    pub fn file_client(&self) -> Option<(Client, String)> {
+        let workspace = self.value.get("workspace").and_then(|w| w.get("id")).and_then(Value::as_str)?.to_string();
+        Some((self.client.clone(), workspace))
+    }
 
     pub fn running(&self) -> bool {
         self.value.get("status").and_then(Value::as_str).is_some_and(|s| s == "running")
