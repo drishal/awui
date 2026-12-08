@@ -70,3 +70,5 @@ pub mod terminal_peers;
 pub mod project_path;
 
 pub mod project_badge;
+
+pub mod worktree_seed;
