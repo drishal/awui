@@ -172,6 +172,7 @@ struct State {
     term: terminal_ui::TermState,
     term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
+    github_pr_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
     settings_rx: Option<std::sync::mpsc::Receiver<settings_ui::SettingsMsg>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
@@ -315,6 +316,7 @@ impl State {
             settings_rx: None,
             github: github_ui::GithubState::default(),
             github_rx: None,
+            github_pr_rx: None,
             term: terminal_ui::TermState::default(),
             term_rx: None,
             usage_rx: None,
@@ -501,7 +503,8 @@ impl State {
             self.github.view = Some(view);
             return;
         };
-        self.github_call("read", move || github_ui::read(&client, &workspace));
+        let chat = self.session.as_ref().map(|session| session.chat_id.clone());
+        self.github_call("read", move || github_ui::read(&client, &workspace, chat.as_deref()));
     }
 
     /// One worker per call; the reply is matched by its kind, so a stale read never overwrites a push's answer.
@@ -519,9 +522,10 @@ impl State {
         if self.github.busy.is_some() {
             return;
         }
+        let chat = self.session.as_ref().map(|session| session.chat_id.clone());
         self.github_call("push", move || {
             client.github_push(&workspace).map_err(|e| e.to_string())?;
-            github_ui::read(&client, &workspace)
+            github_ui::read(&client, &workspace, chat.as_deref())
         });
     }
 
@@ -531,10 +535,81 @@ impl State {
         if self.github.busy.is_some() || title.is_empty() || base.is_empty() {
             return;
         }
+        let chat = self.session.as_ref().map(|session| session.chat_id.clone());
         self.github_call("create", move || {
             client.github_create_pr(&workspace, &title, &base, &body).map_err(|e| e.to_string())?;
-            github_ui::read(&client, &workspace)
+            github_ui::read(&client, &workspace, chat.as_deref())
         });
+    }
+
+    /// One PR call on a worker; its reply lands through `github_pr_rx`. A window with no server answers from the sample.
+    fn github_pr_call(&mut self, kind: &'static str, work: impl FnOnce() -> github_ui::PrReply + Send + 'static) {
+        self.github.pr_busy = Some(kind);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.github_pr_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+    }
+
+    /// The branch's PR URL as the last read found it.
+    fn github_pr_url(&self) -> Option<String> {
+        self.github.view.as_ref().and_then(|v| v.pr.as_ref()).map(|pr| pr.url.clone()).filter(|url| !url.is_empty())
+    }
+
+    /// Watch (or stop watching) the branch's PR from this chat. Only the chat's own native session can own a watch.
+    fn github_watch(&mut self, on: bool) {
+        let Some(url) = self.github_pr_url() else { return };
+        if self.github.pr_busy.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else { return };
+        if !github_ui::ChatFacts::of(&session.value).has_session {
+            return;
+        }
+        let (Some((client, _)), chat) = (session.file_client(), session.chat_id.clone()) else { return };
+        self.github_pr_call(if on { "watch" } else { "unwatch" }, move || {
+            let result = if on { client.pr_watch(&chat, &url).map(Some) } else { client.pr_unwatch(&chat, &url).map(|_| None) };
+            github_ui::PrReply::Watch(result.map_err(|e| e.to_string()))
+        });
+    }
+
+    /// Ask the chat's own harness, opened read-only and hidden, to write the PR's title and description. The writer may take
+    /// up to two minutes on the server, so this call gets a client of its own with a budget past that.
+    fn github_draft(&mut self) {
+        if self.github.pr_busy.is_some() || self.github.busy.is_some() {
+            return;
+        }
+        let base = self.github.base.text.trim().to_string();
+        let Some(session) = self.session.as_ref() else {
+            self.github.title = TextEdit::new("Port the Rune GitHub pane");
+            self.github.body = TextEdit::new("Draws the PR watch, CI repair and Write with on the Rust server's routes.");
+            self.github.written = Some("Written by Pi · sample. Read it before you create the pull request.".into());
+            return;
+        };
+        if !github_ui::ChatFacts::of(&session.value).can_write {
+            return;
+        }
+        let (server, chat) = (session.base.clone(), session.chat_id.clone());
+        self.github_pr_call("draft", move || {
+            let response = awui_client::Client::builder(server).with_timeout(Duration::from_secs(150)).build().and_then(|client| client.pr_draft(&chat, &base));
+            github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::from_response(&response))
+        });
+    }
+
+    /// Start a separate repair chat with the failing checks, then open it. The owning chat is not written to.
+    fn github_repair(&mut self) {
+        let Some(url) = self.github_pr_url() else { return };
+        if self.github.pr_busy.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else { return };
+        let facts = github_ui::ChatFacts::of(&session.value);
+        if facts.read_only {
+            return;
+        }
+        let Some((client, workspace)) = session.file_client() else { return };
+        self.github_pr_call("repair", move || github_ui::PrReply::Repair(client.pr_repair(&workspace, &url, &facts.harness_id).map_err(|e| e.to_string())));
     }
 
     /// Open Settings and read the server's settings with the harnesses it found; a window with no server draws the sample.
@@ -1190,15 +1265,41 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.github_rx = None;
                 s.github.busy = None;
                 match result {
-                    Ok((status, view)) => {
+                    Ok((status, view, watch)) => {
                         s.github.status = Some(status);
                         s.github.view = Some(view);
+                        s.github.watch = watch;
                         if kind == "create" {
                             s.github.title = TextEdit::new("");
                             s.github.body = TextEdit::new("");
+                            s.github.written = None;
                         }
                     }
                     Err(error) => s.github.error = Some(error),
+                }
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
+    if let Some(rx) = &s.github_pr_rx {
+        match rx.try_recv() {
+            Ok(reply) => {
+                s.github_pr_rx = None;
+                s.github.pr_busy = None;
+                match reply {
+                    github_ui::PrReply::Watch(Ok(watch)) => s.github.watch = watch,
+                    github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::Draft(draft)) => {
+                        s.github.title = TextEdit::new(&draft.title);
+                        s.github.body = TextEdit::new(&draft.body);
+                        s.github.written = Some(draft.note);
+                    }
+                    github_ui::PrReply::Draft(awui_chat::pr::PrDraftResult::Refusal(refusal)) => s.github.error = Some(refusal.message),
+                    github_ui::PrReply::Repair(Ok(chat)) => {
+                        s.github.repair_open = false;
+                        s.open_work_chat(&chat.chat_id);
+                    }
+                    github_ui::PrReply::Watch(Err(error)) | github_ui::PrReply::Repair(Err(error)) => s.github.error = Some(error),
                 }
                 changed = true;
             }
@@ -1692,6 +1793,19 @@ fn main() {
                 s.shortcuts_open = true;
             }),
             ("github", |s| s.open_github()),
+            ("github-repair", |s| {
+                s.open_github();
+                s.github.repair_open = true;
+            }),
+            ("github-write", |s| {
+                s.open_github();
+                if let Some(view) = s.github.view.as_mut() {
+                    view.pr = None;
+                    view.checks.clear();
+                    view.can_create_pr = true;
+                }
+                s.github_draft();
+            }),
             ("terminal", |s| s.open_terminal()),
             ("terminal-select", |s| {
                 s.open_terminal();
