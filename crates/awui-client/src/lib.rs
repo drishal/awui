@@ -15,6 +15,6 @@ pub use types::{
     ChatSnapshot, ChatStatus, ContextCategory, ContextPoint, ContextUsage, DiffLine, DiffStat,
     HarnessCapabilities, HarnessStatus, ImageRef, InteractionAnswer, InteractionRequest, ModelInfo,
     NoticeItem, PermissionMode, QueueState, RequestItem, SessionSummary, SessionUsage,
-    SessionsOverview, Timestamp, TodoItem, ToolDiff, ToolItem, ToolResultFacts, ToolStatus,
+    ServerTheme, SessionsOverview, Timestamp, TodoItem, ToolDiff, ToolItem, ToolResultFacts, ToolStatus,
     UserItem, Workspace,
 };

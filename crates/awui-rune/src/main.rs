@@ -164,7 +164,15 @@ struct State {
 
 impl State {
     fn new() -> State {
-        let theme = if std::env::args().any(|a| a == "--light") { Theme::light() } else { Theme::dark() };
+        let mut theme = if std::env::args().any(|a| a == "--light") { Theme::light() } else { Theme::dark() };
+        // A server's own scheme (config.yml's `theme_scheme`, a base16 file) wins over the built-in pair, so the
+        // native window wears the same colours as the web UI beside it. A server that does not answer keeps the built-in.
+        if let Some(Some(base)) = LIVE.get() {
+            match awui_client::Client::new(base.as_str()).and_then(|c| c.theme()) {
+                Ok(server) => theme = theme.with_server(&server),
+                Err(e) => eprintln!("awui: no theme from {base}: {e}"),
+            }
+        }
         let kit = Kit::from_palette(PaletteSeed {
             bg: theme.bg,
             fg: theme.text,

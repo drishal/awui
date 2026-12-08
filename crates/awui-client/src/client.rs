@@ -1,7 +1,7 @@
 //! Blocking JSON calls, with bounded bodies, explicit timeouts, and redacted credentials.
 //! Sends return accepted rather than settled: run output belongs to the SSE stream.
 //! The optional header is shared with streaming but never printed or returned to callers.
-use crate::types::{Bootstrap, ChatConfig, ChatSnapshot, InteractionAnswer, SessionsOverview};
+use crate::types::{Bootstrap, ChatConfig, ChatSnapshot, InteractionAnswer, ServerTheme, SessionsOverview};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fmt;
@@ -153,6 +153,12 @@ impl Client {
     /// Read harness capabilities and the server's initial UI data.
     pub fn bootstrap(&self) -> Result<Bootstrap, ClientError> {
         self.get_json("/api/bootstrap")
+    }
+
+    /// The server's active colour scheme as the web UI's custom properties, for a client that draws its own pixels.
+    /// `source` is `"default"` (no scheme: draw the built-in light or dark) or a scheme's origin; `vars` is empty then.
+    pub fn theme(&self) -> Result<ServerTheme, ClientError> {
+        self.get_json("/api/theme")
     }
 
     /// Open a fake or real harness chat. Its model config can be patched afterwards.

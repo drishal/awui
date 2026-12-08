@@ -130,6 +130,49 @@ pub fn srgb_mix(a: Color, b: Color, t: f32) -> Color {
 }
 
 impl Theme {
+    /// The built-in scheme for a polarity, then the server's own tokens laid over it. The server computed
+    /// them with `buildThemeVars` (contrast-checked), so nothing here re-derives from a base16 palette; a
+    /// token that is missing or not a `#rrggbb` hex keeps the built-in's value. No `vars` means the server
+    /// has no scheme and the built-in stays as it is.
+    pub fn with_server(self, server: &awui_client::ServerTheme) -> Theme {
+        if server.vars.is_empty() {
+            return self;
+        }
+        let mut t = match server.polarity.as_deref() {
+            Some("light") => Theme::light(),
+            Some("dark") => Theme::dark(),
+            _ => self,
+        };
+        let pick = |name: &str, into: &mut Color| {
+            if let Some(c) = server.vars.get(name).and_then(|v| hex(v)) {
+                *into = c;
+            }
+        };
+        pick("--bg", &mut t.bg);
+        pick("--surface", &mut t.surface);
+        pick("--surface-2", &mut t.surface_2);
+        pick("--border", &mut t.border);
+        pick("--control-border", &mut t.control_border);
+        pick("--text", &mut t.text);
+        pick("--text-2", &mut t.text_2);
+        // `--muted-text` is the AA-checked one; `--muted` is for glyphs and sits at 3:1.
+        pick("--muted-text", &mut t.muted);
+        pick("--accent", &mut t.accent);
+        pick("--accent-fg", &mut t.accent_fg);
+        pick("--accent-hover", &mut t.accent_hover);
+        pick("--link", &mut t.link);
+        pick("--danger", &mut t.danger);
+        pick("--warn", &mut t.warn);
+        pick("--ok", &mut t.ok);
+        pick("--info", &mut t.info);
+        pick("--thinking", &mut t.thinking);
+        pick("--orange", &mut t.orange);
+        pick("--selection", &mut t.selection);
+        pick("--inverse-bg", &mut t.inverse_bg);
+        pick("--inverse-fg", &mut t.inverse_fg);
+        t
+    }
+
     /// Text that is dimmer than `muted`, for chrome that must not compete.
     pub fn faint(&self) -> Color {
         self.muted.alpha(0.72)
@@ -271,3 +314,37 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod server_tests {
+    use super::*;
+
+    fn mocha() -> awui_client::ServerTheme {
+        let vars = [("--bg", "#1e1e2e"), ("--text", "#cdd6f4"), ("--accent", "#89b4fa"), ("--muted-text", "#9c9ea8"), ("--warn", "not-a-colour")];
+        awui_client::ServerTheme {
+            source: "file".into(),
+            name: Some("Catppuccin Mocha".into()),
+            polarity: Some("dark".into()),
+            vars: vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        }
+    }
+
+    #[test]
+    fn a_scheme_replaces_the_tokens_it_names_and_keeps_the_rest() {
+        let t = Theme::light().with_server(&mocha());
+        assert_eq!(t.bg, hex("#1e1e2e").unwrap());
+        assert_eq!(t.accent, hex("#89b4fa").unwrap());
+        assert_eq!(t.muted, hex("#9c9ea8").unwrap());
+        // Not named: the dark built-in (the scheme says dark), not the light base it was called on.
+        assert_eq!(t.surface, Theme::dark().surface);
+        // Not a hex: ignored, never a black or a panic.
+        assert_eq!(t.warn, Theme::dark().warn);
+        assert_eq!(t.raise_mix, 0.16);
+    }
+
+    #[test]
+    fn no_scheme_leaves_the_built_in_alone() {
+        let t = Theme::light().with_server(&awui_client::ServerTheme::default());
+        assert_eq!(t.bg, Theme::light().bg);
+    }
+}

@@ -792,3 +792,19 @@ mod tests {
         assert!(matches!(event, ChatEvent::Other(_)));
     }
 }
+
+/// `GET /api/theme`: the active scheme's tokens (`--bg`, `--text`, …) as the server's `buildThemeVars` computed them,
+/// already contrast-checked, so a native client never re-derives them from a base16 palette.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerTheme {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `"dark"` or `"light"`.
+    #[serde(default)]
+    pub polarity: Option<String>,
+    #[serde(default)]
+    pub vars: std::collections::BTreeMap<String, String>,
+}
