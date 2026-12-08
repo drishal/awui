@@ -112,6 +112,7 @@ pub struct LimitAccount {
 
 /// A rate-limit window of a subscription (`src/shared/protocol.ts`'s `LimitWindow`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LimitWindow {
     /// "5 hours", "7 days", "30 days".
     pub label: String,
