@@ -1,0 +1,364 @@
+//! The Active work panel on the chat's right (`ContextPanel.tsx`, `context-panel.css`): the chat's own
+//! state as one stack of cards over a quiet well. Chapters (one row per prompt, the newest marked), the
+//! delegated agents of its runs, the requests waiting on a person, and the context window.
+//!
+//! One card is a 32 px head (name, an attention dot, a count, a chevron that turns on the spring) over rows
+//! that unfurl; a row is a 24 px icon column, a 12.5 title with its 11.5 second line, and a status at the end.
+//! Cards sit 6 px apart on the well: `--inset-well` is the dark scheme's card and the light scheme's grey
+//! page, and a card's face lifts one step off it (`--dock-face` dark, `--surface` light). Folds are per card
+//! and remembered for the window's life, like the web's `context.folds`.
+
+use rune::{Color, El, GrowthSpec, LineCap, Path, ScrollSpec, Shape, TextStyle, Transition, col, el, row, text};
+
+use crate::icons::Glyph;
+use crate::model::{Step, Turn};
+use crate::theme::{self, Theme};
+use crate::ui::{hairline, icon, icon_button, icons};
+use crate::State;
+
+/// The expanded panel's width (`clamp(240px, 20vw, 280px)`: 280 on a 1280 window).
+pub const PANEL_W: f32 = 280.0;
+const HEAD_H: f32 = 51.0;
+const CARD_HEAD_H: f32 = 32.0;
+
+/// The well the cards lift off (`--inset-well`).
+fn well(t: &Theme) -> Color {
+    if t.raise_mix > 0.0 { t.card() } else { t.bg }
+}
+
+/// A card's face (`--inset-face`).
+fn face(t: &Theme) -> Color {
+    if t.raise_mix > 0.0 { t.dock() } else { t.surface }
+}
+
+/// A row's title: 12.5 on a 1.35 line.
+fn row_title() -> TextStyle {
+    TextStyle::new(12.5, 400.0).lh(17.0)
+}
+
+/// A row's second line and a status word.
+fn row_meta() -> TextStyle {
+    TextStyle::new(11.5, 400.0).lh(15.5)
+}
+
+/// The chat-header toggle's glyph: the sidebar's silhouette, flipped so its rule sits on the panel's side.
+pub fn toggle_glyph() -> Glyph {
+    icons::PANEL_RIGHT
+}
+
+/// A card's fold key in `State::open`. A card is open unless its key is present (`DEFAULT_OPEN` in the web: chapters,
+/// questions and usage start open, and so do these), so a fold is a mark rather than the default.
+fn folded(s: &State, id: &str) -> bool {
+    s.is_open(&format!("ctx-folded-{id}"))
+}
+
+/// One genuine prompt turn as a chapter: its number, a label, and the mark a waiting turn wears.
+struct Chapter {
+    ordinal: usize,
+    label: String,
+    waiting: bool,
+}
+
+fn chapters(s: &State) -> Vec<Chapter> {
+    s.turns
+        .iter()
+        .enumerate()
+        .map(|(i, turn)| Chapter {
+            ordinal: i + 1,
+            label: crate::ui::rail_label(&turn.prompt),
+            waiting: turn.process.as_ref().is_some_and(|p| p.steps.iter().any(|st| matches!(st, Step::Waiting { .. }))),
+        })
+        .collect()
+}
+
+/// A delegated run: its name and task, what it has used, and whether it has finished.
+struct AgentRow {
+    name: String,
+    task: String,
+    meta: String,
+    done: bool,
+}
+
+fn agent_rows(turns: &[Turn]) -> Vec<AgentRow> {
+    let mut rows = Vec::new();
+    for turn in turns {
+        let Some(p) = &turn.process else { continue };
+        for step in &p.steps {
+            if let Step::Agents { runs, .. } = step {
+                rows.extend(runs.iter().map(|r| AgentRow { name: r.name.clone(), task: r.task.clone(), meta: r.meta.clone(), done: r.done }));
+            }
+        }
+    }
+    // The web lists the latest eight.
+    let skip = rows.len().saturating_sub(8);
+    rows.split_off(skip)
+}
+
+/// The whole column: its header, then the stack of cards in a scroller.
+pub fn panel(s: &State) -> El {
+    let t = &s.theme;
+    let chapters = chapters(s);
+    let agents = agent_rows(&s.turns);
+    let asking = s.requests.len();
+    let idle = agents.is_empty() && asking == 0;
+
+    let mut cards = col().key("context-cards").w_full().gap(6.0).growth(GrowthSpec::default());
+    if chapters.len() >= 3 {
+        cards = cards.child(chapters_card(s, &chapters));
+    }
+    if idle {
+        cards = cards.child(idle_card(t));
+    }
+    if !agents.is_empty() {
+        cards = cards.child(agents_card(s, &agents));
+    }
+    if asking > 0 {
+        cards = cards.child(questions_card(s, asking));
+    }
+    cards = cards.child(usage_card(s));
+
+    let head = row()
+        .key("context-head")
+        .w_full()
+        .h(HEAD_H)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .child(text("Active work").font(theme::heading()).color(t.text_2).truncate().grow(1.0).pl(6.0))
+        .child(icon_button("collapse-context", toggle_glyph(), "Collapse context panel", t.muted, t).on_press(|s: &mut State| s.ctx_open = false))
+        .child(el().w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
+
+    let scroller = col()
+        .key("context-scroller")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(col().key("context-pad").w_full().px(10.0).pt(9.0).pb(20.0).child(cards));
+
+    row()
+        .key("context-panel")
+        .w(PANEL_W)
+        .h_full()
+        .fill(well(t))
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, theme::LEAVE)
+        .child(el().w(1.0).h_full().fill(t.hairline()))
+        .child(col().key("context-col").grow(1.0).min_w(0.0).h_full().child(head).child(scroller))
+}
+
+/// A card: the face, the hairline, a 12 px radius clipped; its head, and the rows when it is open.
+fn card(s: &State, id: &str, label: &str, count: Option<usize>, attention: Option<Color>, rows: El) -> El {
+    let t = &s.theme;
+    let open = !folded(s, id);
+    let key = id.to_string();
+    let mut head = row()
+        .key(format!("ctx-{id}-head"))
+        .w_full()
+        .h(CARD_HEAD_H - 2.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .role("button")
+        .label(format!("{label}, {}", if open { "open" } else { "folded" }))
+        .expanded(open)
+        .focusable(true)
+        .hover(t.hover())
+        .on_press(move |s: &mut State| s.toggle(&format!("ctx-folded-{key}")))
+        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).truncate().grow(1.0));
+    if let Some(ink) = attention {
+        // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
+        head = head.child(el().key("attention").size(6.0, 6.0).radius(3.0).fill(ink).border(2.0, ink.alpha(0.2)));
+    }
+    if let Some(n) = count {
+        head = head.child(text(format!("{n}")).font(TextStyle::new(11.0, 400.0).lh(14.0)).color(t.muted));
+    }
+    head = head.child(
+        el()
+            .key(format!("ctx-{id}-chev"))
+            .size(14.0, 14.0)
+            .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+            .motion(theme::SPRING)
+            .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted)),
+    );
+    let mut card = col()
+        .key(format!("ctx-{id}"))
+        .w_full()
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(face(t))
+        .border(1.0, t.hairline())
+        .growth(GrowthSpec::default())
+        .child(head);
+    if open {
+        card = card.child(
+            col()
+                .key(format!("ctx-{id}-body"))
+                .w_full()
+                .transition(Transition::opacity())
+                .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+                .child(hairline(t))
+                .child(rows),
+        );
+    }
+    card
+}
+
+/// The rows' column inside a card's body: 3 px in, 2 px apart.
+fn list() -> El {
+    col().w_full().padding(3.0).gap(2.0)
+}
+
+/// One row: a 24 px icon column, the title and its second line, the status at the end. `current` takes the chosen wash.
+fn context_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, t: &Theme) -> El {
+    // A chapter is one line (`.is-chapter`: 32 px, centred, a single-line title); every other row may wrap to two.
+    let chapter = key.starts_with("chapter-");
+    let title_text = text(title.to_string()).font(row_title()).color(t.text);
+    let title_text = if chapter { title_text.truncate() } else { title_text.max_lines(2) };
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0).child(title_text);
+    if let Some(m) = meta {
+        text_col = text_col.child(text(m.to_string()).font(row_meta()).color(t.muted).truncate());
+    }
+    let mut r = row()
+        .key(key)
+        .w_full()
+        .min_h(if chapter { 32.0 } else { 44.0 })
+        .px(6.0)
+        .py(if chapter { 3.0 } else { 5.0 })
+        .gap(6.0)
+        .radius(6.0)
+        .hover(t.hover())
+        .child(el().w(24.0).h(18.0).center().child(lead))
+        .child(text_col);
+    r = if chapter { r.center_y() } else { r.items_start() };
+    if current {
+        r = r.fill(t.active());
+    }
+    if let Some(a) = aside {
+        r = r.child(a);
+    }
+    r
+}
+
+/// A status at a row's end: a 5 px dot and a word, nudged to share the first line.
+fn status(word: &str, ink: Color) -> El {
+    row()
+        .gap(4.0)
+        .center_y()
+        .mt(1.0)
+        .child(el().size(5.0, 5.0).radius(2.5).fill(ink))
+        .child(text(word.to_string()).font(TextStyle::new(11.0, 400.0).lh(16.0)).color(ink))
+}
+
+fn chapters_card(s: &State, chapters: &[Chapter]) -> El {
+    let t = &s.theme;
+    let last = chapters.len().saturating_sub(1);
+    let mut rows = list();
+    for (i, c) in chapters.iter().enumerate() {
+        let ordinal = text(format!("{:02}", c.ordinal)).font(TextStyle::new(10.5, 500.0).lh(14.0).mono()).color(t.muted);
+        // The waiting turn's mark is an amber dot with a halo; nothing else here carries a mark.
+        let aside = c.waiting.then(|| el().key("mark").size(6.0, 6.0).radius(3.0).fill(t.warn).border(2.0, t.warn.alpha(0.2)));
+        rows = rows.child(context_row(format!("chapter-{i}"), ordinal, &c.label, None, aside, i == last, t));
+    }
+    card(s, "chapters", "Chapters", Some(chapters.len()), None, rows)
+}
+
+fn agents_card(s: &State, agents: &[AgentRow]) -> El {
+    let t = &s.theme;
+    let mut rows = list();
+    for (i, a) in agents.iter().enumerate() {
+        let (word, ink) = if a.done { ("Done", t.ok) } else { ("Working", t.accent) };
+        let title = if a.task.is_empty() { a.name.clone() } else { a.task.clone() };
+        let meta = format!("Agent · {}{}", a.name, if a.meta.is_empty() { String::new() } else { format!(" · {}", a.meta) });
+        rows = rows.child(context_row(format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &title, Some(&meta), Some(status(word, ink)), false, t));
+    }
+    let working = agents.iter().any(|a| !a.done);
+    card(s, "agents", "Agents and lineage", Some(agents.len()), working.then_some(t.accent), rows)
+}
+
+fn questions_card(s: &State, count: usize) -> El {
+    let t = &s.theme;
+    let body = col()
+        .w_full()
+        .padding(3.0)
+        .gap(2.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .pt(6.0)
+                .px(7.0)
+                .pb(2.0)
+                .child(el().mt(2.0).child(icon("warn", icons::WARNING, 13.0, t.warn)))
+                .child(text("This chat needs a human answer before it can proceed.").font(TextStyle::new(12.0, 400.0).lh(16.8)).color(t.text_2).wrap().grow(1.0).min_w(0.0)),
+        )
+        .child(
+            row()
+                .key("jump")
+                .w_full()
+                .gap(5.0)
+                .padding(6.0)
+                .pl(7.0)
+                .radius(6.0)
+                .center_y()
+                .role("button")
+                .label("Jump to the request")
+                .focusable(true)
+                .hover(t.hover())
+                .child(text("Jump to the request").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.warn))
+                .child(icon("go", icons::CHEVRON_RIGHT, 12.0, t.warn)),
+        );
+    card(s, "questions", "Questions and permissions", Some(count), Some(t.warn), body)
+}
+
+/// The panel with nothing running says so once, in words, in a card of its own.
+fn idle_card(t: &Theme) -> El {
+    row()
+        .key("ctx-idle")
+        .w_full()
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
+        .radius(12.0)
+        .fill(face(t))
+        .border(1.0, t.hairline())
+        .center_y()
+        .child(text("No agents, jobs or comments.").font(TextStyle::new(12.0, 400.0).lh(16.8)).color(t.muted).wrap())
+}
+
+/// The context pie: a faint disc, and an arc that fills with the share, in one hue (`ContextRing.tsx`).
+fn pie(share: f32, size: f32, ink: Color, raise: f32) -> El {
+    let share = share.clamp(0.0, 1.0);
+    let (c, r) = (9.0f32, 6.5f32);
+    let a = share * std::f32::consts::TAU;
+    let (sx, sy) = (c + r * (a - std::f32::consts::FRAC_PI_2).cos(), c + r * (a - std::f32::consts::FRAC_PI_2).sin());
+    let large = if share > 0.5 { 1 } else { 0 };
+    let track = Path::from_svg(&format!("M{c} {}a{r} {r} 0 1 1 0 {}a{r} {r} 0 1 1 0 -{}Z", c - r, 2.0 * r, 2.0 * r));
+    let arc = Path::from_svg(&format!("M{c} {}A{r} {r} 0 {large} 1 {sx:.2} {sy:.2}", c - r));
+    // The disc needs more of itself on a dark scheme (`--raise-mix`), or a small share reads as a spinner.
+    let disc = Path::from_svg(&format!("M{c} {}a{r} {r} 0 1 1 0 {}a{r} {r} 0 1 1 0 -{}Z", c - r, 2.0 * r, 2.0 * r));
+    el().key("pie").size(size, size).shape(
+        Shape::new()
+            .view_box(18.0, 18.0)
+            .fill_path(&disc, ink.alpha(0.22 + raise * 0.6))
+            .stroke_path(&track, 1.0, LineCap::Round, ink.alpha(0.30))
+            .stroke_path(&arc, 2.5, LineCap::Round, ink),
+    )
+}
+
+fn usage_card(s: &State) -> El {
+    let t = &s.theme;
+    let share = s.context.clamp(0.0, 1.0);
+    let window = 200_000.0f32;
+    let ink = if share >= 0.9 { t.danger } else if share >= 0.8 { t.warn } else { t.accent };
+    let used = (share * window) as u32;
+    let figure = |n: u32| if n >= 1000 { format!("{:.1}k", n as f32 / 1000.0).replace(".0k", "k") } else { n.to_string() };
+    let meta = format!("{} of {} tokens", figure(used), figure(window as u32));
+    let rows = list().child(
+        context_row("usage".into(), pie(share, 24.0, ink, t.raise_mix), "Context used", Some(&meta), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t)
+            .role("button")
+            .label("Open context and timings")
+            .focusable(true),
+    );
+    card(s, "usage", "Context and usage", None, (share >= 0.8).then_some(t.warn), rows)
+}

@@ -6,6 +6,7 @@
 pub use awui_chat::{fold, model, session};
 mod chat_ui;
 mod composer_ui;
+mod context_ui;
 mod effort;
 mod fixture;
 mod menus_ui;
@@ -115,6 +116,8 @@ struct State {
     tool_open: bool,
     /// The spike panel on the right (F9): every spike-only demo lives there, closed by default.
     spike_open: bool,
+    /// The Active work panel on the right (`context_ui`), opened by the header's button.
+    ctx_open: bool,
     /// The sidebar's three session groups, folded by their own heads, and the list they make.
     folded: [bool; 3],
     items: Vec<feed::SidebarItem>,
@@ -217,6 +220,7 @@ impl State {
             card_open: false,
             tool_open: false,
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
+            ctx_open: false,
             folded,
             active_tab: 0,
             tab_rows: Vec::new(),
@@ -880,6 +884,34 @@ fn main() {
                 s.toasts.push("c1", "Restyle an empty state finished", toasts::Kind::Ok, 0.0);
                 s.toasts.push("c2", "Fix the approval card needs you", toasts::Kind::Warn, 0.0);
                 s.toasts.push("c3", "Session search failed to start", toasts::Kind::Danger, 0.0);
+            }),
+            ("context", |s| {
+                s.load_fixture("showcase");
+                s.ctx_open = true;
+            }),
+            // The panel with something to say: agents, a request, and enough prompts for the chapters card.
+            ("context-busy", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
+                let mut turns = s.turns.clone();
+                for (i, prompt) in ["Check the stream replays a gap as a snapshot", "Rewrite the sidebar filters as a pure model", "Find where the server starts"].iter().enumerate() {
+                    if let Some(t) = turns.first().cloned() {
+                        let mut t = t;
+                        t.id = format!("extra-{i}");
+                        t.prompt = prompt.to_string();
+                        t.process = None;
+                        turns.insert(0, t);
+                    }
+                }
+                s.turns = turns;
+                s.requests.push(Request {
+                    id: "r1".into(),
+                    kind: model::RequestKind::Approval,
+                    title: "Allow tool: read".into(),
+                    detail: "Reads files in this project".into(),
+                    subject: "The fake agent wants to read README.md".into(),
+                    waited: 2,
+                });
+                s.ctx_open = true;
             }),
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),
