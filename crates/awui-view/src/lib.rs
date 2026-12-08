@@ -145,3 +145,4 @@ pub mod model_policy;
 pub mod chat_width;
 pub mod worker_plan;
 pub mod orchestration_card;
+pub mod interaction_form;
