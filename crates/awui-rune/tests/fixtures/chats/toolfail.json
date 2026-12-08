@@ -1,0 +1,57 @@
+{
+ "items": [
+  {
+   "at": 1796703001642,
+   "id": "129bbc47-a862-420f-aff0-22080dab1cd4-i1",
+   "kind": "user",
+   "text": "tool toolfail"
+  },
+  {
+   "args": "{\n  \"path\": \"README.md\"\n}",
+   "at": 1796703001642,
+   "category": "read",
+   "endedAt": 1796703001642,
+   "id": "fake-call-1",
+   "kind": "tool",
+   "name": "read",
+   "output": "# Fake README\nhello",
+   "paths": [
+    "README.md"
+   ],
+   "status": "done",
+   "summary": "README.md",
+   "toolKind": "read",
+   "truncated": false
+  },
+  {
+   "args": "{\n  \"command\": \"npm run e2e\"\n}",
+   "at": 1796703001658,
+   "category": "command",
+   "endedAt": 1796703001674,
+   "exitCode": 1,
+   "id": "fake-fail-1",
+   "kind": "tool",
+   "name": "bash",
+   "output": "Error: port 4791 is already in use\n    at Server.setupListenHandle",
+   "paths": [],
+   "status": "error",
+   "summary": "npm run e2e",
+   "toolKind": "command",
+   "truncated": false
+  },
+  {
+   "at": 1796703001706,
+   "endedAt": 1796703001963,
+   "id": "129bbc47-a862-420f-aff0-22080dab1cd4-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: tool toolfail\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: tool toolfail"
+  }
+ ],
+ "pending": [],
+ "script": "tool toolfail",
+ "status": "idle",
+ "title": "tool toolfail"
+}

@@ -1,0 +1,59 @@
+{
+ "items": [
+  {
+   "at": 1796703001664,
+   "id": "1e347efa-945a-4459-aa71-c967bc98efa4-i1",
+   "kind": "user",
+   "text": "edit"
+  },
+  {
+   "args": "{\n  \"newText\": \"b\",\n  \"oldText\": \"a\",\n  \"path\": \"src/app.ts\"\n}",
+   "at": 1796703001664,
+   "category": "edit",
+   "diff": {
+    "added": 1,
+    "lines": [
+     {
+      "kind": "del",
+      "text": "a"
+     },
+     {
+      "kind": "add",
+      "text": "b"
+     }
+    ],
+    "removed": 1
+   },
+   "diffStat": {
+    "added": 1,
+    "removed": 1
+   },
+   "endedAt": 1796703001680,
+   "id": "fake-edit-1",
+   "kind": "tool",
+   "name": "edit",
+   "output": "Edited src/app.ts (+1 -1)",
+   "paths": [
+    "src/app.ts"
+   ],
+   "status": "done",
+   "summary": "src/app.ts",
+   "toolKind": "edit",
+   "truncated": false
+  },
+  {
+   "at": 1796703001713,
+   "endedAt": 1796703001906,
+   "id": "1e347efa-945a-4459-aa71-c967bc98efa4-i2",
+   "kind": "assistant",
+   "model": "fake/echo",
+   "streaming": false,
+   "text": "Echo: edit\n\n- line 1 with **markdown**",
+   "thinking": "Considering: Echo: edit"
+  }
+ ],
+ "pending": [],
+ "script": "edit",
+ "status": "idle",
+ "title": "edit"
+}
