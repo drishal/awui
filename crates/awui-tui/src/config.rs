@@ -5,7 +5,7 @@ use awui_chat::session::Session;
 use serde_json::Value;
 
 pub fn status(session: Option<&Session>) -> String {
-    let Some(session) = session else { return "No chat · Type a prompt · n new chat".into() };
+    let Some(session) = session else { return "No chat · Tab to the list, n new chat".into() };
     let value = &session.value;
     let model = value.pointer("/config/model").and_then(Value::as_str).filter(|model| !model.is_empty()).unwrap_or("default model");
     let permission = value.pointer("/config/permissionMode").and_then(Value::as_str).or_else(|| value.pointer("/config/permission_mode").and_then(Value::as_str)).unwrap_or("default permissions");
