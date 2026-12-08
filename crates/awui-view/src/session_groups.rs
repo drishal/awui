@@ -597,10 +597,8 @@ pub(crate) fn flatten_whitespace(text: &str) -> String {
     out
 }
 
-/// ECMAScript's whitespace vocabulary, including the BOM that Rust's `trim` leaves.
-pub(crate) fn is_js_whitespace(c: char) -> bool { c.is_whitespace() || c == '\u{feff}' }
-pub(crate) fn trim_js(text: &str) -> &str { text.trim_matches(is_js_whitespace) }
-pub(crate) fn trim_js_end(text: &str) -> &str { text.trim_end_matches(is_js_whitespace) }
+/// The browser's trim semantics, shared with prompts and other native text inputs.
+pub(crate) use crate::strings::{is_js_whitespace, trim_js, trim_js_end};
 
 /// One Markdown link or image, with its parenthesized destination omitted. The web recognizes no
 /// spaces in a destination, so a malformed or complex link stays just as the title author wrote it.

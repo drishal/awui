@@ -18,6 +18,8 @@ pub mod session_state;
 pub mod sidebar_filter;
 pub mod plain_title;
 pub mod session_groups;
+pub mod prompt_history;
+pub mod strings;
 pub mod words;
 pub mod pr;
 pub mod race;

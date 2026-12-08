@@ -3,6 +3,7 @@
 //! native callers inject the open chat's state instead of browser callbacks or browser storage.
 
 use crate::session_groups::{BotProfile, Checkout, GroupOptions, ProjectSession, SessionsOverview, is_trunk_branch, is_working, place_of, recency};
+use crate::strings::utf16_len;
 use awui_client::ChatStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -138,11 +139,7 @@ pub fn match_span(title: &str, query: &str) -> Option<[usize; 2]> {
     let start = title.to_lowercase().find(&needle)?;
     Some([utf16_len(&title[..start]), utf16_len(&title[..start]) + utf16_len(&needle)])
 }
-
-/// JavaScript string indices are UTF-16 code units, not byte offsets. Query matches here preserve
-/// Unicode scalar case mappings, for example uppercase dotted-i's two-codepoint lowercase form.
-fn utf16_len(text: &str) -> usize { text.encode_utf16().count() }
-
+/// Unicode scalar case mappings stay as in the web, including dotted-I's two-codepoint lowercase form.
 /// What Escape clears first: a nonempty query, then an active quick filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
