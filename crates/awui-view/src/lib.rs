@@ -39,6 +39,7 @@ pub mod usage;
 pub mod forecast;
 pub mod chapters;
 
+pub mod paste_ranges;
 
 pub mod header_order;
 pub mod agent_order;
