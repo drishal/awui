@@ -134,6 +134,8 @@ struct State {
     jobs: Option<awui_view::job_progress::JobProgress>,
     /// The record's items as the typed protocol reads them (`fold::Folded::items`), for the ported selectors.
     chat_items: Vec<awui_view::turns::ChatItem>,
+    /// The open chat's project folder, so recap paths read relative to it as the web's do.
+    workspace_path: String,
     /// What the cold-resume hint reads from the open chat (`cold-resume.ts`); the clock is applied when it is drawn.
     cold: Option<awui_view::cold_resume::ColdResumeInput>,
     /// This device's own choices ("Don't ask again"), kept beside the client rather than in the server's config.
@@ -337,6 +339,7 @@ impl State {
             source: Vec::new(),
             jobs: None,
             chat_items: Vec::new(),
+            workspace_path: String::new(),
             cold: None,
             prefs: prefs::Prefs::load(),
             requests: Vec::new(),
@@ -916,26 +919,24 @@ impl State {
             self.open_file_list();
         }
     }
-    fn recap(&self) -> Option<(String, String)> {
-        let files: usize = self.turns.iter().map(|t| t.files.len()).sum();
-        let checks = self
-            .turns
-            .iter()
-            .filter_map(|t| t.process.as_ref())
-            .flat_map(|p| p.tools())
-            .filter(|c| c.kind == model::Kind::Test)
-            .count();
-        if files == 0 && checks == 0 {
-            return None;
+    /// The newest turn's evidence (`work-recap.ts`'s `buildComposerRecap` over the web's turns): its changed files, its
+    /// checks, its issues and what waits on the person. A demo scene has no record, so its drawn turn's files and test calls
+    /// stand in.
+    fn recap(&self) -> Option<awui_view::work_recap::ComposeRecap> {
+        use awui_view::work_recap::{ComposeRecap, EvidenceKind, WorkEvidence, WorkRecap};
+        if !self.source.is_empty() {
+            return awui_view::work_recap::build_composer_recap(&self.source, &self.workspace_path);
         }
-        let mut parts = Vec::new();
-        if files > 0 {
-            parts.push(format!("{files} {}", if files == 1 { "file" } else { "files" }));
-        }
-        if checks > 0 {
-            parts.push(format!("{checks} {}", if checks == 1 { "check" } else { "checks" }));
-        }
-        Some(("Work recap".to_string(), parts.join(" · ")))
+        let turn = self.turns.last()?;
+        let evidence = |id: String, kind: EvidenceKind, label: String| WorkEvidence { id, kind, label, item_id: None, path: None, added: None, removed: None, failed: None };
+        let files: Vec<WorkEvidence> = turn.files.iter().map(|f| {
+            let path = format!("{}{}", f.dir, f.name);
+            WorkEvidence { path: Some(path.clone()), added: Some(f.added.into()), removed: Some(f.removed.into()), ..evidence(format!("file:{path}"), EvidenceKind::Edit, path) }
+        }).collect();
+        let tests: Vec<WorkEvidence> = turn.process.iter().flat_map(|p| p.tools()).filter(|c| c.kind == model::Kind::Test).map(|c| {
+            WorkEvidence { item_id: Some(c.id.clone()), failed: Some(c.status == model::Status::Failed), ..evidence(format!("facts:{}", c.id), EvidenceKind::Test, if c.fact.is_empty() { c.target.clone() } else { c.fact.clone() }) }
+        }).collect();
+        (!files.is_empty() || !tests.is_empty()).then(|| ComposeRecap { turn_id: turn.id.clone(), recap: WorkRecap { files, tests, issues: Vec::new(), pending: Vec::new() } })
     }
 
     /// A queued prompt starts now: its row leaves the stack and its turn arrives under the same id, so the
@@ -1254,6 +1255,7 @@ impl State {
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.cold = Some(cold_input(&session.value, &folded.items));
         self.chat_items = folded.items;
+        self.workspace_path = session.value.get("workspace").and_then(|w| w.get("path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -2205,6 +2207,11 @@ fn main() {
                     supports_compact: true,
                     ..Default::default()
                 });
+            }),
+            ("recap", |s| {
+                // The showcase record with its Work recap opened: files with their counts and the check it ran.
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.open.insert("recap".into());
             }),
             ("rec-quiz", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/quiz.json")))),
             ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),

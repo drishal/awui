@@ -229,41 +229,8 @@ fn status_stack(s: &State) -> Option<El> {
     if !s.todos.is_empty() {
         stack = stack.child(todos_card(s));
     }
-    if let Some((label, count)) = recap {
-        let open = s.is_open("recap");
-        let head = row()
-            .key("recap-head")
-            .w_full()
-            .h(32.0)
-            .px(12.0)
-            .gap(8.0)
-            .center_y()
-            .role("button")
-            .label("Work recap")
-            .expanded(open)
-            .focusable(true)
-            .hover(t.hover())
-            .on_press(|st: &mut State| st.toggle("recap"))
-            .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
-            // The recap is evidence, not news: its head is quieter than the other groups' (weight 500, muted), as the web's is.
-            .child(text(label).font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
-            .child(el().grow(1.0))
-            .child(text(count).font(theme::label()).color(t.muted));
-        let mut card = stack_card(t, "recap-card").child(head);
-        if open {
-            card = card.child(
-                col()
-                    .key("recap-body")
-                    .w_full()
-                    .px(12.0)
-                    .pb(10.0)
-                    .gap(4.0)
-                    .transition(Transition::opacity())
-                    .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-                    .child(text("Edited 2 files, ran 1 check. Nothing is waiting on you.").font(theme::small()).color(t.text_2).wrap()),
-            );
-        }
-        stack = stack.child(card);
+    if let Some(recap) = recap {
+        stack = stack.child(recap_card(s, &recap));
     }
     Some(stack)
 }
@@ -292,6 +259,101 @@ fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
         .child(text(line.label).font(theme::small()).color(t.text_2).truncate().min_w(0.0).shrink())
         .child(el().grow(1.0))
         .child(text(line.meta).font(theme::label()).color(t.muted))
+}
+
+/// The newest turn's evidence as one stack group (`.work-recap`): the head counts the rows ("2 files · 1 check"), and
+/// opened, each row is one piece of evidence. Severity sits on the mark alone (a check green, a failed one or an issue
+/// red, a waiting request the amber dot), so the words keep the quiet --text-2 that stays legible in both schemes; a path
+/// is the one mono message, its diff counts small after it. A file row opens the file; any other row brings its turn
+/// into view with its run open, where the call it names is.
+fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
+    use awui_view::work_recap::EvidenceKind;
+    let t = &s.theme;
+    let open = s.is_open("recap");
+    let head = row()
+        .key("recap-head")
+        .w_full()
+        .h(32.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .role("button")
+        .label("Work recap")
+        .expanded(open)
+        .focusable(true)
+        .hover(t.hover())
+        .on_press(|st: &mut State| st.toggle("recap"))
+        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
+        // The recap is evidence, not news: its head is quieter than the other groups' (weight 500, muted), as the web's is.
+        .child(text("Work recap").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
+        .child(el().grow(1.0))
+        .child(text(awui_view::work_recap::recap_counts(&recap.recap)).font(theme::label()).color(t.muted));
+    let mut card = stack_card(t, "recap-card").child(head);
+    if open {
+        let mut body = col()
+            .key("recap-body")
+            .w_full()
+            .px(4.0)
+            .pb(6.0)
+            .gap(0.0)
+            .transition(Transition::opacity())
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        let r = &recap.recap;
+        for e in r.files.iter().chain(&r.tests).chain(&r.issues).chain(&r.pending) {
+            let failed = e.failed == Some(true);
+            let mark = match e.kind {
+                EvidenceKind::Edit => icon("mark", icons::FILE, 13.0, t.muted),
+                EvidenceKind::Test => icon("mark", icons::FLASK, 13.0, if failed { t.danger } else { t.ok }),
+                EvidenceKind::Waiting => el().key("mark").size(6.0, 6.0).radius(3.0).fill(t.warn).border(2.0, t.warn.alpha(0.2)),
+                _ => icon("mark", icons::ALERT_CIRCLE, 13.0, t.danger),
+            };
+            let kind_word = match e.kind {
+                EvidenceKind::Edit => "File",
+                EvidenceKind::Test if failed => "Check failed",
+                EvidenceKind::Test => "Check",
+                EvidenceKind::Waiting => "Waiting",
+                _ => "Issue",
+            };
+            let counts = e.added.map(|added| format!(" +{} \u{2212}{}", added, e.removed.unwrap_or(0.0)));
+            let font = if e.kind == EvidenceKind::Edit { TextStyle::new(12.0, 400.0).lh(17.0).mono() } else { TextStyle::new(12.5, 400.0).lh(17.0) };
+            let mut words = row().grow(1.0).min_w(0.0).gap(0.0).child(text(e.label.as_str()).font(font).color(t.text_2).wrap().min_w(0.0).shrink());
+            if let Some(counts) = &counts {
+                words = words.child(text(counts.as_str()).font(TextStyle::new(11.0, 400.0).lh(17.0)).color(t.muted));
+            }
+            let (path, turn_id, item) = (e.path.clone(), recap.turn_id.clone(), e.item_id.clone());
+            body = body.child(
+                row()
+                    .key(e.id.clone())
+                    .w_full()
+                    .min_h(26.0)
+                    .px(8.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(8.0)
+                    .role("button")
+                    .label(format!("{kind_word}: {}{}", e.label, counts.clone().unwrap_or_default()))
+                    .focusable(true)
+                    .hover(t.hover())
+                    .on_press_tx(move |st: &mut State, tx: &mut rune::Tx| {
+                        if let Some(path) = &path {
+                            st.read_file(path);
+                            return;
+                        }
+                        // Open the run that holds the named call, then bring the turn into view.
+                        if item.is_some()
+                            && let Some(p) = st.turns.iter().find(|t| t.id == turn_id).and_then(|t| t.process.as_ref()) {
+                            st.open.insert(format!("proc-{}", p.id));
+                        }
+                        tx.scroll_into_view(format!("turn-{turn_id}"));
+                    })
+                    .child(el().size(14.0, 14.0).center().child(mark))
+                    .child(words),
+            );
+        }
+        card = card.child(body);
+    }
+    card
 }
 
 /// The agent's checklist as one stack row ("Todos 1/3") that opens onto the items, done ones struck through.
