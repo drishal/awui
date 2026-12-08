@@ -45,6 +45,33 @@ pub fn js_to_fixed(x: f64, digits: usize) -> String {
     out
 }
 
+/// The shortest decimal that preserves a JavaScript double, with ECMAScript's fixed/scientific cutoff.
+/// This covers the counting arithmetic in list markers without implementing a second number parser.
+pub fn js_number_to_string(x: f64) -> String {
+    if x.is_nan() { return "NaN".into(); }
+    if x == 0.0 { return "0".into(); }
+    if x.is_infinite() { return if x < 0.0 { "-Infinity".into() } else { "Infinity".into() }; }
+    if x < 0.0 { return format!("-{}", js_number_to_string(-x)); }
+    // A lower-exponent `e` formatting is the same shortest-roundtrip decimal with a two-digit exponent.
+    let scientific = format!("{x:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((scientific.as_str(), "0"));
+    let exponent = exponent.parse::<i32>().unwrap_or(0);
+    let digits = mantissa.chars().filter(|c| c.is_ascii_digit()).collect::<String>();
+    let integer = &digits[..1];
+    let fraction = &digits[1..];
+    if exponent < -6 || exponent >= 21 {
+        return format!("{}e{}{}{}", mantissa, if exponent >= 0 { "+" } else { "" }, exponent, "");
+    }
+    if exponent >= 0 {
+        let decimal = (exponent + 1) as usize;
+        if digits.len() <= decimal { return format!("{}{}", digits, "0".repeat(decimal - digits.len())); }
+        format!("{}.{}", &digits[..decimal], &digits[decimal..])
+    } else if exponent == -1 {
+        format!("{integer}.{fraction}")
+    } else {
+        format!("0.{}{}", "0".repeat((-exponent - 1) as usize), digits)
+    }
+}
 /// "2m 5s" for a duration, "<1s" under half a second, "1h 3m" past the hour (`formatDuration`).
 pub fn format_duration(ms: f64) -> String {
     let s = js_round(ms / 1000.0).max(0.0) as u64;
