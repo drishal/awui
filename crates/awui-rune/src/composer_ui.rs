@@ -88,7 +88,7 @@ pub fn panel_stack(s: &State) -> Option<El> {
 
 /// How many things the stack holds (queued prompts, todos, the recap), or `None` when it has nothing to show or hide.
 fn status_count(s: &State) -> Option<usize> {
-    let n = s.queued.len() + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some());
+    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some());
     (n > 0).then_some(n)
 }
 
@@ -152,10 +152,13 @@ fn stack_card(t: &Theme, key: &str) -> El {
 fn status_stack(s: &State) -> Option<El> {
     let t = &s.theme;
     let recap = s.recap();
-    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() {
+    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() {
         return None;
     }
     let mut stack = col().key("status-stack").w_full().max_w(CHAT_COL).gap(6.0).growth(GrowthSpec::default());
+    if let Some(jobs) = &s.jobs {
+        stack = stack.child(stack_card(t, "jobs-card").child(jobs_row(s, jobs)));
+    }
     if !s.queued.is_empty() {
         let mut card = stack_card(t, "queue-card");
         card = card.child(
@@ -216,6 +219,32 @@ fn status_stack(s: &State) -> Option<El> {
         stack = stack.child(card);
     }
     Some(stack)
+}
+
+/// The delegated runs as one stack row (`.stack-jobs`): what moves leads ("2 running agents"), the rest follows as quiet
+/// metadata. Backgrounded jobs wear the agents mark, since they go on while the chat is idle; inline ones turn the rays.
+fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
+    let t = &s.theme;
+    let line = awui_view::job_progress::job_line(jobs);
+    let mark = if jobs.mode == "background" {
+        icon("jobs-mark", icons::AGENTS, 13.0, t.muted)
+    } else {
+        let rays = icon("jobs-mark", icons::RAYS, 12.0, t.accent);
+        if s.reduced { rays } else { rays.looping(rune::LoopSpec::rotation(2.6)) }
+    };
+    row()
+        .key("jobs-row")
+        .w_full()
+        .h(32.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .role("status")
+        .label(if line.meta.is_empty() { line.label.clone() } else { format!("{}, {}", line.label, line.meta) })
+        .child(el().size(14.0, 14.0).center().child(mark))
+        .child(text(line.label).font(theme::small()).color(t.text_2).truncate().min_w(0.0).shrink())
+        .child(el().grow(1.0))
+        .child(text(line.meta).font(theme::label()).color(t.muted))
 }
 
 /// The agent's checklist as one stack row ("Todos 1/3") that opens onto the items, done ones struck through.

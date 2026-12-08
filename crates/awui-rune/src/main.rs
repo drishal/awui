@@ -116,6 +116,8 @@ struct State {
     /// The same record grouped by the web's turn rules (`fold::Folded::source`), for the ported readers: find in chat and
     /// the chapters. Empty for a demo scene, whose drawn turns have no record behind them.
     source: Vec<awui_view::turns::Turn>,
+    /// Delegated runs the chat drives right now (`job-progress.ts`), for the status stack's job row.
+    jobs: Option<awui_view::job_progress::JobProgress>,
     requests: Vec<Request>,
     /// Which folds are open, by key: a process card, a call, a thought.
     open: std::collections::HashSet<String>,
@@ -313,6 +315,7 @@ impl State {
             messages: feed::seed_transcript(),
             turns: Vec::new(),
             source: Vec::new(),
+            jobs: None,
             requests: Vec::new(),
             open: std::collections::HashSet::new(),
             queued: Vec::new(),
@@ -1220,6 +1223,7 @@ impl State {
         let folded = fold::fold(&session.value);
         self.turns = folded.turns;
         self.source = folded.source;
+        self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -1345,6 +1349,7 @@ impl State {
             self.active_tab = 0;
             self.turns.clear();
             self.source.clear();
+            self.jobs = None;
             self.requests.clear();
             self.todos.clear();
             self.working = false;
@@ -1466,6 +1471,7 @@ impl State {
         let folded = fold::fold(&serde_json::from_str(json).expect("a recorded chat is JSON"));
         self.turns = folded.turns;
         self.source = folded.source;
+        self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
@@ -2151,6 +2157,11 @@ fn main() {
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),
+            ("jobs", |s| {
+                // Two delegated agents still running and one done, as the status stack's job row draws them.
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
+                s.jobs = Some(awui_view::job_progress::JobProgress { total: 3, running: 2, queued: 0, done: 1, failed: 0, stopped: 0, active: 2, mode: "inline".into() });
+            }),
             ("rec-quiz", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/quiz.json")))),
             ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),
             ("rec-testrun", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")))),
