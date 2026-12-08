@@ -259,6 +259,11 @@ impl Client {
     }
 
     /// The longer form of `set_thinking`, for call sites aligned to the JSON field name.
+    /// Patch a chat's configuration with a JSON object (`model`, `thinkingLevel`, `permissionMode`, …).
+    pub fn patch_config(&self, chat_id: &str, patch: &serde_json::Value) -> Result<ChatConfig, ClientError> {
+        self.patch_json(&format!("/api/chats/{}/config", path_segment(chat_id)), patch)
+    }
+
     pub fn set_thinking_level(
         &self,
         chat_id: &str,

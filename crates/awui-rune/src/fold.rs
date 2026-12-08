@@ -796,15 +796,19 @@ impl ValueGet for Map<String, Value> {
     fn get_value(&self, key: &str) -> Option<&Value> { self.get(key) }
 }
 fn text_at<'a>(item: &'a Value, key: &str) -> &'a str { string_at(item, key) }
-fn timestamp(item: &Value, key: &str) -> Option<u64> { item.get(key).and_then(Value::as_u64) }
+/// A timestamp in ms; zero (a session resumed from disk carries none) is no timestamp.
+fn timestamp(item: &Value, key: &str) -> Option<u64> { item.get(key).and_then(Value::as_u64).filter(|ms| *ms > 0) }
+
+/// The machine's offset from UTC in seconds, set once by the app at startup. Tests leave it at zero, so a prompt's
+/// clock is deterministic there.
+pub static UTC_OFFSET_SECS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn clock(item: &Value) -> String {
     let Some(ms) = timestamp(item, "at") else { return String::new() };
-    let total = (ms / 1000) as i64;
+    let total = (ms / 1000) as i64 + UTC_OFFSET_SECS.load(std::sync::atomic::Ordering::Relaxed);
     let local = total.rem_euclid(86_400);
     let hour = local / 3600;
     let minute = local % 3600 / 60;
-    // Epoch timestamps carry no server timezone. UTC is the deterministic wall clock here.
     format!("{}:{minute:02} {}", match hour % 12 { 0 => 12, h => h }, if hour < 12 { "am" } else { "pm" })
 }
 

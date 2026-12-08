@@ -292,8 +292,8 @@ fn chip_group(s: &State) -> El {
         .clip_rounded(10.0)
         .fill(t.hover())
         .child(seg("agent-chip", "Agent for this chat", "awui", t.text, false, Some(icons::SPARK)).on_press(|_: &mut State| {}))
-        .child(seg("model-chip", "Model", s.model, t.muted, s.menu_open, None).on_press(|s: &mut State| s.pop(0)))
-        .child(seg("effort-chip", "Effort", crate::EFFORT_LABELS[s.effort_last_stop.min(4)], t.text, s.effort_open, None).on_press(|s: &mut State| s.pop(1)))
+        .child(seg("model-chip", "Model", s.model.as_str(), t.muted, s.menu_open, None).on_press(|s: &mut State| s.pop(0)))
+        .child(seg("effort-chip", "Effort", s.effort_label().as_str(), t.text, s.effort_open, None).on_press(|s: &mut State| s.pop(1)))
 }
 
 fn permission_pill(s: &State) -> El {
@@ -313,7 +313,7 @@ fn permission_pill(s: &State) -> El {
         .fill(t.hover())
         .hover(t.active())
         .child(icon("shield", icons::SHIELD, 14.0, t.ok))
-        .child(text(s.permission).font(theme::body_medium_13()).color(t.text))
+        .child(text(s.permission.clone()).font(theme::body_medium_13()).color(t.text))
         .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
 }
 

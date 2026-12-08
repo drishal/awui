@@ -82,6 +82,11 @@ impl Session {
         self.client.send_message(&self.chat_id, text).map_err(|e| e.to_string())
     }
 
+    /// Change the chat's model, thinking level or permission mode; the config event echoes the result back.
+    pub fn patch_config(&self, patch: Value) -> Result<(), String> {
+        self.client.patch_config(&self.chat_id, &patch).map(|_| ()).map_err(|e| e.to_string())
+    }
+
     pub fn stop(&self) -> Result<(), String> {
         self.client.stop(&self.chat_id).map_err(|e| e.to_string())
     }

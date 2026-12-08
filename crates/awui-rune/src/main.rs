@@ -142,8 +142,13 @@ struct State {
     /// The effort and permission popovers, each anchored to its chip (one open at a time).
     effort_open: bool,
     perm_open: bool,
-    permission: &'static str,
-    model: &'static str,
+    permission: String,
+    model: String,
+    /// What the chat's harness offers, read from its config: (id, label, note) for models and modes, and the
+    /// thinking levels in order. Empty on a fixture, where the menus show a few stand-ins.
+    model_options: Vec<(String, String, String)>,
+    perm_options: Vec<(String, String, String)>,
+    levels: Vec<String>,
     /// The frame overlay is visible.
     overlay: bool,
     /// Reduced motion, toggled with F11 (the system setting is ORed in).
@@ -224,8 +229,11 @@ impl State {
             menu_open: false,
             effort_open: false,
             perm_open: false,
-            permission: "Ask first",
-            model: "deepseek-v4.1-flash",
+            permission: "Ask first".to_string(),
+            model: "deepseek-v4.1-flash".to_string(),
+            model_options: Vec::new(),
+            perm_options: Vec::new(),
+            levels: Vec::new(),
             overlay: false,
             reduced: false,
             ripple: None,
@@ -361,6 +369,70 @@ impl State {
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
+        self.read_config();
+    }
+
+    /// The chip labels and menu lists from the chat's own config: the model's name, the mode's label, the levels.
+    fn read_config(&mut self) {
+        let Some(session) = &self.session else { return };
+        let Some(config) = session.value.get("config") else { return };
+        let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let models: Vec<(String, String, String)> = config
+            .get("models")
+            .and_then(|m| m.as_array())
+            .map(|list| list.iter().take(200).map(|m| (text(m, "key"), text(m, "name"), text(m, "providerName"))).collect())
+            .unwrap_or_default();
+        let current = config.get("model").and_then(|m| m.as_str()).unwrap_or("");
+        self.model = models.iter().find(|(key, ..)| key == current).map(|(_, name, _)| name.clone()).unwrap_or_else(|| current.to_string());
+        self.model_options = models;
+        self.perm_options = config
+            .get("permissionModes")
+            .and_then(|m| m.as_array())
+            .map(|list| list.iter().take(16).map(|m| (text(m, "id"), text(m, "label"), text(m, "description"))).collect())
+            .unwrap_or_default();
+        let mode = config.get("permissionMode").and_then(|m| m.as_str()).unwrap_or("");
+        if let Some((_, label, _)) = self.perm_options.iter().find(|(id, ..)| id == mode) {
+            self.permission = label.clone();
+        }
+        self.levels = config.get("thinkingLevels").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        if let Some(level) = config.get("thinkingLevel").and_then(|l| l.as_str()) {
+            if let Some(at) = self.levels.iter().position(|l| l == level) {
+                let n = self.levels.len().max(2);
+                let stop = ((at * 4) as f32 / (n - 1) as f32).round() as usize;
+                if !self.effort_dragging && stop != self.effort_last_stop {
+                    self.effort_last_stop = stop.min(4);
+                    self.effort.target = EFFORT_STOPS[self.effort_last_stop];
+                    self.effort.armed = true;
+                }
+            }
+        }
+    }
+
+    /// The level the effort slider's stop names, mapped across the harness's own levels.
+    fn effort_label(&self) -> String {
+        if self.levels.is_empty() {
+            return EFFORT_LABELS[self.effort_last_stop.min(4)].to_string();
+        }
+        let n = self.levels.len();
+        let at = ((self.effort_last_stop.min(4) * (n - 1)) as f32 / 4.0).round() as usize;
+        self.levels[at.min(n - 1)].clone()
+    }
+
+    /// The slider settled on a stop: tell the harness the level it names (only a chat that has levels).
+    fn send_effort(&mut self) {
+        if !self.levels.is_empty() {
+            let level = self.effort_label();
+            self.patch_config(serde_json::json!({ "thinkingLevel": level }));
+        }
+    }
+
+    /// Send a config change for this chat; a refusal is a notice and the old value stays drawn.
+    fn patch_config(&mut self, patch: serde_json::Value) {
+        let Some(session) = &self.session else { return };
+        if let Err(error) = session.patch_config(patch) {
+            let now = self.now;
+            self.toasts.push("config-failed", &format!("Could not change that: {error}"), toasts::Kind::Danger, now);
+        }
     }
 
     /// Take a fresh listing: rows and groups are redrawn, and the open chat, the tabs and the highlighted row are found
@@ -859,7 +931,23 @@ static SPIKE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// The server a `--live <url>` run reads, if one was named.
 static LIVE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
+/// This machine's offset from UTC now, for the clock a prompt wears: `date +%z` once (`+0530`), because this crate
+/// forbids `unsafe` and std has no time zone; zero where `date` is missing.
+fn local_utc_offset() -> i64 {
+    let Ok(out) = std::process::Command::new("date").arg("+%z").output() else { return 0 };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let text = text.trim();
+    let (sign, digits) = match text.split_at_checked(1) {
+        Some(("+", d)) => (1, d),
+        Some(("-", d)) => (-1, d),
+        _ => return 0,
+    };
+    let (Some(h), Some(m)) = (digits.get(0..2).and_then(|x| x.parse::<i64>().ok()), digits.get(2..4).and_then(|x| x.parse::<i64>().ok())) else { return 0 };
+    sign * (h * 3600 + m * 60)
+}
+
 fn start_state() -> State {
+    fold::UTC_OFFSET_SECS.store(local_utc_offset(), Ordering::Relaxed);
     let mut s = State::new();
     s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
     s.reduced = REDUCED.load(Ordering::Relaxed);

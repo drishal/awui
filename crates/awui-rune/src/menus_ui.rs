@@ -64,19 +64,26 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     if s.menu_open {
         let mut m = popup(t, "model-menu", "model-chip", 260.0);
-        for (i, (id, note)) in [("deepseek-v4.1-flash", "fast, cheap"), ("opus-4.6", "deep reasoning"), ("sonnet-4.6", "balanced"), ("local-qwen", "on device")]
+        let stand_ins: Vec<(String, String, String)> = [("deepseek-v4.1-flash", "fast, cheap"), ("opus-4.6", "deep reasoning"), ("sonnet-4.6", "balanced"), ("local-qwen", "on device")]
             .into_iter()
-            .enumerate()
-        {
-            m = m.child(item(t, format!("model-{i}"), id, note, id == s.model, move |s: &mut State| {
-                s.model = id;
+            .map(|(id, note)| (id.to_string(), id.to_string(), note.to_string()))
+            .collect();
+        let options = if s.model_options.is_empty() { &stand_ins } else { &s.model_options };
+        // A long catalogue scrolls rather than growing the menu past the window.
+        let mut list = col().key("model-list").w_full().gap(2.0).max_h(360.0).scroll(rune::ScrollSpec { stick_bottom: false });
+        for (i, (key, label, note)) in options.iter().enumerate() {
+            let (key2, label2) = (key.clone(), label.clone());
+            list = list.child(item(t, format!("model-{i}"), label, note, *label == s.model, move |s: &mut State| {
+                s.model = label2.clone();
+                s.patch_config(serde_json::json!({ "model": key2 }));
                 s.close_pops();
             }));
         }
+        m = m.child(list);
         layer.push(m);
     }
     if s.effort_open {
-        let label = crate::EFFORT_LABELS[s.effort_last_stop.min(4)];
+        let label = s.effort_label();
         let m = popup(t, "effort-menu", "effort-chip", crate::ui::TRACK_W + 36.0)
             .padding(12.0)
             .gap(10.0)
@@ -86,19 +93,23 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
                     .center_y()
                     .child(text("Effort").font(theme::heading()).color(t.text))
                     .child(el().grow(1.0))
-                    .child(text(label).font(theme::label()).color(t.muted)),
+                    .child(text(label.clone()).font(theme::label()).color(t.muted)),
             )
             .child(crate::ui::effort_track(s));
         layer.push(m);
     }
     if s.perm_open {
         let mut m = popup(t, "perm-menu", "permission-chip", 280.0);
-        for (i, (id, note)) in [("Ask first", "every write and command"), ("Auto-edit", "edits, asks for commands"), ("Plan only", "reads, never writes"), ("Full access", "no prompts")]
+        let stand_ins: Vec<(String, String, String)> = [("Ask first", "every write and command"), ("Auto-edit", "edits, asks for commands"), ("Plan only", "reads, never writes"), ("Full access", "no prompts")]
             .into_iter()
-            .enumerate()
-        {
-            m = m.child(item(t, format!("perm-{i}"), id, note, id == s.permission, move |s: &mut State| {
-                s.permission = id;
+            .map(|(id, note)| (id.to_string(), id.to_string(), note.to_string()))
+            .collect();
+        let options = if s.perm_options.is_empty() { &stand_ins } else { &s.perm_options };
+        for (i, (id, label, note)) in options.iter().enumerate() {
+            let (id2, label2) = (id.clone(), label.clone());
+            m = m.child(item(t, format!("perm-{i}"), label, note, *label == s.permission, move |s: &mut State| {
+                s.permission = label2.clone();
+                s.patch_config(serde_json::json!({ "permissionMode": id2 }));
                 s.close_pops();
             }));
         }

@@ -1047,7 +1047,7 @@ pub(crate) fn effort_track(s: &State) -> El {
     let width = TRACK_W;
     let cy = 15.0;
     let g = effort::geometry(&s.effort, &EFFORT_STOPS, width, cy);
-    let label = EFFORT_LABELS[s.effort_last_stop.min(4)];
+    let label = s.effort_label();
 
     let mut stops = row().key("effort-stops").w_full().h(30.0).items_center();
     for (i, stop) in EFFORT_STOPS.iter().enumerate() {
@@ -1123,6 +1123,7 @@ pub(crate) fn effort_track(s: &State) -> El {
                     s.effort.target = EFFORT_STOPS[stop];
                     s.effort.armed = true;
                     s.effort_last_stop = stop;
+                    s.send_effort();
                     return;
                 }
                 Phase::Move => {}
@@ -1145,11 +1146,12 @@ pub(crate) fn effort_track(s: &State) -> El {
                 s.effort_last_stop = next;
                 s.effort.target = EFFORT_STOPS[next];
                 s.effort.armed = true;
+                s.send_effort();
             }
             true
         })
         .child(liquid)
-        .child(opacity_label(t, label, width));
+        .child(opacity_label(t, &label, width));
 
     el().w_full().h(34.0).child(hit)
 }
@@ -1164,7 +1166,7 @@ fn effort_card(s: &State) -> El {
         .gap(10.0)
         .fill(t.card())
         .border(1.0, t.hairline())
-        .child(card_head(t, "Effort", EFFORT_LABELS[s.effort_last_stop.min(4)]))
+        .child(card_head(t, "Effort", s.effort_label().as_str()))
         .child(effort_track(s))
 }
 
