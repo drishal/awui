@@ -101,7 +101,7 @@ fn switch(s: &State, slot: usize, label: &str) -> El {
 }
 
 /// A choice as joined pills: the chosen one on the raised face.
-fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(2.0).radius(10.0).fill(t.hover());
     for (i, name) in options.iter().enumerate() {
         let pick = on_pick.clone();
@@ -131,7 +131,7 @@ fn value(t: &Theme, v: &str) -> El {
 }
 
 /// The section's card: its rows over one face with a 12 px radius and a hairline.
-fn card(t: &Theme, rows: Vec<El>) -> El {
+pub(crate) fn card(t: &Theme, rows: Vec<El>) -> El {
     let mut c = col().w_full().radius(12.0).clip_rounded(12.0).fill(crate::context_ui::face(t)).border(1.0, t.hairline());
     for r in rows {
         c = c.child(r);

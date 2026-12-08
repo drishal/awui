@@ -12,6 +12,7 @@ mod fixture;
 mod menus_ui;
 mod palette_ui;
 mod settings_ui;
+mod usage_ui;
 mod sidebar_ui;
 mod find;
 mod code_ui;
@@ -141,6 +142,8 @@ struct State {
     palette_sel: usize,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
+    usage: usage_ui::UsageState,
+    usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
     review_pane: code_ui::ReviewPane,
@@ -266,6 +269,8 @@ impl State {
             palette: TextEdit::new(""),
             palette_sel: 0,
             settings: settings_ui::SettingsState::default(),
+            usage: usage_ui::UsageState { range: 1, ..Default::default() },
+            usage_rx: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
@@ -391,6 +396,33 @@ impl State {
             _ => return,
         };
         self.read_file(&path);
+    }
+
+    /// Open the Usage dialog and read the report for its range; a window with no server draws the sample.
+    fn open_usage(&mut self) {
+        self.usage.open = true;
+        self.fetch_usage();
+    }
+
+    fn set_usage_range(&mut self, range: usize) {
+        self.usage.range = range.min(2);
+        self.fetch_usage();
+    }
+
+    fn fetch_usage(&mut self) {
+        let days = usage_ui::RANGES[self.usage.range.min(2)];
+        self.usage.error = None;
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.usage.report = Some(usage_ui::sample());
+            self.usage_rx = None;
+            return;
+        };
+        self.usage.loading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.usage_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send((days, client.usage_report(days).map_err(|error| error.to_string())));
+        });
     }
 
     fn open_context(&mut self) {
@@ -864,6 +896,22 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    if let Some(rx) = &s.usage_rx {
+        match rx.try_recv() {
+            Ok((days, result)) => {
+                s.usage_rx = None;
+                s.usage.loading = false;
+                if days == usage_ui::RANGES[s.usage.range.min(2)] {
+                    match result {
+                        Ok(report) => s.usage.report = Some(report),
+                        Err(error) => s.usage.error = Some(error),
+                    }
+                }
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
     if let Some(rx) = &s.files_rx {
         match rx.try_recv() {
             Ok((seq, files)) if seq == s.files_request => {
@@ -1155,6 +1203,7 @@ fn main() {
                 s.load_fixture("showcase");
                 s.settings.open = true;
             }),
+            ("usage", |s| s.open_usage()),
             ("settings-agents", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;

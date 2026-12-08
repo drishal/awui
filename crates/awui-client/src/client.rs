@@ -132,6 +132,11 @@ impl Client {
         self.decode(self.execute(api::endpoints::project_file(workspace_id, path), None))
     }
 
+    /// The usage report: totals, per-day bars, harnesses, models and the chats that used the most.
+    pub fn usage_report(&self, days: u32) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::usage_report(days), None))
+    }
+
     /// List projects and sessions, including live status and an approval's `asking` mark.
     pub fn sessions(&self) -> Result<SessionsOverview, ClientError> {
         self.decode(self.execute(api::endpoints::sessions(), None))

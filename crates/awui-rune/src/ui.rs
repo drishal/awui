@@ -61,6 +61,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.settings.open {
         frame = frame.child(crate::settings_ui::dialog(s, cx.window_size()));
     }
+    if s.usage.open {
+        frame = frame.child(crate::usage_ui::dialog(s, cx.window_size()));
+    }
     if s.palette_open {
         frame = frame.child(crate::palette_ui::palette(s, cx.window_size()));
     }

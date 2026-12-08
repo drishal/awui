@@ -108,6 +108,7 @@ pub fn sidebar(s: &State) -> El {
                 .radius(8.0)
                 .center_y()
                 .hover(t.hover())
+                .on_press(|s: &mut State| s.open_usage())
                 .child(icon("usage-glyph", icons::GAUGE, 14.0, t.muted))
                 .child(text("Usage").font(theme::small()).color(t.muted)),
         )

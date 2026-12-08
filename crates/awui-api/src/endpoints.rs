@@ -38,3 +38,5 @@ pub fn close(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, f
 pub fn project_files(workspace_id: &str, query: &str) -> Req { Req::get(format!("/api/workspaces/{}/files", path_segment(workspace_id))).with_query("q", query) }
 /// One project-relative source file; the server resolves and confines the path inside its workspace.
 pub fn project_file(workspace_id: &str, path: &str) -> Req { Req::get(format!("/api/workspaces/{}/file", path_segment(workspace_id))).with_query("path", path) }
+/// Tokens and cost across sessions for the last `days` days (1-90), by day, harness, model and chat.
+pub fn usage_report(days: u32) -> Req { Req::get("/api/usage").with_query("days", days.to_string()) }
