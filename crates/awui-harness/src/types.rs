@@ -347,6 +347,12 @@ pub trait Adapter: Send + Sync {
     fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
         Vec::new()
     }
+    /// The server's own hidden writer sessions stay out of the browser's list. The
+    /// underlying harness transcript is not deleted or rewritten.
+    fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { std::collections::BTreeSet::new() }
+    /// Register an owned hidden session. Implementations that retain recent sessions
+    /// must exclude it from `recent_sessions`, as `hidden_session_ids` states.
+    fn hide_session(&self, _native_id: &str) {}
     /// Whether opening a session replays its conversation over the wire, so a resume can show a
     /// record the server has not read from disk.
     fn replays_on_open(&self) -> bool {

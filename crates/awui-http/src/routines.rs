@@ -640,6 +640,19 @@ impl RoutineRuns {
         }
     }
 
+    pub fn is_hidden(&self, session: &str) -> bool {
+        self.hidden.iter().any(|known| known == session)
+    }
+
+    /// Hide an owned writer/session without touching the harness's own history.
+    pub async fn hide(&mut self, session: &str) -> Result<(), String> {
+        if session.is_empty() {
+            return Ok(());
+        }
+        self.remember(session, 0);
+        self.persist().await.map_err(|error| error.to_string())
+    }
+
     fn remember(&mut self, session: &str, _at: i64) {
         if self.hidden.iter().any(|known| known == session) {
             return;
@@ -650,7 +663,6 @@ impl RoutineRuns {
             self.hidden.drain(..extra);
         }
     }
-
     fn trim(&mut self, routine_id: &str) {
         let indexes: Vec<usize> = self.runs.iter().enumerate().filter(|(_, run)| run.routine_id == routine_id).map(|(index, _)| index).collect();
         if indexes.len() > MAX_RUNS_PER_ROUTINE {

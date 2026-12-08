@@ -90,6 +90,12 @@ struct Inner {
     idempotency: Idempotency,
     session_marks: crate::session_marks::SessionMarks,
     review_threads: crate::review_threads::ReviewThreads,
+    /// Saved review guides: navigation reads only the current PR head.
+    pr_tours: awui_core::pr_tour::PrTours,
+    /// The opt-in, native-session-owned PR watches and their repair records.
+    pr_watches: awui_core::pr_watches::PrWatches,
+    /// Stop the one timer without making the AppState itself a timer-owned strong ref.
+    pr_watch_stop: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     /// Writers a summary handoff asked for, by the source chat's id: a Stop sets the flag
     /// and the waiting request answers 409 handoff_stopped.
     handoff_writers: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
@@ -186,13 +192,15 @@ impl AppState {
             });
         }
         let review_threads = crate::review_threads::ReviewThreads::open(&options.config.state_dir);
+        let pr_tours = awui_core::pr_tour::PrTours::new(options.github.clone());
+        let pr_watches = awui_core::pr_watches::PrWatches::open(options.github.clone(), Some(&options.config.state_dir));
         let terminals = options.terminals.clone();
         let loaded_presets = std::fs::read_to_string(options.config.state_dir.join("agent-presets.json"))
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .and_then(|value| value.get("presets").and_then(serde_json::Value::as_array).cloned())
             .unwrap_or_default();
-        Self {
+        let state = Self {
             inner: Arc::new(Inner {
                 options,
                 terminals,
@@ -207,6 +215,9 @@ impl AppState {
                 idempotency: Idempotency::new(),
                 session_marks,
                 review_threads,
+                pr_tours,
+                pr_watches,
+                pr_watch_stop: std::sync::Mutex::new(None),
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
                 handovers,
@@ -217,7 +228,9 @@ impl AppState {
                 races,
                 presets: std::sync::Mutex::new(loaded_presets),
             }),
-        }
+        };
+        state.ensure_pr_watch_polling();
+        state
     }
 
     /// The build id: a short hash of the served index.html. "dev" when nothing is built.
@@ -239,6 +252,59 @@ impl AppState {
 
     pub fn github(&self) -> &awui_core::github::Runner {
         &self.inner.options.github
+    }
+    pub fn pr_watches(&self) -> &awui_core::pr_watches::PrWatches {
+        &self.inner.pr_watches
+    }
+
+    /// Drive the production poll now, as the unit suite does rather than waiting 30 s.
+    pub async fn tick_pr_watches_once(&self) {
+        self.inner.pr_watches.tick_with(self.workspaces(), |watch, report| async move { deliver_watch(self, &watch, report).await }).await;
+    }
+
+    fn ensure_pr_watch_polling(&self) {
+        if self.inner.pr_watches.list(None).is_empty() {
+            self.stop_pr_watch_polling();
+            return;
+        }
+        let mut stop = match self.inner.pr_watch_stop.lock() {
+            Ok(stop) => stop,
+            Err(_) => return,
+        };
+        if stop.is_some() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let weak = std::sync::Arc::downgrade(&self.inner);
+        handle.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(awui_core::pr_watches::PR_WATCH_INTERVAL_MS)) => {
+                        let Some(inner) = weak.upgrade() else { break };
+                        let state = AppState { inner };
+                        state.tick_pr_watches_once().await;
+                        if state.inner.pr_watches.list(None).is_empty() {
+                            break;
+                        }
+                    }
+                    changed = rx.changed() => {
+                        if changed.is_err() || *rx.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        *stop = Some(tx);
+    }
+
+    fn stop_pr_watch_polling(&self) {
+        if let Ok(mut stop) = self.inner.pr_watch_stop.lock()
+            && let Some(stop) = stop.take()
+        {
+            let _ = stop.send(true);
+        }
     }
 
     pub fn trees(&self) -> &std::sync::Arc<awui_core::worktrees::ManagedWorktrees> { &self.inner.options.trees }
@@ -517,6 +583,10 @@ pub fn build_app(
         .route("/api/workspaces/{id}/logo", get(workspace_logo))
         .route("/api/workspaces/{id}/media", get(workspace_media))
         .route("/api/workspaces/{id}/pr-tour", get(pr_tour))
+        .route("/api/chats/{id}/pr-draft", post(pr_draft))
+        .route("/api/chats/{id}/pr-watches", get(pr_watches))
+        .route("/api/chats/{id}/pr-watch", post(pr_watch).delete(pr_unwatch))
+        .route("/api/workspaces/{id}/pr-repair", post(pr_repair))
         .route("/api/workspaces/{id}/worktrees", get(worktrees).post(create_worktree))
         .route(
             "/api/workspaces/{id}/worktrees/{treeId}",
@@ -2092,10 +2162,11 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_string))
             .collect();
+        let hidden = crate::routines::RoutineRuns::read(state.config().state_dir.as_path());
         for adapter in state.adapters() {
             for session in adapter.recent_sessions(&roots, 200) {
                 let id = format!("{}:{}", adapter.id(), session.native_id);
-                if live.contains(&id) || state.side_chats().owns_session(&id) {
+                if live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&session.native_id) {
                     continue;
                 }
                 // The project is the session's own folder, which is the workspace a person
@@ -5736,6 +5807,8 @@ async fn workspace_media(
     }
 }
 
+/// `GET /api/workspaces/{id}/pr-tour?pr=N&regenerate=false`: the saved guide,
+/// whose head is checked on navigation; only regenerate replaces its diff.
 async fn pr_tour(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -5744,15 +5817,277 @@ async fn pr_tour(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = workspace_of(&state, &id).await {
-        return response;
+    let workspace = match workspace_of(&state, &id).await {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
+    };
+    let Some(pr) = query_param(&req, "pr").and_then(|value| value.parse::<u32>().ok()).filter(|pr| (1..=99_999).contains(pr)) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "pr: a pull request number is required", None);
+    };
+    let regenerate = match query_param(&req, "regenerate").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "regenerate: expected true or false", None),
+    };
+    match state.inner.pr_tours.read(&workspace, pr, regenerate).await {
+        Ok(guide) => Json(guide).into_response(),
+        Err(error) => error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.code, &error.message, None),
     }
-    error_response(
-        StatusCode::BAD_REQUEST,
-        "invalid_request",
-        "pr: a pull request number is required",
-        None,
-    )
+}
+
+
+fn pr_field(body: &Value, name: &str, max: usize) -> Option<String> {
+    body.get(name).and_then(Value::as_str).filter(|text| !text.is_empty() && text.encode_utf16().count() <= max).map(str::to_string)
+}
+
+fn watch_refusal(error: awui_core::pr_shared::Error) -> Response {
+    error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.code, &error.message, None)
+}
+
+async fn pr_watches(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let Some(chat) = state.chats().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None);
+    };
+    Json(json!({ "watches": state.inner.pr_watches.list(chat.session_id().as_deref()) })).into_response()
+}
+
+async fn pr_watch(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let Some(chat) = state.chats().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None);
+    };
+    let body = match object_body(req, 8 * 1024).await { Ok(body) => body, Err(response) => return response };
+    let Some(url) = pr_field(&body, "url", 2048) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "url: a GitHub pull-request HTTPS URL is required", None);
+    };
+    let snapshot = match awui_core::pr_watches::read_pr_snapshot(state.github(), &chat.workspace, &url).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => return watch_refusal(error),
+    };
+    match state.inner.pr_watches.add(&chat.workspace, &chat.harness_id, chat.session_id().as_deref(), snapshot).await {
+        Ok(watch) => {
+            state.ensure_pr_watch_polling();
+            (StatusCode::CREATED, Json(json!({ "watch": watch }))).into_response()
+        }
+        Err(error) => watch_refusal(error),
+    }
+}
+
+async fn pr_unwatch(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let Some(chat) = state.chats().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None);
+    };
+    let Some(session) = chat.session_id() else {
+        return error_response(StatusCode::NOT_FOUND, "no_watch", "This chat has no session bound to a watch", None);
+    };
+    let body = match object_body(req, 8 * 1024).await { Ok(body) => body, Err(response) => return response };
+    let Some(url) = pr_field(&body, "url", 2048) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "url: a GitHub pull-request HTTPS URL is required", None);
+    };
+    if awui_core::pr_watches::url_number(&url).is_none() {
+        return error_response(StatusCode::BAD_REQUEST, "bad_pr", "Use an HTTPS GitHub pull-request URL that ends in /pull/<number>", None);
+    }
+    match state.inner.pr_watches.remove(&session, &url).await {
+        Ok(removed) => {
+            state.ensure_pr_watch_polling();
+            Json(json!({ "removed": removed })).into_response()
+        }
+        Err(error) => watch_refusal(error),
+    }
+}
+
+/// `POST /api/workspaces/{id}/pr-repair`: a new chat with the failing checks and
+/// their quoted logs. Nothing is pushed and no existing chat's session is changed.
+async fn pr_repair(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let ws = match workspace_of(&state, &id).await { Ok(ws) => ws, Err(response) => return response };
+    let body = match object_body(req, 8 * 1024).await { Ok(body) => body, Err(response) => return response };
+    let Some(url) = pr_field(&body, "url", 2048) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "url: a GitHub pull-request HTTPS URL is required", None);
+    };
+    let snapshot = match awui_core::pr_watches::read_pr_snapshot(state.github(), &ws, &url).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => return watch_refusal(error),
+    };
+    let failed: Vec<_> = snapshot.checks.iter().filter(|check| awui_core::pr_watches::failure(&check.state)).cloned().collect();
+    if failed.is_empty() {
+        return error_response(StatusCode::CONFLICT, "no_repair", "This PR has no reported failing checks right now", None);
+    }
+    let Some(harness_id) = body.get("harnessId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.encode_utf16().count() <= 64) else {
+        return error_response(StatusCode::BAD_REQUEST, "unsupported", "A repair chat must name its owning chat's harness", None);
+    };
+    let Some(adapter) = state.adapter_for(harness_id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
+    };
+    let Some(status) = state.harnesses().iter().find(|status| status.id == harness_id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
+    };
+    if !status.available {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", &format!("{} is unavailable{}", adapter.display_name(), status.reason.as_ref().map(|reason| format!(": {reason}")).unwrap_or_default()), None);
+    }
+    let chat = state.chats().create(adapter.as_ref(), ws.clone());
+    let mut logs = Vec::new();
+    for check in &failed {
+        let Some(run_id) = snapshot.failing_runs.iter().find(|run| run.name == check.name).and_then(|run| run.run_id.as_deref()) else { continue };
+        match state.github().run_log(&ws, run_id).await {
+            Ok(log) => logs.push(format!("{}\n{}", check.name, awui_core::pr_watches::clip_repair_log(&log))),
+            Err(_) => {
+                state.chats().remove(&chat.chat_id);
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error", None);
+            }
+        }
+    }
+    let evidence = if !logs.is_empty() {
+        logs.join("\n\n")
+    } else if !snapshot.review_excerpts.is_empty() {
+        snapshot.review_excerpts.join("\n")
+    } else {
+        "No log was available for these failing checks.".to_string()
+    };
+    let prompt = awui_core::pr_watches::repair_prompt(&snapshot.title, &snapshot.url, &failed, &evidence);
+    chat.send_as(&prompt, Some("agent"));
+    if !snapshot.failing_runs.is_empty()
+        && let Some(session) = chat.session_id()
+        && let Err(error) = state.inner.pr_watches.record_repair(&session, &chat.chat_id, &snapshot.url).await
+    {
+        return watch_refusal(error);
+    }
+    (StatusCode::CREATED, Json(json!({ "chat": chat.snapshot() }))).into_response()
+}
+
+async fn deliver_watch(state: &AppState, watch: &awui_core::pr_watches::PrWatch, report: String) -> Result<(), awui_core::pr_shared::Error> {
+    let native = watch.native_id.strip_prefix(&format!("{}:", watch.harness_id)).unwrap_or(&watch.native_id);
+    let mut chat = state.chats().list().into_iter().find(|chat| chat.session_id().as_deref() == Some(watch.native_id.as_str()));
+    if chat.is_none() {
+        let ws = state.workspaces().get(&watch.workspace_id).await.map_err(|error| awui_core::pr_shared::Error::new(error.status, error.code, error.message))?;
+        let adapter = state.adapter_for(&watch.harness_id).ok_or_else(|| awui_core::pr_shared::Error::new(404, "unknown_harness", "Unknown harness"))?;
+        let history = adapter.history(std::path::Path::new(&ws.path), native);
+        if history.is_empty() && !adapter.replays_on_open() {
+            return Err(awui_core::pr_shared::Error::new(404, "session_not_found", "This watched session is no longer available"));
+        }
+        chat = Some(state.chats().create_with(adapter.as_ref(), ws, Some(native), history));
+    }
+    let chat = chat.ok_or_else(|| awui_core::pr_shared::Error::new(404, "session_not_found", "This watched session is no longer available"))?;
+    if chat.status() == awui_harness::chats::Status::Running {
+        let supports_steer = chat.snapshot()["capabilities"]["supportsSteer"].as_bool() == Some(true);
+        let supports_follow_up = chat.snapshot()["capabilities"]["supportsFollowUp"].as_bool() == Some(true);
+        let mode = if supports_steer { Some("steer") } else if supports_follow_up { Some("followUp") } else { None };
+        let Some(mode) = mode else {
+            return Err(awui_core::pr_shared::Error::new(409, "chat_busy", "The owner chat has no queue: retain the activity for a later poll"));
+        };
+        chat.send_mode(&report, mode).map_err(|(status, code)| awui_core::pr_shared::Error::new(status, code, "The owner chat refused the activity"))?;
+    } else {
+        chat.send_as(&report, Some("agent"));
+    }
+    Ok(())
+}
+/// `POST /api/chats/{id}/pr-draft { base }`: collect the branch's evidence before
+/// a hidden writer. No writer runs on a harness without read-only opening.
+async fn pr_draft(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    req: Request,
+) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
+        return refusal;
+    }
+    let Some(chat) = state.chats().get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "chat_not_found", "No such chat", None);
+    };
+    if chat.side_id().is_some() {
+        return error_response(StatusCode::FORBIDDEN, "board_owned", "Draft a pull request from an ordinary chat", None);
+    }
+    let body = match object_body(req, 8 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Some(base) = body.get("base").and_then(Value::as_str).map(str::trim).filter(|base| {
+        !base.is_empty() && base.encode_utf16().count() <= 120
+            && base.bytes().all(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\'))
+    }) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "base: a valid branch name is required", None);
+    };
+    let Some(adapter) = state.adapter_for(&chat.harness_id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
+    };
+    if !adapter.capabilities().supports_read_only_open {
+        return error_response(StatusCode::CONFLICT, "writer_unavailable", &format!("{} cannot write a pull request read-only", adapter.display_name()), None);
+    }
+    let conversation = awui_core::pr_writer::conversation_notes(&chat.snapshot()["items"].as_array().cloned().unwrap_or_default());
+    let context = awui_core::pr_writer::gather_pr_context(state.github(), &chat.workspace, base, conversation).await;
+    if context.base.is_none() && context.uncommitted.is_none() && context.conversation.is_none() {
+        return error_response(StatusCode::CONFLICT, "nothing_to_describe", &format!("No branch called {base} was found, and there is nothing else to describe"), None);
+    }
+    let prompt = awui_core::pr_writer::pr_writer_prompt(&context);
+    match run_pr_writer(&state, &chat, adapter.as_ref(), &prompt).await {
+        Ok((draft, model)) => Json(json!({
+            "title": draft.title,
+            "body": draft.body,
+            "writer": { "harness": adapter.id(), "harnessName": harness_display_name(adapter.id()), "model": model },
+            "base": context.base,
+            "diffCut": context.diff_cut,
+        })).into_response(),
+        Err((code, message)) => error_response(StatusCode::BAD_GATEWAY, code, &message, None),
+    }
+}
+
+/// One unattended answer, removed from the registry on every terminal path.
+async fn run_pr_writer(
+    state: &AppState,
+    source: &Arc<Chat>,
+    adapter: &dyn awui_harness::types::Adapter,
+    prompt: &str,
+) -> Result<(awui_core::pr_writer::PrDraft, Option<String>), (&'static str, String)> {
+    let writer = state.chats().create(adapter, source.workspace.clone());
+    writer.hide();
+    if let Some(native_id) = writer.session_id().and_then(|session| session.strip_prefix(&format!("{}:", adapter.id())).map(str::to_string)) {
+        adapter.hide_session(&native_id);
+        let mut runs = crate::routines::RoutineRuns::open(state.config().state_dir.as_path()).await;
+        let _ = runs.hide(&format!("{}:{native_id}", adapter.id())).await;
+    }
+    writer.rename(&format!("Pull request description · {}", source.workspace.name));
+    if let Some(model) = source.config_json().get("model").and_then(Value::as_str) {
+        let _ = writer.set_config(&json!({ "model": model }));
+    }
+    writer.send_as(prompt, Some("agent"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let result = loop {
+        if !writer.pending_requests().is_empty() {
+            writer.abort();
+            break Err(("writer_failed", format!("{} stopped to ask a question", adapter.display_name())));
+        }
+        if matches!(writer.status(), awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error | awui_harness::chats::Status::Disposed) {
+            let items = writer.items();
+            let answer = items.iter().rev().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"));
+            let error = answer.and_then(|item| item.get("error").and_then(Value::as_str));
+            let text = answer.and_then(|item| item.get("text").and_then(Value::as_str)).unwrap_or("");
+            if let Some(error) = error {
+                break Err(("writer_failed", format!("{} failed to write it: {}", adapter.display_name(), awui_core::pr_shared::prefix(error.lines().next().unwrap_or(""), 120))));
+            }
+            let Some(draft) = awui_core::pr_writer::parse_pr_draft(text) else {
+                break Err(("writer_failed", format!("{} did not answer with a title and a description", adapter.display_name())));
+            };
+            break Ok((draft, writer.config_json().get("model").and_then(Value::as_str).map(str::to_string)));
+        }
+        if std::time::Instant::now() > deadline {
+            writer.abort();
+            break Err(("writer_failed", format!("{} did not finish within 120 s", adapter.display_name())));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    writer.dispose("Pull request draft written");
+    state.chats().remove(&writer.chat_id);
+    result
 }
 
 /// `POST /api/workspaces/{id}/worktrees { name, base? }`: a managed checkout under

@@ -51,6 +51,8 @@ pub struct FakeAdapter {
     /// Each session's folder and last activity, so a closed chat is still a session the list can
     /// resume (the reference fake keeps its sessions the same way).
     meta: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, i64)>>>,
+    /// Hidden writer/routine IDs, not a second transcript: its session history stays intact.
+    hidden_sessions: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl Default for FakeAdapter {
@@ -60,6 +62,7 @@ impl Default for FakeAdapter {
             display_name: "Fake".to_string(),
             sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
         }
     }
 }
@@ -87,6 +90,7 @@ impl FakeAdapter {
             display_name: display_name.unwrap_or("Fake").to_string(),
             sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
         }
     }
 
@@ -108,6 +112,15 @@ impl FakeAdapter {
 
     /// Open a chat: the session id exists before the first prompt, as it does for a
     /// harness that assigns one at launch.
+    /// Register this hidden native session before its transcript is retained.
+    pub fn hide_session(&self, native_id: &str) {
+        if let Ok(mut hidden) = self.hidden_sessions.lock() {
+            if hidden.len() >= 500 {
+                let _ = hidden.pop_first();
+            }
+            hidden.insert(native_id.to_string());
+        }
+    }
     pub fn open(&self, resume: Option<&str>) -> (FakeChat, mpsc::UnboundedReceiver<HarnessEvent>) {
         let native_id = resume.map(str::to_string).unwrap_or_else(new_session_id);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -317,6 +330,14 @@ impl Adapter for FakeAdapter {
     }
     fn status(&self) -> HarnessStatus {
         FakeAdapter::status(self)
+    }
+
+    fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> {
+        self.hidden_sessions.lock().map(|hidden| hidden.clone()).unwrap_or_default()
+    }
+
+    fn hide_session(&self, native_id: &str) {
+        FakeAdapter::hide_session(self, native_id);
     }
     /// What this session has said, so a restart of it reads the conversation back instead of an
     /// empty chat. The reference's fake keeps `this.sessions` for the same reason.
@@ -717,6 +738,24 @@ impl FakeChat {
                     error: None,
                     usage: None,
                 });
+                send(HarnessEvent::Settled);
+                return;
+            }
+            // The pull-request writer gets branch text and the conversation as data.
+            // Its success, failure and off-shape scripts match the reference's stand-in.
+            if text.starts_with("You are writing a pull request description.") {
+                send(HarnessEvent::AssistantStart { model: Some(model_name.clone()) });
+                let (answer, error) = if text.split_whitespace().any(|word| word.eq_ignore_ascii_case("prfail")) {
+                    (String::new(), Some("The fake PR writer failed".to_string()))
+                } else if text.split_whitespace().any(|word| word.eq_ignore_ascii_case("prshape")) {
+                    ("Here is a nice pull request for you.".to_string(), None)
+                } else {
+                    let branch = text.split("The branch ").nth(1).and_then(|rest| rest.split_whitespace().next()).unwrap_or("this branch");
+                    let stat = text.split("Files changed:\n<<<\n").nth(1).and_then(|rest| rest.split("\n>>>").next()).unwrap_or("");
+                    let files = stat.lines().filter(|line| line.contains('|')).count();
+                    (format!("TITLE: Describe the work on {branch}\nBODY:\nFake writer ({model_name}) read {files} changed file{}.\n\n## Changes\n\n- What the diff shows.\n\n## Testing\n\n- How it was checked.", if files == 1 { "" } else { "s" }), None)
+                };
+                send(HarnessEvent::AssistantEnd { text: answer, thinking: String::new(), error, usage: None });
                 send(HarnessEvent::Settled);
                 return;
             }

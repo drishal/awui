@@ -234,6 +234,10 @@ impl Runner {
         };
         Ok(parse_checks(&raw))
     }
+    /// A failing workflow run's real log, bounded by the ordinary gh process cap.
+    pub async fn run_log(&self, ws: &WorkspaceInfo, run_id: &str) -> Result<String, crate::git::Error> {
+        self.gh(Path::new(&ws.path), &["run", "view", run_id, "--log-failed"]).await
+    }
 }
 
 fn non_empty(output: String) -> Option<String> {

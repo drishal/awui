@@ -72,7 +72,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chats/{id}/accounts", get(chat_empty_accounts))
         .route("/api/chats/{id}/branches", get(chat_empty_branches))
         .route("/api/chats/{id}/plans", get(chat_empty_plans))
-        .route("/api/chats/{id}/pr-watches", get(chat_empty_watches))
         .route("/api/chats/{id}/second-opinion", get(chat_empty_opinion))
         .route("/api/chats/{id}/html-render/{renderId}", get(chat_render_page))
         .route("/api/chats/{id}/rotate", post(chat_rotate))
@@ -510,17 +509,6 @@ async fn chat_empty_plans(
     empty_chat_read(&state, &id, json!({ "plan": null }))
 }
 
-/// `GET /api/chats/{id}/pr-watches`: the pull requests this chat is watching.
-async fn chat_empty_watches(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    empty_chat_read(&state, &id, json!({ "watches": [] }))
-}
 
 
 /// `GET /api/chats/{id}/second-opinion`: the other harness this chat asked.
