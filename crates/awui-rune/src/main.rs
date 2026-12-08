@@ -18,6 +18,7 @@ mod compare_ui;
 mod race_ui;
 mod desktop;
 mod ripple;
+mod instances_ui;
 mod launch_ui;
 mod settings_ui;
 mod shortcuts_ui;
@@ -794,7 +795,7 @@ impl State {
     fn save_settings(&mut self) {
         let st = &mut self.settings;
         let Some(draft) = st.draft.as_ref() else { return };
-        if st.saving || !st.dirty() || launch_ui::first_issue(&st.launches).is_some() {
+        if st.saving || !st.dirty() || st.issue().is_some() {
             return;
         }
         let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
@@ -802,6 +803,10 @@ impl State {
             return;
         };
         let mut patch = draft.patch();
+        // Instances before launches, as the web sends them: the server applies them first, so a new one's folder lands in its own entry.
+        if let Some(instances) = st.instances_patch() {
+            patch["harnessInstances"] = instances;
+        }
         let launches = launch_ui::patches(&st.launches);
         if !launches.is_empty() {
             patch["harnessLaunch"] = serde_json::Value::Array(launches);
@@ -2419,6 +2424,16 @@ fn main() {
                 if let Some(l) = s.settings.launches.iter_mut().find(|l| l.saved.id == "claude") {
                     l.env.push(launch_ui::EnvEdit { name: rune::TextEdit::new("ANTHROPIC_BASE_URL"), value: rune::TextEdit::new("http://127.0.0.1:8080"), stored: false });
                 }
+            }),
+            ("settings-instances", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 2;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+                s.settings.add.base = Some("codex".into());
+                s.settings.add.name = rune::TextEdit::new("Codex (home)");
+                s.settings.add.folder = rune::TextEdit::new("~/.codex-home");
             }),
             ("settings-network", |s| {
                 s.load_fixture("showcase");

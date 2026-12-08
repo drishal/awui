@@ -58,6 +58,9 @@ pub struct SettingsState {
     pub launches: Vec<crate::launch_ui::LaunchEdit>,
     /// The harness whose launch editor is open under its row.
     pub launch_open: Option<String>,
+    /// config.yml's instances as typed, and the form that adds one.
+    pub instances: Vec<crate::instances_ui::InstanceEdit>,
+    pub add: crate::instances_ui::AddForm,
     /// A buffer for a keystroke that arrives after its field went away.
     pub spare: TextEdit,
     /// The tool-card Test: running, and its last answer (or why it could not ask).
@@ -135,11 +138,24 @@ impl SettingsState {
     pub fn reseed(&mut self) {
         self.fields = self.draft.as_ref().map(Fields::of).unwrap_or_default();
         self.launches = self.draft.as_ref().map(|d| crate::launch_ui::seed(&d.view().server.values.harness_launch)).unwrap_or_default();
+        self.instances = self.draft.as_ref().map(|d| crate::instances_ui::seed(&d.view().server.values.harness_instances)).unwrap_or_default();
+        self.add = Default::default();
+    }
+
+    /// `harnessInstances` for Save, when the list changed.
+    pub fn instances_patch(&self) -> Option<serde_json::Value> {
+        let saved = self.draft.as_ref().map(|d| d.view().server.values.harness_instances).unwrap_or_default();
+        crate::instances_ui::patch(&self.instances, &saved)
+    }
+
+    /// The first reason Save must wait: an instance or a launch that cannot be saved.
+    pub fn issue(&self) -> Option<String> {
+        crate::instances_ui::issue(&self.instances).or_else(|| crate::launch_ui::first_issue(&self.launches))
     }
 
     /// Whether Save has anything to send: the draft's own keys, a typed credential, or a launch.
     pub fn dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(SettingsDraft::dirty) || !self.secrets().is_empty() || self.launches.iter().any(crate::launch_ui::LaunchEdit::changed)
+        self.draft.as_ref().is_some_and(SettingsDraft::dirty) || !self.secrets().is_empty() || self.launches.iter().any(crate::launch_ui::LaunchEdit::changed) || self.instances_patch().is_some()
     }
 
     /// The credentials typed since the last read, as the patch names them (the web's `normalizerJevApiKey` and kin).
@@ -161,7 +177,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, spare: TextEdit::default(), probing: false, probe: None }
+        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
     }
 }
 
@@ -197,6 +213,7 @@ pub fn sample_draft() -> SettingsDraft {
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
             "harnessOrder": [], "harnessesOff": [], "harnessCheckMinutes": 0,
+            "harnessInstances": [{"id": "claude-work", "of": "claude", "name": "Claude (work)"}],
             "harnessLaunch": [
                 {"id": "pi", "command": "", "args": [], "envNames": [], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
                 {"id": "claude", "command": "~/.local/bin/claude", "args": ["--verbose"], "envNames": ["CLAUDE_CONFIG_DIR"], "commandFromEnv": null, "takesArgs": true, "takesEnv": true},
@@ -463,12 +480,10 @@ fn section(s: &State) -> El {
             ]
         }
         "agents" => {
-            let n = view.harnesses.len();
             let editable = view.server.launch_editable.unwrap_or(view.editable);
             view.harnesses
                 .iter()
-                .enumerate()
-                .map(|(i, h)| {
+                .map(|h| {
                     let id = h.id.clone();
                     // A harness the server did not find can still be switched, but its line says why it will not start.
                     let switch = draft_switch(s, h.enabled, &h.name, move |d, on| {
@@ -490,8 +505,16 @@ fn section(s: &State) -> El {
                     if let (true, Some(li)) = (open, launch) {
                         body = body.child(crate::launch_ui::editor(s, li, &h.name, editable));
                     }
-                    ruled(t, format!("agent-{}", h.id), body, i + 1 == n)
+                    ruled(t, format!("agent-{}", h.id), body, false)
                 })
+                .chain(std::iter::once(stack_row(
+                    t,
+                    "instances-row".into(),
+                    "Instances",
+                    "An agent started again under a name of its own, on a folder of its own: a second Claude Code account, a Codex with another home. Its sessions and sign-in live in that folder; once running, its gear above sets the rest of its launch. Applies after a restart.",
+                    crate::instances_ui::editor(s, editable),
+                    true,
+                )))
                 .collect()
         }
         "tools" => {
@@ -799,7 +822,7 @@ fn save_bar(s: &State) -> El {
     let t = &s.theme;
     let st = &s.settings;
     let dirty = st.dirty();
-    let blocked = crate::launch_ui::first_issue(&st.launches);
+    let blocked = st.issue();
     let (words, tint) = if let Some(refusal) = &st.refusal {
         (refusal.clone(), t.danger)
     } else if let Some(issue) = &blocked {
