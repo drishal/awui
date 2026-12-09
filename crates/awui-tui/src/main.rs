@@ -11,6 +11,7 @@ mod find;
 mod input;
 mod diff_words;
 mod git_pane;
+mod github_pane;
 mod review;
 mod palette;
 mod sidebar_nav;

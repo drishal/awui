@@ -174,12 +174,17 @@ pub fn view(app: &App) -> WorkView {
 }
 
 #[cfg(test)]
+pub fn screen_text(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x,y)).unwrap().symbol()).collect()).collect::<Vec<String>>().join("\n")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn renders_status_and_a_local_diff_workspace() {
         let status: GitStatus = serde_json::from_value(serde_json::json!({"branch":"main","counts":{"staged":0,"changed":0,"untracked":1,"conflicts":0},"files":[{"path":"new.rs","staged":null,"unstaged":"untracked"}]})).unwrap();
-        let message = crate::config::Draft::default();
         let mut app = App::recorded(serde_json::json!({}));
         app.work_pane = Some(crate::app::WorkPane::Git(State { status: Some(status), cursor: 1, ..Default::default() }));
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
@@ -196,9 +201,5 @@ mod tests {
         if let Some(crate::app::WorkPane::Git(state)) = &mut app.work_pane { state.message = Some(message); }
         terminal.draw(|frame| crate::view::draw(frame, &mut app)).unwrap();
         assert!(screen_text(&terminal).contains("Write a commit message"));
-    }
-    pub fn screen_text(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
-        let buffer = terminal.backend().buffer();
-        (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x,y)).unwrap().symbol()).collect()).collect::<Vec<String>>().join("\n")
     }
 }

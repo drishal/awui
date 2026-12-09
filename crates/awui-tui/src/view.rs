@@ -82,6 +82,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let view = match &app.work_pane {
             Some(crate::app::WorkPane::Review(_)) => crate::review::view(app),
             Some(crate::app::WorkPane::Git(_)) => crate::git_pane::view(app),
+            Some(crate::app::WorkPane::Github(_)) => crate::github_pane::view(app),
             None => return,
         };
         let block = pane(&view.title, &app.theme, true);

@@ -64,7 +64,7 @@ fn rank(entries: &[Entry], query: &str) -> Vec<Entry> {
 pub const LEADER_KEYS: &[(&str, &str)] = &[
     ("b", "side panel"), ("s", "browse sessions"), ("r", "+history"), ("i", "info tab"),
     ("n", "new chat"), ("a", "new tab"), ("]", "next tab"), ("[", "previous tab"), ("w", "close tab"),
-    ("m", "+model"), ("o", "reasoning"), ("t", "+thinking"), ("h", "+harness"), ("c", "compact context"),
+    ("m", "+model"), ("o", "reasoning"), ("t", "+thinking"), ("h", "+harness"), ("H", "GitHub"), ("c", "compact context"),
     ("z", "restore undone files"), ("d", "review changes"), ("j", "delegated work"), ("k", "agents dashboard"),
     ("T", "team: bots, threads"), ("p", "active work panel"), ("u", "git panel"), ("x", "run a command"),
     ("f", "compact or full"), ("e", "show all work"), ("v", "keybinds"), ("g", "glass mode"),
@@ -82,6 +82,7 @@ pub fn leader_action(key: char) -> PaletteAction {
         'o' => PaletteAction::Unavailable("Reasoning visibility is not in this Rust client yet"),
         't' => PaletteAction::Picker(PickerKind::Effort),
         'h' => PaletteAction::Unavailable("Choose a harness with Ctrl+K, then Harness"),
+        'H' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Github),
         'c' => PaletteAction::Compact,
         'z' => PaletteAction::PutBack, 'j' => PaletteAction::Delegated, 'k' => PaletteAction::Board, 'T' => PaletteAction::Team,
         'd' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Review),
@@ -155,7 +156,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "delegated", "Delegated work: workers, runs and jobs", "C-x j cancel", PaletteAction::Delegated, (!has_chat).then(|| "Open a chat first".into()));
     unsupported(&mut items, "active-work", "Active work", "C-x p", has_chat);
     if has_chat { command(&mut items, "git", "Git", "C-x u", PaletteAction::WorkPane(crate::app::WorkPaneKind::Git), None); }
-    unsupported(&mut items, "github", "GitHub", "pull request, checks, stack", true);
+    command(&mut items, "github", "GitHub", "C-x H · pull request and checks", PaletteAction::WorkPane(crate::app::WorkPaneKind::Github), None);
     unsupported(&mut items, "run", "Run a command from the answer…", "C-x x", has_chat);
     unsupported(&mut items, "quote", "Quote the selection into the message", "M-q", has_chat);
     if app.undo_receipt.is_some() { command(&mut items, "put-back", "Put the undone files back", "C-x z", PaletteAction::PutBack, None); }
@@ -305,6 +306,15 @@ mod tests {
         assert_eq!(leader_bindings().len(), LEADER_KEYS.len());
         use crate::input::{Focus, KeyState, decide};
         assert_eq!(decide(KeyState { focus: Focus::Composer, ..Default::default() }, "d", Some('d'), false, false).action, crate::input::Action::Character('d'));
+    }
+
+    #[test]
+    fn github_is_reachable_only_by_leader_or_command_palette() {
+        let app = crate::app::App::recorded(serde_json::json!({}));
+        assert!(catalogue(&app).iter().any(|entry| entry.item.id == "github" && entry.action == PaletteAction::WorkPane(crate::app::WorkPaneKind::Github)));
+        assert_eq!(leader_action('H'), PaletteAction::WorkPane(crate::app::WorkPaneKind::Github));
+        assert_eq!(crate::input::display_key("H"), "C-x H");
+        assert!(!crate::input::bindings().iter().any(|binding| binding.key == "H" && binding.action != crate::input::Action::Leader('H')));
     }
 
     #[test]

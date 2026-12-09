@@ -155,6 +155,7 @@ dependencies = [
 name = "awui-http"
 version = "0.1.0"
 dependencies = [
+ "awui-api",
  "awui-core",
  "awui-harness",
  "awui-view",

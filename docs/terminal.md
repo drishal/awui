@@ -135,6 +135,13 @@ staged work. **d** opens the selected file's staged, unstaged, or untracked diff
 refreshes and **Esc/q** closes. Repository mutations go through the server; no local
 credentials or direct git commands run in the terminal process.
 
+**GitHub** (**C-x H**, or the palette) shows server-confirmed branch facts, the current pull
+request, and reported checks with their tally and failing names. **p** explicitly pushes
+the current branch through its existing route. **n** opens the new-PR form; Enter moves
+through title, target branch and description, then creates the pull request. **r** refreshes
+and **Esc** cancels the form or closes the pane. The terminal never sends credentials or
+starts its own GitHub process. Reading status does not push, create or merge anything.
+
 **--vim** selects NORMAL-first vim keys and **--no-vim** leaves them off. The choice is
 also read from `ATUI_KEYBINDS=vim`, `ATUI_VIM=1`, or the keybind setting in atui's
 `atui.json`; a switch here updates that preference. NORMAL draws the mode under the
