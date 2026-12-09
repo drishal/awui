@@ -74,7 +74,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         };
         let block = pane(&view.title, &app.theme, true);
         let inner = block.inner(areas.chat);
-        frame.render_widget(Clear, areas.chat);
+        crate::frame::overlay(frame, areas.chat, app.theme.background);
         frame.render_widget(block, areas.chat);
         frame.render_widget(Paragraph::new(view.rows).wrap(Wrap { trim: true }), Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) });
         frame.render_widget(Paragraph::new(clip(&view.footer, inner.width.saturating_sub(1) as usize)).style(style(&app.theme, Role::Muted, false)), Rect { x: inner.x, y: inner.bottom().saturating_sub(1), width: inner.width, height: 1 });

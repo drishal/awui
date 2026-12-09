@@ -74,7 +74,7 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
 
 /// Size the app before delivering keys, exactly as the event loop's first draw.
 pub fn prepare(app: &mut App, cols: u16, rows: u16) -> Result<(), String> {
-    if cols >= 120 && app.tabs.tabs.len() == 1 {
+    if cols >= 100 && app.tabs.tabs.len() < 2 {
         let Some(current) = app.session.as_ref().map(|session| (session.chat_id.clone(), session.value.clone())) else { return draw(app, cols, rows).map(|_| ()) };
         let mut other = current.1.clone();
         other["chatId"] = json!("other");
@@ -223,12 +223,12 @@ mod tests {
     #[test]
     fn a_known_fixture_frame_dumps_every_cell_and_style() {
         let mut app = app(Scene::Plain, false).expect("recorded app");
-        let terminal = draw(&mut app, 100, 40).expect("draw fixture");
+        let terminal = draw(&mut app, 160, 48).expect("draw fixture");
         let document = frame(&terminal);
-        assert_eq!((document["cols"].as_u64(), document["rows"].as_u64()), (Some(100), Some(40)));
+        assert_eq!((document["cols"].as_u64(), document["rows"].as_u64()), (Some(160), Some(48)));
         let rows = document["cells"].as_array().expect("rows");
-        assert_eq!(rows.len(), 40);
-        assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 100)));
+        assert_eq!(rows.len(), 48);
+        assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 160)));
         let tab_dot = rows.first().and_then(|row| row.as_array()).into_iter().flatten().find(|cell| cell["symbol"] == "●").expect("active tab dot");
         assert_eq!(tab_dot["style"]["fg"], json!("#4ed17e"));
         assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#171a20"));

@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(theme.colour(Role::Danger), theme.text);
         assert_eq!(hex("#12xy00"), None);
         assert_eq!(hex("red"), None);
-        assert_eq!(theme.surface_for(Role::SurfaceText), Some(Color::Reset));
+        assert_eq!(theme.surface_for(Role::SurfaceText), Some(Color::Rgb(32, 32, 32)));
         assert_eq!(theme.surface_for(Role::Text), None);
     }
 
