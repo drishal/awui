@@ -140,3 +140,23 @@ async fn returned_session_row_carries_the_agent_status() {
     assert_ne!(row["lineage"]["parentChatId"],Value::Null);
     assert_eq!(row["agentStatus"]["state"],"review");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn session_order_survives_a_new_app_over_the_same_state_folder() {
+    let t=Temporary::new();let(router,state)=fixture(&t).await;let server=serve(router).await;
+    let parent=chat(&server,&t).await;
+    let order=json!({"harnessId":"fake","workspaceId":parent["workspace"]["id"],"ids":[parent["sessionId"].clone()]});
+    let(code,_)=http(&server.base,"POST","/api/sessions/order",Some(order)).await;
+    assert!(code.starts_with("HTTP/1.1 200"),"{code}");
+    let key=format!("fake:{}",parent["workspace"]["id"].as_str().unwrap());
+    assert_eq!(state.session_orders()[&key],json!([parent["sessionId"]]));
+    // Preserve the harness's stored sessions independently of the AppState instance.
+    let adapter=FakeAdapter::default();let _=adapter;
+    drop(server);
+    let config_root=t.0.join("state");
+    assert!(serde_json::from_str::<Value>(&std::fs::read_to_string(config_root.join("session-order.json")).unwrap()).is_ok());
+    let(recreated_router,_)=fixture(&t).await;
+    let recreated=serve(recreated_router).await;
+    let(_,overview)=http(&recreated.base,"GET","/api/sessions",None).await;
+    assert_eq!(overview["orders"][&key],json!([parent["sessionId"]]),"{overview}");
+}

@@ -106,7 +106,7 @@ struct Inner {
     /// and the waiting request answers 409 handoff_stopped.
     handoff_writers: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
     /// Hand-made session orders, by `harnessId:workspaceId`: the sidebar's Move up/down.
-    session_orders: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    session_orders: crate::session_order::SessionOrders,
     /// Sessions handed to a terminal, by the namespaced session id: the resume lock.
     handovers: crate::handover::Handovers,
     /// Projects' icon picks, and what each folder holds (project_icons.rs).
@@ -147,6 +147,7 @@ impl AppState {
         boards: Board,
         prompts: SavedPrompts,
     ) -> Self {
+        let state_dir = options.config.state_dir.clone();
         let security = Arc::new(Security::new(SecurityOptions {
             port: options.config.port,
             allowed_hosts: options.config.allowed_hosts.clone(),
@@ -255,7 +256,7 @@ impl AppState {
                 pr_watch_stop: std::sync::Mutex::new(None),
 
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
-                session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
+                session_orders: crate::session_order::SessionOrders::open(&state_dir),
                 handovers,
                 project_icons,
                 side_chats,
@@ -508,13 +509,7 @@ impl AppState {
 
     /// The hand-made session orders, as `GET /api/sessions` reports them.
     pub fn session_orders(&self) -> serde_json::Value {
-        serde_json::Value::Object(
-            self.inner
-                .session_orders
-                .lock()
-                .map(|orders| orders.iter().map(|(key, ids)| (key.clone(), json!(ids))).collect())
-                .unwrap_or_default(),
-        )
+        self.inner.session_orders.all()
     }
 
     pub fn terminals(&self) -> &Arc<Terminals> {
@@ -1999,17 +1994,7 @@ async fn set_session_order(State(state): State<AppState>, req: Request) -> Respo
         }
     }
     ids.truncate(500);
-    if let Ok(mut orders) = state.inner.session_orders.lock() {
-        let key = format!("{harness}:{workspace}");
-        orders.remove(&key);
-        if !ids.is_empty() {
-            orders.insert(key, ids.clone());
-        }
-        while orders.len() > 300 {
-            let Some(oldest) = orders.keys().next().cloned() else { break };
-            orders.remove(&oldest);
-        }
-    }
+    state.inner.session_orders.set(harness,workspace,&ids);
     Json(json!({ "ids": ids })).into_response()
 }
 
