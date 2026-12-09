@@ -178,6 +178,14 @@ pub fn session_items(text: &str) -> Vec<Value> { crate::history::pi_items(text) 
 
 pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> { crate::history::pi_items_file(file) }
 
+#[cfg(test)]
+/// Test-only real-file parser hooks (never spawning an agent or writing session stores).
+pub fn file_meta_for_test(file: &Path) -> Option<PiSession> {
+    let mut fold = PiMetaFold::default();
+    let _ = crate::jsonl::stream_lines(file,|line| fold_meta_line(&mut fold,line));
+    finish_meta(fold,file.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.rsplit_once('_').map(|(_,id)|id)).unwrap_or(""))
+}
+
 /// The file of one session id under `sessions_root`, wherever its folder is.
 pub fn session_file(sessions_root: &Path, native_id: &str) -> Option<PathBuf> {
     let dirs = std::fs::read_dir(sessions_root).ok()?;
@@ -379,6 +387,30 @@ mod tests {
         assert_eq!(items[1]["output"].as_str().unwrap().encode_utf16().count(), 15_984, "16,000 UTF-16 units reduced to the bounded size");
         assert!(items[1]["output"].as_str().unwrap().contains("4040 chars omitted"));
         assert_eq!(items[1]["endedAt"], 20);
+    }
+
+    #[test]
+    fn real_pi_and_omp_session_files_parse_without_writes() {
+        if std::env::var("AWUI_REAL_SESSION_READS").ok().as_deref() != Some("1") { return }
+        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
+        let current = std::env::var("OPENCODE_SESSION_ID").unwrap_or_default();
+        let mut seen = 0;
+        for root in [home.join(".pi/agent/sessions"),home.join(".omp/agent/sessions")] {
+            let Ok(dirs) = std::fs::read_dir(&root) else { continue };
+            for dir in dirs.flatten().take(40) {
+                let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
+                for file in files.flatten() {
+                    let path = file.path();
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") || path.to_string_lossy().contains(&current) || seen >= 6 { continue }
+                    if file_meta_for_test(&path).is_some() {
+                        let items = session_items_file(&path).unwrap_or_default();
+                        assert!(!items.is_empty(),"real native record has no visible rows: {}",path.display());
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen > 0,"no recorded native sessions available to validate read-only reconstruction");
     }
 
     #[test]

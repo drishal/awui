@@ -109,7 +109,7 @@ impl PiFold {
                     Some("thinking_delta") => DeltaField::Thinking,
                     _ => return Vec::new(),
                 };
-                inner.get("delta").and_then(Value::as_str).filter(|delta| !delta.is_empty()).map(|delta| vec![HarnessEvent::AssistantDelta { field, delta: delta.to_string() }]).unwrap_or_default()
+                inner.get("delta").and_then(Value::as_str).filter(|delta| !delta.is_empty()).map(|delta| vec![HarnessEvent::AssistantDelta { field,delta:delta.to_string() }]).unwrap_or_default()
             }
             "message_end" => {
                 let Some(message) = event.get("message").filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant")) else { return Vec::new() };

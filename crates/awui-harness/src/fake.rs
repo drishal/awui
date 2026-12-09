@@ -636,7 +636,15 @@ impl FakeChat {
         {
             *at = now_millis();
         }
+        let read_only_harness = self.adapter.id == "awui";
         let says_tool = word(&text, "tool") || word(&text, "big");
+        let edits = word(&text, "edit");
+        let toolchain = word(&text, "toolchain");
+        if read_only_harness && (says_tool || edits || toolchain) {
+            let _ = self.tx.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"Awui's read-only harness denied that write or exec tool".to_string() });
+            let _ = self.tx.send(HarnessEvent::Settled);
+            return;
+        }
         // An edit of a project file, with the old and new text a diff is built from.
         let edits = word(&text, "edit");
         // A test run that ends with one failure, as Vitest prints it: the output-facts fold reads
@@ -684,6 +692,7 @@ impl FakeChat {
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let model_name = self.model_name();
+        let read_only_harness = self.adapter.id == "awui";
         let record_answer = record.clone();
         let session_answer = session.clone();
         tokio::spawn(async move {
@@ -1111,6 +1120,12 @@ impl FakeChat {
                 });
                 tokio::time::sleep(chunk_delay()).await;
             }
+
+            if edits && read_only_harness {
+                send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"Awui's read-only harness denied that write or exec tool".to_string() });
+                send(HarnessEvent::Settled);
+                return;
+            }
             if edits {
                 // A comparison reads the worktree's disk, not the harness's JSON: the edit is real.
                 let file = std::path::Path::new(&cwd).join("src").join("app.ts");
@@ -1145,6 +1160,10 @@ impl FakeChat {
             }
             if showcase {
                 for (id, name, args, output, details) in showcase_calls() {
+                    if read_only_harness && matches!(name,"bash"|"shell"|"edit"|"write"|"powershell") {
+                        send(HarnessEvent::Notice { level:NoticeLevel::Error,text:format!("Awui's read-only harness denied the {name} tool") });
+                        continue
+                    }
                     send(HarnessEvent::ToolStart {
                         tool_call_id: id.to_string(),
                         name: name.to_string(),
@@ -2423,6 +2442,22 @@ mod tests {
         assert!(slow_text.starts_with("Echo: hello there slow"));
         assert!(slow_text.contains("- line 60 with **markdown**"), "sixty lines, as the reference writes");
         assert!(!text(&fast).contains("- line 2 "), "a fast answer keeps one line");
+    }
+
+    #[test]
+    fn the_awui_fake_keeps_read_only_harness_out_of_projects_and_writing_tools() {
+        let adapter = FakeAdapter::new(Some("awui"),Some("Awui"));
+        let capabilities = adapter.capabilities();
+        assert!(capabilities.read_only_harness);
+        assert!(capabilities.web_only);
+        assert!(!capabilities.supports_project_folders);
+        let native_dir = std::env::temp_dir().join(format!("awui-fake-safe-{}",rand::random::<u64>()));
+        std::fs::create_dir_all(&native_dir).unwrap();
+        let (chat,_) = adapter.open(Some("awui-fake"));
+        chat.prompt("tool".to_string(),None);
+        let after = native_dir.read_dir().unwrap().count();
+        assert_eq!(after,0,"a denied fake tool must not write into the workspace");
+        let _ = std::fs::remove_dir_all(native_dir);
     }
 
     #[test]
