@@ -65,6 +65,7 @@ pub trait TaskStore: Send + Sync {
 #[derive(Debug)]
 pub struct MemoryStore { rows: Arc<Mutex<Option<TaskLedger>>> }
 impl Default for MemoryStore { fn default() -> Self { Self { rows: Arc::new(Mutex::new(None)) } } }
+impl Clone for MemoryStore { fn clone(&self) -> Self { Self { rows: self.rows.clone() } } }
 impl TaskStore for MemoryStore {
     fn load(&self) -> Pin<Box<dyn Future<Output = Result<TaskLedger, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.rows.lock().map_err(|_| StoreError("memory store lock poisoned".into()))?.clone().unwrap_or_else(TaskLedger::empty)) })

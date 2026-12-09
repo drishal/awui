@@ -59,7 +59,6 @@ pub fn wake_report_with_budget(tasks: &[StoredTask], now: i64, budget: usize) ->
         match report_block(task, now, tasks.len(), share, budget.saturating_sub(used)) {
             Some(block) => {
                 if task.wake.pending_since.is_some() { delivered.insert(task.id.clone()); }
-                delivered.insert(task.id.clone());
                 used = used.saturating_add(block.chars().count() + if blocks.is_empty() { 0 } else { 2 });
                 blocks.push(block);
             }

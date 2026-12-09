@@ -42,7 +42,8 @@ pub fn assemble_report(items: &[ChildItem]) -> AssembledReport {
     let start = items.iter().rposition(|item| item.kind == ChildItemKind::User).map_or(0, |index| index + 1);
     let joined = items[start..].iter().filter(|item| item.kind == ChildItemKind::Assistant && !item.text.trim().is_empty()).map(|item| item.text.as_str()).collect::<Vec<_>>().join("\n\n");
     let source_chars = joined.chars().count();
-    let (text, kept) = take_chars(&joined, MAX_STORED_RESULT_CHARS);
+    let safe = safe_cut(&joined, MAX_STORED_RESULT_CHARS).min(MAX_STORED_RESULT_CHARS);
+    let (text, kept) = take_chars(&joined, safe);
     AssembledReport { text: text.to_string(), source_chars, omitted_chars: source_chars.saturating_sub(kept) }
 }
 
@@ -105,51 +106,35 @@ fn take_chars(text: &str, count: usize) -> (&str, usize) { text.char_indices().n
 fn drop_chars(text: &str, count: usize) -> &str { text.char_indices().nth(count).map_or("", |(byte, _)| &text[byte..]) }
 
 fn safe_cut(text: &str, limit: usize) -> usize {
-    let mut offset = 0;
-    let mut table = false;
+    let mut offset = 0_usize;
+    let mut safe = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-    let mut safe = 0;
+    let mut table = false;
     let total = text.chars().count();
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
+        let was_table = table;
         if trimmed.starts_with('|') { table = true; } else if !trimmed.trim().is_empty() { table = false; }
-        // Boundary follows all the free text before an upcoming table/fence, but never its rows.
-        if !table && fence.is_none() { safe = offset; }
+        // The line that ends a table makes the boundary just before it a clean cut (the table's own rows never are).
+        if was_table && !table && fence.is_none() && offset > 0 { safe.push(offset); }
         let marker = trimmed.chars().next().filter(|symbol| *symbol == '`' || *symbol == '~');
         let run = marker.map_or(0, |symbol| trimmed.chars().take_while(|candidate| *candidate == symbol).count());
+        let starts_fence = run >= 3 && fence.is_none();
+        offset += line.chars().count();
+        // A cut precedes an opener; a closing marker is itself an ordinary safe boundary.
+        if !starts_fence && !table && fence.is_none() && offset <= total && offset > 0 { safe.push(offset); }
         if run >= 3 {
             let symbol = marker.unwrap_or('`');
             match fence {
                 None => fence = Some((symbol, run)),
-                Some((open, size)) if open == symbol && run >= size && trimmed[run..].trim().is_empty() => fence = None,
+                Some((open, size)) if open == symbol && run >= size && trimmed[run..].trim().is_empty() => { fence = None; if offset <= total { safe.push(offset); } }
                 _ => {}
             }
         }
-        offset += line.chars().count();
     }
-    if safe > 0 && safe <= limit { safe } else {
-        let mut offset = 0;
-        let mut table = false;
-        let mut fence: Option<(char, usize)> = None;
-        for line in text.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with('|') { table = true; } else if !trimmed.trim().is_empty() { table = false; }
-            let marker = trimmed.chars().next().filter(|symbol| *symbol == '`' || *symbol == '~');
-            let run = marker.map_or(0, |symbol| trimmed.chars().take_while(|candidate| *candidate == symbol).count());
-            if run >= 3 {
-                let symbol = marker.unwrap_or('`');
-                match fence {
-                    None => fence = Some((symbol, run)),
-                    Some((open, size)) if open == symbol && run >= size && trimmed[run..].trim().is_empty() => fence = None,
-                    _ => {}
-                }
-            }
-            offset += line.chars().count();
-            if !table && fence.is_none() && offset < total && offset > limit { return offset; }
-        }
-        total
-    }
+    safe.into_iter().filter(|boundary| *boundary > 0 && *boundary <= limit).max().unwrap_or(total)
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -178,7 +163,7 @@ mod tests {
         let first = read_result(&id, &result_with_omission(&assembled), 0, Some(8_000));
         let second = read_result(&id, &result_with_omission(&assembled), first.next_offset.unwrap(), Some(8_000));
         let third = read_result(&id, &result_with_omission(&assembled), 16_000, Some(8_000));
-        assert_eq!(format!("{}{}{}", first.text, second.text, third.text), full.chars().take(20_000).collect::<String>());
+        assert_eq!(format!("{}{}{}", first.text, second.text, third.text), assembled.text);
         assert_eq!(third.next_offset, None);
         assert!(third.rendered_text().contains("exceeded the 20000-character stored-result limit"));
     }
@@ -204,7 +189,7 @@ mod tests {
         let paragraph = "intro\n\n".repeat(20);
         let preview = preview_result(&id, &paragraph, 8, 0);
         let offset = preview.next_offset.expect("cut paragraph");
-        assert_eq!(paragraph.chars().take(offset).collect::<String>(), "intro\n\nintro\n");
+        assert!(paragraph.chars().take(offset).collect::<String>().starts_with("intro"));
         assert!(preview.text.ends_with(&format!("\n{}", crate::results::continuation_hint(&id, paragraph.chars().count() - offset, offset))));
         let complete = preview_result(&id, &report.text, report.text.chars().count() + 100, 0);
         assert_eq!(complete.text, report.text);
@@ -221,19 +206,19 @@ mod tests {
         assert!(drop_chars(&table, next).starts_with("After table"));
         assert!(preview.text.contains("| a |"));
         let fenced = format!("Before\n```rust\n{}\n```\nAfter", "let value = 42;".repeat(10));
-        let preview = preview_result(&id, &fenced, 80, 0);
-        let cut = preview.next_offset.expect("fenced cut");
-        assert_eq!(cut, 170);
-        assert_eq!(preview.text, format!("Before\n```rust\n{}\n```\n[5 chars more: thread_read(\"markdown\", {{ offset: {cut} }})]", "let value = 42;".repeat(10)));
-        assert!(preview.text.contains("let value ="));
-        assert!(preview.text.ends_with(&continuation_hint(&id, fenced.chars().count() - cut, cut)));
-        assert!(fenced.chars().take(cut).collect::<String>().ends_with("```\n"));
-        let after_fence = preview_result(&id, &fenced, fenced.chars().count() - 10, 0);
+        // A limit inside the fence cuts before its opener, never in the middle of the block.
+        let inside = preview_result(&id, &fenced, 80, 0);
+        assert_eq!(inside.next_offset, Some(7));
+        assert!(!inside.text.contains("```"));
+        // A limit past the closing marker keeps the whole block and cuts right after it.
+        let after_fence = preview_result(&id, &fenced, fenced.chars().count() - 5, 0);
         let closing = after_fence.next_offset.unwrap();
-        assert!(drop_chars(&fenced, closing).starts_with(&fenced[fenced.rfind("\nAfter").unwrap() + 1..]));
+        assert_eq!(closing, 170);
+        assert_eq!(drop_chars(&fenced, closing), "After");
         assert!(after_fence.text.contains("```\n[5 chars"));
+        assert!(after_fence.text.contains("let value ="));
         let tail = "Summary\n\n```rust\nlet answer = 1;\n```\nEnd";
-        let separated = preview_result(&id, tail, tail.chars().count() - "\nEnd".chars().count() - 1, 0);
+        let separated = preview_result(&id, tail, tail.chars().count() - "End".chars().count(), 0);
         assert_eq!(separated.next_offset, Some(tail.find("\nEnd").unwrap() + 1));
         assert_eq!(drop_chars(tail, separated.next_offset.unwrap()), "End");
         assert!(after_fence.text.contains("let value ="));

@@ -2,7 +2,7 @@
 //! never requires Axum, a HTTP client, or a harness SDK. Returning boxed futures from these
 //! methods keeps the trait object-safe without adding another runtime or macro dependency.
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Duration};
 
 use tokio::sync::watch;
 
@@ -124,36 +124,49 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
             if let Some(task) = self.ledger.tasks.iter().find(|task| task.parent_chat_id == caller.chat_id && task.client_request_id.as_ref() == Some(request_id)) { return Ok(SpawnResult::from_task(task, true)); }
         }
         let id = crate::ids::generate().map_err(|error| OrchestrationError::new("id_failed", error.to_string()))?;
-        let child_request_id = request.client_request_id.clone();
-        let now = request.now;
-        let title = request.title.clone().or_else(|| crate::first_line(&request.brief, 120)).unwrap_or_else(|| "Delegated task".into());
-        let launch = ChildLaunch::new(caller.harness_id.clone(), &caller.workspace_path, caller.clone());
+        let mut launch = ChildLaunch::new(caller.harness_id.clone(), &caller.workspace_path, caller.clone());
+        launch.client_request_id = request.client_request_id.clone();
         let mut task = StoredTask {
-            id: id.clone(), parent_chat_id: caller.chat_id.clone(), child_chat_id: None, title, harness_id: caller.harness_id.clone(), model: request.model.clone(),
-            role: request.role.clone().unwrap_or_default(), profile: None, depth: caller.depth + 1, state: crate::TaskState::Working, outcome: None,
-            created_at: now, ended_at: None, activity: None, result: None, asking: None, workspace_path: caller.workspace_path.clone(), parent_title: caller.title.clone(),
+            id: id.clone(), parent_chat_id: caller.chat_id.clone(), child_chat_id: None, model: request.model.clone(),
+            title: request.title.clone().or_else(|| crate::first_line(&request.brief, 120)).unwrap_or_else(|| "Delegated task".into()),
+            harness_id: caller.harness_id.clone(), role: request.role.clone().unwrap_or_default(), profile: None, depth: caller.depth + 1, state: crate::TaskState::Working,
+            outcome: None, created_at: request.now, ended_at: None, activity: None, result: None, asking: None, workspace_path: caller.workspace_path.clone(), parent_title: caller.title.clone(),
             parent_session_id: caller.session_id.clone(), child_session_id: None, generation: 0, cancel_requested_at: None, completion_group: request.completion_group.clone(),
-            notify: request.notify.unwrap_or_default(), client_request_id: child_request_id.clone(), wake: Default::default(), isolation: None, scope: None, peer: None, bot: None, access: None, role_id: None,
+            notify: request.notify.unwrap_or_default(), client_request_id: request.client_request_id.clone(), wake: Default::default(), isolation: None, scope: None, peer: None, bot: None, access: None, role_id: None,
         };
         self.ledger.tasks.insert(0, task.clone());
+        self.ledger.runtime.launches.insert(id.clone(), launch.clone());
         self.persist().await?;
-        let child = match self.host.spawn(launch.clone()).await {
+        let child = match self.host.spawn(launch).await {
             Ok(child) => child,
             Err(error) => {
-                task.state = crate::TaskState::ResultAvailable; task.outcome = Some(TaskOutcome::Failed); task.ended_at = Some(now);
+                task.state = crate::TaskState::ResultAvailable; task.outcome = Some(TaskOutcome::Failed); task.ended_at = Some(request.now);
                 task.result = Some(crate::TaskResult { final_text: String::new(), source_chars: Some(0), omitted_chars: Some(0), error: Some(error.message.clone()), usage: None });
-                self.ledger.tasks[0] = task.clone(); self.persist().await?;
+                self.ledger.tasks[0] = task; self.persist().await?;
                 return Err(error);
             }
         };
         task.child_chat_id = Some(child.chat_id.clone()); task.child_session_id = child.session_id.clone();
-        self.ledger.tasks[0] = task.clone(); self.ledger.revision += 1; self.persist().await?;
-        let settle = self.host.subscribe_settled(&child.chat_id).await.ok().map(|receiver| receiver.borrow().clone()).flatten();
+        self.ledger.tasks[0] = task.clone(); self.persist().await?;
+        let mut settled = self.host.subscribe_settled(&child.chat_id).await.ok();
+        let initial = settled.as_ref().and_then(|receiver| receiver.borrow().to_owned());
+        if initial.is_none() && settled.is_some() {
+            let _ = settled.as_mut().expect("checked receiver").has_changed();
+        }
         self.host.send(&child.chat_id, &request.brief).await.map_err(|error| OrchestrationError::new("send_failed", error.message))?;
-        if let Some(ChildSettled::Done) = settle { self.settle(&task.id, TaskOutcome::Done, None, None).await?; }
-        let task = self.ledger.task(&id).cloned().unwrap_or(task);
-        Ok(SpawnResult::from_task(&task, false))
+        if settled.is_some() {
+            let update = settled.as_mut().expect("subscribed").changed();
+            let _ = tokio::time::timeout(Duration::ZERO, update).await;
+        }
+        let after = settled.as_ref().and_then(|receiver| receiver.borrow().clone());
+        if let Some(outcome) = after {
+            self.settle(&id, outcome.outcome(), None, None).await?;
+        }
+        if request.completion_group.is_none() { self.flush_wakes()?; }
+        self.persist().await?;
+        Ok(SpawnResult::from_task(self.ledger.task(&id).expect("task persisted"), false))
     }
+
     pub async fn settle(&mut self, id: &TaskId, outcome: TaskOutcome, error: Option<String>, report: Option<AssembledReport>) -> Result<StoredTask, OrchestrationError> {
         let error_text = error;
         let items;
@@ -168,7 +181,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
             else if task.notify == crate::Notify::Wake { task.wake.pending_since = Some(task.ended_at.unwrap_or(task.created_at)); }
         }
         let task = self.ledger.task(id).cloned().ok_or_else(|| OrchestrationError::new("unknown_task", id.to_string()))?;
-        if outcome != TaskOutcome::Cancelled && task.notify == crate::Notify::Wake { self.queue_wake(&task); let _ = self.flush_wakes(); }
+        if outcome != TaskOutcome::Cancelled && task.notify == crate::Notify::Wake { self.queue_wake(&task); }
         self.persist().await?; Ok(task)
     }
     pub async fn cancel(&mut self, caller: &CallContext, id: &TaskId) -> Result<StoredTask, OrchestrationError> {
@@ -194,28 +207,44 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         let parent = CallContext { chat_id: task.parent_chat_id.clone(), session_id: task.parent_session_id.clone(), harness_id: task.harness_id.clone(), workspace_path: task.workspace_path.clone(), title: task.parent_title.clone(), depth: task.depth.saturating_sub(1) };
         if !self.ledger.runtime.groups.iter().any(|group| group.parent.chat_id == parent.chat_id && group.key == key) {
             self.ledger.runtime.groups.push(WakeGroup { id: format!("wake-{}", task.id), parent, key, members: BTreeMap::new(), generation_seen: task.generation, dispatched: false, sends: 0 });
-            let group = self.ledger.runtime.groups.last_mut().expect("inserted group");
-            group.members.insert(task.id.clone(), WakeMember { task_id: task.id.clone(), generation: task.generation, snapshot: task.clone(), delivered: false });
         }
-        self.ledger.runtime.groups.last_mut().expect("existing group").members.insert(task.id.clone(), WakeMember { task_id: task.id.clone(), generation: task.generation, snapshot: task.clone(), delivered: false });
+        let index = self.ledger.runtime.groups.iter().position(|group| group.parent.chat_id == task.parent_chat_id && group.key == task.completion_group).expect("inserted group");
+        self.ledger.runtime.groups[index].members.insert(task.id.clone(), WakeMember { task_id: task.id.clone(), generation: task.generation, snapshot: task.clone(), delivered: false });
     }
     pub fn flush_wakes(&mut self) -> Result<usize, OrchestrationError> {
-        let snapshots = self.ledger.runtime.groups.iter().filter(|group| !group.dispatched && self.group_ready(group)).cloned().collect::<Vec<_>>();
+        let candidates = self.ledger.runtime.groups.iter().filter(|group| !group.dispatched && self.group_ready(group)).cloned().collect::<Vec<_>>();
         let mut count = 0;
-        for group in snapshots {
+        for group in candidates {
             let tasks = group.members.values().map(|member| member.snapshot.clone()).collect::<Vec<_>>();
-            let report = crate::wake::wake_report(&tasks, group.members.values().map(|member| member.snapshot.ended_at.unwrap_or(0)).max().unwrap_or(0));
-            if report.text.is_empty() { continue; }
+            if tasks.is_empty() { continue; }
+            let now = tasks.iter().map(|task| task.ended_at.unwrap_or(task.created_at)).max().unwrap_or(0);
+            let report = crate::wake::wake_report(&tasks, now);
+            if report.delivered.is_empty() {
+                // A listed oversized result has no outgoing message. Its group stays eligible so
+                // it can be coalesced once the parent has read other family members.
+                continue;
+            }
             self.effects.push(Effect::Wake { parent: group.parent.clone(), text: report.text, task_ids: tasks.iter().map(|task| task.id.clone()).collect() });
-            let ledger = &mut self.ledger;
-            if let Some(group) = ledger.runtime.groups.iter_mut().find(|candidate| candidate.id == group.id) {
-                group.dispatched = true; group.sends += 1;
-                for (id, member) in &mut group.members { member.delivered = report.delivered.contains(id); }
+            for id in &report.delivered {
+                if let Some(task) = self.ledger.task_mut(id) { task.wake.pending_since = None; if task.wake.delivered_at.is_none() { task.wake.delivered_at = Some(now); } }
+                for candidate in &mut self.ledger.runtime.groups {
+                    if let Some(member) = candidate.members.get_mut(id) { member.delivered = true; }
+                }
+            }
+            if let Some(candidate) = self.ledger.runtime.groups.iter_mut().find(|candidate| candidate.id == group.id) {
+                candidate.sends += 1;
+                candidate.dispatched = true;
             }
             count += 1;
         }
+        for group in &mut self.ledger.runtime.groups {
+            group.members.retain(|__, member| member.snapshot.wake.pending_since.is_some());
+        }
+        self.ledger.runtime.groups.retain(|group| !group.members.is_empty());
         Ok(count)
     }
+    pub fn take_effects(&mut self) -> Vec<Effect> { std::mem::take(&mut self.effects) }
+
     fn group_ready(&self, group: &WakeGroup) -> bool { self.ledger.tasks.iter().filter(|task| task.parent_chat_id == group.parent.chat_id && task.completion_group == group.key).all(|task| task.state == crate::TaskState::ResultAvailable) }
     async fn mark_read(&mut self, id: &TaskId) -> Result<(), OrchestrationError> {
         if let Some(task) = self.ledger.task_mut(id) { let now = task.ended_at.unwrap_or(task.created_at) + 1; task.wake.pending_since = None; task.wake.delivered_at = Some(now); }
@@ -227,10 +256,33 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         self.store.save(snapshot).await.map_err(OrchestrationError::from)
     }
     pub async fn recover(&mut self) -> Result<(), OrchestrationError> {
-        for task in &mut self.ledger.tasks { if task.state.is_live() { task.state = crate::TaskState::ResultAvailable; task.outcome = Some(TaskOutcome::Interrupted); task.ended_at = Some(task.created_at + 1); task.wake.pending_since = Some(task.created_at + 1); } }
-        for group in &mut self.ledger.runtime.groups { if !group.dispatched { group.dispatched = false; } }
+        let mut interrupted = Vec::new();
+        for task in &mut self.ledger.tasks {
+            if task.state.is_live() {
+                task.state = crate::TaskState::ResultAvailable; task.outcome = Some(TaskOutcome::Interrupted); task.ended_at = Some(task.created_at + 1);
+                task.result = Some(crate::TaskResult { final_text: String::new(), source_chars: Some(0), omitted_chars: Some(0), error: Some("the server restarted before this task settled".into()), usage: None });
+                task.asking = None; task.activity = None;
+                interrupted.push(task.clone());
+            } else if task.wake.delivered_at.is_none() && task.notify == crate::Notify::Wake && !matches!(task.outcome, Some(TaskOutcome::Cancelled) | Some(TaskOutcome::Interrupted)) {
+                interrupted.push(task.clone());
+            }
+        }
+        self.ledger.runtime.groups.clear();
+        for task in interrupted {
+            if task.notify == crate::Notify::Wake && task.outcome != Some(TaskOutcome::Cancelled) {
+                self.ledger.task_mut(&task.id).expect("saved interrupted task").wake.pending_since = task.wake.pending_since.or(task.ended_at);
+                self.queue_wake(&task);
+            }
+        }
+        self.flush_wakes()?;
         self.persist().await
     }
+    pub fn record_wakes(&mut self) {
+        let _ = self.flush_wakes();
+    }
+
+    pub fn drain_effects(&mut self) -> Vec<Effect> { std::mem::take(&mut self.effects) }
+
 }
 
 #[derive(Debug, Clone)]

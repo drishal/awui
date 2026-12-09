@@ -6,6 +6,7 @@ pub mod ids;
 pub mod limits;
 pub mod lifecycle;
 pub mod model_policy;
+pub mod plans;
 pub mod results;
 pub mod roles;
 pub mod store;
