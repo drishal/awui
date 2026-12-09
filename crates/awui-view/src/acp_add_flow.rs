@@ -5,6 +5,7 @@
 
 use crate::acp_agent_rows::AcpAgentRow;
 pub use crate::acp_command::{is_acp_agent_id, slug_for, BUILT_IN_HARNESS_IDS};
+pub use crate::acp_presets::{AcpPreset, AcpPresetEnv};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -38,34 +39,6 @@ pub struct AcpDraft {
     pub auth_method: String,
 }
 
-/// A reviewed invocation (`src/shared/acp-presets.ts`'s `AcpPreset`), only the fields the flow reads.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AcpPreset {
-    pub id: String,
-    pub name: String,
-    pub bin: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// npm package for the `npx -y <package>` fallback, if one is published.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub npx: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env: Option<Vec<AcpPresetEnv>>,
-}
-
-/// One environment entry of a preset (`AcpPresetEnv`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AcpPresetEnv {
-    pub name: String,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub optional: Option<bool>,
-    /// A fixed non-secret value supplied as part of the invocation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
-}
 
 /// One agent the registry lists (`AcpRegistryAgent`), only the fields the flow reads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -252,7 +225,7 @@ mod tests {
     }
 
     fn preset(id: &str, name: &str, bin: &str, args: &[&str], npx: Option<&str>, env: Option<Vec<AcpPresetEnv>>) -> AcpPreset {
-        AcpPreset { id: id.into(), name: name.into(), bin: bin.into(), args: args.iter().map(|a| a.to_string()).collect(), npx: npx.map(str::to_string), env }
+        AcpPreset { id: id.into(), name: name.into(), bin: bin.into(), args: args.iter().map(|a| a.to_string()).collect(), npx: npx.map(str::to_string), env, ..Default::default() }
     }
 
     #[test]
