@@ -549,7 +549,11 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .placeholder(if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
         .on_edit(|s: &mut State| &mut s.draft)
         .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
-        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| crate::composer_keys::composer_key(s, ev, tx))
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+            // The @/#// popover claims arrows, Tab, Enter and Escape while it is up.
+            if crate::mention_ui::menu_key(s, ev, tx) { return true; }
+            crate::composer_keys::composer_key(s, ev, tx)
+        })
         .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _tx: &mut rune::Tx| {
             // Consumed when an image attached or the big-paste offer took the blob; otherwise the
             // editor inserts the text as usual.
@@ -632,6 +636,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .matched_motion(theme::SPRING_ANIM);
     if let Some(chips) = crate::composer_images::composer_chips(s) {
         card = card.child(chips);
+    }
+    if let Some(menu) = crate::mention_ui::mention_menu(s, layer) {
+        card = card.child(menu);
     }
     if let Some(error) = crate::composer_images::error_line(s) {
         card = card.child(error);

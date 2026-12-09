@@ -154,6 +154,11 @@ impl Session {
         self.client.compact(&self.chat_id, None).map_err(|e| e.to_string())
     }
 
+    /// Compact with the `/compact <focus>` argument the composer took. Empty arg is the same as `compact()`.
+    pub fn compact_with(&self, instructions: &str) -> Result<(), String> {
+        self.client.compact(&self.chat_id, if instructions.is_empty() { None } else { Some(instructions) }).map_err(|e| e.to_string())
+    }
+
     /// Appoint the server's own "continue" for after a usage limit resets, or cancel it with `None`.
     pub fn continue_at(&self, at: Option<i64>) -> Result<Option<i64>, String> {
         self.client.continue_at(&self.chat_id, at).map_err(|e| e.to_string())

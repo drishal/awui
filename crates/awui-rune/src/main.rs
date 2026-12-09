@@ -11,6 +11,7 @@ mod composer_send;
 mod composer_ui;
 mod picker_ui;
 mod queue_ui;
+mod mention_ui;
 mod context_ui;
 #[cfg(test)]
 mod tests;
@@ -244,6 +245,10 @@ struct State {
     composer: composer_send::ComposerSend,
     /// ↑/↓ prompt-recall state (`awui-view::prompt_history`), and whether the composer is open for list continuation.
     recall: Option<awui_view::prompt_history::Recall>,
+    /// The `@`/`#`/`/`/`$` menu state for the composer (mention_ui.rs).
+    mention: mention_ui::MentionState,
+    /// Last draft whose leading token decided the menu kind: on a change the dismissal resets.
+    mention_seed: String,
     /// A fixture-only hint that the in-flight run can be steered/followed-up (a real session answers from its record).
     fixture_steer: bool,
     /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
@@ -476,6 +481,8 @@ impl State {
             composer: Default::default(),
             recall: None,
             fixture_steer: false,
+            mention: Default::default(),
+            mention_seed: String::new(),
             player: feed::Player::new(),
             card_open: false,
             tool_open: false,
@@ -1557,11 +1564,63 @@ impl State {
         }
         // /side stays a special-case chat command, handled by ui::send. The mode segments never
         // trigger it (they are about the in-flight run only).
-        if matches!(mode, crate::composer_send::SendMode::Normal)
-            && awui_view::chat_actions::side_command(&raw).is_some()
-        {
-            crate::ui::send(self, tx);
-            return;
+        if matches!(mode, crate::composer_send::SendMode::Normal) {
+            if awui_view::chat_actions::side_command(&raw).is_some() {
+                crate::ui::send(self, tx);
+                return;
+            }
+            if let Some(cmd) = awui_view::commands::app_command(&raw) {
+                // /compact and /rename are server-driven, /new opens the start screen; others aren't
+                // in the catalogue, so fall through as a plain-prompt send (web: chat-actions.ts).
+                match cmd.name.as_str() {
+                    "compact" => {
+                        let result = match self.session.as_ref() {
+                            Some(session) => session.compact_with(&cmd.arg),
+                            None => Ok(()),
+                        };
+                        match result {
+                            Ok(()) => {
+                                self.draft = TextEdit::new("");
+                                self.draft.focused = true;
+                                let now = self.now;
+                                self.toasts.push("compact", "Compacting this chat…", toasts::Kind::Plain, now);
+                            }
+                            Err(error) => {
+                                let now = self.now;
+                                self.toasts.push("compact-failed", &format!("Could not compact: {error}"), toasts::Kind::Danger, now);
+                            }
+                        }
+                        return;
+                    }
+                    "rename" if !cmd.arg.is_empty() => {
+                        if let Some(session) = self.session.as_ref() {
+                            match session.rename(&cmd.arg) {
+                                Ok(_) => {
+                                    self.draft = TextEdit::new("");
+                                    self.draft.focused = true;
+                                }
+                                Err(error) => {
+                                    let now = self.now;
+                                    self.toasts.push("rename-failed", &error, toasts::Kind::Danger, now);
+                                }
+                            }
+                        } else {
+                            self.draft = TextEdit::new("");
+                            self.draft.focused = true;
+                        }
+                        return;
+                    }
+                    "new" => {
+                        self.draft = TextEdit::new("");
+                        self.draft.focused = true;
+                        self.show_start();
+                        return;
+                    }
+                    _ => {
+                        // Not in the app catalogue: leave the slash command as plain message text.
+                    }
+                }
+            }
         }
         let (images, attachments, compact_first) = (
             crate::composer_send::outgoing(&self.composer.images),
@@ -2017,6 +2076,15 @@ fn open_beside(s: &mut State) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.take_operations(tx);
+    // The composer menu's one-shot dismissal resets when the leading token changed, and any data
+    // source it needs for its listing is fetched the first frame it opens.
+    let seed: String = s.draft.text.split(char::is_whitespace).next().unwrap_or("").chars().take(64).collect();
+    if seed != s.mention_seed {
+        s.mention_seed = seed;
+        mention_ui::on_query_change(s);
+    }
+    // On fixtures with no server, the load is a no-op; on live sessions it hits the cache or fetches once.
+    mention_ui::load_when_open(s);
     let mut changed = false;
     if s.opening.is_some() && start_ui::opening_finished(s, t) {
         s.opening = None;
@@ -2940,6 +3008,24 @@ fn main() {
                 s.composer.pastes.push(crate::composer_send::ParkedPaste { id: "paste_prev".into(), path: "/tmp/paste-prev.txt".into(), bytes: 812, lines: 18 });
                 s.draft = rune::TextEdit::new("here is the log tail");
                 s.draft.focused = true;
+            }),
+            ("composer-mentions", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.draft = rune::TextEdit::new("#re");
+                s.draft.focused = true;
+                s.mention.prompts = Some(vec![
+                    awui_view::prompt_blanks::SavedPrompt { id: "review".into(), name: "review".into(), text: "Review {{file}} and list its risks\nwith one-line fixes".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "release".into(), name: "release-notes".into(), text: "Write release notes for {{version}}".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "tidy".into(), name: "tidy".into(), text: "Tidy the imports".into(), updated_at: 0.0 },
+                ]);
+                s.mention.commands = Some(awui_view::commands::app_command_catalogue());
+                s.mention.files = Some(vec!["src/main.rs".into(), "src/web/Composer.tsx".into(), "crates/awui-rune/src/main.rs".into()]);
+            }),
+            ("composer-slash", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.draft = rune::TextEdit::new("/");
+                s.draft.focused = true;
+                s.mention.commands = Some(awui_view::commands::app_command_catalogue());
             }),
             ("composer-history", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
