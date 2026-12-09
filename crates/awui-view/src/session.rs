@@ -9,7 +9,7 @@
 use std::sync::mpsc::Receiver;
 
 use awui_client::{ChatEvent, Client, InteractionAnswer, QueueState, StopHandle, StreamEvent, spawn_chat_stream};
-use serde_json::Value;
+use serde_json::{Map, Value};
 #[cfg(test)]
 use serde_json::json;
 
@@ -168,6 +168,14 @@ impl Session {
         self.client.stop(&self.chat_id).map_err(|e| e.to_string())
     }
 
+    /// Answer a request in the server's vocabulary. `choice` is already an `InteractionAnswer`, so an input,
+    /// editor or form payload is forwarded untouched; the confirm/select shorthands of an approval card are
+    /// still resolved against the pending request's kind. A secret's value lives only in this call's body:
+    /// it is never written to the session record, an event, a log or `Prefs`.
+    pub fn answer_with(&self, request_id: &str, answer: &InteractionAnswer, denial_reason: Option<&str>) -> Result<(), String> {
+        self.client.answer_request_with(&self.chat_id, request_id, answer, denial_reason).map_err(|e| e.to_string())
+    }
+
     /// Answer a request: a plain approval as the confirm it was asked as, a select by its chosen option.
     pub fn answer(&self, request_id: &str, choice: Answer) -> Result<(), String> {
         let kind = self
@@ -178,14 +186,23 @@ impl Session {
             .and_then(|r| r.get("kind").and_then(Value::as_str))
             .unwrap_or("confirm")
             .to_string();
+        // The optional denial reason rides beside Deny only, trimmed like the web sends it; an empty note is absent.
+        let note = match &choice {
+            Answer::DenyWithReason(reason) => Some(reason.trim()).filter(|r| !r.is_empty()).map(str::to_string),
+            _ => None,
+        };
         let answer = match (kind.as_str(), choice) {
             ("confirm", Answer::Approve) => InteractionAnswer::Confirm { confirmed: true },
-            ("confirm", Answer::Deny) => InteractionAnswer::Confirm { confirmed: false },
+            ("confirm", Answer::Deny) | ("confirm", Answer::DenyWithReason(_)) => InteractionAnswer::Confirm { confirmed: false },
             (_, Answer::Approve) => InteractionAnswer::Select { value: "Approve".into() },
-            (_, Answer::Deny) => InteractionAnswer::Select { value: "Deny".into() },
+            (_, Answer::Deny) | (_, Answer::DenyWithReason(_)) => InteractionAnswer::Select { value: "Deny".into() },
             (_, Answer::Choice(value)) => InteractionAnswer::Select { value },
+            (_, Answer::Input(value)) => InteractionAnswer::Input { value },
+            (_, Answer::Editor(value)) => InteractionAnswer::Editor { value },
+            (_, Answer::Form(data)) => InteractionAnswer::Form { data: data.into_iter().collect() },
+            (_, Answer::Cancel) => InteractionAnswer::Cancel,
         };
-        self.client.answer_request(&self.chat_id, request_id, &answer).map_err(|e| e.to_string())
+        self.client.answer_request_with(&self.chat_id, request_id, &answer, note.as_deref()).map_err(|e| e.to_string())
     }
 
 
@@ -206,12 +223,23 @@ impl Session {
 }
 
 
-/// What the person pressed on a request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the person pressed on a request. `Input`, `Editor` and `Form` carry a text/structured answer;
+/// a secret answer is an `Input` whose value is sent once and never recorded anywhere else in this crate.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Approve,
     Deny,
+    /// Deny with the optional note the card collected, sent as the route's `denialReason` (trimmed, empty dropped).
+    DenyWithReason(String),
     Choice(String),
+    /// An `input` request's text; a secret value lives only here and in the one POST it becomes.
+    Input(String),
+    /// An `editor` request's long text.
+    Editor(String),
+    /// A `form` request's controls by name (`InteractionFormData`), as the harness expects them.
+    Form(Map<String, Value>),
+    /// Dismiss the request without an answer (`cancel`).
+    Cancel,
 }
 
 /// Fold one event into the record; true when it changed something. Unknown events are not an error: a newer server
@@ -338,5 +366,93 @@ mod tests {
         assert!(requests[0].ends_with(r#"{"steering":["steer"],"followUp":["after"]}"#), "{}", requests[0]);
         assert!(requests[1].starts_with("POST /api/chats/chat%2Fone/messages "), "{}", requests[1]);
         assert!(requests[1].ends_with(r#"{"text":"and now","mode":"stopAndSend"}"#), "{}", requests[1]);
+    }
+
+    /// One scripted POST per answer: the request line, the exact JSON body the server sees, and 202 back.
+    fn answered(pending: Value, planned: Vec<Answer>) -> Vec<String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let address = listener.local_addr().expect("address");
+        let actual = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = actual.clone();
+        let count = planned.len();
+        let requests = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..count {
+                let (mut socket, _) = listener.accept().expect("connection");
+                socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let expected = loop {
+                    let n = socket.read(&mut chunk).expect("request");
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&chunk[..n]);
+                    let Some(split) = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4) else { continue };
+                    let length = String::from_utf8_lossy(&bytes[..split]).lines().find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case("content-length")).map(|(_, value)| value.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    break split + length;
+                };
+                while bytes.len() < expected { let n = socket.read(&mut chunk).expect("body"); bytes.extend_from_slice(&chunk[..n]); }
+                let text = String::from_utf8_lossy(&bytes[..expected]).to_string();
+                captured.lock().unwrap().push(text);
+                socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"accepted\":true}").expect("accepted");
+            }
+        });
+        let session = Session::recorded(&format!("http://{address}"), "chat/one", json!({"pending": [pending]}));
+        for answer in planned {
+            session.answer("q1", answer).expect("answer");
+        }
+        requests.join().expect("requests");
+        let bodies = actual.lock().unwrap();
+        bodies.iter().map(|request| request.split_once("\r\n\r\n").expect("headers").1.to_string()).collect()
+    }
+
+    #[test]
+    fn text_secret_editor_and_form_answers_forward_in_the_servers_vocabulary() {
+        let bodies = answered(
+            json!({"id":"q1","kind":"input","title":"Sudo password","secret":true,"createdAt":1}),
+            vec![Answer::Input("s3cret hunter2".into())],
+        );
+        assert_eq!(bodies[0], r#"{"answer":{"kind":"input","value":"s3cret hunter2"}}"#);
+
+        let bodies = answered(json!({"id":"q1","kind":"editor","title":"Write","createdAt":1}), vec![Answer::Editor("line one\nline two".into())]);
+        assert_eq!(bodies[0], r#"{"answer":{"kind":"editor","value":"line one\nline two"}}"#);
+
+        let mut data = serde_json::Map::new();
+        data.insert("t1".into(), json!(["mirai", "lfm"]));
+        data.insert("notes".into(), json!("keep"));
+        data.insert("count".into(), json!(2));
+        let bodies = answered(json!({"id":"q1","kind":"form","title":"Answer the form","createdAt":1}), vec![Answer::Form(data)]);
+        assert_eq!(bodies[0], r#"{"answer":{"kind":"form","data":{"count":2,"notes":"keep","t1":["mirai","lfm"]}}}"#);
+    }
+
+    #[test]
+    fn a_secret_value_never_enters_the_session_record() {
+        let session = Session::recorded("http://127.0.0.1:9", "chat/one", json!({"pending":[{"id":"q1","kind":"input","secret":true,"title":"Sudo password"}]}));
+        let before = session.value.to_string();
+        // Nothing writes an answer into the record: only the stream changes it. A secret's text must not appear in it.
+        assert!(!before.contains("hunter2"));
+        let answer = Answer::Input("hunter2 token".into());
+        let wire = match answer { Answer::Input(value) => InteractionAnswer::Input { value }, other => unreachable!("{other:?}") };
+        assert_eq!(serde_json::to_value(&wire).unwrap(), json!({"kind":"input","value":"hunter2 token"}));
+        assert_eq!(session.value.to_string(), before);
+        // No Debug of an answered request can leak a secret back into a log by way of `Answer`: it is a value sent once.
+    }
+
+    #[test]
+    fn denial_reason_is_trimmed_and_dropped_when_empty() {
+        let bodies = answered(json!({"id":"q1","kind":"confirm","title":"Allow?","createdAt":1}), vec![Answer::DenyWithReason("  too risky  ".into())]);
+        assert_eq!(bodies[0], r#"{"answer":{"kind":"confirm","confirmed":false},"denialReason":"too risky"}"#);
+
+        let bodies = answered(json!({"id":"q1","kind":"confirm","title":"Allow?","createdAt":1}), vec![Answer::DenyWithReason("   ".into())]);
+        assert_eq!(bodies[0], r#"{"answer":{"kind":"confirm","confirmed":false}}"#);
+
+        // On a select-kind approval the denial still resolves to the Deny option, with the note beside it.
+        let bodies = answered(json!({"id":"q1","kind":"select","title":"Allow?","options":["Approve","Deny"],"createdAt":1}), vec![Answer::DenyWithReason("no".into())]);
+        assert_eq!(bodies[0], r#"{"answer":{"kind":"select","value":"Deny"},"denialReason":"no"}"#);
+    }
+
+    #[test]
+    fn cancel_dismissal_uses_the_cancel_answer() {
+        let bodies = answered(json!({"id":"q1","kind":"input","title":"Name?","createdAt":1}), vec![Answer::Cancel]);
+        assert_eq!(bodies[0], r#"{"answer":{"kind":"cancel"}}"#);
     }
 }

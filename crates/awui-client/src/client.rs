@@ -713,6 +713,11 @@ impl Client {
         self.discard(self.execute(api::endpoints::answer_request(chat_id, request_id, answer)?, None))
     }
 
+    /// The same with the optional denial note, bounded and trimmed by the server (`answerSchema`'s `denialReason`).
+    pub fn answer_request_with(&self, chat_id: &str, request_id: &str, answer: &InteractionAnswer, denial_reason: Option<&str>) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::answer_request_with(chat_id, request_id, answer, denial_reason)?, None))
+    }
+
     /// Change model and optional thinking level, returning the server's complete config.
     pub fn set_model(&self, chat_id: &str, model: &str, thinking_level: Option<&str>) -> Result<ChatConfig, ClientError> {
         self.decode(self.execute(api::endpoints::set_model(chat_id, model, thinking_level)?, None))

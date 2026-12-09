@@ -110,7 +110,16 @@ pub fn replace_queue(chat_id: &str, queue: &QueueState) -> Result<Req, ApiError>
     Req::json(Method::Put, format!("/api/chats/{}/queue", path_segment(chat_id)), &serde_json::to_value(queue).map_err(|error| ApiError::Decode(format!("queue request could not be encoded: {error}")))?)
 }
 pub fn answer_request(chat_id: &str, request_id: &str, answer: &InteractionAnswer) -> Result<Req, ApiError> {
-    Req::json(Method::Post, format!("/api/chats/{}/requests/{}", path_segment(chat_id), path_segment(request_id)), &json!({ "answer": answer }))
+    answer_request_with(chat_id, request_id, answer, None)
+}
+/// The answer plus the optional denial note the server records beside the outcome; empty reasons are not sent.
+pub fn answer_request_with(chat_id: &str, request_id: &str, answer: &InteractionAnswer, denial_reason: Option<&str>) -> Result<Req, ApiError> {
+    let reason = denial_reason.map(str::trim).filter(|r| !r.is_empty());
+    let body = match reason {
+        Some(reason) => json!({ "answer": answer, "denialReason": reason }),
+        None => json!({ "answer": answer }),
+    };
+    Req::json(Method::Post, format!("/api/chats/{}/requests/{}", path_segment(chat_id), path_segment(request_id)), &body)
 }
 pub fn patch_config(chat_id: &str, patch: &Value) -> Result<Req, ApiError> {
     Req::json(Method::Patch, format!("/api/chats/{}/config", path_segment(chat_id)), patch)
