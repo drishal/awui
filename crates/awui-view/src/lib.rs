@@ -170,3 +170,4 @@ pub mod acp_command;
 pub mod acp_presets;
 pub mod theme_scheme;
 pub mod unified_diff;
+pub mod terminal_limits;

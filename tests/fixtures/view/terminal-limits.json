@@ -1,0 +1,3 @@
+{"module":"terminal-limits","cases":[
+{"fn":"terminalWriteMax","args":[],"out":16384}
+]}
