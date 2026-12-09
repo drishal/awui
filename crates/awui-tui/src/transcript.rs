@@ -34,32 +34,13 @@ pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_proces
     let mut rows = Vec::new();
     if !source.prompt.is_empty() { for cells in crate::turn_surfaces::prompt(source, width) { rows.push(Visible::new(cells, None)); } }
     if let Some(process) = &source.process {
-        let count = process.tool_count();
-        let count_label = if count == 1 { "1 tool".to_string() } else { format!("{count} tools") };
-        let expanded = open.contains(&process.id);
-        let selected = |id: &str, body: &str| if selected_process == Some(id) { bold(body, Role::Accent) } else { bold(body, Role::Muted) };
-        let header = vec![span(if expanded { "▾ " } else { "▸ " }, Role::Muted), selected(&process.id, &process.label), span(&format!(" · Used {count_label}"), Role::Muted)];
-        push_process(&mut rows, header, width, &process.id);
-        if expanded {
-            for step in &process.steps {
-                match step {
-                    Step::Tool(call) => call_rows(&mut rows, call, open, width, selected_process),
-                    Step::Agents { title, runs, .. } => {
-                        push(&mut rows, &[bold(title, Role::Muted)], width);
-                        for run in runs {
-                            let mark = if run.done { "✓" } else { "◐" };
-                            push(&mut rows, &[span(&format!("  {mark} {} ", run.name), Role::Accent), span(&run.task, Role::Text), span(&format!(" · {}", run.meta), Role::Muted)], width);
-                        }
-                    }
-                    Step::Thought { id, text, secs } => {
-                        let expanded = open.contains(id);
-                        push_process(&mut rows, vec![span(if expanded { "  ▾ " } else { "  ▸ " }, Role::Muted), selected(id, &format!("Thought for {secs:.1}s"))], width, id);
-                        if expanded { for cell in crate::markdown::rows(text, width.saturating_sub(2), Role::Muted) { rows.push(Visible::new(indent(cell), None)); } }
-                    }
-                    Step::Waiting { text, .. } => push(&mut rows, &[span(&format!("  ◆ {text}"), Role::Warn)], width),
-                    Step::Settled { text, approved, .. } => push(&mut rows, &[span(&format!("  {} {text}", if *approved { "✓" } else { "·" }), if *approved { Role::Ok } else { Role::Muted })], width),
-                }
-            }
+        let card_width = crate::turn_cards::size(width);
+        let left = width.saturating_sub(card_width) / 2;
+        for (cells, id) in crate::turn_cards::process(process, open, card_width, selected_process) {
+            let mut line = Vec::new();
+            if left > 0 { line.push(span(&" ".repeat(left), Role::Muted)); }
+            line.extend(cells);
+            rows.push(Visible::new(line, id));
         }
     }
     if let Some(plan) = &source.plan { plan_rows(&mut rows, plan, width); }
@@ -78,21 +59,6 @@ fn answer_rows(rows: &mut Vec<Visible>, answer: &str, width: usize) {
         else if !cells.is_empty() { cells.insert(0, span("  ", Role::Muted)); }
         Visible::new(cells, None)
     }));
-}
-fn call_rows(rows: &mut Vec<Visible>, call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>) {
-    let role = |role: Role| if selected == Some(&call.id) { Role::Accent } else { role };
-    let mut cells = vec![span(&format!("  {} ", kind_mark(call.kind)), role(kind_role(call.kind))), span(&call.verb, role(Role::Muted))];
-    if !call.target.is_empty() { cells.push(bold(&format!(" {}", call.target), role(Role::Text))); }
-    if !call.tail.is_empty() { cells.push(span(&format!(" {}", call.tail), role(Role::Muted))); }
-    if !call.fact.is_empty() { cells.push(span(&format!("  {}", call.fact), role(Role::Muted))); }
-    // A collapsed process must still explain a failed call. The body's full reason stays available on Enter.
-    if call.status == awui_view::model::Status::Failed && !call.error.is_empty() { cells.push(span(&format!("  {}", call.error.lines().next().unwrap_or("")), role(Role::Danger))); }
-    if call.has_body() { cells.push(span(if open.contains(&call.id) { " ▾" } else { " ▸" }, role(Role::Muted))); }
-    push_process(rows, cells, width, &call.id);
-    if !open.contains(&call.id) { return; }
-    for cells in crate::diff_words::rows(&call.diff, width) { rows.push(Visible::new(cells, None)); }
-    if !call.output.is_empty() { push(rows, &[span(&call.output, Role::Muted)], width); }
-    if !call.error.is_empty() { push(rows, &[span(&call.error, Role::Danger)], width); }
 }
 
 fn plan_rows(rows: &mut Vec<Visible>, plan: &Plan, width: usize) {
@@ -126,23 +92,19 @@ pub fn request_rows(request: &Request, width: usize) -> Vec<Vec<Cell>> {
 
 pub fn kind_mark(kind: Kind) -> &'static str {
     match kind {
-        Kind::Read => "▤", Kind::Edit => "✎", Kind::Write => "⊞", Kind::Command => "›",
-        Kind::Test => "✓", Kind::Search => "⌕", Kind::Web => "↗", Kind::Agent => "◈",
-        Kind::Plan => "≡", Kind::Script => "›", Kind::Mcp => "◇", Kind::Other => "●",
+        Kind::Read => "R", Kind::Edit => "E", Kind::Write => "W", Kind::Command => "›",
+        Kind::Test => "✓", Kind::Search => "/", Kind::Web => "↗", Kind::Agent => "A",
+        Kind::Plan => "=", Kind::Script => "›", Kind::Mcp => "◇", Kind::Other => "·",
     }
 }
 
-fn kind_role(kind: Kind) -> Role {
-    match kind { Kind::Edit | Kind::Write => Role::Accent, Kind::Command | Kind::Test => Role::Muted, Kind::Other => Role::Muted, _ => Role::Accent }
-}
 
-fn indent(cells: Vec<Cell>) -> Vec<Cell> { let mut cells = cells; cells.insert(0, span("  ", Role::Muted)); cells }
 fn push(rows: &mut Vec<Visible>, cells: &[Cell], width: usize) { rows.extend(wrap(cells, width).into_iter().map(|cells| Visible::new(cells, None))); }
-fn push_process(rows: &mut Vec<Visible>, cells: Vec<Cell>, width: usize, id: &str) { rows.extend(wrap(&cells, width).into_iter().map(|cells| Visible::new(cells, Some(id.into())))); }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awui_view::model::{Step, ToolCall};
     use awui_view::fold::fold;
     use serde_json::Value;
 
@@ -192,12 +154,14 @@ mod tests {
         let open = HashSet::from(["process".to_string()]);
         let rows = turn(&source, &open, 120, None).rows;
         let text = visible(&rows);
-        for glyph in ["▤", "✎", "›", "✓", "⌕"] { assert!(text.contains(glyph), "{text}"); }
         for path in ["a.txt", "b.rs", "TODO", "cargo test", "make build"] { assert!(text.contains(path), "{text}"); }
         assert!(text.contains("Read a.txt") && text.contains("Searched for TODO"), "{text}");
         assert!(text.contains("compiler unavailable"), "reason must be on the closed call row {text}");
+        for glyph in ["R", "E", "›", "✓", "/"] { assert!(text.contains(glyph), "{text}"); }
         assert!(!open.contains("command"));
         let text = visible(&rows);
         for wrapped in text.lines() { assert!(crate::text::width(wrapped) <= 120, "{wrapped}"); }
+        let card = crate::turn_cards::process(source.process.as_ref().unwrap(), &open, 100, None);
+        for (cells, _) in card { assert_eq!(crate::turn_cards::width_of(&cells), 100); }
     }
 }

@@ -29,6 +29,7 @@ mod theme;
 mod transcript;
 mod turn_surfaces;
 mod minimap;
+mod turn_cards;
 mod view;
 mod shot;
 

@@ -1,0 +1,186 @@
+//! The turn's work as the desktop's rounded process card. `awui-view` supplies
+//! every step, count, and sentence; this module places them on a terminal grid.
+use std::collections::HashSet;
+use awui_view::model::{Kind, Process, Status, Step, ToolCall};
+use crate::text::{Cell, clip, span, width as cell_width, wrap_indented};
+use crate::theme::Role;
+
+pub fn size(width: usize) -> usize { width.min(100).max(1) }
+
+pub fn width_of(cells: &[Cell]) -> usize { cells.iter().map(|cell| cell_width(&cell.text)).sum() }
+
+/// A bounded line with independently coloured cells and a right-aligned fact.
+/// A bounded line with independently coloured cells and a right-aligned fact.
+pub fn fit(cells: Vec<Cell>, fact: &str, width: usize) -> Vec<Cell> {
+    let reserve = if fact.is_empty() { 0 } else { cell_width(fact) + 2 };
+    let mut available = width.saturating_sub(reserve);
+    let mut kept = Vec::new();
+    for cell in cells {
+        let used = cell_width(&cell.text);
+        if used <= available { available -= used; kept.push(cell); continue; }
+        let text = clip(&cell.text, available);
+        if !text.is_empty() { kept.push(span(&text, cell.role)); }
+        break;
+    }
+    let used = width_of(&kept);
+    if !fact.is_empty() { kept.push(span(&" ".repeat(width.saturating_sub(used + cell_width(fact))), Role::SurfaceMuted)); }
+    if !fact.is_empty() { kept.push(span(fact, Role::SurfaceMuted)); }
+    kept
+}
+
+/// One row of a surface. The caller decides whether it is a top, middle, or bottom edge.
+pub fn card_row(content: &[Cell], width: usize, edge: Option<bool>) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    match edge {
+        Some(true) => cells.push(span("╭", Role::SurfaceBorder)),
+        Some(false) => cells.push(span("╰", Role::SurfaceBorder)),
+        None => cells.push(span("│", Role::SurfaceBorder)),
+    }
+    let end = match edge { Some(true) => "╮", Some(false) => "╯", None => "│" };
+    let used = width_of(content);
+    cells.extend(content.iter().cloned());
+    if edge.is_some() {
+        cells.push(span(&"─".repeat(width.saturating_sub(used + 2)), Role::SurfaceBorder));
+    } else {
+        cells.push(span(&" ".repeat(width.saturating_sub(used + 2)), Role::SurfaceMuted));
+    }
+    cells.push(span(end, Role::SurfaceBorder));
+    cells
+}
+
+pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected: Option<&str>) -> Vec<(Vec<Cell>, Option<String>)> {
+    let count = process.tool_count();
+    let label = format!("{} · Used {} {}", process.label, count, if count == 1 { "tool" } else { "tools" });
+    let expanded = open.contains(&process.id);
+    let inner = width.saturating_sub(4);
+    let mut out = Vec::new();
+    let mut head = Vec::new();
+    for kind in process.kinds() { head.push(span(&format!("{} ", crate::transcript::kind_mark(kind)), Role::SurfaceMuted)); }
+    head.push(span(&format!("{} ", if expanded { "⌄" } else { "›" }), Role::SurfaceMuted));
+    head.push(Cell { text: label, role: if selected == Some(&process.id) { Role::Accent } else { Role::SurfaceText }, bold: true });
+    head.push(span(if expanded { "  ⌃" } else { "  ›" }, Role::SurfaceMuted));
+    out.push((card_row(&fit(head, "", inner), width, Some(true)), Some(process.id.clone())));
+    if !expanded { return out; }
+    let steps = &process.steps;
+    for (index, step) in steps.iter().enumerate() {
+        let branch = if index + 1 == steps.len() { "└─" } else { "├─" };
+        match step {
+            Step::Tool(call) => {
+                out.extend(call_rows(call, open, inner, selected, branch).into_iter().map(|(cells, id)| (card_row(&cells, width, None), id)));
+            }
+            Step::Thought { id, text, .. } => {
+                let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let cells = vec![span(&format!("{branch} ✦ "), Role::Thinking), span("Thought · ", Role::SurfaceMuted), span(&format!("{}{}", clip(&preview, 160), if open.contains(id) { "  ⌃" } else { "  ›" }), Role::SurfaceMuted)];
+                out.push((card_row(&fit(cells, "", inner), width, None), Some(id.clone())));
+                if open.contains(id) {
+                    for line in crate::markdown::rows(text, inner.saturating_sub(5), Role::SurfaceMuted) {
+                        let mut content = vec![span("   │ ", Role::SurfaceMuted)];
+                        content.extend(line);
+                        out.push((card_row(&fit(content, "", inner), width, None), None));
+                    }
+                }
+            }
+            Step::Agents { id, title, runs, .. } => {
+                out.push((card_row(&vec![span(&format!("{branch} ◈ {title}"), Role::SurfaceMuted)], width, None), Some(id.clone())));
+                for run in runs {
+                    let cells = vec![span(&format!("   {} {} ", if run.done { "✓" } else { "◐" }, run.name), Role::SurfaceMuted), span(&run.task, Role::SurfaceText), span(&format!(" · {}", run.meta), Role::SurfaceMuted)];
+                    out.push((card_row(&fit(cells, "", inner), width, None), None));
+                }
+            }
+            Step::Waiting { text, .. } => out.push((card_row(&fit(vec![span(&format!("{branch} ◆ {text}"), Role::Warn)], "", inner), width, None), None)),
+            Step::Settled { text, approved, .. } => out.push((card_row(&fit(vec![span(&format!("{branch} {} {text}", if *approved { "✓" } else { "·" }), if *approved { Role::Ok } else { Role::SurfaceMuted })], "", inner), width, None), None)),
+        }
+    }
+    out.push((card_row(&[], width, Some(false)), None));
+    out
+}
+
+fn call_rows(call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>, branch: &str) -> Vec<(Vec<Cell>, Option<String>)> {
+    let (status, role) = match call.status { Status::Running => ("◐", Role::Accent), Status::Done => ("✓", Role::Ok), Status::Failed => ("×", Role::Danger) };
+    let target = if matches!(call.kind, Kind::Command | Kind::Script) && !call.target.is_empty() && !call.target.starts_with('$') { format!("$ {}", call.target) } else { call.target.clone() };
+    let mut cells = vec![span(&format!("{branch} {status} {} ", crate::transcript::kind_mark(call.kind)), if selected == Some(&call.id) { Role::Accent } else { role }), span(&call.verb, Role::SurfaceMuted)];
+    if !target.is_empty() { cells.push(span(&format!(" {target}"), Role::SurfaceText)); }
+    if !call.tail.is_empty() { cells.push(span(&format!(" {}", call.tail), Role::SurfaceMuted)); }
+    let fact = call.fact.clone();
+    if call.status == Status::Failed && !call.error.is_empty() {
+        let reason = call.error.lines().next().unwrap_or("");
+        if !reason.is_empty() { cells.push(span(&format!("  {reason}"), Role::Danger)); }
+    }
+    let mut fact = fact;
+    if call.has_body() { fact.push_str(if open.contains(&call.id) { "  ⌃" } else { "  ›" }); }
+    let mut rows = vec![(fit(cells, &fact, width.saturating_sub(1)), Some(call.id.clone()))];
+    if open.contains(&call.id) {
+        for line in crate::diff_words::rows(&call.diff, width.saturating_sub(5)) {
+            rows.push((fit(line, "", width.saturating_sub(1)), None));
+        }
+        for (text, role) in [(&call.output, Role::SurfaceMuted), (&call.error, Role::Danger)] {
+            if text.is_empty() { continue; }
+            for line in wrap_indented(&[span(text, role)], width.saturating_sub(7), 0) {
+                let mut cells = vec![span("    ", Role::SurfaceMuted)];
+                cells.extend(line);
+                rows.push((fit(cells, "", width.saturating_sub(1)), None));
+            }
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect, widgets::Paragraph};
+
+    #[test]
+    fn process_cells_form_a_card_with_a_quiet_thought_and_aligned_facts() {
+        let process = Process {
+            id: "p".into(), label: "Worked for 5s".into(), live: false,
+            steps: vec![
+                Step::Thought { id: "t".into(), text: "A compact thought preview, rather than a large raw block.".into(), secs: 1.0 },
+                Step::Tool(ToolCall::new("r", Kind::Read, "Read", "src/lib.rs").fact("2 lines")),
+                Step::Tool(ToolCall::new("b", Kind::Command, "Couldn't run", "cargo test").error("test failed")),
+            ],
+        };
+        let open = HashSet::from(["p".into()]);
+        let rows = super::process(&process, &open, 100, None);
+        assert!(rows[0].0.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("Worked for 5s · Used 2 tools"));
+        let text = rows.iter().map(|(cells, _)| cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("✦ Thought · A compact thought preview"), "{text}");
+        assert!(text.contains("├─") && text.contains("└─"), "{text}");
+        assert!(!text.contains(" Ran "), "a failed command retains its failure verb");
+        assert!(text.contains("Couldn't run $ cargo test"), "{text}");
+        assert!(text.contains("test failed"), "{text}");
+        assert!(!text.contains("raw block.\n   │"), "thought remains folded");
+        let theme = crate::shot::theme(false);
+        let mut terminal = Terminal::new(TestBackend::new(100, rows.len() as u16)).unwrap();
+        terminal.draw(|frame| for (at, (cells, _)) in rows.iter().enumerate() {
+            frame.render_widget(Paragraph::new(vec![crate::view::line(&theme, cells)]), Rect::new(0, at as u16, 100, 1));
+        }).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer.cell((0,0)).unwrap().symbol(), "╭");
+        assert_eq!(buffer.cell((99,0)).unwrap().symbol(), "╮");
+        let failed_y = text.lines().position(|line| line.contains("test failed")).unwrap() as u16;
+        let line = text.lines().nth(failed_y as usize).unwrap();
+        // Locate the rendered phrase in character cells, not UTF-8 bytes.
+        let failed_phrase = line.split("test failed").next().unwrap_or("");
+        let x = failed_phrase.chars().map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)).sum::<usize>() as u16;
+        assert_eq!(buffer.cell((x, failed_y)).unwrap().style().fg, theme.danger);
+        let read_y = text.lines().position(|line| line.contains("Read src/lib.rs")).unwrap() as u16;
+        let read_line = text.lines().nth(read_y as usize).unwrap();
+        let fact_x = read_line.split("2 lines").next().unwrap_or("").chars().map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)).sum::<usize>() as u16;
+        assert!(fact_x > 80, "right-aligned fact: {fact_x}");
+        assert_eq!(buffer.cell((fact_x, read_y)).unwrap().symbol(), "2");
+    }
+
+    #[test]
+    fn a_live_tool_uses_the_running_glyph_and_the_thought_opens_only_when_asked() {
+        let process = Process { id:"p".into(), label:"Working".into(), live:true, steps:vec![
+            Step::Tool(ToolCall::new("run", Kind::Command, "Running", "npm test").status(Status::Running)),
+            Step::Thought{id:"think".into(),text:"First line.\nMore thought.".into(),secs:0.0},
+        ] };
+        let open = HashSet::from(["p".into(), "think".into()]);
+        let rows = super::process(&process, &open, 100, None);
+        let text = rows.iter().map(|(cells, _)| cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("◐ › Running $ npm test"), "{text}");
+        assert!(text.contains("More thought."), "{text}");
+    }
+}
