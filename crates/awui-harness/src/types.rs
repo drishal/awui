@@ -234,6 +234,13 @@ pub enum HarnessEvent {
         tool_call_id: String,
         images: Vec<InlineImage>,
     },
+    Fatal {
+        message: String,
+    },
+    /// A harness-cancelled extension dialog is already resolved on its side.
+    RequestCancelled {
+        request_id: String,
+    },
     Notice {
         level: NoticeLevel,
         text: String,

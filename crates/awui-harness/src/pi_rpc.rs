@@ -40,7 +40,7 @@ impl PiRpc {
     pub fn spawn(program: &str, args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> std::io::Result<(Arc<Self>, ChildStdout)> {
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).env_clear().envs(env.iter().cloned());
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("pi child has no stdout"))?;
         let stdin = child.stdin.take();
         Ok((Arc::new(Self {
@@ -115,7 +115,7 @@ impl Drop for PiRpc {
 /// Read records to command answers or the shared record normalizer. `take` returns events only,
 /// including the state snapshot observed for a get_state response. Command responses themselves are
 /// never folded as stream events, avoiding a duplicate session/config/message per command.
-pub fn read_records(
+pub(crate) fn read_records(
     stdout: impl Read,
     answers: Arc<(Mutex<Answers>, Condvar)>,
     omp: bool,

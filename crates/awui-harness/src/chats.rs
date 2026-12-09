@@ -10,7 +10,7 @@ use awui_core::workspaces::WorkspaceInfo;
 
 use crate::fake::{FAKE_MODEL, FakeAdapter};
 use crate::types::{Adapter, LiveChat};
-use crate::types::{Capabilities, HarnessEvent, StepUsage};
+use crate::types::{Capabilities,HarnessEvent,NoticeLevel,StepUsage};
 
 /// The event log's capacity: how far behind a reconnecting client may fall.
 const LOG_CAPACITY: usize = 4096;
@@ -1607,7 +1607,15 @@ impl Chat {
                 });
                 let mut item = item;
                 if self.live.raw_tool_names() && crate::subagents::is_agent_tool(&name) {
-                    Self::fold_runs(&mut item, &args);
+                    Self::fold_runs(&mut item,&args);
+                }
+                if matches!(self.live.raw_tool_names(),true) {
+                    // Pi's args can already name the work a delegated call starts; ACP adapters
+                    // keep their original shallow start behavior through the false default.
+                    if crate::subagents::is_agent_tool(&name) && let Some(runs) = crate::subagents::runs_from_args(&args) { item["subagents"] = runs; }
+                    if let Some(plan) = crate::tool_kind::plan_from_args(&name,Some(&args)) { item["plan"] = json!(plan); }
+                    if crate::tool_kind::is_render_call(&name,Some(&args)) { item["toolKind"] = json!("render"); }
+                    if name.eq_ignore_ascii_case("codemode") && let Some(code) = args.get("code").and_then(Value::as_str) { item["args"] = json!(code); item["script"] = json!({"calls":[]}); }
                 }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
@@ -1813,6 +1821,25 @@ impl Chat {
                 }) {
                     self.publish(json!({ "type": "item", "item": item }));
                 }
+            }
+            HarnessEvent::Fatal { message } => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.status = Status::Error;
+                    state.run_started_at = None;
+                }
+                self.apply(HarnessEvent::Notice { level:NoticeLevel::Error,text:message });
+                self.publish(json!({"type":"status","status":"error","runStartedAt":null}));
+            }
+            HarnessEvent::RequestCancelled { request_id } => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.pending.retain(|request| request.get("id").and_then(Value::as_str) != Some(request_id.as_str()));
+                    for item in &mut state.items {
+                        if item.get("kind").and_then(Value::as_str) == Some("request") && item.get("request").and_then(|request| request.get("id")).and_then(Value::as_str) == Some(request_id.as_str()) {
+                            item["outcome"] = json!("Dismissed");
+                        }
+                    }
+                }
+                self.publish(json!({"type":"snapshot","snapshot":self.snapshot()}));
             }
             HarnessEvent::Notice { level, text } => {
                 let id = {

@@ -135,7 +135,10 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     // One fake per id for the suite; real built-ins and instances share this construction path.
     let mut adapters: Vec<Arc<dyn Adapter>> = config.harnesses.iter().filter_map(|id| {
         if id == "fake-awui" {
-            return Some(Arc::new(PiAdapter::awui(&config.state_dir,None)) as Arc<dyn Adapter>);
+            #[cfg(test)]
+            { return Some(Arc::new(FakeAdapter::new(Some("awui"),Some("Awui"))) as Arc<dyn Adapter>); }
+            #[cfg(not(test))]
+            { return Some(Arc::new(PiAdapter::awui(&config.state_dir,None)) as Arc<dyn Adapter>); }
         }
         if id.starts_with("fake") { return Some(Arc::new(FakeAdapter::new(Some(id), Some(id))) as Arc<dyn Adapter>); }
         registry::build(id, &config, &startup_env)
@@ -342,6 +345,10 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
 
 /// The web bundle: `AWUI_WEB_DIR`, else a `dist/web` folder in the working directory
 /// with a built shell, else the copy this binary carries.
+mod embedded_extensions {
+    include!(concat!(env!("OUT_DIR"), "/extensions_embed.rs"));
+}
+
 fn web_assets() -> WebAssets {
     let disk = std::env::var_os("AWUI_WEB_DIR").map(PathBuf::from).filter(|dir| dir.join("index.html").is_file()).or_else(|| {
         let dir = PathBuf::from("dist").join("web");

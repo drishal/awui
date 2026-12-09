@@ -32,7 +32,6 @@ impl PiChat {
         if self.fold.lock().ok().is_some_and(|fold| fold.state.as_ref().and_then(|state| state.get("isStreaming")).and_then(Value::as_bool) == Some(true)) { return true }
         self.method("get_state",json!({})).ok().and_then(|state| state.get("isStreaming").or_else(|| state.get("streaming")).and_then(Value::as_bool)).unwrap_or(false)
     }
-    pub(crate) fn prompt_result(&self, text: String) -> Result<(),String> { self.method("prompt",json!({"message":text})).map(|_|()) }
     fn remove_queued(&self) {
         let queue = self.fold.lock().map(|fold| fold.queue.clone()).unwrap_or_default();
         for (queue,messages) in [("steering",queue.0),("followUp",queue.1)] {
@@ -59,9 +58,19 @@ impl LiveChat for PiChat {
         // Acceptance is synchronous; output and settling stream separately from the child's events.
         // An ordinary prompt that cannot be sent is reported by a synthetic local notice event in
         // the adapter's event channel, without echoing secret input or inventing a successful turn.
-        if let Err(error) = self.prompt_result(text) {
-            if error.to_ascii_lowercase().contains("already processing") { let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Warning,text:error }); }
-            else { let _ = self.events.send(HarnessEvent::Rejected { message:error.clone() }); let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error }); }
+        let command = self.omp && text.trim_start().starts_with('/');
+        if command && let Ok(mut fold) = self.fold.lock() { fold.command_outputs.clear(); }
+        match self.method("prompt",json!({"message":text.clone()})) {
+            Ok(answer) if self.omp && answer.get("agentInvoked").and_then(Value::as_bool) == Some(false) => {
+                let outputs = self.fold.lock().map(|mut outputs| std::mem::take(&mut outputs.command_outputs)).unwrap_or_default().join("\n\n");
+                let _ = self.events.send(HarnessEvent::UserMessage { text,image_count:None,images:Vec::new(),source:None });
+                let _ = self.events.send(HarnessEvent::AssistantStart { model:None });
+                let _ = self.events.send(HarnessEvent::AssistantEnd { text:format!("```text\n{}\n```",if outputs.trim().is_empty() { "(no output)" } else { &outputs }),thinking:String::new(),error:None,usage:None });
+                let _ = self.events.send(HarnessEvent::Settled);
+            }
+            Ok(_) => {}
+            Err(error) if error.to_ascii_lowercase().contains("already processing") => { let _ = self.events.send(HarnessEvent::Busy); },
+            Err(error) => { let _ = self.events.send(HarnessEvent::Rejected { message:error.clone() }); let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error }); },
         }
     }
     fn stop(&self) {
@@ -103,7 +112,6 @@ impl LiveChat for PiChat {
     }
     fn rename(&self, name: &str) -> bool { self.method("set_session_name",json!({"name":name})).is_ok() }
     fn config(&self) -> Option<Value> {
-        self.ensure_config().ok()?;
         Some(self.fold.lock().ok()?.config())
     }
     fn models(&self) -> Option<Value> { self.fold.lock().ok()?.models.clone().map(|models| json!(models)) }
@@ -189,6 +197,7 @@ impl LiveChat for PiChat {
 
 impl PiChat {
     fn ensure_config(&self) -> Result<(), String> {
+        if self.fold.lock().ok().is_some_and(|fold| fold.state.is_some() && fold.models.is_some() && fold.levels.is_some()) { return Ok(()) }
         let state = self.method("get_state",json!({}))?;
         if self.fold.lock().ok().is_some_and(|fold| fold.models.is_none()) {
             let models = self.method("get_available_models",json!({}))?.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(|model| crate::pi_events::model_info(model,self.omp)).collect::<Vec<_>>();
@@ -198,7 +207,12 @@ impl PiChat {
             let levels = self.method("get_available_thinking_levels",json!({})).ok().and_then(|answer| answer.get("levels").and_then(Value::as_array).cloned()).unwrap_or_default().into_iter().filter_map(|level| level.as_str().map(str::to_string)).collect();
             if let Ok(mut fold) = self.fold.lock() { fold.levels = Some(levels); }
         }
-        if let Ok(mut fold) = self.fold.lock() { let _ = fold.state_event(&state); }
+        // Cache the authoritative initial snapshot. The open coordinator publishes configuration
+        // once after models exist; get_state responses do not need a duplicate partial Config.
+        if let Ok(mut fold) = self.fold.lock() {
+            fold.state = Some(state);
+            fold.models_pending = false;
+        }
         Ok(())
     }
 
@@ -296,8 +310,8 @@ impl PiAdapter {
         Self::with_parts("pi","Pi",std::env::var("PI_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "pi".to_string()),vec!["--mode".to_string(),"rpc".to_string()],Default::default(),None)
     }
     pub fn with_launch(id: &str, launch: Option<&awui_core::user_config::LaunchSetting>) -> PiAdapter {
-        let mut args = if id == "omp" { vec!["--mode".to_string(),"rpc-ui".to_string()] } else { vec!["--mode".to_string(),"rpc".to_string()] };
-        args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
+        let mut args = launch.map(|launch| launch.args.clone()).unwrap_or_default();
+        args.extend(if id == "omp" { ["--mode".to_string(),"rpc-ui".to_string()] } else { ["--mode".to_string(),"rpc".to_string()] });
         Self::with_parts(id,if id == "pi" { "Pi" } else { "omp" },launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| id.to_string()),args,launch.map(|launch| launch.env.clone()).unwrap_or_default(),None)
     }
     /// The read-only Awui chat surface uses Pi's command, not its unrestricted launch arguments.
@@ -419,13 +433,37 @@ impl PiAdapter {
             let events = shared.lock().map(|mut fold| fold.record(record,omp)).unwrap_or_default();
             events.into_iter().filter(|event| !matches!(event,HarnessEvent::UserMessage { .. }) && !matches!(event,HarnessEvent::ToolImages { tool_call_id, .. } if tool_call_id.is_empty())).collect()
         },sender));
+        let _ = events.send(HarnessEvent::Fatal { message:format!("{} stopped unexpectedly",if self.is_omp() { "omp" } else { "pi" }) });
     }
-    fn detached_chat(&self, options: &OpenChat, reason: String) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn detached_chat(&self, _options: &OpenChat, reason: String) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let sender_events = tokio::sync::mpsc::unbounded_channel();
         let _ = sender_events.0.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: reason });
         let _ = sender_events.0.send(HarnessEvent::Settled);
         let chat = PiChat { rpc: PiRpc::detached(), fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp:self.is_omp(),events:sender_events.0.clone(),ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
         (Box::new(chat),sender_events.1)
+    }
+}
+
+impl PiAdapter {
+    /// A no-session child supplies the start screen only; it never creates a writer to a live session.
+    fn probe_catalog(&self, cwd: &Path) -> Option<Value> {
+        let mut args = self.args.clone();
+        args.push("--no-session".to_string());
+        if let Some(dir) = self.session_override(cwd) { args.extend(["--session-dir".to_string(),dir.to_string_lossy().to_string()]); }
+        let (rpc,stdout) = PiRpc::spawn(&self.program,&args,cwd,&self.spawn_env(cwd,&OpenChat::default())).ok()?;
+        let answers = Arc::clone(&rpc.answers);
+        let reader = std::thread::spawn(move || {
+            let (events,_) = tokio::sync::mpsc::unbounded_channel();
+            crate::pi_rpc::read_records(stdout,answers,false, |_|Vec::new(),events);
+        });
+        if self.is_omp() { let _ = rpc.call("negotiate_protocol",json!({"protocolVersion":2})); }
+        let available = rpc.call("get_available_models",json!({})).ok();
+        let models = available.and_then(|answer| answer.get("models").and_then(Value::as_array).cloned()).map(|models| models.into_iter().filter_map(|model| crate::pi_events::model_info(&model,self.is_omp())).collect::<Vec<_>>()).unwrap_or_default();
+        let levels = rpc.call("get_available_thinking_levels",json!({})).ok().and_then(|answer| answer.get("levels").cloned()).unwrap_or_else(||json!([]));
+        let state = rpc.call("get_state",json!({})).ok();
+        rpc.kill();
+        let _ = reader.join();
+        Some(json!({"models":models,"thinkingLevels":levels,"defaultModel":state.and_then(|state| crate::session_files::default_model_of(&state))}))
     }
 }
 
@@ -465,10 +503,12 @@ impl Adapter for PiAdapter {
     }
     fn fork_session(&self, cwd: &Path, native_id: &str, through_turns: u32) -> Result<String,String> { self.fork_impl(cwd,native_id,through_turns,None) }
     fn fork_branch(&self, cwd: &Path, native_id: &str, leaf_id: &str) -> Result<String,String> { self.fork_impl(cwd,native_id,0,Some(leaf_id)) }
-    fn open_options(&self, cwd: &Path) -> OpenChat {
+    fn open_options(&self, _cwd: &Path) -> OpenChat {
         let (url,token) = tool_credentials();
         OpenChat { read_only: self.is_awui(), tool_env: Some([("AWUI_RENDER_URL".to_string(),url),("AWUI_RENDER_TOKEN".to_string(),token)].into_iter().filter(|(_,value)| !value.is_empty()).collect()), ..OpenChat::default() }
     }
+    fn project_catalog(&self, cwd: &Path) -> Option<Value> { self.probe_catalog(cwd) }
+    fn default_model(&self, cwd: &Path) -> Option<Value> { self.probe_catalog(cwd)?.get("defaultModel").cloned() }
     fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let mut options = options;
         if self.is_awui()
@@ -489,6 +529,7 @@ impl Adapter for PiAdapter {
         let ready = Arc::new((Mutex::new(false),std::sync::Condvar::new()));
         let mut fold_state = crate::pi_events::PiFold::default();
         fold_state.session = resume.unwrap_or("").to_string();
+        fold_state.models_pending = true;
         let fold = Arc::new(Mutex::new(fold_state));
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
         self.spawn_reader(&rpc,stdout,&fold,events.clone());
@@ -503,8 +544,18 @@ impl Adapter for PiAdapter {
                 chat.publish_ready();
                 ready_tx.send(result.is_ok()).ok();
                 match result {
-                    Ok(()) => { let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({})); let _ = events.send(HarnessEvent::Config { config }); }
-                    Err(error) => { let _ = events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:format!("{} failed to open its session: {error}",if chat.omp { "omp" } else { "pi" }) }); }
+                    Ok(()) => {
+                        if !deferred {
+                            let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({}));
+                            let _ = events.send(HarnessEvent::Config { config });
+                        }
+                        if deferred && !chat.state_is_running() { let _ = events.send(HarnessEvent::Settled); }
+                    }
+                    Err(error) => {
+                        let text = format!("{} failed to open its session: {error}",if chat.omp { "omp" } else { "pi" });
+                        let _ = events.send(HarnessEvent::Fatal { message:text });
+                        if deferred { let _ = events.send(HarnessEvent::Settled); }
+                    }
                 }
             }
         });
@@ -513,9 +564,9 @@ impl Adapter for PiAdapter {
         } else {
             // Ordinary creation remains a synchronous adapter open: its first snapshot has the model.
             let _ = ready_rx.recv_timeout(std::time::Duration::from_secs(30));
-            let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({})); let _ = events.send(HarnessEvent::Config { config });
+
         }
-        let _ = events;
+        let _ = &events;
         if deferred {
             // The child is still starting; history has already been supplied by Adapter::history.
             return (Box::new(crate::deferred::DeferredChat::new(chat,ready)),rx);
@@ -539,6 +590,18 @@ impl PiAdapter {
 
 fn push_extension(args: &mut Vec<String>, file: &str) { if let Some(path) = extension_file(file) { args.extend(["-e".to_string(),path.to_string_lossy().to_string()]); } }
 pub fn extension_file(name: &str) -> Option<PathBuf> {
+    static FOUND: std::sync::OnceLock<Mutex<std::collections::HashMap<String,Option<PathBuf>>>> = std::sync::OnceLock::new();
+    let found = FOUND.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut found) = found.lock() {
+        if let Some(file) = found.get(name) { return file.clone() }
+        let path = find_extension_file(name);
+        found.insert(name.to_string(),path.clone());
+        return path;
+    }
+    None
+}
+
+fn find_extension_file(name: &str) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("AWUI_EXTENSIONS_DIR") {
         let file = PathBuf::from(dir).join(name);
         if file.is_file() { return Some(file) }
@@ -574,5 +637,110 @@ impl PiAdapter {
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp,std::fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?; }
         std::fs::rename(&tmp,&target).map_err(|error| error.to_string())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name:&str) -> String { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").join(name).to_string_lossy().to_string() }
+    fn omp_adapter(scratch:&crate::testing::Scratch) -> PiAdapter {
+        PiAdapter::with_launch("omp",Some(&awui_core::user_config::LaunchSetting {
+            command:Some("node".to_string()),args:vec![fixture("fake-omp.mjs")],
+            env:awui_core::user_config::EnvMap(vec![
+                ("OMP_AGENT_DIR".to_string(),scratch.path.join("agent").to_string_lossy().to_string()),
+                ("OMP_SESSION_DIR".to_string(),scratch.path.join("sessions").to_string_lossy().to_string()),
+                ("FAKE_OMP_STATE".to_string(),scratch.path.join("state.json").to_string_lossy().to_string()),
+            ]),
+        }))
+    }
+
+    #[test]
+    fn read_only_and_awui_launch_arguments_cannot_be_loosened_by_configuration() {
+        let scratch = crate::testing::Scratch::new("arguments");
+        let config = awui_core::user_config::LaunchSetting { command:Some("node".to_string()),args:vec!["--tools".to_string(),"bash".to_string()],env:Default::default() };
+        let adapter = PiAdapter::with_launch("omp",Some(&config));
+        let args = adapter.spawn_args(&scratch.path,None,&OpenChat { read_only:true,..Default::default() });
+        assert!(args.ends_with(&["--no-tools".to_string(),"--tools=read,grep,glob".to_string(),"--no-extensions".to_string(),"--approval-mode=always-ask".to_string(),"--cwd".to_string(),scratch.path.to_string_lossy().to_string()]));
+        assert!(!args.contains(&"-e".to_string()));
+        let awui = PiAdapter::awui(&scratch.path,Some("pi"));
+        let args = awui.spawn_args(&scratch.path,None,&OpenChat::default());
+        assert!(args.contains(&"--exclude-tools".to_string()));
+        assert!(args.iter().any(|arg| arg.ends_with("render-html.ts")));
+        assert!(args.iter().any(|arg| arg.ends_with("eval-python.ts")));
+        assert!(!args.iter().any(|arg| arg.ends_with("rewind-to.ts")));
+    }
+
+    #[test]
+    fn direct_rpc_startup_sends_answered_commands() {
+        let scratch = crate::testing::Scratch::new("direct-omp");
+        let _adapter = omp_adapter(&scratch);
+        let env = vec![("PATH".to_string(),std::env::var("PATH").unwrap()),("FAKE_OMP_STATE".to_string(),scratch.path.join("state.json").to_string_lossy().to_string()),("OMP_AGENT_DIR".to_string(),scratch.path.join("agent").to_string_lossy().to_string())];
+        let args = vec![fixture("fake-omp.mjs"),"--mode".to_string(),"rpc-ui".to_string(),"--cwd".to_string(),scratch.path.to_string_lossy().to_string()];
+        let (rpc,stdout) = PiRpc::spawn("node",&args,&scratch.path,&env).unwrap();
+        let (events,_) = tokio::sync::mpsc::unbounded_channel();
+        let answer_state = Arc::clone(&rpc.answers);
+        std::thread::spawn(move || crate::pi_rpc::read_records(stdout,answer_state,true,|_|Vec::new(),events));
+        let answer = rpc.call_timeout("get_state",serde_json::json!({}),std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(answer["sessionId"].is_string(),true);
+        rpc.kill();
+    }
+
+    #[tokio::test]
+    async fn omp_carries_models_tools_forms_and_native_commands() {
+        let scratch = crate::testing::Scratch::new("omp-protocol");
+        let adapter = omp_adapter(&scratch);
+        let (chat,mut frames) = adapter.open(None,&scratch.path,OpenChat::default());
+        tokio::time::timeout(std::time::Duration::from_secs(45),async {
+            let initial = loop {
+                let Some(HarnessEvent::Config { config }) = frames.recv().await else { continue };
+                if !config["models"].as_array().is_none_or(|models| models.is_empty()) { break config }
+            };
+            assert_eq!(initial["model"],"fakeomp/m1");
+            assert_eq!(initial["models"][0]["key"],"fakeomp/m1");
+            assert_eq!(initial["models"][0]["levels"],serde_json::json!(["low","high","max"]));
+            assert!(!initial.to_string().contains("http://secret"));
+            assert!(chat.set_config(&serde_json::json!({"model":"fakeomp/org/m2","thinkingLevel":"high"})));
+            chat.prompt("run tool please".to_string(),None);
+            let mut saw_tool = false;
+            while let Some(frame) = frames.recv().await {
+                if matches!(frame,HarnessEvent::ToolEnd { .. }) { saw_tool = true; }
+                if matches!(frame,HarnessEvent::Settled) { break }
+            }
+            assert!(saw_tool);
+            chat.prompt("ask then tool".to_string(),None);
+            let mut answered = false;
+            while let Some(frame) = frames.recv().await {
+                if let HarnessEvent::Request(request) = &frame {
+                    assert_eq!(request.kind,"select");
+                    assert_eq!(request.options.as_deref(),Some(&["Approve".to_string(),"Deny".to_string()][..]));
+                    answered = true;
+                    chat.respond(&request.id,serde_json::json!({"kind":"select","value":"Approve"}));
+                }
+                if matches!(frame,HarnessEvent::Settled) { break }
+            }
+            assert!(answered);
+            chat.prompt("form please".to_string(),None);
+            while let Some(frame) = frames.recv().await {
+                if let HarnessEvent::Request(request) = &frame {
+                    let html = chat.form_html(&request.id).expect("form html stays in the adapter");
+                    assert!(html.contains("type=\"checkbox\""));
+                    assert!(!serde_json::to_string(&request).unwrap().contains("<form>"));
+                    chat.respond(&request.id,serde_json::json!({"kind":"form","data":{"t1":["a"],"notes":"safe"}}));
+                }
+                if matches!(frame,HarnessEvent::Settled) { break }
+            }
+            assert!(chat.steer("queued".to_string()));
+            assert!(chat.replace_queue(&["direct".to_string()],&["next".to_string()]));
+            assert!(chat.compact(Some("be brief")));
+            assert!(chat.rename("test session"));
+            let todos = chat.todos();
+            assert_eq!(todos[0].phase.as_deref(),Some("Plan"));
+            assert_eq!(todos[0].status,"completed");
+            chat.dispose();
+        }).await.expect("omp fixture timed out");
+        let state: Value = serde_json::from_str(&std::fs::read_to_string(scratch.path.join("state.json")).unwrap()).unwrap();
+        assert_eq!(state["lastModel"],"fakeomp|org/m2");
     }
 }

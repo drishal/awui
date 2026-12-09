@@ -33,7 +33,7 @@ async fn write_models(agent: &Path, providers: Map<String,Value>) -> Result<(),S
     tokio::fs::rename(&temp,&file).await.map_err(io_error)
 }
 
-fn io_error(error: std::io::Error) -> SettingsError { error(500,"write_failed",&error.to_string()) }
+fn io_error(source: std::io::Error) -> SettingsError { error(500,"write_failed",&source.to_string()) }
 
 pub async fn write_config(agent: &Path, home: &Path, body: Value) -> Result<Value,SettingsError> {
     let Some(fields) = body.as_object() else { return Err(error(400,"invalid_request","Expected an object body")) };

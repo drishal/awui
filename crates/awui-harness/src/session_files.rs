@@ -16,6 +16,13 @@ pub fn uuidv7(now_ms: i64) -> String {
     uuid_hex(bytes)
 }
 
+/// A session's initial model and reasoning level, from its trusted `get_state` answer.
+pub fn default_model_of(state: &Value) -> Option<Value> {
+    let model = state.get("model")?;
+    let key = model.get("provider")?.as_str().and_then(|provider| Some(format!("{provider}/{}",model.get("id")?.as_str()?)));
+    Some(json!({"model":key,"thinkingLevel":state.get("thinkingLevel").cloned().unwrap_or(Value::Null)}))
+}
+
 pub fn uuid_v4() -> String { crate::chats::uuid_v4() }
 
 fn uuid_hex(bytes: [u8; 16]) -> String {
@@ -144,8 +151,12 @@ pub fn write_new_session(dir: &Path, prefix: &str, id: &str, body: &str) -> std:
     let target = dir.join(format!("{prefix}_{id}.jsonl"));
     let tmp = dir.join(format!(".{prefix}_{id}.{}.tmp", std::process::id()));
     {
+        #[allow(unused_imports)]
         use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] options.mode(0o600);
+        let mut file = options.open(&tmp)?;
         file.write_all(body.as_bytes())?;
         file.sync_all()?;
     }
@@ -181,10 +192,11 @@ mod tests {
         let entries = vec![json!({"type":"session","id":"source"}),json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"one"}}),json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"old"}}),json!({"type":"message","id":"b","parentId":"u","message":{"role":"assistant","content":"new"}})];
         let body = fork_session_text(&entries, 0, Some("a"), "copy", 0, "/p", "source", true, Path::new("source.jsonl")).unwrap();
         let parsed: Vec<Value> = body.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(parsed.len(), 3);
-        let new_u = parsed[2]["id"].as_str().unwrap();
-        assert_ne!(new_u, "u");
-        assert_eq!(parsed[3]["parentId"], new_u);
+        // Branch `a` has one ancestor prompt; Pi's copy has a header and those two body entries.
+        assert_eq!(parsed.len(),3);
+        let new_u = parsed[1]["id"].as_str().unwrap();
+        assert_ne!(new_u,"u");
+        assert_eq!(parsed[2]["parentId"],new_u);
         assert!(body.contains("source.jsonl"));
     }
 

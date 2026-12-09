@@ -85,7 +85,18 @@ async function run(text) {
 }
 
 const commands = {
-  get_state: (id) => ({ id, type: "response", command: "get_state", success: true, data: { sessionId, sessionFile: null, model: "fake-model", thinkingLevel: "medium", isStreaming: false } }),
+  get_state: (id) => ({ id, type: "response", command: "get_state", success: true, data: { sessionId, sessionFile: null, model: { provider: "fake", id: "m1", reasoning: true }, thinkingLevel: "medium", isStreaming: false } }),
+  get_available_models: (id) => ({ id, type: "response", command: "get_available_models", success: true, data: { models: [{ provider: "fake", id: "m1", name: "Fake m1", reasoning: true }, { provider: "fake", id: "m2", name: "Fake m2" }] } }),
+  get_available_thinking_levels: (id) => ({ id, type: "response", command: "get_available_thinking_levels", success: true, data: { levels: ["low", "medium", "high"] } }),
+  get_commands: (id) => ({ id, type: "response", command: "get_commands", success: true, data: { commands: [] } }),
+  get_messages: (id) => ({ id, type: "response", command: "get_messages", success: true, data: { messages: [] } }),
+  get_session_stats: (id) => ({ id, type: "response", command: "get_session_stats", success: true, data: { userMessages: 0, assistantMessages: 0, tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, cost: 0 } }),
+  steer: (id) => ({ id, type: "response", command: "steer", success: true, data: {} }),
+  follow_up: (id) => ({ id, type: "response", command: "follow_up", success: true, data: {} }),
+  clear_queue: (id) => ({ id, type: "response", command: "clear_queue", success: true, data: {} }),
+  set_thinking_level: (id) => ({ id, type: "response", command: "set_thinking_level", success: true, data: {} }),
+  set_session_name: (id) => ({ id, type: "response", command: "set_session_name", success: true, data: {} }),
+  compact: (id) => ({ id, type: "response", command: "compact", success: true, data: {} }),
   prompt: (id, command) => {
     // A successful response means the prompt was accepted, queued or handled — not that the
     // model finished; the events follow.

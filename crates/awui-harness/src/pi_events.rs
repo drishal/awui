@@ -21,6 +21,10 @@ pub struct PiFold {
     pub command_outputs: Vec<String>,
     // Events for a command's own non-model reply are folded at the prompt's call site.
     pub closed: bool,
+    /// An initial empty config is not a useful state: wait for get_state/model answers.
+    pub models_pending: bool,
+    /// One agent run is over; a duplicate terminal frame does not end any next run.
+    pub settled: bool,
 }
 
 impl PiFold {
@@ -32,6 +36,7 @@ impl PiFold {
 
     pub fn state_event(&mut self, state: &Value) -> Vec<HarnessEvent> {
         self.state = Some(state.clone());
+        self.models_pending = false;
         let mut out = Vec::new();
         if let Some(id) = state.get("sessionId").and_then(Value::as_str) {
             if self.session != id { self.session = id.to_string(); out.push(HarnessEvent::Session { native_id: id.to_string() }); }
@@ -39,12 +44,19 @@ impl PiFold {
         if let Some(title) = state.get("sessionName").and_then(Value::as_str) { self.title = Some(title.to_string()); }
         // The native `todoPhases` stays in state; `PiChat::todos` flattens it for the protocol.
         if let Some(streaming) = state.get("isStreaming").and_then(Value::as_bool) && streaming { out.push(HarnessEvent::Busy); }
-        out.push(HarnessEvent::Config { config: self.config() });
+        if !self.models_pending { out.push(HarnessEvent::Config { config:self.config() }); }
         out
     }
 
     pub fn record(&mut self, event: &Value, omp: bool) -> Vec<HarnessEvent> {
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let ends_run = kind == "session_settled" || (kind == "prompt_result" && omp && event.get("sessionSettled").and_then(Value::as_bool) == Some(true));
+        if ends_run {
+            if self.settled { return Vec::new() }
+            self.settled = true;
+        } else if kind == "agent_start" || (omp && kind == "extension_ui_request" && event.get("method").and_then(Value::as_str).is_some_and(|method| matches!(method,"select"|"confirm"|"input"|"editor"|"form"))) {
+            self.settled = false;
+        }
         match kind {
             "awui_prompt_error" => vec![HarnessEvent::Rejected { message:event.get("message").and_then(Value::as_str).unwrap_or("prompt failed").to_string() },HarnessEvent::Notice { level:NoticeLevel::Error,text:event.get("message").and_then(Value::as_str).unwrap_or("prompt failed").to_string() }],
             "awui_busy" => vec![HarnessEvent::Busy],
@@ -200,9 +212,7 @@ impl PiFold {
                 let target = event.get("targetId").and_then(Value::as_str).unwrap_or("");
                 self.pending.remove(target);
                 self.forms.remove(target);
-                // The reducer already removes the matching pending row on terminal settle. A separate
-                // cancellation event is unnecessary here: the request is resolved by the harness itself.
-                Vec::new()
+                if target.is_empty() { Vec::new() } else { vec![HarnessEvent::RequestCancelled { request_id:target.to_string() }] }
             }
             "notify" => vec![HarnessEvent::Notice { level: match event.get("notifyType").and_then(Value::as_str) { Some("error") => NoticeLevel::Error, Some("warning") => NoticeLevel::Warning, _ => NoticeLevel::Info }, text: event.get("message").and_then(Value::as_str).unwrap_or("").to_string() }],
             "setStatus" => vec![HarnessEvent::ExtensionStatus { key: event.get("statusKey").and_then(Value::as_str).unwrap_or("status").to_string(), text: event.get("statusText").and_then(Value::as_str).map(str::to_string) }],
@@ -303,6 +313,13 @@ mod tests {
         assert_eq!(output,"a.txt");
         assert_eq!(details.as_ref().unwrap()["exit"],0);
         assert!(fold.record(&json!({"type":"agent_settled","aborted":false}),false).contains(&HarnessEvent::Settled));
+        let mut dedup = PiFold::default();
+        assert!(dedup.record(&json!({"type":"agent_start"}),true).contains(&HarnessEvent::Busy));
+        let prompt_result = json!({"type":"prompt_result","sessionSettled":true});
+        assert!(dedup.record(&prompt_result,true).contains(&HarnessEvent::Settled));
+        assert!(dedup.record(&json!({"type":"session_settled"}),true).is_empty());
+        assert!(dedup.record(&json!({"type":"agent_start"}),true).contains(&HarnessEvent::Busy));
+        assert!(dedup.record(&json!({"type":"session_settled"}),true).contains(&HarnessEvent::Settled));
     }
 
     #[test]
@@ -324,6 +341,8 @@ mod tests {
         let password = fold.record(&json!({"type":"extension_ui_request","id":"p","method":"input","title":"sudo password required"}),true);
         let HarnessEvent::Request(request) = &password[0] else { panic!("request") };
         assert_eq!(request.secret,Some(true));
-        assert!(!serde_json::to_string(&form).unwrap().contains("<form>"));
+        let form = fold.record(&json!({"type":"extension_ui_request","id":"f","method":"form","html":"<form><input name=\"answer\"></form>"}),true);
+        let HarnessEvent::Request(serialized) = &form[0] else { panic!("request") };
+        assert!(!serde_json::to_string(serialized).unwrap().contains("<form>"));
     }
 }

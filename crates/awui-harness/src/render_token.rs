@@ -12,12 +12,13 @@ pub fn is_html_render_call(name: &str, args: &Value) -> bool {
 }
 
 pub fn split_render_marker(output: &str) -> (String, Option<Value>) {
-    let start = output.strip_prefix(RENDER_MARKER).map(|rest| (rest, 0usize)).or_else(|| output.rsplit_once(&format!("\n{RENDER_MARKER}")).map(|(_, rest)| (rest, output.len() - rest.len() - 1)));
-    let Some((tail, at)) = start else { return (output.to_string(),None) };
+    let start = output.rfind(&format!("\n{RENDER_MARKER}")).map(|at| at + 1).or_else(|| output.starts_with(RENDER_MARKER).then_some(0));
+    let Some(at) = start else { return (output.to_string(),None) };
+    let tail = &output[at + RENDER_MARKER.len()..];
     let Some(line) = tail.lines().next() else { return (output.to_string(),None) };
     let Ok(value) = serde_json::from_str::<Value>(line) else { return (output.to_string(),None) };
     let Some(page) = html_render_ref(&json!({"htmlRender":value})) else { return (output.to_string(),None) };
-    (if at == 0 { String::new() } else { output[..at].trim_end().to_string() },Some(page))
+    (if at == 0 { String::new() } else { output[..at.saturating_sub(1)].trim_end().to_string() },Some(page))
 }
 
 pub fn html_render_from_details(name: &str, args: &Value, details: &Value) -> Option<Value> {
@@ -31,7 +32,7 @@ pub fn html_render_ref(details: &Value) -> Option<Value> {
     let height = page.get("height")?.as_f64()?;
     if !height.is_finite() { return None }
     let title = page.get("title").and_then(Value::as_str).unwrap_or("").trim().chars().take(200).collect::<String>();
-    Some(json!({"id":id,"title":title,"height":height.round().clamp(80.0,2000.0)}))
+    Some(json!({"id":id,"title":title,"height":height.round().clamp(80.0,2000.0) as i64}))
 }
 
 #[cfg(test)]
