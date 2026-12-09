@@ -221,6 +221,7 @@ name = "awui-view"
 version = "0.1.0"
 dependencies = [
  "awui-client",
+ "awui-proto",
  "serde",
  "serde_json",
 ]

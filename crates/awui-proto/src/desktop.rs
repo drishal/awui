@@ -11,13 +11,13 @@ pub const DEFAULT_PORT: u16 = 4783;
 pub const ENDPOINT_FILE: &str = "server.json";
 
 /// What a live server publishes in [`ENDPOINT_FILE`].
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Endpoint {
     pub port: u16,
     #[serde(default = "default_host")]
     pub host: String,
     #[serde(default)]
-    pub pid: u32,
+    pub pid: f64,
 }
 
 fn default_host() -> String {
@@ -29,8 +29,8 @@ fn default_host() -> String {
 /// port.
 pub fn parse_endpoint(body: &str) -> Option<Endpoint> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    let port = value.get("port")?.as_u64()?;
-    if !(1..=65535).contains(&port) {
+    let port = value.get("port")?.as_f64()?;
+    if !port.is_finite() || port.fract() != 0.0 || !(1.0..=65535.0).contains(&port) {
         return None;
     }
     Some(Endpoint {
@@ -40,7 +40,7 @@ pub fn parse_endpoint(body: &str) -> Option<Endpoint> {
             .and_then(|h| h.as_str())
             .unwrap_or("127.0.0.1")
             .to_string(),
-        pid: value.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32,
+        pid: value.get("pid").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
     })
 }
 
