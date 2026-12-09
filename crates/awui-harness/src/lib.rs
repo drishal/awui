@@ -16,6 +16,7 @@ pub mod output_facts;
 pub mod subagents;
 pub mod pi;
 pub mod pi_sessions;
+pub mod jsonl;
 pub mod jsonrpc;
 pub mod todos;
 pub mod tool_diff;

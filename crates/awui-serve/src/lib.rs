@@ -144,6 +144,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
             harness_ids.push(agent.id.clone());
         }
     }
+    for adapter in &adapters { adapter.bind_state_dir(&config.state_dir); }
     let harnesses = harness_rows(&harness_ids, &adapters);
     let mut chats = Chats::new();
     chats.checkpoint_service = Some(Arc::new(awui_harness::checkpoints::CheckpointRoot::new(config.state_dir.join("checkpoints"))));

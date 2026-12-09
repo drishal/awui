@@ -347,6 +347,8 @@ pub trait Adapter: Send + Sync {
     }
     /// The sessions this harness already has on disk, for projects inside `roots`, newest
     /// first and capped. Empty by default: a harness that keeps no store of its own lists none.
+    /// Bind any per-file listing progress to this server's state folder. No harness session is written.
+    fn bind_state_dir(&self, _dir: &std::path::Path) {}
     fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
         Vec::new()
     }

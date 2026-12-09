@@ -106,6 +106,7 @@ impl Adapter for Instance {
         status.reason = self.refusal.clone();
         status
     }
+    fn bind_state_dir(&self, dir: &std::path::Path) { self.adapter.bind_state_dir(dir); }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<awui_harness::types::SessionRow> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.recent_sessions(roots, limit) }
     }

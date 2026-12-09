@@ -51,6 +51,7 @@ pub struct ClaudeAdapter {
     /// What goes before the per-chat arguments (a script path, for that test).
     pub prefix: Vec<String>,
     env: awui_core::user_config::EnvMap,
+    meta_cache: Mutex<crate::jsonl::FoldStore<crate::claude_sessions::ClaudeMetaFold>>,
 }
 
 impl ClaudeAdapter {
@@ -62,6 +63,7 @@ impl ClaudeAdapter {
             program: "claude".to_string(),
             prefix: Vec::new(),
             env: Default::default(),
+            meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
         }
     }
     /// Keep the fixture's prefix at the front; configured arguments precede the per-chat protocol arguments.
@@ -117,10 +119,14 @@ impl Adapter for ClaudeAdapter {
             jobs_survive_restart: false,
         }
     }
+    fn bind_state_dir(&self, dir: &std::path::Path) {
+        if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); }
+    }
     /// Claude Code keeps its sessions under `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`.
     fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
         let Some(root) = projects_root_with(&self.env) else { return Vec::new() };
-        crate::claude_sessions::list_recent_sessions(&root, roots, limit)
+        let Ok(mut cache) = self.meta_cache.lock() else { return Vec::new() };
+        crate::claude_sessions::list_recent_sessions(&mut cache, &root, roots, limit)
             .into_iter()
             .map(|session| crate::types::SessionRow {
                 native_id: session.id,
@@ -858,7 +864,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&dir));
@@ -935,7 +941,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&scratch.path));
@@ -973,7 +979,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&dir));
@@ -1014,7 +1020,7 @@ mod tests {
             id: "claude".to_string(),
             display_name: "Claude Code".to_string(),
             program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
+            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, workspace(&dir));

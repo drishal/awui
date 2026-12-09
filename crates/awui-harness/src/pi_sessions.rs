@@ -30,91 +30,146 @@ pub fn sessions_dir_name(cwd: &str) -> String {
     format!("--{}--", trimmed.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect::<String>())
 }
 
-/// Fold one session file into a listing row; `None` when it holds no message.
+/// Small metadata totals, unchanged when a log grows. The line parser avoids allocating every
+/// tool result and image: these fields, and one first user prompt, are all a sidebar row needs.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PiMetaFold {
+    id: Option<String>,
+    cwd: Option<String>,
+    name: Option<String>,
+    first_user: Option<String>,
+    messages: u32,
+    last: Option<i64>,
+}
+
+pub const META_FOLD_SHAPE: &str = "id,cwd,name,first_user,messages,last";
+
+#[derive(serde::Deserialize)]
+struct RawMessage<'a> {
+    #[serde(borrow)]
+    role: Option<&'a str>,
+    #[serde(borrow)]
+    _content: Option<&'a serde_json::value::RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct FirstMessage<'a> {
+    #[serde(borrow)]
+    content: Option<&'a serde_json::value::RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawPiEntry<'a> {
+    #[serde(rename = "type")]
+    kind: Option<&'a str>,
+    id: Option<&'a str>,
+    cwd: Option<&'a str>,
+    name: Option<&'a str>,
+    timestamp: Option<serde_json::Value>,
+    message: Option<Box<serde_json::value::RawValue>>,
+}
+
+pub fn fold_meta_line(fold: &mut PiMetaFold, text: &str) {
+    // Parse a shallow borrowed map only: `message` itself needs the role, while other large fields
+    // can stay raw. `Cow` values hold a header in place; only it is decoded on demand.
+    let Ok(entry) = serde_json::from_str::<RawPiEntry<'_>>(text) else { return };
+    match entry.kind.unwrap_or("") {
+        "session" => {
+            fold.id = entry.id.map(str::to_string);
+            fold.cwd = entry.cwd.map(str::to_string);
+        }
+        "session_info" => {
+            if let Some(shown) = entry.name.map(str::trim)
+                && !shown.is_empty()
+            { fold.name = Some(shown.to_string()); }
+        }
+        "message" => {
+            let Some(raw) = entry.message else { return };
+            let Ok(message) = serde_json::from_str::<RawMessage>(raw.get()) else { return };
+            let role = message.role.unwrap_or("");
+            if role != "user" && role != "assistant" { return; }
+            fold.messages += 1;
+            if role == "user" && fold.first_user.is_none() {
+                let first = serde_json::from_str::<FirstMessage>(raw.get()).ok();
+                let collapsed = first.and_then(|first| first.content).map_or_else(String::new, |content| first_text_value(content.get()))
+                    .split_whitespace().collect::<Vec<_>>().join(" ");
+                if !collapsed.is_empty() { fold.first_user = Some(collapsed); }
+            }
+        }
+        _ => {}
+    }
+    if let Some(at) = entry.timestamp.as_ref().and_then(timestamp) {
+        fold.last = Some(fold.last.map_or(at, |seen| seen.max(at)));
+    }
+}
+
+
+/// Only the first prompt content is decoded: tool output and images have no listing fields.
+fn first_text_value(text: &str) -> String {
+    if text.starts_with('"') { return serde_json::from_str::<String>(text).unwrap_or_default(); }
+    let Ok(blocks) = serde_json::from_str::<Vec<serde_json::Value>>(text) else { return String::new() };
+    blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str)).collect::<String>()
+}
+
+
+pub fn finish_meta(fold: PiMetaFold, fallback_id: &str) -> Option<PiSession> {
+    if fold.messages == 0 { return None; }
+    let first = fold.first_user.unwrap_or_default();
+    let title = fold.name.or_else(|| {
+        let cut: String = first.chars().take(80).collect();
+        (!cut.is_empty()).then_some(cut)
+    }).unwrap_or_else(|| "Untitled".to_string());
+    Some(PiSession { id: fold.id.unwrap_or_else(|| fallback_id.to_string()), cwd: fold.cwd, title, updated_at: fold.last })
+}
+
+
+/// Full JSON is transcript work, not a sidebar parser's hot path. Production uses the borrowed
+/// entry above; the public pure test helper keeps the same behavior via raw-message borrowing.
 pub fn session_meta(text: &str, fallback_id: &str) -> Option<PiSession> {
-    let mut id: Option<String> = None;
-    let mut cwd: Option<String> = None;
-    let mut name: Option<String> = None;
-    let mut first_user: Option<String> = None;
-    let mut messages = 0u32;
-    let mut last: Option<i64> = None;
-
-    for line in text.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        match entry.get("type").and_then(Value::as_str).unwrap_or("") {
-            "session" => {
-                id = entry.get("id").and_then(Value::as_str).map(str::to_string);
-                cwd = entry.get("cwd").and_then(Value::as_str).map(str::to_string);
-            }
-            "session_info" => {
-                if let Some(shown) = entry.get("name").and_then(Value::as_str).map(str::trim) {
-                    if !shown.is_empty() {
-                        name = Some(shown.to_string());
-                    }
-                }
-            }
-            "message" => {
-                let Some(message) = entry.get("message") else { continue };
-                let role = message.get("role").and_then(Value::as_str).unwrap_or("");
-                if role != "user" && role != "assistant" {
-                    continue;
-                }
-                messages += 1;
-                if role == "user" && first_user.is_none() {
-                    let text = content_text(message.get("content"));
-                    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if !collapsed.is_empty() {
-                        first_user = Some(collapsed);
-                    }
-                }
-            }
-            _ => {}
-        }
-        if let Some(at) = entry.get("timestamp").and_then(timestamp) {
-            last = Some(last.map_or(at, |seen| seen.max(at)));
-        }
-    }
-
-    if messages == 0 {
-        return None;
-    }
-    let first = first_user.unwrap_or_default();
-    let title = name
-        .or_else(|| {
-            let cut: String = first.chars().take(80).collect();
-            (!cut.is_empty()).then_some(cut)
-        })
-        .unwrap_or_else(|| "Untitled".to_string());
-    Some(PiSession { id: id.unwrap_or_else(|| fallback_id.to_string()), cwd, title, updated_at: last })
+    finish_meta(crate::jsonl::fold_text(text, PiMetaFold::default, fold_meta_line), fallback_id)
 }
 
 /// Every session under `sessions_root` whose own folder is inside one of `roots`, newest first.
-pub fn list_recent_sessions(sessions_root: &Path, roots: &[PathBuf], limit: usize) -> Vec<PiSession> {
-    let Ok(dirs) = std::fs::read_dir(sessions_root) else { return Vec::new() };
-    let mut out: Vec<PiSession> = Vec::new();
-    for dir in dirs.flatten() {
-        let folder = dir.path();
-        let Ok(files) = std::fs::read_dir(&folder) else { continue };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            // The file name is `<timestamp>_<session id>.jsonl`; the header carries the id.
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let fallback = stem.rsplit_once('_').map(|(_, id)| id).unwrap_or(stem);
-            let Some(session) = session_meta(&text, fallback) else { continue };
-            let Some(cwd) = session.cwd.clone() else { continue };
-            if !roots.iter().any(|root| Path::new(&cwd).starts_with(root)) {
-                continue;
-            }
-            out.push(session);
-        }
-    }
+pub fn list_recent_sessions(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &Path, roots: &[PathBuf], limit: usize) -> Vec<PiSession> {
+    let mut out = list_files(cache, sessions_root, roots);
     out.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)).then_with(|| b.id.cmp(&a.id)));
     out.truncate(limit);
+    cache.flush();
     out
+}
+
+fn list_files(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &Path, roots: &[PathBuf]) -> Vec<PiSession> {
+    let paths = folded_paths(sessions_root);
+    let folded = crate::jsonl::fold_lines_parallel(cache, paths.clone(), PiMetaFold::default, fold_meta_line);
+    let mut out = Vec::new();
+    for (file, fold) in paths.into_iter().zip(folded) {
+        if let Some(fold) = fold {
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let fallback = stem.rsplit_once('_').map(|(_, id)| id).unwrap_or(stem);
+            if let Some(session) = finish_meta(fold, fallback)
+                && session.cwd.as_ref().is_some_and(|cwd| roots.iter().any(|root| Path::new(cwd).starts_with(root)))
+            { out.push(session); }
+        }
+    }
+    out
+}
+
+fn folded_paths(sessions_root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(sessions_root) else { return files };
+    for dir in dirs.flatten() {
+        let Ok(entries) = std::fs::read_dir(dir.path()) else { continue };
+        for file in entries.flatten() {
+            let path = file.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl")
+                || !file.file_type().map(|kind| kind.is_file()).unwrap_or(false)
+            { continue; }
+            files.push(path);
+        }
+    }
+    files
 }
 
 /// One session file's conversation as awui's items, in the order it was written.
@@ -380,7 +435,8 @@ mod tests {
 {"type":"message","message":{"role":"user","content":"outside"}}"#,
         )
         .unwrap();
-        let recent = list_recent_sessions(&root, &[PathBuf::from("/w/code")], 10);
+        let mut cache = crate::jsonl::FoldStore::new("pi-meta-test", META_FOLD_SHAPE);
+        let recent = list_recent_sessions(&mut cache, &root, &[PathBuf::from("/w/code")], 10);
         assert_eq!(recent.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["newer", "older"]);
         let _ = std::fs::remove_dir_all(&root);
     }

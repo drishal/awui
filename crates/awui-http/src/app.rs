@@ -2139,8 +2139,16 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             .filter_map(|row| row["id"].as_str().map(str::to_string))
             .collect();
         let hidden = crate::routines::RoutineRuns::read(state.config().state_dir.as_path());
-        for adapter in state.adapters() {
-            for session in adapter.recent_sessions(&roots, 200) {
+        // A cold session listing parses independent large logs. Keep blocking IO and parsing
+        // off async workers, and do not make one harness's history wait for another's.
+        let mut listings = tokio::task::JoinSet::new();
+        for adapter in state.adapters().iter().cloned() {
+            let roots = roots.clone();
+            listings.spawn_blocking(move || { let history = adapter.recent_sessions(&roots, 200); (adapter, history) });
+        }
+        while let Some(result) = listings.join_next().await {
+            let Ok((adapter, history)) = result else { continue };
+            for session in history {
                 let id = format!("{}:{}", adapter.id(), session.native_id);
                 if live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&session.native_id) {
                     continue;

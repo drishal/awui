@@ -31,130 +31,130 @@ pub fn project_dir_name(cwd: &str) -> String {
 }
 
 /// Fold one session file's lines into a listing row; `None` when it holds no prompt.
-pub fn session_meta(text: &str, fallback_id: &str) -> Option<ClaudeSession> {
-    let mut cwd: Option<String> = None;
-    let mut session_id: Option<String> = None;
-    let mut custom_title: Option<String> = None;
-    let mut ai_title: Option<String> = None;
-    let mut last: Option<i64> = None;
-    let mut prompts = 0u32;
-    let mut first_prompt: Option<String> = None;
+/// Fold one session file's lines into a listing row; `None` when it holds no prompt.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClaudeMetaFold {
+    cwd: Option<String>,
+    session_id: Option<String>,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    last: Option<i64>,
+    prompts: u32,
+    first_prompt: Option<String>,
+}
 
-    for line in text.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        if cwd.is_none() {
-            cwd = entry.get("cwd").and_then(Value::as_str).map(str::to_string);
-        }
-        if session_id.is_none() {
-            session_id = entry.get("sessionId").and_then(Value::as_str).map(str::to_string);
-        }
-        match entry.get("type").and_then(Value::as_str).unwrap_or("") {
-            "custom-title" => {
-                if let Some(title) = entry.get("customTitle").and_then(Value::as_str).map(str::trim) {
-                    if !title.is_empty() {
-                        custom_title = Some(title.to_string());
-                    }
-                }
-            }
-            "ai-title" => {
-                if let Some(title) = entry.get("aiTitle").and_then(Value::as_str).map(str::trim) {
-                    if !title.is_empty() {
-                        ai_title = Some(title.to_string());
-                    }
-                }
-            }
-            _ => {}
-        }
-        if let Some(at) = entry.get("timestamp").and_then(timestamp) {
-            last = Some(last.map_or(at, |seen| seen.max(at)));
-        }
-        // A subagent's own turn is not the person's prompt.
-        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        if let Some(prompt) = prompt_text(&entry) {
-            prompts += 1;
-            if first_prompt.is_none() {
-                first_prompt = Some(collapse(&prompt));
-            }
-        }
-    }
+pub const META_FOLD_SHAPE: &str = "cwd,session_id,custom_title,ai_title,last,prompts,first_prompt";
 
-    if prompts == 0 {
-        return None;
+pub fn fold_meta_entry(fold: &mut ClaudeMetaFold, entry: &Value) {
+    if fold.cwd.is_none() { fold.cwd = entry.get("cwd").and_then(Value::as_str).map(str::to_string); }
+    if fold.session_id.is_none() { fold.session_id = entry.get("sessionId").and_then(Value::as_str).map(str::to_string); }
+    match entry.get("type").and_then(Value::as_str).unwrap_or("") {
+        "custom-title" => {
+            if let Some(title) = entry.get("customTitle").and_then(Value::as_str).map(str::trim)
+                && !title.is_empty()
+            {
+                fold.custom_title = Some(title.to_string());
+            }
+        }
+        "ai-title" => {
+            if let Some(title) = entry.get("aiTitle").and_then(Value::as_str).map(str::trim)
+                && !title.is_empty()
+            {
+                fold.ai_title = Some(title.to_string());
+            }
+        }
+        _ => {}
     }
-    let first = first_prompt.unwrap_or_default();
-    let title = custom_title
-        .or(ai_title)
-        .or_else(|| {
-            let cut: String = first.chars().take(80).collect();
-            (!cut.is_empty()).then_some(cut)
-        })
-        .unwrap_or_else(|| "Untitled".to_string());
+    if let Some(at) = entry.get("timestamp").and_then(timestamp) {
+        fold.last = Some(fold.last.map_or(at, |seen| seen.max(at)));
+    }
+    // A subagent's own turn is not the person's prompt.
+    if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { return; }
+    if let Some(prompt) = prompt_text(entry) {
+        fold.prompts += 1;
+        if fold.first_prompt.is_none() { fold.first_prompt = Some(collapse(&prompt)); }
+    }
+}
+
+pub fn finish_meta(fold: ClaudeMetaFold, fallback_id: &str) -> Option<ClaudeSession> {
+    if fold.prompts == 0 { return None; }
+    let first = fold.first_prompt.unwrap_or_default();
+    let title = fold.custom_title.or(fold.ai_title).or_else(|| {
+        let cut: String = first.chars().take(80).collect();
+        (!cut.is_empty()).then_some(cut)
+    }).unwrap_or_else(|| "Untitled".to_string());
     Some(ClaudeSession {
-        id: session_id.unwrap_or_else(|| fallback_id.to_string()),
-        cwd,
+        id: fold.session_id.unwrap_or_else(|| fallback_id.to_string()),
+        cwd: fold.cwd,
         title,
-        updated_at: last,
-        prompts,
+        updated_at: fold.last,
+        prompts: fold.prompts,
     })
+}
+
+pub fn session_meta(text: &str, fallback_id: &str) -> Option<ClaudeSession> {
+    finish_meta(crate::jsonl::fold_jsonl_text(text, ClaudeMetaFold::default, fold_meta_entry), fallback_id)
 }
 
 /// Every session file of one working directory, newest first.
 ///
 /// A file's own `cwd` decides, not the folder name: the folder name is lossy (two paths can
 /// dash to the same name), so a session that says it ran elsewhere is skipped.
-pub fn list_sessions(projects_root: &Path, cwd: &str) -> Vec<ClaudeSession> {
+pub fn list_sessions(cache: &mut crate::jsonl::FoldStore<ClaudeMetaFold>, projects_root: &Path, cwd: &str) -> Vec<ClaudeSession> {
     let dir = projects_root.join(project_dir_name(cwd));
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
-    let mut out: Vec<ClaudeSession> = Vec::new();
-    for entry in entries.flatten() {
-        let path: PathBuf = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let fallback = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-        if let Some(session) = session_meta(&text, &fallback) {
-            if let Some(other) = &session.cwd {
-                if other != cwd {
-                    continue;
-                }
-            }
-            out.push(session);
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("jsonl") { files.push(path); }
         }
     }
+    let mut out = map_files(cache, files.into_iter());
+    out.retain_mut(|session| session.cwd.as_ref().is_none_or(|other| other == cwd));
     out.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)).then_with(|| b.id.cmp(&a.id)));
+    cache.flush();
     out
 }
 
 /// Every session under `projects_root` whose own folder is inside one of `roots`, newest first.
-///
-/// This is the listing a server builds: a workspace root is usually a folder *of* projects
-/// (`~/code`), so matching a root exactly would find nothing. Bounded by `limit`.
-pub fn list_recent_sessions(projects_root: &Path, roots: &[std::path::PathBuf], limit: usize) -> Vec<ClaudeSession> {
-    let Ok(entries) = std::fs::read_dir(projects_root) else { return Vec::new() };
-    let mut out: Vec<ClaudeSession> = Vec::new();
-    for dir in entries.flatten() {
-        let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
+/// Files are statted newest first, but every file's cached metadata participates in root
+/// filtering before the bounded result is sorted. A workspace with many files cannot hide a
+/// workspace with fewer files merely because parsing stopped early.
+pub fn list_recent_sessions(cache: &mut crate::jsonl::FoldStore<ClaudeMetaFold>, projects_root: &Path, roots: &[std::path::PathBuf], limit: usize) -> Vec<ClaudeSession> {
+    let mut files = Vec::new();
+    if let Ok(dirs) = std::fs::read_dir(projects_root) {
+        for dir in dirs.flatten() {
+            if let Ok(entries) = std::fs::read_dir(dir.path()) {
+                for file in entries.flatten() {
+                    let path = file.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") { continue; }
+                    let Ok(metadata) = path.metadata() else { continue };
+                    if !metadata.is_file() { continue; }
+                    let mtime = metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+                    files.push((mtime, path));
+                }
             }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let fallback = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("").to_string();
-            let Some(session) = session_meta(&text, &fallback) else { continue };
-            let Some(cwd) = session.cwd.clone() else { continue };
-            if !roots.iter().any(|root| std::path::Path::new(&cwd).starts_with(root)) {
-                continue;
-            }
-            out.push(session);
         }
     }
+    files.sort_by(|(at, a), (bt, b)| bt.cmp(at).then_with(|| b.cmp(a)));
+    let mut out = map_files(cache, files.into_iter().map(|(_, path)| path)).into_iter()
+        .filter(|session| session.cwd.as_ref().is_some_and(|cwd| roots.iter().any(|root| std::path::Path::new(cwd).starts_with(root))))
+        .collect::<Vec<_>>();
     out.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)).then_with(|| b.id.cmp(&a.id)));
     out.truncate(limit);
+    cache.flush();
     out
+}
+
+/// Listing files through one cache; the helper keeps one-project and all-project reads alike.
+fn map_files(cache: &mut crate::jsonl::FoldStore<ClaudeMetaFold>, files: impl Iterator<Item = PathBuf>) -> Vec<ClaudeSession> {
+    let files = files.collect::<Vec<_>>();
+    crate::jsonl::fold_jsonl_parallel(cache, files.clone(), ClaudeMetaFold::default, fold_meta_entry).into_iter().zip(files).filter_map(|(fold, path)| {
+        let fold = fold?;
+        let fallback = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
+        finish_meta(fold, fallback)
+    }).collect()
 }
 
 /// One session file's transcript as awui's own items, in the order it was written.
@@ -567,7 +567,8 @@ mod tests {
             r#"{"type":"user","sessionId":"two","cwd":"/somewhere/else","message":{"role":"user","content":"outside it"}}"#,
         )
         .unwrap();
-        let recent = list_recent_sessions(&root, &[std::path::PathBuf::from("/w/code")], 10);
+        let mut cache = crate::jsonl::FoldStore::new("claude-meta-test", META_FOLD_SHAPE);
+        let recent = list_recent_sessions(&mut cache, &root, &[std::path::PathBuf::from("/w/code")], 10);
         assert_eq!(recent.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["inside the root"]);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -594,7 +595,8 @@ mod tests {
             r#"{"type":"user","sessionId":"c","cwd":"/w/beta","timestamp":"2026-12-06T12:00:00.000Z","message":{"role":"user","content":"elsewhere"}}"#,
         )
         .unwrap();
-        let sessions = list_sessions(&root, "/w/alpha");
+        let mut cache = crate::jsonl::FoldStore::new("claude-meta-test", META_FOLD_SHAPE);
+        let sessions = list_sessions(&mut cache, &root, "/w/alpha");
         assert_eq!(sessions.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["newer", "older"]);
         let _ = std::fs::remove_dir_all(&root);
     }

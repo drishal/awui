@@ -93,6 +93,7 @@ pub struct PiAdapter {
     pub program: String,
     pub args: Vec<String>,
     env: awui_core::user_config::EnvMap,
+    meta_cache: Mutex<crate::jsonl::FoldStore<crate::pi_sessions::PiMetaFold>>,
 }
 
 impl PiAdapter {
@@ -105,6 +106,7 @@ impl PiAdapter {
             program,
             args: vec!["--mode".to_string(), "rpc".to_string()],
             env: Default::default(),
+            meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
         }
     }
 
@@ -113,6 +115,7 @@ impl PiAdapter {
         let mut adapter = PiAdapter::new();
         adapter.id = id.to_string();
         adapter.display_name = if id == "pi" { "Pi".to_string() } else { "omp".to_string() };
+        adapter.meta_cache = Mutex::new(crate::jsonl::FoldStore::from_environment(if id == "pi" { "pi-meta" } else { "omp-meta" }, crate::pi_sessions::META_FOLD_SHAPE));
         adapter.program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| id.to_string());
         // Configured arguments follow the mode Pi requires; later resume arguments still belong to the session.
         adapter.env = launch.map(|launch| launch.env.clone()).unwrap_or_default();
@@ -227,10 +230,14 @@ impl Adapter for PiAdapter {
             Err(_) => Vec::new(),
         }
     }
+    fn bind_state_dir(&self, dir: &std::path::Path) {
+        if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); }
+    }
     /// Pi keeps its sessions under `~/.pi/agent/sessions/--<dashed cwd>--/`.
     fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
         let Some(root) = self.session_root() else { return Vec::new() };
-        crate::pi_sessions::list_recent_sessions(&root, roots, limit)
+        let Ok(mut cache) = self.meta_cache.lock() else { return Vec::new() };
+        crate::pi_sessions::list_recent_sessions(&mut cache, &root, roots, limit)
             .into_iter()
             .map(|session| SessionRow {
                 native_id: session.id,
@@ -586,7 +593,7 @@ mod tests {
             id: "pi".to_string(),
             display_name: "Pi".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string(), "--mode".to_string(), "rpc".to_string()], env: Default::default(),
+            args: vec![fixture.to_string_lossy().to_string(), "--mode".to_string(), "rpc".to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
@@ -626,7 +633,7 @@ mod tests {
             id: "pi".to_string(),
             display_name: "Pi".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string()], env: Default::default(),
+            args: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {

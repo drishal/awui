@@ -1,0 +1,314 @@
+//! Incremental, persisted metadata folds for append-only harness session files.
+//!
+//! Every listing still enumerates and stats the store. Size and mtime matching saved progress
+//! answers without opening the file. A grown log is resumed only when its first bytes agree; a
+//! rewritten log is folded again. Progress is useful only as a checked starting point, never as
+//! evidence that a stale or foreign session file has the same content.
+use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+const HEAD_BYTES: usize = 512;
+const CHUNK_BYTES: usize = 1024 * 1024;
+const STORE_FORMAT: u32 = 1;
+const MAX_FILES: usize = 5000;
+
+/// A last complete line's byte position, plus the small accumulated metadata behind it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FoldProgress<S> {
+    size: u64,
+    mtime_ns: i128,
+    pub offset: u64,
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    pub state: S,
+}
+
+#[derive(Serialize)]
+struct SavedStore<'a, S> { version: String, entries: &'a BTreeMap<PathBuf, FoldProgress<S>> }
+
+/// One harness's per-file folds, loaded from and saved into the server's own state folder.
+pub struct FoldStore<S> {
+    name: &'static str,
+    shape: &'static str,
+    path: Option<PathBuf>,
+    entries: BTreeMap<PathBuf, FoldProgress<S>>,
+    dirty: bool,
+}
+
+impl<S: Serialize> FoldStore<S> {
+    /// An unbound store still removes repeated reads within this running server.
+    pub fn new(name: &'static str, shape: &'static str) -> Self {
+        Self { name, shape, path: None, entries: BTreeMap::new(), dirty: false }
+    }
+
+    /// Resolve direct users like the standalone server. Server construction then calls `bind` with
+    /// the configuration folder, which is necessary for an embedded shell with its own settings.
+    pub fn from_environment(name: &'static str, shape: &'static str) -> Self
+    where S: DeserializeOwned {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let dir = std::env::var("AWUI_STATE_DIR").map(PathBuf::from).unwrap_or_else(|_| {
+            awui_core::platform::default_state_dir(&|key| std::env::var(key).ok(), Path::new(&home))
+        });
+        let mut store = Self::new(name, shape);
+        store.bind(&dir);
+        store
+    }
+
+    /// A different fold's fields invalidate an older saved copy; a torn copy is ignored too.
+    pub fn bind(&mut self, state_dir: &Path)
+    where S: DeserializeOwned {
+        self.path = Some(state_dir.join(format!("fold-{}.json", self.name)));
+        #[derive(Deserialize)]
+        struct Saved<S> { version: String, entries: BTreeMap<PathBuf, FoldProgress<S>> }
+        let loaded = std::fs::read(self.path.as_ref().expect("bound path"))
+            .ok().and_then(|bytes| serde_json::from_slice::<Saved<S>>(&bytes).ok())
+            .filter(|saved| saved.version == format!("{STORE_FORMAT}:{}", self.shape));
+        if let Some(saved) = loaded { self.entries = saved.entries.into_iter().take(MAX_FILES).collect(); }
+    }
+
+    pub fn get(&self, file: &Path) -> Option<&FoldProgress<S>> { self.entries.get(file) }
+    pub fn get_cloned(&self, file: &Path) -> Option<FoldProgress<S>> where S: Clone { self.entries.get(file).cloned() }
+
+    fn remove(&mut self, file: &Path) { self.dirty |= self.entries.remove(file).is_some(); }
+    fn set(&mut self, file: PathBuf, progress: FoldProgress<S>) {
+        self.dirty |= self.entries.get(&file).is_none_or(|old| old.size != progress.size || old.mtime_ns != progress.mtime_ns
+            || old.offset != progress.offset || old.tail != progress.tail);
+        self.entries.insert(file, progress);
+        while self.entries.len() > MAX_FILES {
+            if let Some(oldest) = self.entries.keys().next().cloned() { self.entries.remove(&oldest); }
+        }
+    }
+
+    /// One changed listing writes one document, through the existing atomic private-file writer.
+    /// This never runs inline on a Tokio worker (and is itself the synchronous FS part of a
+    /// blocking harness call). The OpenCode listing may call its adapter inline elsewhere.
+    pub fn flush(&mut self) {
+        if !self.dirty { return; }
+        let Some(path) = self.path.clone() else { return };
+        self.dirty = false;
+        let data = SavedStore { version: format!("{STORE_FORMAT}:{}", self.shape), entries: &self.entries };
+        let Ok(data) = serde_json::to_value(data) else { return };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move { let _ = awui_core::state::write_json(&path, &data).await; });
+        } else if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let _ = runtime.block_on(awui_core::state::write_json(&path, &data));
+        }
+    }
+}
+
+/// Independent large logs fold in four scoped worker lanes. Each worker resumes from one
+/// file's previous progress and returns it for the shared store. The original path order is
+/// restored before the caller filters and sorts the sessions.
+pub fn fold_lines_parallel<S, F>(store: &mut FoldStore<S>, files: Vec<PathBuf>, init: F, entry: impl Fn(&mut S, &str) + Copy + Sync + Send) -> Vec<Option<S>>
+where S: Serialize + Clone + Send + Sync, F: Fn() -> S + Copy + Sync + Send {
+    if files.len() < 2 { return files.into_iter().map(|file| fold_lines(store, &file, init, entry)).collect(); }
+    let mut lanes: [Vec<(usize, PathBuf)>; 4] = Default::default();
+    for (index, file) in files.into_iter().enumerate() { lanes[index % 4].push((index, file)); }
+    let cached = &store.entries;
+    let mut work = std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for lane in lanes.into_iter().filter(|lane| !lane.is_empty()) {
+            jobs.push(scope.spawn(move || {
+                lane.into_iter().map(|(index, file)| {
+                    let mut worker = FoldStore::<S>::new("lane", "lane");
+                    if let Some(previous) = cached.get(&file) { worker.entries.insert(file.clone(), previous.clone()); }
+                    let result = fold_lines(&mut worker, &file, init, entry);
+                    let progress = worker.entries.remove(&file);
+                    (index, file, progress, result)
+                }).collect::<Vec<_>>()
+            }));
+        }
+        jobs.into_iter().map(|job| job.join().expect("a fold lane panicked")).collect::<Vec<_>>()
+    }).into_iter().flatten().collect::<Vec<_>>();
+    work.sort_by_key(|(index, _, _, _)| *index);
+    for (_index, file, progress, _state) in work.iter_mut() {
+        if let Some(progress) = progress.take() { store.set(file.to_path_buf(), progress); }
+    }
+    work.into_iter().map(|(_, _, _, state)| state).collect()
+}
+/// Fold the whole file on a first or changed-head read; otherwise fold only its suffix.
+/// A complete final object without a newline counts in the result but not in saved progress.
+pub fn fold_lines<S, F>(store: &mut FoldStore<S>, file: &Path, init: F, mut entry: impl FnMut(&mut S, &str)) -> Option<S>
+where S: Serialize + Clone, F: Fn() -> S + Copy {
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(_) => { store.remove(file); return None; }
+    };
+    let size = metadata.len();
+    let modified = metadata.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+    let previous = store.get_cloned(file);
+    if let Some(previous) = &previous {
+        if previous.size == size && previous.mtime_ns == modified {
+            let mut state = previous.state.clone();
+            push_tail(&mut state, &previous.tail, &mut entry);
+            return Some(state);
+        }
+    }
+    let result = (|| {
+        let mut handle = open_session(file)?;
+        let mut head = vec![0; (HEAD_BYTES as u64).min(size) as usize];
+        handle.read_exact(&mut head)?;
+        // The tail is intentionally re-read: what was a fragment may now be a whole object.
+        let resume = previous.as_ref().is_some_and(|old| size > old.offset && old.head.len() <= head.len() && head[..old.head.len()] == old.head);
+        let mut state = if resume { previous.as_ref().expect("resume").state.clone() } else { init() };
+        let from = if resume { previous.as_ref().expect("resume").offset } else { 0 };
+        handle.seek(SeekFrom::Start(from))?;
+        let (offset, tail) = scan_lines(&mut handle, from, |text| entry(&mut state, text))?;
+        Ok::<_, std::io::Error>(FoldProgress { size, mtime_ns: modified, offset, head, tail, state })
+    })();
+    match result {
+        Ok(progress) => {
+            let (tail, cached) = (progress.tail.clone(), progress.state.clone());
+            store.set(file.to_path_buf(), progress);
+            let mut state = cached;
+            push_tail(&mut state, &tail, &mut entry);
+            Some(state)
+        },
+        Err(_) => { store.remove(file); None }
+    }
+}
+
+/// JSON consumers keep their existing entry reducer; conversion is confined to cold/new lines.
+pub fn fold_jsonl_parallel<S, F>(store: &mut FoldStore<S>, files: Vec<PathBuf>, init: F, entry: impl Fn(&mut S, &Value) + Copy + Sync) -> Vec<Option<S>>
+where S: Serialize + Clone + Send + Sync, F: Fn() -> S + Copy + Sync + Send {
+    fold_lines_parallel(store, files, init, |state, text| {
+        if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text.trim()) { entry(state, &Value::Object(object)); }
+    })
+}
+/// A caller whose entry reducer needs JSON rather than just its header shares the same cache.
+pub fn fold_jsonl_file<S, F>(store: &mut FoldStore<S>, file: &Path, init: F, entry: impl Fn(&mut S, &Value) + Copy) -> Option<S>
+where S: Serialize + Clone, F: Fn() -> S + Copy {
+    fold_lines(store, file, init, |state, text| {
+        if serde_json::from_str::<&serde_json::value::RawValue>(text.trim()).is_ok_and(|v| v.get().starts_with('{')) {
+            if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text.trim()) { entry(state, &Value::Object(object)); }
+        }
+    })
+}
+
+/// Compare a cold cached parser to the original whole-line parser in its unit tests.
+pub fn fold_jsonl_text<S, F>(text: &str, init: F, entry: impl Fn(&mut S, &Value) + Copy) -> S where F: Fn() -> S + Copy {
+    fold_text(text, init, |state, line| {
+        if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line.trim()) { entry(state, &Value::Object(object)); }
+    })
+}
+
+/// Borrowed parsing has its own no-copy whole-text comparison.
+pub fn fold_text<S, F>(text: &str, init: F, mut entry: impl FnMut(&mut S, &str)) -> S where F: Fn() -> S + Copy {
+    let mut state = init();
+    for line in text.lines() { if !line.trim().is_empty() { entry(&mut state, line.trim()); } }
+    state
+}
+
+fn push_tail<S>(state: &mut S, tail: &[u8], entry: &mut impl FnMut(&mut S, &str)) {
+    if let Ok(text) = std::str::from_utf8(tail)
+        && serde_json::from_str::<&serde_json::value::RawValue>(text.trim()).is_ok_and(|v| v.get().starts_with('{'))
+    { entry(state, text.trim()); }
+}
+
+
+/// Decode only whole lines, so a multibyte character across a chunk edge is safe.
+fn scan_lines(file: &mut std::fs::File, from: u64, mut entry: impl FnMut(&str)) -> std::io::Result<(u64, Vec<u8>)> {
+    let mut buffer = vec![0_u8; CHUNK_BYTES];
+    let mut carry = Vec::new();
+    let mut position = from;
+    let mut end = from;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 { break; }
+        position += read as u64;
+        let chunk_start = position - read as u64;
+        let mut start = 0;
+        for (index, _) in buffer[..read].iter().enumerate().filter(|(_, ch)| **ch == b'\n') {
+            carry.extend_from_slice(&buffer[start..index]);
+            if let Ok(text) = std::str::from_utf8(&carry)
+                && !text.trim().is_empty()
+                && serde_json::from_str::<&serde_json::value::RawValue>(text.trim()).is_ok_and(|v| v.get().starts_with('{'))
+            { entry(text.trim()); }
+            carry.clear();
+            end = chunk_start + index as u64 + 1;
+            start = index + 1;
+        }
+        carry.extend_from_slice(&buffer[start..read]);
+    }
+    Ok((end, carry))
+}
+
+/// Production opens a harness session only read-only. A test counts calls in its private directory.
+fn open_session(file: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(test)] tests::note_opened(file);
+    std::fs::File::open(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    static READ_LOCK: Mutex<()> = Mutex::new(());
+    static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    fn opened() -> Vec<PathBuf> { OPENED.lock().unwrap_or_else(|error| error.into_inner()).clone().into_iter().filter(|path| path.to_string_lossy().contains("awui-fold-list-")).collect() }
+    pub(super) fn note_opened(file: &Path) { OPENED.lock().unwrap_or_else(|error| error.into_inner()).push(file.to_path_buf()); }
+
+    #[test]
+    fn appended_lines_change_a_listing_and_an_untouched_file_is_not_read() {
+        let _guard = READ_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = std::env::temp_dir().join(format!("awui-fold-list-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let project = dir.join("alpha");
+        std::fs::create_dir(&project).unwrap();
+        let a = project.join("a.jsonl");
+        let b = project.join("b.jsonl");
+        let entry = |at| format!("{{\"type\":\"user\",\"sessionId\":\"s\",\"cwd\":\"/w/alpha\",\"timestamp\":\"{at}\",\"message\":{{\"role\":\"user\",\"content\":\"first prompt\"}}}}\n");
+        std::fs::write(&a, entry("2026-12-06T10:00:00.000Z")).unwrap();
+        std::fs::write(&b, entry("2026-12-06T10:00:00.000Z")).unwrap();
+        let roots = [PathBuf::from("/w/alpha")];
+        let mut cache = crate::jsonl::FoldStore::new("test", crate::claude_sessions::META_FOLD_SHAPE);
+        cache.bind(&dir);
+        OPENED.lock().unwrap().clear();
+        let cold = crate::claude_sessions::list_recent_sessions(&mut cache, &dir, &roots, 10);
+        assert_eq!(cold.len(), 2);
+        let initial = opened();
+        assert_eq!(initial.len(), 2);
+        assert!(initial.contains(&a) && initial.contains(&b));
+        cache.flush();
+        OPENED.lock().unwrap().clear();
+        assert_eq!(crate::claude_sessions::list_recent_sessions(&mut cache, &dir, &roots, 10), cold);
+        assert!(opened().is_empty(), "both unchanged files were supplied by the stat hit");
+        let appended = format!("{{\"type\":\"user\",\"sessionId\":\"s\",\"cwd\":\"/w/alpha\",\"timestamp\":\"2026-12-06T10:00:01.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"next\"}}}}\n");
+        std::fs::OpenOptions::new().append(true).open(&a).unwrap().write_all(appended.as_bytes()).unwrap();
+        let changed = crate::claude_sessions::list_recent_sessions(&mut cache, &dir, &roots, 10);
+        assert_eq!(changed[0].updated_at, Some(1_796_551_201_000));
+        assert_eq!(opened(), vec![a.clone()], "only the appended session was read");
+        assert_ne!(cold.iter().map(|row| row.updated_at).max(), changed.iter().map(|row| row.updated_at).max());
+        assert_eq!(cache.get(&a).map(|p| p.offset), Some(std::fs::metadata(&a).unwrap().len()));
+        cache.flush();
+        OPENED.lock().unwrap().clear();
+        let mut restored = crate::jsonl::FoldStore::new("test", crate::claude_sessions::META_FOLD_SHAPE);
+        restored.bind(&dir);
+        assert_eq!(crate::claude_sessions::list_recent_sessions(&mut restored, &dir, &roots, 10), changed);
+        assert!(opened().is_empty(), "progress loaded through the state writer, without opening a session");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_complete_unterminated_tail_is_not_double_counted() {
+        let dir = std::env::temp_dir().join(format!("awui-fold-tail-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("tail.jsonl");
+        std::fs::write(&file, "{}\n{\"hello\":\"tail\"}").unwrap();
+        let mut cache = FoldStore::new("tail", "count");
+        let count = |state: &mut usize, _: &Value| *state += 1;
+        assert_eq!(fold_jsonl_file(&mut cache, &file, || 0_usize, count), Some(2));
+        assert_eq!(cache.get(&file).map(|p| p.offset), Some(3));
+        std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"\n").unwrap();
+        assert_eq!(fold_jsonl_file(&mut cache, &file, || 0_usize, count), Some(2));
+        assert_eq!(cache.get(&file).map(|p| p.offset), Some(std::fs::metadata(&file).unwrap().len()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
