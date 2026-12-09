@@ -106,6 +106,7 @@ fn row_of(overview: &SessionsOverview, s: &ProjectSession, state: RowState, now_
         live_chat: s.live_chat_id.clone(),
         workspace: s.workspace_id.clone(),
         harness_id: s.harness_id.clone(),
+        handover: s.handover.unwrap_or(false),
     }
 }
 

@@ -405,7 +405,7 @@ fn call_body(s: &State, c: &ToolCall) -> El {
     b
 }
 
-fn output_block(t: &Theme, out: &str) -> El {
+pub(crate) fn output_block(t: &Theme, out: &str) -> El {
     let mut block = col().w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(1.0);
     for (i, line) in out.lines().take(40).enumerate() {
         block = block.child(text(if line.is_empty() { " " } else { line }).key(format!("o{i}")).font(theme::mono()).color(t.text_2).truncate());
@@ -614,7 +614,7 @@ fn answer(s: &State, t: &Turn) -> El {
                 .gap(2.0)
                 .child(ghost_icon(format!("ac-{}", t.id), icons::COPY, "Copy reply", th))
                 .child(ghost_icon(format!("am-{}", t.id), icons::FILE, "Copy turn as Markdown", th))
-                .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th)),
+                .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) })),
         );
     }
     col_

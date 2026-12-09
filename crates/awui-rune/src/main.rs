@@ -42,6 +42,14 @@ mod term;
 mod start_ui;
 mod workspace_ui;
 
+mod side_ui;
+mod dialog;
+mod handoff_ui;
+mod r2;
+mod timeline_ui;
+mod turn_actions;
+mod restore_notice;
+
 use awui_view::settings::SettingsDraft;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -246,6 +254,15 @@ struct State {
     rename_rx: Option<std::sync::mpsc::Receiver<rename_ui::Reply>>,
     compare: compare_ui::CompareState,
     compare_rx: Option<std::sync::mpsc::Receiver<compare_ui::Reply>>,
+    side: side_ui::SideState,
+    sessions: awui_view::session_groups::SessionsOverview,
+    side_question: side_ui::Question,
+    turn_menu: Option<(bool, String)>,
+    pub(crate) timeline: timeline_ui::Timeline,
+    handoff: handoff_ui::Handoff,
+    handover: handoff_ui::Handover,
+    ops: r2::Operations,
+    harnesses: Vec<awui_api::HarnessStatus>,
     /// The Races room (`race_ui`) and its one request in flight.
     races: race_ui::RaceState,
     race_rx: Option<std::sync::mpsc::Receiver<race_ui::Reply>>,
@@ -445,6 +462,8 @@ impl State {
             term: terminal_ui::TermState::default(),
             term_rx: None,
             usage_rx: None,
+            side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
+            side_question: Default::default(), turn_menu: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
@@ -1448,6 +1467,7 @@ impl State {
     /// Take a fresh listing: rows and groups are redrawn, and the open chat, the tabs and the highlighted row are found
     /// again by id, so a list that reorders under the pointer never moves what is open.
     fn apply_listing(&mut self, overview: &awui_view::session_groups::SessionsOverview) {
+        self.sessions = overview.clone();
         let listed = inbox::inbox(overview, wall_ms());
         let rows = listed.rows.clone();
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
@@ -1517,6 +1537,10 @@ impl State {
     /// Open the chat behind a sidebar row, when the server has one live for it.
     fn open_row(&mut self, index: usize) {
         let (Some(base), Some(row)) = (self.base.clone(), self.rows.get(index).cloned()) else { return };
+        if row.handover { self.open_handover(&row.id.clone()); return; }
+        self.timeline.open = false;
+        self.ops.bump(crate::r2::Destination::Side);
+        self.side.open = false;
         // A live chat is followed as it is; a session without one is resumed in its harness, on this explicit open.
         let opened = match &row.live_chat {
             Some(chat) => session::Session::open(&base, chat),
@@ -1527,6 +1551,7 @@ impl State {
         match opened {
             Ok(opened) => {
                 self.session = Some(opened);
+                self.ops.bump(crate::r2::Destination::Main);
                 self.open_row = Some(index);
                 if !self.tab_rows.contains(&index) {
                     self.tab_rows.push(index);
@@ -1555,7 +1580,7 @@ impl State {
             WorkTarget::Chat(chat) => self.open_work_chat(&chat.clone()),
             WorkTarget::SideChat(side) => {
                 if let Some(chat) = self.work_links.side_chats.get(side).cloned() {
-                    self.open_work_chat(&chat);
+                    self.open_side_chat(&chat);
                 }
             }
             WorkTarget::Review(_) => self.open_review(),
@@ -1741,7 +1766,17 @@ impl State {
     }
 }
 
+fn open_beside(s: &mut State) {
+    let opened = !s.side.open;
+    s.side.open = opened;
+    s.ops.bump(crate::r2::Destination::Side);
+    s.close_file();
+    s.ctx_open = false;
+    if !opened { s.side.session = None; s.side.turns.clear(); }
+}
+
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    s.take_operations(tx);
     let mut changed = false;
     if s.opening.is_some() && start_ui::opening_finished(s, t) {
         s.opening = None;
@@ -1839,7 +1874,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    // A live chat: what the server sent since the last frame is folded into the record and drawn once.
+    // The second Session folds from its own server snapshot and arrives in its own work-pane fold.
+    if s.side.session.as_mut().is_some_and(|session| session.drain()) {
+        s.side.fold();
+        changed = true;
+    }
     let mut streaming = false;
     if let Some(session) = &mut s.session {
         if session.drain() {
@@ -2327,6 +2366,63 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+fn sample_files() -> serde_json::Value {
+    serde_json::json!({"files":[
+        {"path":"src/theme.rs","change":"restore","file":{"diff":{"added":2,"removed":1}}},
+        {"path":"crates/awui-rune/src/side_ui.rs","change":"delete","file":{"diff":{}}}
+    ]})
+}
+fn harness_fixture(available: bool, id: &str, name: &str) -> awui_api::HarnessStatus {
+    serde_json::from_value(serde_json::json!({"id":id,"displayName":name,"available":available,"accent":"blue","reason":if available { None::<String> } else { Some("Not connected in the recorded fixture".into()) },"capabilities":{"supportsHandoff":true,"supportsReadOnlyOpen":true,"supportsModelSelection":true,"supportsFork":true,"webOnly":id == "awui"}})).expect("known harness fixture")
+}
+fn json_side(s: &mut State, _title: &str, json: &str) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
+    s.side.record(&serde_json::from_str(json).expect("recorded side fixture"));
+    s.side.open = true;
+    s.player.no_stream = true;
+}
+fn scene_side(s: &mut State) {
+    json_side(s, "recorded side chat", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    if let Some(id) = s.side.source.first().and_then(|turn| turn.process.iter().filter_map(|item| if let awui_view::turns::ChatItem::Tool(call) = item { Some(call.id.clone()) } else { None }).next()) {
+        s.side.tool_open.insert(id);
+    }
+}
+fn scene_timing(s: &mut State) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.timeline.open = true;
+    if let Some(index) = s.source.iter().position(|turn| !turn.process.is_empty()) { s.timeline.turn = Some(index); }
+}
+fn scene_handoff(s: &mut State) {
+    json_side(s, "Handoff recorded", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
+    let target = harness_fixture(false, "fake-b", "Fake B");
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake"), target.clone(), harness_fixture(false, "pi", "Pi")];
+    s.handoff.open = true;
+    s.handoff.target = Some(target);
+    s.handoff.how = "summary".into();
+    let record = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json"))).expect("recorded handoff source");
+    s.handoff.source = awui_view::handoff::handoff_source(&record, &[]);
+    s.handoff.source.has_session = true;
+    s.handoff.source.harness_id = "fake".into();
+    s.handoff.models = vec![serde_json::from_value(serde_json::json!({"key":"fake/cheap","provider":"fake","id":"cheap","name":"Fake cheap"})).expect("named model")];
+}
+fn scene_restore(s: &mut State) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.timeline.restore.turn = Some(2);
+    s.timeline.restore.preview = Some(sample_files());
+}
+fn scene_handover(s: &mut State) {
+    s.handover.pick = Some(awui_view::session_groups::ProjectSession { title: "Recorded terminal handover".into(), id: "fake/session".into(), ..Default::default() });
+    s.handover.command = Some("pi --session '/workspace/project/session.jsonl'".into());
+    s.handover.held = true;
+}
+fn scene_question(s: &mut State) {
+    s.side_question.turn = Some(1);
+}
+fn scene_target(s: &mut State) {
+    s.handoff.choosing_target = true;
+    s.harnesses = vec![harness_fixture(false, "fake-b", "Fake B"), harness_fixture(false, "pi", "Pi"), harness_fixture(true, "awui", "Awui")];
+}
+
 fn setup(_s: &mut State, _waker: Waker) {}
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -2434,6 +2530,13 @@ fn main() {
             ("room-mentions", |s| { crate::room_ui::open(s, "release"); s.room_ui.draft = rune::TextEdit::new("Ask @sc"); s.room_ui.draft.focused = true; }),
             ("room-editor", |s| { crate::room_ui::open(s,"release"); crate::room_ui::edit_room(s); }),
             ("room-members", |s| { crate::room_ui::open(s,"release"); s.room_ui.members_open=true; }),
+            ("r2-side", scene_side),
+            ("r2-timing", scene_timing),
+            ("r2-handoff", scene_handoff),
+            ("r2-restore", scene_restore),
+            ("r2-handover", scene_handover),
+            ("r2-question", scene_question),
+            ("r2-target", scene_target),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),

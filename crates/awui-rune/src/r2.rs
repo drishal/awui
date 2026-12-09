@@ -1,0 +1,503 @@
+//! Typed R2 worker replies: destination, chat id, and turn identity travel with each operation.
+//! Only Session opening leads to a new live stream; success notices and errors do not create transcripts.
+use serde_json::{json, Value};
+use awui_view::side::End;
+use crate::session::Session;
+use crate::{State, timeline_ui, session};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination { Main, Side }
+
+pub enum SideRequest {
+    Send(String),
+    Stop,
+    Approval { id: String, request: serde_json::Value, answer: crate::session::Answer },
+}
+pub struct SideAnswer {
+    pub chat_id: String,
+    pub request: SideRequest,
+    pub result: Result<(), String>,
+}
+pub enum Reply {
+    SideAction(SideAnswer),
+    Open { destination: Destination, serial: u64, source: String, session: Result<Session, String> },
+    Handoff { source: String, target: awui_api::HarnessStatus, bootstrap: Result<awui_client::Bootstrap, String>, models: Result<Value, String>, limits: Result<Value, String> },
+    Targets { source: String, own: String, bootstrap: Result<awui_client::Bootstrap, String> },
+    Points { chat_id: String, result: Result<Value, String> },
+    Compare { chat_id: String, preview: bool, from: u64, to: End, result: Result<Value, String> },
+    Restore { result: Result<Value, String>, fork: Result<Option<awui_api::ChatSnapshot>, String> },
+    PutBack(Result<Value, String>),
+    Handover { handed: bool, result: Result<awui_api::ResumeCommand, String>, pick: awui_view::session_groups::ProjectSession },
+    Reclaim(Result<Session, String>),
+
+    Stop(Result<(), String>),
+}
+pub struct Operations {
+    pub tx: std::sync::mpsc::Sender<Reply>,
+    pub rx: std::sync::mpsc::Receiver<Reply>,
+    /// Each later open invalidates the previous choice; the source chat id binds the response too.
+    pub expected: [u64; 2],
+}
+impl Default for Operations {
+    fn default() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self { tx, rx, expected: [0, 2] }
+    }
+}
+impl Operations {
+    pub fn spawn(&mut self, job: impl FnOnce(std::sync::mpsc::Sender<Reply>) + Send + 'static) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || job(tx));
+    }
+    pub fn bump(&mut self, destination: Destination) {
+        self.expected[destination as usize] = self.expected[destination as usize].wrapping_add(1);
+    }
+}
+impl State {
+    pub(super) fn open_side_chat(&mut self, chat_id: &str) {
+        let Some((base, expected, source)) = self.new_open(Destination::Side) else { return };
+        self.side.opening = Some("that chat".into());
+        let id = chat_id.to_string();
+        self.ops.spawn(move |out| {
+            let session = Session::open(&base, &id);
+            let _ = out.send(Reply::Open { destination: Destination::Side, serial: expected, source, session });
+        });
+    }
+    pub(crate) fn open_overview_side(&mut self) {
+        let Some(base) = self.base.clone() else { return };
+        let Some(parent) = self.session.as_ref().map(|session| session.chat_id.clone()) else { return };
+        self.ops.bump(Destination::Side);
+        let serial = self.ops.expected[Destination::Side as usize];
+        self.side.opening = Some("your latest side chat".into());
+        self.side.open = true;
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&parent, "", None).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
+            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source: String::new(), session: result });
+        });
+    }
+    pub(crate) fn ask_about_turn(&mut self) {
+        if self.side_question.busy { return; }
+        let Some(turn) = self.side_question.turn else { return };
+        let prompt = self.side_question.text.text.trim().to_string();
+        if prompt.is_empty() { return; }
+        let Some((base, serial, source)) = self.new_open(Destination::Side) else { return };
+        let Some(main) = self.session.as_ref() else { return };
+        let chat = main.chat_id.clone();
+        self.side_question.busy = true;
+        self.side_question.error = None;
+        self.side.opening = Some("your question".into());
+        self.ops.spawn(move |out| {
+            let opened = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.side_thread(&chat, &prompt, Some(turn)).map_err(|e| e.to_string())).and_then(|snapshot| Session::open(&base, &snapshot.chat_id));
+            let _ = out.send(Reply::Open { destination: Destination::Side, serial, source, session: opened });
+        });
+    }
+
+    pub(crate) fn show_turn_timing(&mut self, side: bool, index: usize) {
+        self.timeline.turn = Some(index);
+        self.timeline.side = side;
+        self.timeline.open = true;
+    }
+
+    pub(crate) fn open_handoff(&mut self, target: String) {
+        if !self.session.as_ref().is_some_and(|session| session.value["sessionId"].is_string()) { return; }
+        let Some(session) = &self.session else { return };
+        let base = session.base.clone();
+        let source = session.chat_id.clone();
+        let workspace = session.workspace_id();
+        let _task = target.clone();
+        self.ops.spawn(move |out| {
+            let Some(client) = awui_client::Client::new(&base).ok() else { return };
+            let bootstrap = client.bootstrap().map_err(|e| e.to_string());
+            let Some(target) = bootstrap.as_ref().ok().and_then(|b| b.harnesses.iter().find(|h| h.id == _task).cloned()) else { return };
+            let models = client.harness_models_raw(&target.id, &workspace).map_err(|e| e.to_string());
+            let limits = client.limits().map_err(|e| e.to_string());
+            let _ = out.send(Reply::Handoff { source, target, bootstrap, models, limits });
+        });
+    }
+
+    pub(crate) fn start_handoff(&mut self) {
+        if self.handoff.busy || self.base.is_none() { return; }
+        let Some(target) = self.handoff.target.clone() else { return };
+        let Some(session) = &self.session else { return };
+        let base = session.base.clone();
+        let source = session.chat_id.clone();
+        let options = self.handoff.options();
+        let prompt = self.draft.text.clone();
+        self.ops.bump(Destination::Main);
+        let serial = self.ops.expected[Destination::Main as usize];
+        self.handoff.busy = true;
+        self.handoff.at = self.now;
+        self.handoff.error = None;
+        let was_running = self.working;
+        self.ops.spawn(move |out| {
+            let result = match awui_client::Client::new(&base) {
+                Ok(client) => match client.handoff(&source, &target.id, &options, &prompt) {
+                    Ok(done) => Session::open(&base, &done.chat_id),
+                    Err(error) => Err(awui_view::handoff::handoff_failure_text(&target.display_name, &failure_value(error), was_running)),
+                },
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = out.send(Reply::Open { destination: Destination::Main, serial, source, session: result });
+        });
+    }
+    pub(crate) fn side_request(&mut self, request: SideRequest) {
+        let Some(session) = self.side.session.as_ref() else { return };
+        let base = session.base.clone();
+        let chat_id = session.chat_id.clone();
+        self.ops.spawn(move |out| {
+            let result = (|| match awui_client::Client::new(&base) {
+                Ok(client) => match &request {
+                    SideRequest::Send(text) => client.send_message(&chat_id, text).map_err(|error| error.to_string()),
+                    SideRequest::Stop => client.stop(&chat_id).map_err(|error| error.to_string()),
+                    SideRequest::Approval { id, request, answer } => match answer {
+                        crate::session::Answer::Approve if request["kind"].as_str() == Some("confirm") => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Confirm { confirmed: true }).map_err(|error| error.to_string()),
+                        crate::session::Answer::Deny if request["kind"].as_str() == Some("confirm") => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Confirm { confirmed: false }).map_err(|error| error.to_string()),
+                        crate::session::Answer::Approve => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Select { value: "Approve".into() }).map_err(|error| error.to_string()),
+                        crate::session::Answer::Deny => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Select { value: "Deny".into() }).map_err(|error| error.to_string()),
+                        crate::session::Answer::Choice(value) => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Select { value: value.clone() }).map_err(|error| error.to_string()),
+                    },
+                },
+                Err(error) => Err(error.to_string()),
+            })();
+            let _ = out.send(Reply::SideAction(SideAnswer { chat_id, request, result }));
+        });
+    }
+    pub(crate) fn take_operations(&mut self, tx: &mut rune::Tx) {
+        loop {
+            let reply = match self.ops.rx.try_recv() { Ok(reply) => reply, Err(_) => break };
+            self.handle_operation(reply);
+        }
+        if self.handoff.busy { tx.wake_after(std::time::Duration::from_millis(100)); }
+        if self.timeline.restore.hold_at.is_some() { tx.wake_after(std::time::Duration::from_millis(16)); self.tick_restore_hold(); }
+    }
+    fn handle_operation(&mut self, reply: Reply) {
+        match reply {
+            Reply::SideAction(answer) => {
+                if self.side.session.as_ref().map(|session| session.chat_id.as_ref()) != Some(answer.chat_id.as_str()) { return; }
+                match answer.result {
+                    Ok(_) => {
+                        if let SideRequest::Send(text) = answer.request {
+                            if self.side.draft.text == text { self.side.draft = rune::TextEdit::new(""); }
+                        }
+                    }
+                    Err(error) => self.side.error = Some(error),
+                }
+            }
+            Reply::Open { destination, serial, source, session } => {
+                if self.ops.expected[destination as usize] != serial { return; }
+                match (destination, session) {
+                    (Destination::Main, Ok(session)) => {
+                        if self.session.as_ref().is_some_and(|x| x.chat_id != source) { return; }
+                        self.handoff.busy = false;
+                        self.handoff.open = false;
+                        let id = session.chat_id.clone();
+                        self.draft = rune::TextEdit::new("");
+                        self.session = Some(session);
+                        self.apply_session();
+                        self.open_work_chat(&id);
+                    }
+                    (Destination::Main, Err(error)) => {
+                        self.handoff.busy = false;
+                        if !self.handoff.open {
+                        self.toasts.push("handoff-failed", &error, crate::toasts::Kind::Danger, self.now);
+                    } else {
+                        self.handoff.error = Some(error);
+                    }
+                    }
+                    (Destination::Side, result) => {
+                        if self.side_question.busy {
+                            self.side_question.busy = false;
+                            match result {
+                                Ok(session) => {
+                                    self.side_question.turn = None;
+                                    self.side_question.text = rune::TextEdit::new("");
+                                    self.side.session = Some(session);
+                                    self.side.fold();
+                                }
+                                Err(error) => self.side_question.error = Some(error),
+                            }
+                            return;
+                        }
+                        self.side.opening = None;
+                        match result {
+                            Ok(session) => { self.side.session = Some(session); self.side.fold(); }
+                            Err(error) => self.side.error = Some(error),
+                        }
+                    }
+                }
+            }
+            Reply::Targets { source, own, bootstrap } => {
+                if self.session.as_ref().is_none_or(|s| s.chat_id != source) { return; }
+                match bootstrap {
+                    Ok(boot) => {
+                        self.harnesses = boot.harnesses;
+                        self.handoff.choosing_target = true;
+                        self.handoff.error = if self.harnesses.iter().any(|h| h.available && h.id != own) { None } else { Some("No other harness is available here.".into()) };
+                    }
+                    Err(e) => self.handoff.error = Some(e),
+                }
+            }
+            Reply::Handoff { source, target, bootstrap, models, limits } => {
+                if self.session.as_ref().is_none_or(|s| s.chat_id != source) { return; }
+                let Ok(boot) = bootstrap else { return };
+                self.harnesses = boot.harnesses.clone();
+                self.handoff.choosing_target = false;
+                self.handoff.open = true;
+                self.handoff.error = None;
+                self.handoff.written = self.prefs.flag("handoffWrite");
+                self.handoff.target = Some(target.clone());
+                self.handoff.how = awui_view::handoff::how_for(&serde_json::to_value(&target).unwrap_or_default()).into();
+                self.handoff.limits = limits.unwrap_or_default();
+                let harnesses = serde_json::to_value(&self.harnesses).unwrap_or_default().as_array().cloned().unwrap_or_default();
+                let Some(chat) = self.session.as_ref().map(|s| s.value.clone()) else { return };
+                self.handoff.source = awui_view::handoff::handoff_source(&chat, &harnesses);
+                self.handoff.models = models.ok().and_then(|value| serde_json::from_value(value["models"].clone()).ok()).unwrap_or_default();
+                let limited = awui_view::handoff::limited_harness_names(&self.handoff.limits);
+                if let awui_view::handoff::WriterPlan::Writer { writer_name, note, .. } = awui_view::handoff::plan_writer(&self.handoff.source, &self.handoff.limits, &target.id, &target.display_name, None, limited.iter().any(|name| name == &target.display_name), &harnesses, true) {
+                    self.handoff.writer_note = Some(note.map_or(writer_name, |note| note));
+                }
+            }
+            Reply::Points { chat_id, result } => {
+                if self.timeline.chat_id != chat_id { return; }
+                match result { Ok(points) => {
+                    self.timeline.from = points["points"].as_array().and_then(|list| list.first()).and_then(|point| point["turn"].as_u64()).map(awui_view::side::End::Turn);
+                    self.timeline.points = Some(points);
+                    if let Some(end) = self.timeline.from.clone() { self.pick_timeline_end(end); }
+                }, Err(error) => self.timeline.error = Some(error) }
+            }
+            Reply::Compare { chat_id, preview, from, to, result } => {
+                if self.timeline.chat_id != chat_id { return; }
+                if preview && self.timeline.restore.turn == Some(from) {
+                    match result { Ok(value) => { self.timeline.restore.preview = Some(value); self.timeline.restore.error = None; } Err(e) => self.timeline.restore.error = Some(e) }
+                } else if !preview && self.timeline.to == to && self.timeline.from.as_ref().is_some_and(|end| end == &End::Turn(from)) {
+                    match result { Ok(value) => self.timeline.comparison = Some(value), Err(e) => self.timeline.error = Some(e) }
+                }
+            }
+            Reply::Restore { result, fork } => {
+                self.timeline.restore.busy = false;
+                match (result, fork) {
+                    (Ok(value), Ok(fork)) => {
+                        if let Some(receipt) = awui_view::side::restore_receipt(&value) {
+                            self.timeline.restore.undo = Some((receipt.tree, receipt.paths.clone()));
+                            let n = receipt.paths.len();
+                            self.timeline.restore.receipt = Some(format!("Undid changes to {n} {}from turn {} on{}.", if n == 1 { "file " } else { "files " }, self.timeline.restore.turn.unwrap_or(1), if fork.is_some() { ", and forked the chat before it" } else { ". The agent was not told" }));
+                        }
+                        self.timeline.restore.turn = None;
+                        if let Some(fork) = fork { self.open_work_chat(&fork.chat_id); }
+                    }
+                    (Ok(value), Err(error)) => {
+                        self.timeline.restore.receipt = Some(format!("The file changes were restored, but the conversation could not be forked: {error}"));
+                        self.timeline.restore.turn = None;
+                        self.timeline.restore.error = None;
+                        if let Some(receipt) = awui_view::side::restore_receipt(&value) {
+                            self.timeline.restore.undo = Some((receipt.tree, receipt.paths));
+                        }
+                    }
+                    (Err(error), _) => self.timeline.restore.error = Some(error),
+                }
+            }
+            Reply::PutBack(result) => {
+                self.timeline.restore.busy = false;
+                match result { Ok(_) => { self.timeline.restore.undo = None; self.timeline.restore.receipt = Some("Your working tree is restored.".into()); }, Err(e) => self.timeline.restore.error = Some(e) }
+            }
+            Reply::Handover { handed, result, pick } => {
+                if self.handover.pick.as_ref() != Some(&pick) { return; }
+                match result {
+                Ok(done) => {
+                    self.handover.command = Some(done.command);
+                    self.handover.held = handed && !done.live;
+                    if handed && !done.live && pick.live_chat_id.as_ref().map(std::string::String::as_str) == self.session.as_ref().map(|session| session.chat_id.as_ref()) {
+                        self.session = None;
+
+                        self.open_row = None;
+                        self.ops.bump(Destination::Side);
+                        self.side.close();
+                    }
+                }
+                Err(e) => self.handover.error = Some(e),
+            }
+            },
+            Reply::Reclaim(result) => {
+                self.handover.busy = false;
+                match result {
+                    Ok(session) => { self.handover.pick = None; self.session = Some(session); self.apply_session(); }
+                    Err(e) => self.handover.error = Some(e),
+                }
+            },
+            Reply::Stop(result) => match result {
+            Ok(_) => self.handoff.error = Some("Stopping the summary writer. If a chat was not made, this source chat remains unchanged.".into()),
+            Err(error) => {
+                if error.to_string().contains("no_handoff_writer") { self.handoff.late = true; }
+                self.handoff.error = Some(error.to_string());
+            }
+        },
+        }
+    }
+
+    fn new_open(&mut self, where_: Destination) -> Option<(String, u64, String)> {
+        self.ops.bump(where_);
+        let source = if where_ == Destination::Main { self.session.as_ref().map(|s| s.chat_id.clone()).unwrap_or_default() } else { String::new() };
+        Some((self.base.clone()?, self.ops.expected[where_ as usize], source))
+    }
+
+    pub(super) fn open_file_timeline(&mut self, side: bool) {
+        self.timeline = timeline_ui::Timeline { open: true, side, ..Default::default() };
+        let Some(base) = self.base.clone() else { return };
+        let Some(chat_id) = (if side { self.side.session.as_ref() } else { self.session.as_ref() }).map(|session| session.chat_id.clone()) else { return };
+        self.timeline.chat_id = chat_id.clone();
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.checkpoint_points(&chat_id).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::Points { chat_id, result });
+        });
+    }
+
+    pub(crate) fn pick_timeline_end(&mut self, end: awui_view::side::End) {
+        let (from, to) = self.timeline.choose(end);
+        let Some(base) = self.base.clone() else { return };
+        let Some(chat_id) = (if self.timeline.side { self.side.session.as_ref() } else { self.session.as_ref() }).map(|x| x.chat_id.clone()) else { return };
+        let q_to = endpoint(&to);
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.checkpoint_compare(&chat_id, &from.to_string(), &q_to).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::Compare { chat_id, preview: false, from, to, result });
+        });
+    }
+
+    pub(crate) fn open_restore(&mut self) {
+        let Some(awui_view::side::End::Turn(turn)) = self.timeline.from.clone() else { return };
+        self.open_restore_for(turn);
+    }
+
+    pub(crate) fn open_restore_for(&mut self, turn: u64) {
+        if self.session.is_none() { return; }
+        self.timeline.restore.turn = Some(turn);
+        self.timeline.restore.preview = None;
+        self.timeline.restore.skipped.clear();
+        self.timeline.restore.hold_at = None;
+        let Some(session) = &self.session else { return };
+        let base = session.base.clone();
+        let chat_id = session.chat_id.clone();
+        self.timeline.chat_id = chat_id.clone();
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.checkpoint_preview(&chat_id, turn).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::Compare { chat_id, preview: true, from: turn, to: awui_view::side::End::Now, result });
+        });
+    }
+
+    pub(crate) fn put_back(&mut self) {
+        let Some((tree, paths)) = self.timeline.restore.undo.clone() else { return };
+        let Some(session) = &self.session else { return };
+        let base = session.base.clone(); let id = session.chat_id.clone();
+        self.timeline.restore.busy = true;
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.checkpoint_put_back(&id, &tree, &paths).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::PutBack(result));
+        });
+    }
+
+    fn tick_restore_hold(&mut self) {
+        let Some(at) = self.timeline.restore.hold_at.take() else { return };
+        if self.now - at < 0.6 { self.timeline.restore.hold_at = Some(at); return; }
+        let paths = self.timeline.restore.paths();
+        if paths.is_empty() || self.timeline.restore.preview.is_none() { return; }
+        let Some(turn) = self.timeline.restore.turn else { return };
+        let Some(session) = &self.session else { return };
+        let fork = self.timeline.restore.fork && turn > 1;
+        let base = session.base.clone(); let id = session.chat_id.clone();
+        self.timeline.restore.busy = true;
+        self.ops.spawn(move |out| {
+            let Some(client) = awui_client::Client::new(&base).ok() else { return };
+            let result = client.checkpoint_restore(&id, turn, &paths).map_err(|e| e.to_string());
+            let fork = if fork && result.is_ok() {
+                client.fork_chat(&id, turn - 1).map(Some).map_err(|error| error.to_string())
+            } else {
+                Ok(None)
+            };
+            let _ = out.send(Reply::Restore { result, fork });
+        });
+    }
+
+    pub(crate) fn open_handover(&mut self, row: &str) {
+        let Some(pick) = self.sessions.sessions.iter().find(|x| x.id == row && x.handover.unwrap_or(false)).cloned() else { return };
+        self.handover.pick = Some(pick.clone());
+        let Some(base) = self.base.clone() else { return };
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.resume_command(&pick.harness_id, &pick.workspace_id, &pick.id).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::Handover { handed: false, result, pick });
+        });
+    }
+    pub(crate) fn open_handoff_menu(&mut self) {
+        let Some(session) = self.session.as_ref() else { return };
+        if session.value["sessionId"].is_null() { return; }
+        let source = session.chat_id.clone();
+        let own = session.value["harnessId"].as_str().unwrap_or("").to_string();
+        if self.harnesses.is_empty() {
+            let base = session.base.clone();
+            self.ops.spawn(move |out| {
+                let bootstrap = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.bootstrap().map_err(|e| e.to_string()));
+                let _ = out.send(Reply::Targets { source, own, bootstrap });
+            });
+        } else {
+            self.handoff.choosing_target = true;
+        }
+    }
+
+    pub(crate) fn hand_to_terminal(&mut self) {
+        let Some(session) = self.session.as_ref() else { return };
+        let base = session.base.clone();
+        let harness = session.value["harnessId"].as_str().unwrap_or_default().to_string();
+        let workspace = session.workspace_id();
+        let native = session.value["sessionId"].as_str().unwrap_or_default().to_string();
+        if harness.is_empty() || workspace.is_empty() || native.is_empty() { return; }
+        let pick = awui_view::session_groups::ProjectSession { title: session.value["title"].as_str().unwrap_or("").into(), id: native, harness_id: harness, workspace_id: workspace, live_chat_id: Some(session.chat_id.clone()), ..Default::default() };
+        self.handover.pick = Some(pick.clone());
+        self.handover.command = None;
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.session_handover(&pick.harness_id, &pick.workspace_id, &pick.id).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::Handover { handed: true, result, pick });
+        });
+    }
+    pub(crate) fn reclaim_session(&mut self) {
+        if !self.handover.held { return; }
+        let Some(pick) = self.handover.pick.clone() else { return };
+        let Some(base) = self.base.clone() else { return };
+        self.handover.busy = true;
+        self.ops.spawn(move |out| {
+            let Some(client) = awui_client::Client::new(&base).ok() else { return };
+            let result = client.session_reclaim(&pick.harness_id, &pick.workspace_id, &pick.id).map_err(|e| e.to_string()).and_then(|_| session::Session::resume(&base, &pick.harness_id, &pick.workspace_id, &pick.id));
+            let _ = out.send(Reply::Reclaim(result));
+        });
+    }
+}
+
+fn failure_value(error: awui_api::ApiError) -> Value {
+    match error {
+        awui_api::ApiError::Http { status, code, message } => json!({"status":status,"code":code,"message":message}),
+        error => json!({"status":0,"code":"network","message":error.to_string()}),
+    }
+}
+pub fn endpoint(end: &End) -> String { match end { End::Turn(n) => n.to_string(), End::Now => "now".into() } }
+pub fn options(how: &str, model: Option<&str>, written: bool) -> Value {
+    let mut value = json!({"how":how});
+    if let Some(model) = model { value["model"] = json!(model); }
+    if written { value["writer"] = json!({}); }
+    value
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn open_identity_is_not_a_http_error() {
+        let mut operations = Operations::default();
+        operations.bump(Destination::Side);
+        assert_eq!(operations.expected[Destination::Side as usize], 3);
+    }
+    #[test]
+    fn endpoint_and_writer_options_match_protocol() {
+        assert_eq!(endpoint(&End::Now), "now");
+        assert_eq!(endpoint(&End::Turn(3)), "3");
+        assert_eq!(options("summary", Some("x/y"), true), json!({"how":"summary","model":"x/y","writer":{}}));
+        assert_eq!(Destination::Side as usize, 1);
+    }
+}

@@ -199,7 +199,7 @@ mod tests {
     use super::*;
 
     fn row(id: &str, state: RowState) -> Row {
-        Row { title: format!("chat {id}"), subtitle: String::new(), time: String::new(), state, harness: "pi".into(), id: id.into(), live_chat: None, workspace: String::new(), harness_id: "pi".into() }
+        Row { title: format!("chat {id}"), subtitle: String::new(), time: String::new(), state, harness: "pi".into(), id: id.into(), live_chat: None, workspace: String::new(), harness_id: "pi".into(), handover: false }
     }
 
     #[test]

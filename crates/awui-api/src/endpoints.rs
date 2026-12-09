@@ -141,6 +141,8 @@ pub fn fork_chat(chat_id: &str, through: u64) -> Result<Req, ApiError> {
 pub fn resume_command(harness_id: &str, workspace_id: &str, session_id: &str) -> Req {
     Req::get("/api/sessions/resume-command").with_query("harnessId", harness_id).with_query("workspaceId", workspace_id).with_query("sessionId", session_id)
 }
+/// Usage windows used to choose a written summary's author.
+pub fn limits() -> Req { Req::get("/api/limits") }
 pub fn session_action(path: &str, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/sessions/{path}"), &json!({"harnessId":harness_id,"workspaceId":workspace_id,"sessionId":session_id}))
 }
@@ -343,6 +345,13 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn model_catalog_and_limit_queries_are_explicit_and_escaped() {
+        let request = harness_models("fake/one?#", "workspace with spaces", false);
+        assert_eq!(request.path, "/api/harnesses/fake%2Fone%3F%23/models");
+        assert_eq!(request.query, [("workspaceId".into(), "workspace with spaces".into())]);
+        assert_get_without_body(&limits(), "/api/limits");
+    }
     fn side_handoff_restore_and_handover_routes_escape_opaque_ids() {
         let id = "chat/one?#";
         let escaped = "chat%2Fone%3F%23";

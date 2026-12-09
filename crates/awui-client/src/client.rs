@@ -8,6 +8,7 @@ use awui_api::{
     RaceCleanupRequest, RaceCleanupResult, RaceMemberDiff, RaceWinnerRequest, RaceWinnerResult, Response, ResumeOptions, ReviewThread, SecondOpinion,
     ServerTheme, SessionsOverview, SideChat, Workspace,
 ResumeCommand,
+
 };
 /// The new chat after a handoff. The snapshot follows SSE, rather than being edited locally.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -486,6 +487,12 @@ impl Client {
     /// Read harness capabilities and the server's initial UI data.
     pub fn bootstrap(&self) -> Result<Bootstrap, ClientError> {
         self.decode(self.execute(api::endpoints::bootstrap(), None))
+    }
+    /// The validated origin of this client, for a subsequent ownership transfer.
+    pub fn base(&self) -> String { self.inner.base.to_string() }
+    /// Subscription usage for the writer and target choices.
+    pub fn limits(&self) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::limits(), None))
     }
 
     /// The server's computed custom properties let a native client use the active scheme.

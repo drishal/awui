@@ -137,6 +137,14 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
                 .child(tool_item(t, "more-find", icons::SEARCH, "Find in chat", |s| crate::find_ui::open(s)))
                 .child(el().key("more-rule").w_full().h(1.0).my(4.0).fill(t.hairline()));
         }
+        if s.session.as_ref().is_some_and(|session| session.value["sessionId"].is_string()) {
+            m = m.child(tool_item(t, "more-beside", icons::SPLIT, "Open a chat beside", |s| crate::open_beside(s)));
+            m = m.child(tool_item(t, "more-timeline", icons::CLOCK, "File timeline", |s| s.open_file_timeline(false)));
+            m = m.child(tool_item(t, "more-handoff", icons::SWAP, "Hand off", |s| s.open_handoff_menu()));
+        }
+        if s.session.as_ref().is_some_and(|session| session.value["capabilities"]["supportsResumeCommand"].as_bool().unwrap_or(false)) {
+            m = m.child(tool_item(t, "more-hand-terminal", icons::TERMINAL, "Continue in terminal", |s| s.hand_to_terminal()));
+        }
         m = m
             .child(tool_item(t, "more-usage", icons::GAUGE, "Usage", |s| s.open_usage()))
             .child(tool_item(t, "more-shortcuts", icons::MENU, "Shortcuts", |s| crate::shortcuts_ui::open(s)))

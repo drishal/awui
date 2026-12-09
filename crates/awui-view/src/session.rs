@@ -53,6 +53,11 @@ impl Session {
         Session::open(base, &chat.chat_id)
     }
 
+    /// This chat only can reclaim a chat it owns, so no automatic native resume is implied.
+    pub fn workspace_id(&self) -> String {
+        self.value.get("workspace").and_then(|w| w.get("id")).and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
     /// Apply what arrived since the last frame; true when the record changed.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;

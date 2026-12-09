@@ -34,6 +34,8 @@ pub struct Row {
     pub workspace: String,
     /// The harness's own id (`pi`, `claude`), for resuming the session.
     pub harness_id: String,
+    /// A native terminal owns the writer lease until the person explicitly reclaims it.
+    pub handover: bool,
 }
 
 const HARNESSES: [&str; 5] = ["pi", "omp", "claude", "codex", "opencode"];
@@ -86,6 +88,7 @@ pub fn inbox(count: usize) -> Vec<Row> {
                 live_chat: None,
                 workspace: String::new(),
                 harness_id: String::new(),
+                handover: false,
             }
         })
         .collect()

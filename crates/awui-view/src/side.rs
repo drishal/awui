@@ -54,6 +54,13 @@ pub fn selected_paths(files: &[serde_json::Value], skipped: &std::collections::B
     files.iter().filter_map(|file| file["path"].as_str()).filter(|path| !skipped.contains(*path)).map(str::to_string).collect()
 }
 
+/// The previous restore's tree and actual paths. Nothing is eligible if the server returned no undo tree.
+pub fn restore_receipt(receipt: &serde_json::Value) -> Option<RestoreReceipt> {
+    Some(RestoreReceipt {
+        tree: receipt["undo"].as_str()?.to_string(),
+        paths: receipt["files"].as_array()?.iter().filter_map(|file| file["path"].as_str().map(str::to_string)).collect(),
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +86,13 @@ mod tests {
         assert_eq!((from.clone(), to.clone()), (End::Turn(1), End::Turn(5)));
         choose_end(&mut from, &mut to, &End::Now);
         assert_eq!((from, to), (End::Turn(1), End::Now));
+    }
+    #[test]
+    fn inverse_restore_uses_the_returned_files_and_undo_tree() {
+        let value = serde_json::json!({"files":[{"path":"a.ts"},{"path":"new.ts"}],"undo":"sha"});
+        let receipt = restore_receipt(&value).expect("receipt");
+        assert_eq!(receipt.tree, "sha");
+        assert_eq!(receipt.paths, ["a.ts", "new.ts"]);
+        assert!(restore_receipt(&serde_json::json!({"files":[]})).is_none());
     }
 }
