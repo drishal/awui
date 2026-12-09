@@ -39,6 +39,7 @@ ALLOWLIST = (
     (re.compile(r".*/key-[^/]+(?:/.*)?$"), "A keyboard shortcut's 20px keycap centres its glyph."),
     (re.compile(r".*/(?:choice-\d+/#0)(?:/.*)?$"), "The 20px answer-number tile centres its glyph."),
     (re.compile(r".*/(?:choice-tag|.*-pill)(?:/.*)?$"), "A micro label is centred in its small label pill."),
+    (re.compile(r".*/start-controls/start-[\w-]+(?:/.*)?$"), "A start-screen chip is a compact pill that centres its label vertically."),
     (re.compile(r".*/(?:effort-labels)(?:/.*)?$"), "Effort stop labels centre beneath their interactive track."),
     (re.compile(r".*/(?:badge|pending-badge|rail-badge|mono|review-chip|status-chip)(?:/.*)?$"), "A small badge, monogram, or status chip centres its own glyph and label inside it."),
     (re.compile(r"(?:.*/perm-\d+|.*rooms-open/room-[\w-]+)$"), "A selected row's accent wash is deliberately full-bleed; its text has the row inset."),
