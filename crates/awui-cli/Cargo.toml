@@ -13,6 +13,7 @@ awui-proto = { workspace = true }
 rand = "0.9"
 serde.workspace = true
 serde_json.workspace = true
+ureq = { version="3", default-features=false, features=["rustls"] }
 tokio.workspace = true
 
 [dev-dependencies]

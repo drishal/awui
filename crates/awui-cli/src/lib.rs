@@ -5,6 +5,7 @@
 mod commands;
 mod doctor;
 mod headless;
+mod mcp;
 mod service;
 mod system;
 
