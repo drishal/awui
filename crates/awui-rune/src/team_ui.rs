@@ -112,17 +112,25 @@ pub fn read(base: &str) -> Result<TeamRead, String> {
     let bots = client.bots().map_err(|e| e.to_string()).and_then(|values| values.into_iter().map(|value| serde_json::from_value(value).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>());
     let rooms = client.rooms().map_err(|e| e.to_string()).and_then(|values| values.into_iter().map(|value| serde_json::from_value(value).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>());
     let harnesses = client.bootstrap().map(|boot| boot.harnesses).map_err(|e| e.to_string());
+    let routine_values = client.routines().map(|value| value["routines"].as_array().cloned().unwrap_or_default()).map_err(|e| e.to_string());
     let mut errors = Vec::new();
     if let Err(error) = &bots { errors.push(error.clone()); }
     if let Err(error) = &rooms { errors.push(error.clone()); }
     if let Err(error) = &harnesses { errors.push(error.clone()); }
+    let mut inputs = Vec::new();
+    if let Err(error) = &routine_values { errors.push(error.clone()); }
+    if let Ok(routines) = routine_values {
+        for value in routines {
+            if let Ok(routine) = serde_json::from_value(value) { inputs.push(routine); }
+        }
+    }
     let error = errors.join(" · ");
     Ok(TeamRead {
         bots: bots.ok(),
         rooms: rooms.ok(),
         sessions: sessions.sessions,
         harnesses: harnesses.unwrap_or_default(),
-        routines: None,
+        routines: Some(inputs),
         error: (!error.is_empty()).then_some(error),
     })
 }
@@ -188,6 +196,7 @@ pub fn sidebar(s: &State) -> El {
         .child(text("Bots").font(theme::label()).color(t.text_2))
         .child(el().grow(1.0))
         .child(text(format!("{}", model.bots.len())).font(theme::label()).color(t.muted))
+        .child(icon_button("routines", icons::CLOCK, "Routines", t.muted, t).size(24.0,24.0).on_press(|s: &mut State| crate::routines_ui::open(s)))
         .child(icon_button("new-bot", icons::PLUS, "New bot", t.muted, t).size(24.0,24.0).on_press(|s: &mut State| crate::team_ui::open_bot_editor(s, None)));
     list = list.child(bots_head);
     for bot in &model.bots {
@@ -200,6 +209,9 @@ pub fn sidebar(s: &State) -> El {
         for thread in &bot.threads {
             let id = thread.session.id.clone();
             list = list.child(row().key(format!("thread-{}",thread.session.id)).w_full().pl(18.0).h(30.0).gap(6.0).center_y().role("button").label(format!("Open thread {}",thread.session.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| s.open_bot_thread(&id)).child(el().size(5.0,5.0).radius(2.5).fill(t.info)).child(text(thread.session.title.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(text(thread.harness_name.clone()).font(theme::label()).color(t.muted)));
+        }
+        for routine in &bot.routines {
+            list = list.child(row().key(format!("team-routine-{}",routine.id)).w_full().pl(18.0).h(28.0).gap(6.0).center_y().role("button").label(format!("Routine {}",routine.name)).focusable(true).hover(t.hover()).on_press(|s: &mut State| crate::routines_ui::open(s)).child(icon("routine-icon",icons::CLOCK,12.0,t.muted)).child(text(routine.name.clone()).font(theme::label()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(text(routine.next_run_at.map_or_else(||"no further run".into(),|at|format!("next in {}",awui_view::words::format_span(at-crate::wall_ms())))).font(theme::label()).color(t.muted)));
         }
     }
     if s.team.bots.is_none() { list = list.child(text("Loading bots…").font(theme::small()).color(t.muted).px(8.0).py(6.0)); }

@@ -15,6 +15,7 @@ mod controls;
 mod find_ui;
 mod team_ui;
 mod room_ui;
+mod routines_ui;
 mod rename_ui;
 mod compare_ui;
 mod race_ui;
@@ -328,6 +329,8 @@ struct State {
     room_stream: Option<team_ui::RoomStream>,
     room_seq: u64,
     bot_rx: Option<std::sync::mpsc::Receiver<team_ui::BotReply>>,
+    routines: routines_ui::RoutinesState,
+    routine_rx: Option<std::sync::mpsc::Receiver<routines_ui::Reply>>,
 }
 
 /// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
@@ -486,6 +489,8 @@ impl State {
             room_stream: None,
             room_seq: 0,
             bot_rx: None,
+            routines: routines_ui::RoutinesState::default(),
+            routine_rx: None,
         }
     }
 }
@@ -1750,6 +1755,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         for reply in replies { team_ui::apply_bot_reply(s, reply); changed = true; }
         tx.wake_after(Duration::from_millis(16));
     }
+    if let Some(rx) = &s.routine_rx {
+        let replies: Vec<routines_ui::Reply> = rx.try_iter().collect();
+        for reply in replies { routines_ui::apply(s, reply); changed = true; }
+        tx.wake_after(Duration::from_millis(16));
+    }
     let mut room_replies = Vec::new();
     if let Some(rx) = &s.room_rx {
         while let Ok(reply) = rx.try_recv() { room_replies.push(reply); }
@@ -2400,6 +2410,9 @@ fn main() {
             ("team", |s| { crate::team_ui::open_sidebar(s); }),
             ("rooms", |s| { crate::team_ui::open_sidebar(s); s.team.rooms_open = true; }),
             ("bot-editor", |s| { crate::team_ui::open_bot_editor(s,Some("atlas")); s.team.editor.instructions.text = "Lead with the evidence. Keep the change small and report what you verified.".into(); }),
+            ("routines", |s| { crate::routines_ui::open(s); }),
+            ("routines-motion", |s| crate::team_ui::open_sidebar(s)),
+            ("routines-create", |s| { crate::team_ui::open_sidebar(s); crate::routines_ui::open(s); s.routines.creating = true; }),
             ("room", |s| { crate::room_ui::open(s, "release"); }),
             ("room-mentions", |s| { crate::room_ui::open(s, "release"); s.room_ui.draft = rune::TextEdit::new("Ask @sc"); s.room_ui.draft.focused = true; }),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),

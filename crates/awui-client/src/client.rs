@@ -217,6 +217,14 @@ impl Client {
     pub fn patch_bot(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_bot(bot_id, &body)?, None)) }
     pub fn harness_models(&self, harness_id: &str, workspace_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::harness_models(harness_id, workspace_id), None)) }
 
+    pub fn routines(&self) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::routines(), None)) }
+    pub fn routine_runs(&self, limit: u32) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::routine_runs(limit), None)) }
+    pub fn put_routine(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::save_routine(&body)?, None)) }
+    pub fn run_routine(&self, id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::run_routine(id)?, None)) }
+    pub fn delete_routine(&self, id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::delete_routine(id), None)) }
+    pub fn heartbeats(&self) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::heartbeats(), None)) }
+    pub fn delete_heartbeat(&self, id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::delete_heartbeat(id), None)) }
+
     /// Board room summaries for the read-only native room list.
     pub fn rooms(&self) -> Result<Vec<Value>, ClientError> { self.decode(self.execute(api::endpoints::rooms(), None)) }
 
