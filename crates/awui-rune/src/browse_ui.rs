@@ -137,9 +137,10 @@ pub fn bulk_bar(s: &State) -> Option<El> {
     if !s.nav.selecting { return None; }
     let t = &s.theme;
     let count = s.nav.selection.len();
-    Some(row().key("session-bulk-bar").w_full().h(44.0).px(12.0).gap(4.0).center_y().role("toolbar").label(format!("{count} sessions selected")).fill(t.surface_2).child(text(format!("{count} selected")).font(theme::label()).color(t.text))
-        .child(el().grow(1.0))
-        .child(Button::new("Read").control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| session_nav::bulk_mark_read(s)).build(&s.kit).key("bulk-read"))
-        .child(Button::new("Snooze").control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| session_nav::mark_selected(s, "snooze")).build(&s.kit).key("bulk-snooze"))
-        .child(Button::new("Archive").control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| session_nav::mark_selected(s, "archive")).build(&s.kit).key("bulk-archive")))
+    // Fully round action chips inside a rounded bar that floats 6 px off the rail's edges (DESIGN.md: rounded over square).
+    let action = |key: &'static str, name: &'static str, press: fn(&mut State)| row().key(key).h(28.0).px(10.0).radius(14.0).center_y().role("button").label(name).focusable(true).fill(t.hover()).hover(t.active()).motion(theme::SPRING).on_press(press).child(text(name).font(theme::label()).color(t.text));
+    Some(row().key("session-bulk-bar").w_full().h(44.0).px(12.0).gap(4.0).center_y().radius(12.0).role("toolbar").label(format!("{count} sessions selected")).fill(t.surface_2).child(text(format!("{count} selected")).font(theme::label()).color(t.text).grow(1.0))
+        .child(action("bulk-read", "Read", |s| session_nav::bulk_mark_read(s)))
+        .child(action("bulk-snooze", "Snooze", |s| session_nav::mark_selected(s, "snooze")))
+        .child(action("bulk-archive", "Archive", |s| session_nav::mark_selected(s, "archive"))))
 }

@@ -43,6 +43,9 @@ The web is the reference. Rune and the terminal client draw the same design with
 | Menu, status-dock card | `--r-lg` 12 | 12 | rounded box |
 | Dialog, prompt bubble | `--r-xl` 14 | 14 | rounded box, centred |
 | Approval card, panel | `--r-panel` 16 | 16 | rounded box |
+| Action chip inside a rounded bar (bulk bar, toolbar) | fully round (`--pill-h` / 2) | `.radius(h / 2)` | rounded box |
+
+Prefer rounded corners (owner's rule): a filled bar, strip or banner gets a radius too, never a square fill, and its actions are pills.
 | Composer | `--r-panel` + 4: the page's softest object | 24 (`composer_ui.rs` header): its chips are fully round (`CHIP_H / 2`), a difference from the web's 8 px controls that Rune keeps on purpose | the one box with the accent border while focused |
 | Control height | `--pill-h` 32 (the composer's pills); a list row's head is at least 38 | `pill()` is 32 (`ui.rs`); compact controls 28 to 30 | 1 row (2 with a subtitle) |
 | Hairline | `--hairline`, `--hairline-strong` | `theme.hairline()`, `hairline_strong()` | `Role::SurfaceBorder` |
