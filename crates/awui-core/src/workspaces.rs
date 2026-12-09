@@ -74,8 +74,9 @@ pub struct Workspaces {
 }
 
 /// A project as every client names it, with its `.envrc` state in the same answer.
-fn with_direnv(info: WorkspaceInfo) -> WorkspaceInfo {
-    let state = crate::direnv::state_of(Path::new(&info.path));
+async fn with_direnv(info: WorkspaceInfo) -> WorkspaceInfo {
+    let path = info.path.clone();
+    let state = tokio::task::spawn_blocking(move || crate::direnv::state_of(Path::new(&path))).await.unwrap_or_else(|_| crate::direnv::DirenvState::none());
     WorkspaceInfo { direnv: (!state.is_empty()).then_some(state), ..info }
 }
 
@@ -169,7 +170,7 @@ impl Workspaces {
             path: real.to_string_lossy().to_string(),
             name,
             direnv: None,
-        })))
+        }).await))
     }
 
     fn remember(&self, info: WorkspaceInfo) -> WorkspaceInfo {
@@ -209,7 +210,7 @@ impl Workspaces {
                 "The project folder changed; open its new location again",
             ));
         }
-        Ok(self.remember(with_direnv(info)))
+        Ok(self.remember(with_direnv(info).await))
     }
 
     /// One folder's entries, or the configured roots when no folder is named.
