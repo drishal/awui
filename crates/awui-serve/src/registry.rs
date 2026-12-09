@@ -20,7 +20,8 @@ pub fn build(id: &str, config: &awui_core::config::ServerConfig, env: &Env) -> O
     let base = instance.map(|entry| entry.of.as_str()).unwrap_or(id);
     let launch = config.launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch);
     let mut adapter: Arc<dyn Adapter> = match base {
-        "pi" | "omp" => Arc::new(PiAdapter::with_launch(base, launch)),
+        "pi" | "omp" => Arc::new(PiAdapter::with_launch(base,launch)),
+        "awui" => Arc::new(PiAdapter::awui(&config.state_dir,config.launch.iter().find(|(name,_)| name == "pi").and_then(|(_,launch)| launch.command.as_deref()))),
         "hermes" => Arc::new(HermesAdapter::with_launch(launch)),
         "claude" => Arc::new(ClaudeAdapter::with_launch(launch)),
         "codex" => Arc::new(CodexAdapter::with_launch(launch)),
@@ -107,6 +108,7 @@ impl Adapter for Instance {
         status
     }
     fn bind_state_dir(&self, dir: &std::path::Path) { self.adapter.bind_state_dir(dir); }
+    fn awui_agent_dir(&self) -> Option<PathBuf> { self.adapter.awui_agent_dir() }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<awui_harness::types::SessionRow> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.recent_sessions(roots, limit) }
     }
@@ -125,7 +127,11 @@ impl Adapter for Instance {
     fn default_model(&self, cwd: &Path) -> Option<serde_json::Value> {
         if self.refusal.is_some() { None } else { self.adapter.default_model(cwd) }
     }
-    fn open(&self, resume: Option<&str>, cwd: &Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn fork_session(&self, cwd: &Path, native_id: &str, through_turns: u32) -> Result<String,String> { self.adapter.fork_session(cwd,native_id,through_turns) }
+    fn branches(&self, cwd: &Path, native_id: &str) -> Option<Vec<serde_json::Value>> { self.adapter.branches(cwd,native_id) }
+    fn fork_branch(&self, cwd: &Path, native_id: &str, leaf_id: &str) -> Result<String,String> { self.adapter.fork_branch(cwd,native_id,leaf_id) }
+    fn open_options(&self, cwd: &Path) -> awui_harness::types::OpenChat { self.adapter.open_options(cwd) }
+    fn open(&self, resume: Option<&str>, cwd: &Path, options: awui_harness::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         if self.refusal.is_some() {
             let (sender, events) = tokio::sync::mpsc::unbounded_channel();
             let reason = self.refusal.clone().expect("refused instances have a reason");
@@ -133,7 +139,7 @@ impl Adapter for Instance {
             let _ = sender.send(HarnessEvent::Settled);
             return (Box::new(RefusedChat), events);
         }
-        self.adapter.open(resume, cwd)
+        self.adapter.open(resume,cwd,options)
     }
 }
 

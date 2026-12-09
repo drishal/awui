@@ -17,7 +17,8 @@ use awui_core::workspaces::Workspaces;
 use awui_harness::acp::AcpAdapter;
 use awui_harness::chats::Chats;
 use awui_harness::fake::FakeAdapter;
-use awui_harness::types::{Adapter, Capabilities, HarnessStatus};
+use awui_harness::types::{Adapter,Capabilities,HarnessStatus};
+use awui_harness::pi::PiAdapter;
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
 use awui_http::boards::Board;
@@ -133,6 +134,9 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
 
     // One fake per id for the suite; real built-ins and instances share this construction path.
     let mut adapters: Vec<Arc<dyn Adapter>> = config.harnesses.iter().filter_map(|id| {
+        if id == "fake-awui" {
+            return Some(Arc::new(PiAdapter::awui(&config.state_dir,None)) as Arc<dyn Adapter>);
+        }
         if id.starts_with("fake") { return Some(Arc::new(FakeAdapter::new(Some(id), Some(id))) as Arc<dyn Adapter>); }
         registry::build(id, &config, &startup_env)
     }).collect();

@@ -45,6 +45,17 @@ fn main() {
     let target = Path::new(&out_dir).join("web_embed.rs");
     std::fs::write(&target, code)
         .unwrap_or_else(|error| panic!("cannot write {}: {error}", target.display()));
+    // Deployed embedded binaries still load the TypeScript extension files through `-e`.
+    // A debug checkout resolves those directly; a compiled runtime can materialize this map.
+    let extensions = ["rewind-to.ts","render-html.ts","orchestrate.ts","eval-python.ts","render-html-mcp.mjs","orchestrate-mcp.mjs"];
+    let mut map = String::from("pub static EMBEDDED_EXTENSIONS: &[(&str, &[u8])] = &[\n");
+    for name in extensions {
+        let file = workspace.join("extensions").join(name);
+        println!("cargo:rerun-if-changed={}",file.display());
+        let _ = writeln!(map,"    ({name:?}, include_bytes!({path:?})),",path=file.to_string_lossy());
+    }
+    map.push_str("];\n");
+    std::fs::write(Path::new(&out_dir).join("extensions_embed.rs"),map).unwrap_or_else(|error| panic!("cannot embed extensions: {error}"));
     println!("cargo:rerun-if-changed=build.rs");
     // The awui release version: the repository's package.json, so the binary and the
     // server it replaces report the same number.

@@ -28,7 +28,8 @@ async fn write_models(agent: &Path, providers: Map<String,Value>) -> Result<(),S
     tokio::fs::create_dir_all(agent).await.map_err(io_error)?;
     let file = agent.join("models.json");
     let temp = agent.join(format!(".models.json.{}.tmp",std::process::id()));
-    awui_core::state::write_private(&temp,format!("{}\n",serde_json::to_string_pretty(&json!({"providers":providers})).map_err(|error| error(500,"internal","Cannot serialize provider settings"))?.as_bytes()).await.map_err(io_error)?;
+    let text = serde_json::to_string_pretty(&json!({"providers":providers})).map_err(|error| io_error(std::io::Error::other(error)))?;
+    awui_core::state::write_private(&temp,format!("{text}\n").as_bytes()).await.map_err(io_error)?;
     tokio::fs::rename(&temp,&file).await.map_err(io_error)
 }
 
@@ -115,6 +116,7 @@ async fn seed_pi_providers(agent: &Path, home: &Path) -> Result<(),SettingsError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     struct Dir(PathBuf);
     impl Dir {
@@ -171,7 +173,7 @@ mod tests {
         let root = Dir::new();
         let agent = root.0.join("agent");
         let home = root.0.join("home");
-        write_config(&agent,&home,json!({"providers":{"p":{"baseUrl":"http://h:1/v1","api":"openai-completions","modelOverrides":{"m":{"contextWindow":10}}}})).await.unwrap();
+        write_config(&agent,&home,json!({"providers":{"p":{"baseUrl":"http://h:1/v1","api":"openai-completions","modelOverrides":{"m":{"contextWindow":10}}}}})).await.unwrap();
         write_config(&agent,&home,json!({"providers":{"p":provider("http://h:2/v1",None)}})).await.unwrap();
         let raw: Value = serde_json::from_str(&std::fs::read_to_string(agent.join("models.json")).unwrap()).unwrap();
         assert_eq!(raw["providers"]["p"]["modelOverrides"]["m"]["contextWindow"],10);

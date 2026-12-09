@@ -761,7 +761,9 @@ pub fn build_app(
         .route("/api/chats/{id}/events", get(chat_events))
         .route("/api/presence", post(presence))
         .route("/api/chats/{id}/messages", post(send_message))
-        .route("/api/chats/{id}/fork", post(fork_chat))
+        .route("/api/chats/{id}/fork",post(fork_chat))
+        .route("/api/chats/{id}/branches",get(chat_branches))
+        .route("/api/chats/{id}/branch",post(fork_branch))
         .route("/api/workspaces/{id}/terminal", post(create_terminal))
         .route(
             "/api/workspaces/{id}/terminal/{termId}/write",
@@ -4401,8 +4403,17 @@ async fn fork_chat(
             None,
         );
     }
-    let forked = state.chats().fork(&chat, through as u32);
-    (StatusCode::CREATED, Json(forked.snapshot_json())).into_response()
+    if chat.status() == awui_harness::chats::Status::Running { return error_response(StatusCode::CONFLICT,"busy","Stop the run before forking it",None); }
+    let Some(adapter) = state.adapter_for(&chat.harness_id) else { return error_response(StatusCode::NOT_FOUND,"unknown_harness","Unknown harness",None) };
+    if !adapter.capabilities().supports_fork { return error_response(StatusCode::BAD_REQUEST,"unsupported","This harness cannot fork a native session",None) }
+    let Some(native_id) = chat.session_id().and_then(|session| session.strip_prefix(&format!("{}:",chat.harness_id)).map(str::to_string)) else { return error_response(StatusCode::NOT_FOUND,"session_not_found","This chat has no native session yet",None) };
+    let native_id = match adapter.fork_session(std::path::Path::new(&chat.workspace.path),&native_id,through as u32) {
+        Ok(id) => id,
+        Err(message) => return error_response(StatusCode::NOT_FOUND,"session_not_found",&message,None),
+    };
+    let history = adapter.history(std::path::Path::new(&chat.workspace.path),&native_id);
+    let forked = state.chats().create_with(adapter.as_ref(),chat.workspace.clone(),Some(&native_id),history);
+    (StatusCode::CREATED,Json(forked.snapshot_json())).into_response()
 }
 
 /// `POST /api/workspaces/{id}/terminal { cols, rows }`: one real shell in the project.
@@ -7430,17 +7441,46 @@ async fn harness_mark(State(_state): State<AppState>, req: Request) -> Response 
     )
 }
 
-async fn awui_settings(State(_state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&_state, trusted_of(&req).as_ref(), "settings.manage") {
-        return refusal;
+async fn awui_settings(State(state):State<AppState>, req:Request) -> Response {
+    if let Some(refusal) = require_grant(&state,trusted_of(&req).as_ref(),"settings.manage") { return refusal }
+    let Some(adapter) = state.adapter_for("awui") else { return error_response(StatusCode::NOT_FOUND,"no_awui_harness","The awui harness is not enabled",None) };
+    let Some(agent) = adapter.awui_agent_dir() else { return error_response(StatusCode::NOT_FOUND,"no_awui_harness","The awui harness is not enabled",None) };
+    let home = state.config().home.clone();
+    if req.method() == axum::http::Method::GET { return Json(crate::awui_settings::read_config(&agent,&home).await).into_response() }
+    let patch = match read_json_body(req,256 * 1024).await { Ok(body) => body, Err(response) => return response };
+    match crate::awui_settings::write_config(&agent,&home,patch).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),error.code,&error.message,None),
     }
-    error_response(
-        StatusCode::NOT_FOUND,
-        "no_awui_harness",
-        "The Awui harness is not available here",
-        None,
-    )
 }
+
+async fn chat_branches(State(state):State<AppState>, axum::extract::Path(id):axum::extract::Path<String>, req:Request) -> Response {
+    if let Some(refusal) = require_grant(&state,trusted_of(&req).as_ref(),"chat.read") { return refusal }
+    let Ok(chat) = chat_or_404(&state,&id) else { return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None) };
+    let Some(adapter) = state.adapter_for(&chat.harness_id) else { return error_response(StatusCode::NOT_FOUND,"unknown_harness","Unknown harness",None) };
+    let Some(native_id) = native_session(&chat) else { return error_response(StatusCode::NOT_FOUND,"session_not_found","This chat has no native session yet",None) };
+    let Some(branches) = adapter.branches(std::path::Path::new(&chat.workspace.path),&native_id) else { return error_response(StatusCode::BAD_REQUEST,"unsupported","This harness cannot list native branches",None) };
+    Json(json!({"branches": branches})).into_response()
+}
+
+async fn fork_branch(State(state):State<AppState>, axum::extract::Path(id):axum::extract::Path<String>, req:Request) -> Response {
+    if let Some(refusal) = require_grant(&state,trusted_of(&req).as_ref(),"chat.write") { return refusal }
+    let Ok(chat) = chat_or_404(&state,&id) else { return error_response(StatusCode::NOT_FOUND,"chat_not_found","No such chat",None) };
+    let body = match object_body(req,8 * 1024).await { Ok(body) => body,Err(response) => return response };
+    let Some(leaf) = body.get("leafId").and_then(Value::as_str).filter(|leaf| (1..=128).contains(&leaf.len()) && leaf.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte,b'-'|b'_'|b'.'))) else { return error_response(StatusCode::BAD_REQUEST,"invalid_request","leafId must identify a branch",None) };
+    let Some(adapter) = state.adapter_for(&chat.harness_id) else { return error_response(StatusCode::NOT_FOUND,"unknown_harness","Unknown harness",None) };
+    let Some(native_id) = native_session(&chat) else { return error_response(StatusCode::NOT_FOUND,"session_not_found","This chat has no native session yet",None) };
+    match adapter.fork_branch(std::path::Path::new(&chat.workspace.path),&native_id,leaf) {
+        Ok(native_id) => {
+            let history = adapter.history(std::path::Path::new(&chat.workspace.path),&native_id);
+            let forked = state.chats().create_with(adapter.as_ref(),chat.workspace.clone(),Some(&native_id),history);
+            (StatusCode::CREATED,Json(forked.snapshot_json())).into_response()
+        }
+        Err(message) => error_response(StatusCode::NOT_FOUND,"session_not_found",&message,None),
+    }
+}
+
+fn native_session(chat: &Arc<Chat>) -> Option<String> { chat.session_id().and_then(|session| session.strip_prefix(&format!("{}:",chat.harness_id)).map(str::to_string)).filter(|id| !id.is_empty()) }
 
 async fn mcp_inventory(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
