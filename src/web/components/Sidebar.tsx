@@ -894,6 +894,7 @@ function ActiveWash() {
   const ref = useRef<HTMLLIElement>(null);
   const previous = useRef<{ row: HTMLElement | null; box: Box | null }>({ row: null, box: null });
   const following = useRef<number | null>(null);
+  const wake = useRef<() => void>(() => {});
   const place = (el: HTMLElement, row: HTMLElement): Box => {
     const box = row.getBoundingClientRect();
     const parent = el.parentElement?.getBoundingClientRect();
@@ -1017,27 +1018,32 @@ function ActiveWash() {
     // (a row inserted above it, the rail remeasured) is one jump the wash's own spring already carries.
     stopFollowing();
     let frames = 0;
-    let still = 0;
     let last = box;
     const step = () => {
       following.current = null;
-      const now = row.getBoundingClientRect();
-      const moved = Math.abs(now.top - last.top) > 0.5 || Math.abs(now.left - last.left) > 0.5 || Math.abs(now.height - last.height) > 0.5 || Math.abs(now.width - last.width) > 0.5;
-      // A glide is carrying the wash from one row to another; re-placing under it would fight its transform.
+      // One animation-state batch per frame. Do not read a row rect at all unless a fold can actually
+      // move it, or its own carry is in progress. An idle wash stays asleep until the next render/resize.
       const gliding = el.getAnimations().some((a) => a.id === "morph:session-active" && a.playState === "running");
       const folding = Array.from((el.closest<HTMLElement>(".session-list") ?? list).querySelectorAll(".collapse")).some((body) => body.getAnimations().some((a) => a.playState === "running"));
+      if ((!folding && !gliding) || frames++ >= WASH_FOLLOW_FRAMES) { delete el.dataset.placing; return; }
+      const now = row.getBoundingClientRect();
+      const moved = Math.abs(now.top - last.top) > 0.5 || Math.abs(now.left - last.left) > 0.5 || Math.abs(now.height - last.height) > 0.5 || Math.abs(now.width - last.width) > 0.5;
       if (moved && !gliding && folding) {
         // No spring while it follows: the wash is glued to a row that is itself moving.
         el.dataset.placing = "true";
         place(el, row);
         previous.current = { row, box: now };
-        still = 0;
-      } else still++;
+      }
       last = now;
-      if (still < 2 && frames++ < WASH_FOLLOW_FRAMES) following.current = requestAnimationFrame(step);
-      else requestAnimationFrame(() => { if (following.current === null) delete el.dataset.placing; });
+      following.current = requestAnimationFrame(step);
     };
-    following.current = requestAnimationFrame(step);
+    // Renders and resize/attribute observers wake this loop only when there is a moving body to follow.
+    wake.current = () => {
+      if (following.current !== null) return;
+      const folding = Array.from((el.closest<HTMLElement>(".session-list") ?? list).querySelectorAll(".collapse")).some((body) => body.getAnimations().some((a) => a.playState === "running" || a.pending));
+      if (folding || el.getAnimations().some((a) => a.id === "morph:session-active" && (a.playState === "running" || a.pending))) following.current = requestAnimationFrame(step);
+    };
+    wake.current();
   });
   useEffect(() => () => stopFollowing(), []);
   useEffect(() => {
@@ -1045,11 +1051,16 @@ function ActiveWash() {
     const list = el?.parentElement;
     if (!el || !list || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
+      wake.current();
       const row = ownRow(list);
       if (row) previous.current = { row, box: place(el, row) };
     });
     observer.observe(list);
-    return () => observer.disconnect();
+    // Plain CSS disclosures add their expanded class one frame after a render. They have no Web Animation
+    // yet, so keep an attribute observer as their wake-up signal without moving an idle wash.
+    const classObserver = new MutationObserver(() => wake.current());
+    classObserver.observe(list, { subtree: true, attributes: true, attributeFilter: ["class"] });
+    return () => { observer.disconnect(); classObserver.disconnect(); };
   }, []);
   return <li ref={ref} className="session-active-bg" role="presentation" aria-hidden="true" />;
 }
