@@ -296,6 +296,10 @@ impl RoomEvents {
 impl Client {
     /// Read the parent's side-chat metadata without starting or resuming any child.
     /// Read the parent's side-chat metadata without starting or resuming any child.
+    pub fn create_room(&self, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::create_room(body)?, None)) }
+    pub fn patch_room(&self, room_id: &str, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_room(room_id, body)?, None)) }
+    pub fn patch_member(&self, room_id: &str, member_id: &str, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_member(room_id, member_id, body)?, None)) }
+
     pub fn side_chats(&self, chat_id: &str) -> Result<Vec<SideChat>, ClientError> {
         let response: api::SideChats = self.decode(self.execute(api::endpoints::side_chats(chat_id), None))?;
         Ok(response.side_chats)

@@ -93,6 +93,9 @@ pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks"
     pub fn room_stop(room_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/stop", path_segment(room_id)), &json!({})) }
     pub fn room_answer(room_id: &str, request_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/requests/{}/answer", path_segment(room_id), path_segment(request_id)), body) }
     pub fn room_cancel_queued(room_id: &str, turn_id: &str) -> Req { Req::delete(format!("/api/rooms/{}/queue/{}", path_segment(room_id), path_segment(turn_id))) }
+    pub fn create_room(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/rooms", body) }
+    pub fn patch_room(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/rooms/{}", path_segment(room_id)), body) }
+    pub fn patch_member(room_id: &str, member_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/rooms/{}/members/{}", path_segment(room_id), path_segment(member_id)), body) }
 /// A parent's side chats, newest use first. Opening one is a separate, write-side operation.
 pub fn routines() -> Req { Req::get("/api/routines") }
 pub fn routine_runs(limit: u32) -> Req { Req::get("/api/routines/runs").with_query("limit", limit.to_string()) }

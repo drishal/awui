@@ -2424,6 +2424,8 @@ fn main() {
             ("routines-create", |s| { crate::team_ui::open_sidebar(s); crate::routines_ui::open(s); s.routines.creating = true; }),
             ("room", |s| { crate::room_ui::open(s, "release"); }),
             ("room-mentions", |s| { crate::room_ui::open(s, "release"); s.room_ui.draft = rune::TextEdit::new("Ask @sc"); s.room_ui.draft.focused = true; }),
+            ("room-editor", |s| { crate::room_ui::open(s,"release"); crate::room_ui::edit_room(s); }),
+            ("room-members", |s| { crate::room_ui::open(s,"release"); s.room_ui.members_open=true; }),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),

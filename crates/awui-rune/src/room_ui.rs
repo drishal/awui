@@ -4,12 +4,12 @@
 
 use awui_view::room_mentions::{RoomMember, caret_from_bytes, mention_range, resolve_mentions};
 use awui_view::room_state::RoomState;
-use rune::{El, GrowthSpec, Transition, col, el, row, text};
+use rune::{Color, El, GrowthSpec, TextEdit, Transition, col, el, row, text};
 use rune_kit::{Markdown, TextInput};
 
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
-use crate::team_ui::{RoomReply, RoomStream, room_snapshot};
+use crate::team_ui::{RoomEditorState, RoomReply, RoomStream, room_snapshot, save_room, set_lead, set_member_enabled};
 use crate::State;
 
 /// A room's speaker, question and consultation answer stay in the portable record's order.
@@ -36,6 +36,18 @@ pub fn sample() -> RoomState {
         ],
         "activeTurn":null,"queued":[],"pending":[],"usage":{"turns":3,"steps":3,"input":9100,"cachedInput":0,"cacheWrite":0,"output":1090,"cost":0.035,"unpriced":0},"lastEventId":5
     }))
+}
+
+pub fn edit_room(s: &mut State) {
+    let Some(room)=s.room_ui.state.clone() else{return};
+    let budgets=awui_view::room_state::budgets_of(&room.room);
+    let n=|key:&str|TextEdit::new(budgets[key].as_f64().map_or_else(String::new,|v|v.to_string()));
+    s.room_ui.editor=RoomEditorState {open:true,name:TextEdit::new(room.room["name"].as_str().unwrap_or("")),topic:TextEdit::new(room.room["topic"].as_str().unwrap_or("")),workspace:room.room["workspaceId"].as_str().unwrap_or("").into(),lead:room.room["leadMemberId"].as_str().unwrap_or("").into(),archived:room.room["archived"].as_bool().unwrap_or(false),direct:n("maxDirectResponders"),consults:n("maxConsultRequests"),invocations:n("maxInvocations"),per_member:n("maxInvocationsPerMember"),cost:n("maxCost"),..Default::default()};
+}
+
+pub fn new_room(s: &mut State) {
+    let ids=s.team.bots.clone().unwrap_or_default().into_iter().map(|bot|bot.id).collect();
+    s.room_ui.editor=RoomEditorState {open:true,members:ids,direct:rune::TextEdit::new("4"),consults:rune::TextEdit::new("4"),invocations:rune::TextEdit::new("8"),per_member:rune::TextEdit::new("3"),workspace:s.routines.projects.first().map(|project|project.0.clone()).unwrap_or_else(||"w".into()),..Default::default()};
 }
 
 pub fn open(s: &mut State, id: &str) {
@@ -66,8 +78,20 @@ pub fn open(s: &mut State, id: &str) {
 }
 
 pub fn apply(s: &mut State, reply: RoomReply) -> bool {
-    let seq = match &reply { RoomReply::Snapshot { seq, .. } | RoomReply::Event { seq, .. } | RoomReply::Failed { seq, .. } | RoomReply::Sent { seq, .. } | RoomReply::SentText { seq } => *seq };
+    let seq = match &reply { RoomReply::Snapshot { seq, .. } | RoomReply::Event { seq, .. } | RoomReply::Failed { seq, .. } | RoomReply::Sent { seq, .. } | RoomReply::RoomEdited { seq, .. } | RoomReply::SentText { seq } => *seq };
     if seq != s.room_seq { return false; }
+    if let RoomReply::RoomEdited { seq, value } = reply {
+        if seq != s.room_seq { return false; }
+        match value {
+            Ok(snapshot) => {
+                s.room_ui.busy=None;
+                let id=snapshot["room"]["id"].as_str().unwrap_or(s.room_id().as_str()).to_string();
+                open(s,&id);
+            }
+            Err(error) => {s.room_ui.busy=None;s.room_ui.editor.busy=false;s.room_ui.editor.error=Some(error);}
+        }
+        return true;
+    }
     match reply {
         RoomReply::Snapshot { value: Ok(snapshot), .. } => {
             // A reconciled snapshot is a new stream generation: the old connection and its receiver cannot feed it again.
@@ -102,6 +126,7 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
         RoomReply::Sent { value: Ok(_), .. } => { s.room_ui.busy = None; }
         RoomReply::SentText { .. } => { s.room_ui.draft.text.clear(); s.room_ui.draft.focus = 0; s.room_ui.draft.anchor = 0; }
         RoomReply::Sent { value: Err(error), .. } => { s.room_ui.error = Some(error); s.room_ui.busy = None; }
+        RoomReply::RoomEdited { .. } => {},
     }
     true
 }
@@ -127,6 +152,7 @@ pub fn header(s: &State) -> El {
         .child(text(format!("{status} · {count} bots")).font(theme::label()).color(if status == "Idle" { t.muted } else { t.accent }))
         .child(el().grow(1.0))
         .child(icon_button("room-members", icons::AGENTS, "Room members", t.muted, t).expanded(s.room_ui.members_open).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }))
+        .child(icon_button("room-edit", icons::EDIT, "Edit room", t.muted, t).on_press(edit_room))
         .child(icon_button("room-back", icons::CHEVRON_LEFT, "Back to chats", t.muted, t).on_press(|s: &mut State| { s.room_ui.view = false; s.room_stream = None; }))
 }
 
@@ -263,12 +289,68 @@ fn composer(s: &State) -> El {
     out
 }
 
+fn editor_field(s: &State,key:&str,label:&str,edit:&TextEdit,set:fn(&mut RoomEditorState)->&mut TextEdit)->El {
+    col().key(format!("room-editor-field-{key}")).w_full().gap(4.0)
+        .child(text(label.to_string()).font(theme::label()).color(s.theme.muted))
+        .child(row().w_full().min_h(32.0).px(10.0).radius(8.0).fill(s.theme.hover()).border(1.0,s.theme.hairline()).child(rune_kit::TextInput::new(edit).plain().width(None).label(label.to_string()).on_edit(move |s: &mut State|set(&mut s.room_ui.editor)).build(&s.kit).key(format!("room-editor-{key}"))))
+}
+
+pub fn editor_dialog(s: &State,window:(f32,f32))->El {
+    let t=&s.theme;
+    let editor=&s.room_ui.editor;
+    let editing=s.room_ui.state.is_some();
+    let mut form=col().key("room-editor-form").w_full().px(18.0).pb(16.0).gap(12.0);
+    form=form.child(editor_field(s,"name","Room name",&editor.name,|editor|&mut editor.name));
+    form=form.child(editor_field(s,"topic","Topic",&editor.topic,|editor|&mut editor.topic));
+    if !editing {
+        let mut projects=col().w_full().gap(6.0).child(text("Project").font(theme::label()).color(t.muted));
+        for (id,name) in &s.routines.projects {
+            let selected=id==&editor.workspace;
+            let id=id.clone();
+            projects=projects.child(row().key(format!("room-project-{id}")).h(32.0).px(10.0).radius(8.0).center_y().role("button").label(format!("Use project {name}")).focusable(true).fill(if selected{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).hover(t.hover()).on_press(move |s: &mut State|s.room_ui.editor.workspace=id.clone()).child(text(name.clone()).font(theme::small()).color(if selected{t.accent}else{t.text_2})));
+        }
+        form=form.child(projects);
+        let mut list=col().w_full().gap(6.0).child(text("Members").font(theme::label()).color(t.muted));
+        for bot in s.team.bots.as_ref().unwrap_or(&Vec::new()) {
+            let selected=editor.members.contains(&bot.id);
+            let id=bot.id.clone();
+            list=list.child(row().key(format!("room-member-pick-{}",bot.id)).h(32.0).px(9.0).radius(8.0).center_y().role("button").label(format!("Include {} in room",bot.name)).focusable(true).fill(if selected{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).hover(t.hover()).on_press(move |s: &mut State| {if let Some(at)=s.room_ui.editor.members.iter().position(|member|member==&id){s.room_ui.editor.members.remove(at);}else{s.room_ui.editor.members.push(id.clone());}}).child(text(bot.name.clone()).font(theme::small()).color(if selected{t.accent}else{t.text_2})).child(el().grow(1.0)).child(icon("check",if selected{icons::CHECK}else{icons::PLUS},14.0,t.muted)));
+        }
+        form=form.child(list);
+    } else {
+        form=form.child(row().w_full().center_y().child(text("Archived room").font(theme::small()).color(t.text).grow(1.0)).child(crate::controls::switch(s,"room-archived".into(),editor.archived,"Archived room",|s: &mut State|s.room_ui.editor.archived=!s.room_ui.editor.archived)));
+        form=form.child(text("Budgets").font(theme::heading()).color(t.text));
+        form=form.child(editor_field(s,"direct","Direct responders (1–4)",&editor.direct,|editor|&mut editor.direct));
+        form=form.child(editor_field(s,"consults","Consultation requests (0–4)",&editor.consults,|editor|&mut editor.consults));
+        form=form.child(editor_field(s,"invocations","Invocations (1–8)",&editor.invocations,|editor|&mut editor.invocations));
+        form=form.child(editor_field(s,"member-cap","Invocations per member (1–3)",&editor.per_member,|editor|&mut editor.per_member));
+        form=form.child(editor_field(s,"cost","Dollar cap (blank for none)",&editor.cost,|editor|&mut editor.cost));
+    }
+    if let Some(error)=&editor.error {form=form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());}
+    form=form.child(row().w_full().gap(8.0).child(el().grow(1.0)).child(crate::github_ui::button(s,"room-editor-cancel","Cancel",rune_kit::ButtonVariant::Ghost,|s: &mut State|s.room_ui.editor.open=false)).child(crate::github_ui::button(s,"room-editor-save",if editor.busy{"Saving"}else{"Save"},rune_kit::ButtonVariant::Contrast,save_room).opacity(if editor.busy{0.45}else{1.0})));
+    let card=col().key("room-editor").w((window.0-64.0).clamp(340.0,540.0)).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.room_ui.editor.open=false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
+        .child(row().w_full().h(52.0).px(18.0).center_y().child(text(if editing{"Edit room"}else{"New room"}).font(theme::title()).color(t.text).grow(1.0).truncate()).child(icon_button("room-editor-close",icons::X,"Close room editor",t.muted,t).on_press(|s: &mut State|s.room_ui.editor.open=false)))
+        .child(col().w_full().max_h((window.1-116.0).max(160.0)).scroll(rune::ScrollSpec{stick_bottom:false}).child(form));
+    col().key("room-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.30)).on_press(|s: &mut State|s.room_ui.editor.open=false).child(card)
+}
+
 pub fn members_drawer(s: &State) -> El {
     let t = &s.theme;
     let mut body = col().key("room-members-drawer").w(300.0).h_full().fill(t.surface).border(1.0,t.hairline()).px(14.0).py(14.0).gap(10.0).transition(Transition::offset(16.0,0.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE);
     body = body.child(row().w_full().center_y().child(text("Room members").font(theme::title()).color(t.text)).child(el().grow(1.0)).child(icon_button("room-members-close",icons::X,"Close members",t.muted,t).on_press(|s: &mut State| s.room_ui.members_open = false)));
     for member in s.room_ui.state.as_ref().map(members).unwrap_or_default() {
-        body = body.child(col().key(format!("member-{}",member.id)).w_full().px(10.0).py(8.0).gap(3.0).radius(10.0).fill(t.card()).child(text(member.extra["name"].as_str().unwrap_or("").to_string()).font(theme::heading()).color(t.text)).child(text(format!("@{} · {}",member.handle,member.extra["role"].as_str().unwrap_or(""))).font(theme::label()).color(t.muted)));
+        let id=member.id.clone();
+        let lead=s.room_ui.state.as_ref().is_some_and(|room|room.room["leadMemberId"].as_str()==Some(member.id.as_str()));
+        let enabled=member.enabled;
+        let can_lead=member.extra["canLead"].as_bool().unwrap_or(false);
+        let mut card=col().key(format!("member-{}",member.id)).w_full().px(10.0).py(8.0).gap(3.0).radius(10.0).fill(t.card());
+        card=card.child(text(member.extra["name"].as_str().unwrap_or("").to_string()).font(theme::heading()).color(t.text));
+        card=card.child(text(format!("@{} · {}",member.handle,member.extra["role"].as_str().unwrap_or(""))).font(theme::label()).color(t.muted));
+        if can_lead && enabled {
+            card=card.child(row().w_full().h(28.0).px(6.0).radius(8.0).center_y().role("button").label(if lead{"Current lead".into()}else{format!("Make {} the lead",member.extra["name"].as_str().unwrap_or(""))}).focusable(true).fill(if lead{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).hover(t.hover()).on_press({let id=id.clone();move |s: &mut State| set_lead(s,id.clone())}).child(text(if lead{"Lead"}else{"Make lead"}).font(theme::label()).color(if lead{t.accent}else{t.text_2})));
+        }
+        card=card.child(row().w_full().center_y().gap(8.0).child(text(if enabled{"Enabled"}else{"Disabled"}).font(theme::label()).color(t.text_2).grow(1.0)).child(crate::controls::switch(s,format!("member-enabled-{id}"),enabled,"Enable this bot",{let id=id.clone();move |s: &mut State|set_member_enabled(s,id.clone(),!enabled)})));
+        body = body.child(card);
     }
     body
 }

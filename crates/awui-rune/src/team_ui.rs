@@ -22,7 +22,88 @@ pub struct RoomUiState {
     pub error: Option<String>,
     pub stream_failed: Option<String>,
     pub members_open: bool,
+    pub editor: RoomEditorState,
 }
+
+/// A room's editable metadata and initial members. Saving sends no transcript or harness secrets.
+#[derive(Default, Clone)]
+pub struct RoomEditorState {
+    pub open: bool,
+    pub name: rune::TextEdit,
+    pub topic: rune::TextEdit,
+    pub workspace: String,
+    pub members: Vec<String>,
+    pub lead: String,
+    pub archived: bool,
+    pub direct: rune::TextEdit,
+    pub consults: rune::TextEdit,
+    pub invocations: rune::TextEdit,
+    pub per_member: rune::TextEdit,
+    pub cost: rune::TextEdit,
+    pub error: Option<String>,
+    pub busy: bool,
+}
+
+/// A write returns either its error or a snapshot owned by this room, never a guessed local transcript.
+pub fn save_room(s: &mut State) {
+    let editor=s.room_ui.editor.clone();
+    if editor.busy{return;}
+    let name=editor.name.text.trim();
+    if name.is_empty()||name.chars().count()>100{s.room_ui.editor.error=Some("Name the room in 100 characters or fewer.".into());return;}
+    let Some(base)=s.base.clone() else{s.room_ui.editor.error=Some("This fixture is read-only. Use a live room.".into());return;};
+    let bot_names= s.team.bots.clone().unwrap_or_default().into_iter().map(|bot|(bot.id,bot.name)).collect::<std::collections::BTreeMap<_,_>>();
+    let current=s.room_ui.state.clone();
+    let id=current.as_ref().map(|room|room.room_id.clone()).unwrap_or_default();
+    let mut body=serde_json::json!({"name":name,"topic":(!editor.topic.text.trim().is_empty()).then_some(editor.topic.text.trim())});
+    if current.as_ref().is_some_and(|room|room.room["archived"].as_bool()!=Some(editor.archived)){body["archived"]=serde_json::Value::Bool(editor.archived);}
+    let (tx,rx)=std::sync::mpsc::channel();s.room_rx=Some(rx);s.room_ui.editor.busy=true;
+    let seq=s.room_seq;
+    if id.is_empty() {
+        if editor.workspace.is_empty(){s.room_ui.editor.error=Some("Choose a project for the room.".into());s.room_ui.editor.busy=false;return;}
+        let mut handles=std::collections::HashSet::new();
+        if editor.members.is_empty(){s.room_ui.editor.error=Some("Add at least one bot.".into());s.room_ui.editor.busy=false;return;}
+        body["workspaceId"]=serde_json::Value::String(editor.workspace);
+        body["members"]=serde_json::Value::Array(editor.members.iter().filter_map(|id|handles.insert(id.as_str()).then_some(id.as_str())).enumerate().map(|(rank,id)|{let handle=awui_view::room_mentions::handle_from(bot_names.get(id).map_or(id,String::as_str));serde_json::json!({"botId":id,"handle":handle,"rank":rank,"canLead":true,"consultable":true,"consultants":[]})}).collect());
+    } else {
+        for (field,min,max) in [(editor.direct.text.trim(),1,4),(editor.consults.text.trim(),0,4),(editor.invocations.text.trim(),1,8),(editor.per_member.text.trim(),1,3)] {
+            if field.parse::<u64>().ok().is_none_or(|value|value<min||value>max){s.room_ui.editor.error=Some("A budget must be between its protocol minimum and maximum.".into());s.room_ui.editor.busy=false;return;}
+        }
+        if !editor.cost.text.trim().is_empty() && editor.cost.text.trim().parse::<f64>().ok().is_none_or(|v|!v.is_finite()||v<0.0){s.room_ui.editor.error=Some("The dollar cap must be zero or more.".into());s.room_ui.editor.busy=false;return;}
+        let budgets=serde_json::json!({"maxDirectResponders":editor.direct.text.trim().parse::<u64>().ok(),"maxConsultRequests":editor.consults.text.trim().parse::<u64>().ok(),"maxInvocations":editor.invocations.text.trim().parse::<u64>().ok(),"maxInvocationsPerMember":editor.per_member.text.trim().parse::<u64>().ok(),"maxCost":editor.cost.text.trim().parse::<f64>().ok()});
+        body["budgets"]=budgets;
+    }
+    std::thread::spawn(move||{
+        let value=awui_client::Client::new(&base).map_err(|e|e.to_string()).and_then(|client|if id.is_empty(){client.create_room(&body).map_err(|e|e.to_string())}else{client.patch_room(&id,&body).map_err(|e|e.to_string())}).and_then(|snapshot|awui_client::Client::new(&base).and_then(|client|client.room(&snapshot["room"]["id"].as_str().unwrap_or(&id))).map_err(|e|e.to_string()));
+        let _=tx.send(super::team_ui::RoomReply::RoomEdited {seq,value});
+    });
+}
+
+
+/// Roster lead selection, its inverse never inventing an empty lead unless another member may lead.
+pub fn set_lead(s: &mut State,id:String) {
+    let Some(room)=s.room_ui.state.clone() else{return};
+    let Some(base)=s.base.clone() else{s.room_ui.error=Some("The roster preview is read-only.".into());return};
+    if !room.room["members"].as_array().into_iter().flatten().any(|member|member["id"].as_str()==Some(id.as_str()) && member["enabled"].as_bool()==Some(true) && member["canLead"].as_bool()==Some(true)){s.room_ui.error=Some("That bot cannot lead the room.".into());return;}
+    s.room_ui.busy=Some("lead");let seq=s.room_seq;let (tx,rx)=std::sync::mpsc::channel();s.room_rx=Some(rx);
+    std::thread::spawn(move||{
+        let client=awui_client::Client::new(&base);
+        let value=client.map_err(|e|e.to_string()).and_then(|client|client.patch_room(&room.room_id,&serde_json::json!({"leadMemberId":id})).map_err(|e|e.to_string())).and_then(|_|awui_client::Client::new(&base).and_then(|client|client.room(&room.room_id)).map_err(|e|e.to_string()));
+        let _=tx.send(super::team_ui::RoomReply::RoomEdited {seq,value});
+    });
+}
+
+pub fn set_member_enabled(s: &mut State,id:String,enabled:bool) {
+    let Some(room)=s.room_ui.state.clone() else{return};
+    let Some(base)=s.base.clone() else{return};
+    if room.room["leadMemberId"].as_str()==Some(id.as_str())&&!enabled{s.room_ui.error=Some("Choose another lead before disabling that bot.".into());return;}
+    s.room_ui.busy=Some("member");let seq=s.room_seq;let (tx,rx)=std::sync::mpsc::channel();s.room_rx=Some(rx);
+    std::thread::spawn(move||{
+        let client=awui_client::Client::new(&base);
+        let value=client.map_err(|e|e.to_string()).and_then(|client|client.patch_member(&room.room_id,&id,&serde_json::json!({"enabled":enabled})).map_err(|e|e.to_string())).and_then(|_|awui_client::Client::new(&base).and_then(|client|client.room(&room.room_id)).map_err(|e|e.to_string()));
+        let _=tx.send(super::team_ui::RoomReply::RoomEdited {seq,value});
+    });
+}
+
 
 /// A live room's responses. The generation belongs to State, so a late read cannot replace a newer room.
 pub enum RoomReply {
@@ -31,6 +112,8 @@ pub enum RoomReply {
     Failed { seq: u64, error: String },
     Sent { seq: u64, value: Result<serde_json::Value, String> },
     SentText { seq: u64 },
+    /// Accepted room edits carry a fresh snapshot; failures stay on the form.
+    RoomEdited { seq: u64, value: Result<serde_json::Value,String> },
 }
 
 /// One SSE connection per open room, interrupted by dropping its client. The room fold is the only transcript.
@@ -237,6 +320,7 @@ fn rooms_section(s: &State) -> El {
         .child(el().grow(1.0))
         .child(text(format!("{live}")).font(theme::label()).color(t.muted));
     if pending > 0 { head = head.child(badge(t, pending, t.warn)); }
+    head = head.child(icon_button("new-room", icons::PLUS, "New room", t.muted, t).size(24.0, 24.0).on_press(|s: &mut State| crate::room_ui::new_room(s)));
     head = head.child(icon_button("refresh-rooms", icons::REFRESH, "Refresh rooms", t.muted, t).size(24.0, 24.0).on_press(|s: &mut State| refresh(s)));
     head = head.child(icon("rooms-chevron", icons::CHEVRON_DOWN, 12.0, t.faint()).rotate(if open { 0.0 } else { -90f32.to_radians() }).motion(theme::SPRING));
     let mut section = col().key("rooms-group").w_full().child(head);
@@ -299,6 +383,7 @@ pub fn open_bot_editor(s: &mut State, id: Option<&str>) {
     };
     // The opening sequence increments before its catalog read; another click supersedes that reply.
     load_bot_models(s);
+
 }
 fn load_bot_models(s: &mut State) {
     let (tx,rx)=std::sync::mpsc::channel(); s.bot_rx=Some(rx);
