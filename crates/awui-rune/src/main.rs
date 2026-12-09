@@ -13,6 +13,7 @@ mod menus_ui;
 mod palette_ui;
 mod controls;
 mod find_ui;
+mod team_ui;
 mod rename_ui;
 mod compare_ui;
 mod race_ui;
@@ -317,6 +318,9 @@ struct State {
     now: f64,
     /// The device scale the window reports, copied from `Tx::scale` in `poll`.
     scale_hint: f32,
+    /// Team sidebar data and its single background refresh.
+    team: team_ui::TeamState,
+    team_rx: Option<std::sync::mpsc::Receiver<Result<team_ui::TeamRead, String>>>,
 }
 
 /// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
@@ -468,6 +472,8 @@ impl State {
             stats_at: -1.0,
             now: 0.0,
             scale_hint: 1.0,
+            team: team_ui::TeamState::default(),
+            team_rx: None,
         }
     }
 }
@@ -1674,6 +1680,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.rows_rx.is_some() {
         tx.wake_after(Duration::from_millis(500));
     }
+    if let Some(rx) = &s.team_rx {
+        match rx.try_recv() {
+            Ok(Ok(read)) => { s.team.apply_read(read); s.team_rx = None; changed = true; }
+            Ok(Err(error)) => { s.team.loading = false; s.team.error = Some(error); s.team_rx = None; changed = true; }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
     // A second launch asked this window to come forward.
     if let Some(rx) = &s.activations {
         if rx.try_recv().is_ok() {
@@ -2277,6 +2290,8 @@ fn main() {
         families: ("Inter", "JetBrains Mono"),
         scenes: &[
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
+            ("team", |s| { crate::team_ui::open_sidebar(s); }),
+            ("rooms", |s| { crate::team_ui::open_sidebar(s); s.team.rooms_open = true; }),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),
