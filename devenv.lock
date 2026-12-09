@@ -33,7 +33,19 @@
         "type": "github"
       }
     },
+    "root": {
+      "inputs": {
+        "devenv": "devenv",
+        "nixpkgs": "nixpkgs",
+        "rust-overlay": "rust-overlay"
+      }
+    },
     "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
       "locked": {
         "lastModified": 1794820811,
         "narHash": "sha256-z43rmhOmnCG4gN2EcSm4tzHUSRg7DG5SaGscYreafzg=",
@@ -46,16 +58,6 @@
         "owner": "oxalica",
         "repo": "rust-overlay",
         "type": "github"
-      },
-      "inputs": {
-        "nixpkgs": "nixpkgs"
-      }
-    },
-    "root": {
-      "inputs": {
-        "devenv": "devenv",
-        "nixpkgs": "nixpkgs",
-        "rust-overlay": "rust-overlay"
       }
     }
   },

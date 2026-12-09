@@ -255,7 +255,7 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
         );
     }
 
-    let mut list = col().key("model-list").w_full().grow(1.0).min_h(0.0).px(6.0).pb(6.0).max_h(340.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    let mut list = col().key("model-list").w_full().px(6.0).pb(6.0).max_h(340.0).scroll(rune::ScrollSpec { stick_bottom: false });
     if rows == 0 {
         list = list.child(el().px(10.0).py(18.0).child(text(format!("No models match “{}”", picker.query.text.trim())).font(theme::small()).color(t.muted)));
     } else if comparing {
@@ -1006,5 +1006,62 @@ mod tests {
         assert_eq!(picker.active, 0);
         assert!(!picker.key(&rune::Key::Up, 0));
         assert!(!picker.key(&rune::Key::Text("a".into()), 20));
+    }
+
+    #[test]
+    fn choosing_a_start_model_commits_the_pending_choice_and_saves_device_recents() {
+        let mut s = State::new();
+        scene_model_picker(&mut s);
+        choose(&mut s, "anthropic/claude-sonnet-4.6");
+        assert_eq!(s.start.model.as_deref(), Some("anthropic/claude-sonnet-4.6"));
+        assert_eq!(s.start.model_name, "Claude Sonnet 4.6");
+        assert!(s.picker.is_none());
+        assert!(s.draft.focused);
+        assert_eq!(s.prefs.strings("recentModels.pi").first().map(String::as_str), Some("anthropic/claude-sonnet-4.6"));
+        // The favorite already in recents moves to the front, never a second entry.
+        s.open_model_picker("");
+        choose(&mut s, "opencode-go/gpt-5.5");
+        let recent = s.prefs.strings("recentModels.pi");
+        assert_eq!(recent[0], "opencode-go/gpt-5.5");
+        assert_eq!(recent.iter().filter(|k| *k == "opencode-go/gpt-5.5").count(), 1);
+        // A thinking level the new model does not take falls back to the model default.
+        scene_model_picker(&mut s);
+        s.start.catalog.models.iter_mut().filter(|m| m.key == "opencode-go/gpt-5.5").for_each(|m| m.levels = vec!["low".into(), "medium".into()]);
+        s.start.thinking = "high".into();
+        choose(&mut s, "opencode-go/gpt-5.5");
+        assert!(s.start.thinking.is_empty());
+    }
+
+    #[test]
+    fn the_add_row_becomes_a_custom_pref_and_the_chosen_model() {
+        let mut s = State::new();
+        scene_model_picker(&mut s);
+        if let Some(picker) = &mut s.picker { picker.query = TextEdit::new("local/llama-90b"); }
+        choose(&mut s, "local/llama-90b");
+        assert_eq!(s.start.model.as_deref(), Some("local/llama-90b"));
+        let prefs = s.start.model_prefs.get("pi").expect("the saved prefs");
+        assert_eq!(prefs.custom.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["local/llama-90b"]);
+    }
+
+    #[test]
+    fn escape_closes_and_the_composer_draft_takes_typing_back() {
+        let mut s = State::new();
+        scene_model_picker(&mut s);
+        assert!(s.picker.is_some());
+        assert!(!s.draft.focused);
+        close(&mut s);
+        assert!(s.picker.is_none());
+        assert!(s.draft.focused);
+        assert!(s.start.menu.is_none());
+    }
+
+    #[test]
+    fn the_agent_chip_names_the_chosen_role_never_a_hardcoded_harness() {
+        let mut s = State::new();
+        s.start.catalog.agents = vec![AgentInfo { id: "plan".into(), label: "Plan".into(), description: "Reads only".into() }];
+        assert_eq!(agent_chip_text(&s), "Harness default");
+        s.start.agent = Some("plan".into());
+        assert_eq!(agent_chip_text(&s), "Plan");
+        assert_eq!(agent_chip_label(&s), "Agent: Plan");
     }
 }
