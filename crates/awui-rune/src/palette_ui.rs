@@ -67,31 +67,16 @@ pub const ITEMS: &[Item] = &[
     Item { label: "Themes", glyph: icons::PALETTE, detail: "Switch between the light and dark scheme", keys: &[], section: "The app", act: Act::Scheme },
 ];
 
-/// The items a query keeps, best first: a label that starts with it, then one that contains it, then a detail that does.
-/// Empty keeps them all in their sections' order. Returns indices into `ITEMS`.
+/// The items a query keeps, best first, by the web's own ranking (`palette.ts`, ported: label start, word start, label
+/// contains, detail, then every word anywhere), keeping `ITEMS` order within a rank. Empty keeps them all in their
+/// sections' order. Returns indices into `ITEMS`; each item's id for the ranker is its index.
 pub fn matches(query: &str) -> Vec<usize> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return (0..ITEMS.len()).collect();
-    }
-    let mut ranked: Vec<(u8, usize)> = ITEMS
+    let items = ITEMS
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| {
-            let (label, detail) = (it.label.to_lowercase(), it.detail.to_lowercase());
-            if label.starts_with(&q) {
-                Some((0, i))
-            } else if label.contains(&q) {
-                Some((1, i))
-            } else if detail.contains(&q) {
-                Some((2, i))
-            } else {
-                None
-            }
-        })
-        .collect();
-    ranked.sort_by_key(|(rank, i)| (*rank, *i));
-    ranked.into_iter().map(|(_, i)| i).collect()
+        .map(|(i, it)| awui_view::palette::PaletteItem { id: i.to_string(), section: it.section.into(), label: it.label.into(), hint: Some(it.detail.into()), ..Default::default() })
+        .collect::<Vec<_>>();
+    awui_view::palette::rank_items(&items, query, ITEMS.len()).into_iter().filter_map(|item| item.id.parse().ok()).collect()
 }
 
 /// Run the row at `index` of the current matches, then close.

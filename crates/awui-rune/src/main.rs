@@ -1335,6 +1335,10 @@ impl State {
         if DESKTOP.load(Ordering::Relaxed) && !self.window_focused {
             desktop::notify(desktop::alerts(&self.rows, &rows));
         }
+        if DESKTOP.load(Ordering::Relaxed) {
+            let ids = |keep: &dyn Fn(&awui_view::session_groups::ProjectSession) -> bool| overview.sessions.iter().filter(|s| keep(s)).map(|s| s.id.clone()).collect::<Vec<_>>();
+            desktop::set_attention(&ids(&|s| s.asking == Some(true)), &ids(&|s| s.unread == Some(true)));
+        }
         self.rows = rows;
         self.items = inbox::items(&listed, &self.folded);
         self.inbox = listed;
@@ -2604,14 +2608,12 @@ fn main() {
         frames::record(at, f.refresh_hz());
     });
     // A desktop launch lives in the tray: the close button hides the window (or quits, with desktop_background off).
-    let tray = if shell.is_some() {
+    if shell.is_some() {
         app = app.keep_running().on_close_request(desktop::close_request);
-        desktop::tray(app.handle())
-    } else {
-        None
-    };
+        desktop::tray(app.handle());
+    }
     app.run();
-    drop(tray);
+    desktop::drop_tray();
     // The window is gone: an owned server stops and the instance socket is removed (an adopted server keeps running).
     drop(shell);
 }

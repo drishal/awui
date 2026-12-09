@@ -40,6 +40,8 @@ pub static TRAY_ACTS: Mutex<Option<Receiver<TrayAct>>> = Mutex::new(None);
 
 /// The running app, for bringing a hidden window back (`Tx::focus_window` ignores a hidden one).
 static APP: OnceLock<AppHandle<State>> = OnceLock::new();
+/// The tray item, kept here so a fresh listing can say how many chats need the person (its tooltip) without the state owning it.
+static TRAY: Mutex<Option<Tray>> = Mutex::new(None);
 
 /// config.yml's `desktop_background`, read at start and kept in step with what Settings saves.
 pub static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
@@ -81,7 +83,7 @@ fn on_tray(event: TrayEvent, app: &AppHandle<State>, acts: &Mutex<Sender<TrayAct
 
 /// Put the icon in the tray and remember the app's handle. `None` (said once on stderr) leaves the window without a
 /// tray, and then closing it quits, since nothing could bring it back.
-pub fn tray(app: AppHandle<State>) -> Option<Tray> {
+pub fn tray(app: AppHandle<State>) -> bool {
     let _ = APP.set(app.clone());
     KEEP_RUNNING.store(awui_desktop::server::keeps_running(), Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -93,17 +95,39 @@ pub fn tray(app: AppHandle<State>) -> Option<Tray> {
         Err(error) => {
             eprintln!("awui: tray icon: {error:?}");
             KEEP_RUNNING.store(false, Ordering::Relaxed);
-            return None;
+            return false;
         }
     };
     let acts = Mutex::new(tx);
     let spec = TraySpec::new("awui", "awui", icon).tooltip("awui").menu(menu());
     match Tray::new(spec, move |event| on_tray(event, &app, &acts)) {
-        Ok(tray) => Some(tray),
+        Ok(tray) => {
+            if let Ok(mut slot) = TRAY.lock() {
+                *slot = Some(tray);
+            }
+            true
+        }
         Err(error) => {
             eprintln!("awui: no tray: {error:?}");
             KEEP_RUNNING.store(false, Ordering::Relaxed);
-            None
+            false
+        }
+    }
+}
+
+/// Remove the tray item when the window is gone.
+pub fn drop_tray() {
+    if let Ok(mut slot) = TRAY.lock() {
+        slot.take();
+    }
+}
+
+/// The tray's tooltip carries how many chats need the person, the way the web's tab title does (`attention.ts`, ported).
+pub fn set_attention(asking: &[String], unread: &[String]) {
+    let count = awui_view::attention::attention_count(asking, unread) as u64;
+    if let Ok(slot) = TRAY.lock() {
+        if let Some(tray) = slot.as_ref() {
+            tray.set_tooltip(awui_view::attention::title_with(count, "awui"));
         }
     }
 }
