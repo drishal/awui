@@ -21,12 +21,23 @@ pub enum Role {
     CodeKeyword,
     CodeType,
     CodePlain,
+    /// A surface's foreground roles retain their meaning on a different background.
+    SurfaceText,
+    SurfaceMuted,
+    SurfaceBorder,
+    RaisedText,
+    RaisedMuted,
+    RaisedBorder,
+    InlineCode,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Theme {
     pub background: Option<Color>,
     pub surface: Option<Color>,
+    pub surface_2: Option<Color>,
+    pub code_bg: Option<Color>,
+    pub hairline: Option<Color>,
     pub text: Option<Color>,
     pub muted: Option<Color>,
     pub accent: Option<Color>,
@@ -46,6 +57,9 @@ impl Theme {
         Theme {
             background: colour("--bg"),
             surface: colour("--surface"),
+            surface_2: colour("--surface-2"),
+            code_bg: colour("--code-bg"),
+            hairline: colour("--hairline"),
             text: colour("--text"),
             muted: colour("--muted-text").or_else(|| colour("--muted")),
             accent: colour("--accent"),
@@ -61,8 +75,8 @@ impl Theme {
 
     pub fn colour(&self, role: Role) -> Option<Color> {
         match role {
-            Role::Text => self.text,
-            Role::Muted => self.muted.or(self.text),
+            Role::Text | Role::SurfaceText | Role::RaisedText | Role::InlineCode => self.text,
+            Role::Muted | Role::SurfaceMuted | Role::RaisedMuted => self.muted.or(self.text),
             Role::Accent => self.accent.or(self.text),
             Role::Ok => self.ok.or(self.text),
             Role::Danger => self.danger.or(self.text),
@@ -76,8 +90,33 @@ impl Theme {
             Role::CodeKeyword => self.thinking.or(self.accent).or(self.text),
             Role::CodeType => self.rare.or(self.accent).or(self.text),
             Role::CodePlain => None,
+            Role::SurfaceBorder | Role::RaisedBorder => self.hairline(),
         }
     }
+
+    /// Filled roles let the existing one-line renderer paint a card without knowing the frame.
+    pub fn surface_for(&self, role: Role) -> Option<Color> {
+        match role {
+            Role::SurfaceText | Role::SurfaceMuted | Role::SurfaceBorder => Some(self.surface.unwrap_or_else(|| self.fallback_surface(false))),
+            Role::RaisedText | Role::RaisedMuted | Role::RaisedBorder => Some(self.surface_2.unwrap_or_else(|| self.fallback_surface(true))),
+            Role::InlineCode => self.code_bg.or_else(|| mix(self.surface_2.or(self.surface), self.background, 0.45)),
+            _ => None,
+        }
+    }
+
+    /// Derive a subtle fill only when the server did not provide its computed token.
+    fn fallback_surface(&self, raised: bool) -> Color {
+        mix(self.text, self.background, if raised { 0.06 } else { 0.025 }).unwrap_or(Color::Reset)
+    }
+
+    pub fn hairline(&self) -> Option<Color> { self.hairline.or_else(|| mix(self.text, self.background, 0.13)) }
+}
+
+/// Mix one supplied theme token into another, as the web's colour-mix rules do.
+pub fn mix(from: Option<Color>, into: Option<Color>, share: f64) -> Option<Color> {
+    let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (from?, into?) else { return None };
+    let blend = |a: u8, b: u8| (a as f64 * share + b as f64 * (1.0 - share)).round() as u8;
+    Some(Color::Rgb(blend(r1, r2), blend(g1, g2), blend(b1, b2)))
 }
 
 /// Only an explicit RGB token is accepted. Named colours would replace the
@@ -106,5 +145,7 @@ mod tests {
         assert_eq!(theme.colour(Role::Danger), None);
         assert_eq!(hex("#12xy00"), None);
         assert_eq!(hex("red"), None);
+        assert_eq!(theme.surface_for(Role::SurfaceText), Some(Color::Reset));
+        assert_eq!(theme.surface_for(Role::Text), None);
     }
 }

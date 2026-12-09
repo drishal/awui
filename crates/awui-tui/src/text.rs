@@ -20,6 +20,7 @@ pub fn code(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bo
 pub fn style(theme: &Theme, role: Role, bold: bool) -> Style {
     let mut style = Style::default();
     if let Some(color) = theme.colour(role) { style = style.fg(color); }
+    if let Some(color) = theme.surface_for(role) { style = style.bg(color); }
     if bold { style = style.add_modifier(Modifier::BOLD); }
     style
 }
@@ -37,7 +38,6 @@ fn row(glyphs: &[Glyph]) -> Vec<Cell> {
     }
     cells
 }
-
 
 /// Wrap on word boundaries when possible. A hard break of a long word moves its
 /// glyph onto the next line; it never disappears at that boundary.
@@ -136,6 +136,7 @@ mod tests {
         assert_eq!(clip("ééé", 3), "ééé");
         assert_eq!(clip("éééé", 3), "éé…");
     }
+
     #[test]
     fn an_indented_wrap_measures_every_row_without_losing_words() {
         let rows = wrap_indented(&[span("one two three four five six", Role::Text)], 12, 2);

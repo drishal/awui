@@ -32,9 +32,7 @@ pub struct Layout { pub rows: Vec<Visible> }
 
 pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_process: Option<&str>) -> Layout {
     let mut rows = Vec::new();
-    push(&mut rows, &[bold("❯ ", Role::Accent), span(&source.prompt, Role::Text)], width);
-    if !source.time.is_empty() { push(&mut rows, &[span(&format!("  {}", source.time), Role::Muted)], width); }
-    rows.push(Visible::new(Vec::new(), None));
+    if !source.prompt.is_empty() { for cells in crate::turn_surfaces::prompt(source, width) { rows.push(Visible::new(cells, None)); } }
     if let Some(process) = &source.process {
         let count = process.tool_count();
         let count_label = if count == 1 { "1 tool".to_string() } else { format!("{count} tools") };

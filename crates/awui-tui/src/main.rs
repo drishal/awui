@@ -27,6 +27,7 @@ mod text;
 mod markdown;
 mod theme;
 mod transcript;
+mod turn_surfaces;
 mod minimap;
 mod view;
 mod shot;
