@@ -241,6 +241,22 @@ impl OrchestrationService {
         self.caller(token).map_or_else(|| tools::tools_for_caller(OrchCallerKind::Normal), |chat| tools::tools_for_caller(self.caller_kind(&chat)))
     }
 
+    pub async fn prompts(&self, only: Option<&str>) -> Result<Vec<awui_orchestrate::tools::McpPrompt>, OrchestrationError> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let names = ["council", "advisor", "handoff"];
+        let mut prompts = Vec::new();
+        for name in names {
+            if only.is_some_and(|asked| asked != name) { continue; }
+            let text = std::fs::read_to_string(root.join(name).join("SKILL.md")).map_err(|error| OrchestrationError::new("skill_failed", format!("could not read skills/{name}/SKILL.md: {error}")))?;
+            let (meta, body) = text.strip_prefix("---\n").and_then(|remainder| remainder.split_once("\n---\n")).ok_or_else(|| OrchestrationError::new("skill_failed", format!("skills/{name}/SKILL.md has malformed frontmatter")))?;
+            let key = |wanted: &str| meta.lines().find_map(|line| line.strip_prefix(&format!("{wanted}:")).map(|value| value.trim().trim_matches('"').to_string())).unwrap_or_default();
+            if key("name") != name || key("description").is_empty() || body.trim().is_empty() { return Err(OrchestrationError::new("skill_failed", format!("skills/{name}/SKILL.md has invalid skill metadata"))); }
+            prompts.push(awui_orchestrate::tools::McpPrompt { name: name.into(), description: key("description"), text: body.trim().to_string() });
+        }
+        if prompts.is_empty() { return Err(OrchestrationError::new("invalid_request", format!("No skill named {}; they are council, advisor, handoff", only.unwrap_or("")))); }
+        Ok(prompts)
+    }
+
     /// The engine's caller identifies a chat and native session, with a graph depth from the
     /// durable parent task rather than a model-supplied depth or session path.
     pub async fn context(&self, chat: Arc<Chat>) -> DispatchContext {
@@ -397,6 +413,18 @@ mod tests {
     use super::*;
     use awui_core::workspaces::WorkspaceInfo;
     use std::time::Duration;
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn three_skill_prompts_and_named_filter_read_the_files() {
+        let root=std::env::temp_dir().join(format!("awui-o3b-prompts-{}",std::process::id()));
+        let _=std::fs::remove_dir_all(&root);std::fs::create_dir_all(&root).unwrap();
+        let adapter:Arc<dyn Adapter>=Arc::new(awui_harness::fake::FakeAdapter::default());
+        let service=OrchestrationService::open(Arc::new(Chats::new()),vec![adapter],&root,1,Arc::new(||(OrchestrationLimits::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
+        let all=service.prompts(None).await.unwrap();
+        assert_eq!(all.len(),3);assert!(all.iter().any(|prompt|prompt.name=="advisor"&&prompt.text.contains("one delegated review")));
+        assert_eq!(service.prompts(Some("advisor")).await.unwrap().len(),1);assert!(service.prompts(Some("missing")).await.is_err());
+        let _=std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_child_settles_once_and_the_parent_receives_its_report() {
         let root = std::env::temp_dir().join(format!("awui-o3b-host-{}", std::process::id()));

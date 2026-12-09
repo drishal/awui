@@ -56,10 +56,13 @@ pub async fn tools(State(state):State<AppState>, req:Request)->Response {
 }
 
 pub async fn prompts(State(state):State<AppState>, req:Request)->Response {
-    if let Err(refusal)=service_for(&state,&req) {return refusal}
-    // This package supports the bridge's fixed prompt document. O3a defines MCP prompt shapes;
-    // the shared skill loader is kept separate from the task writer.
-    axum::Json(json!({"prompts":[]})).into_response()
+    let service=match service_for(&state,&req) {Ok(service)=>service,Err(refusal)=>return refusal};
+    let token=req.headers().get(ORCH_TOKEN_HEADER).and_then(|s|s.to_str().ok()).unwrap_or("");
+    let only=req.uri().query().and_then(|query|query.strip_prefix("name="));
+    match service.prompts(only).await {
+        Ok(prompts) => axum::Json(json!({"prompts":prompts.into_iter().map(|prompt|json!({"name":prompt.name,"description":prompt.description,"text":prompt.text})).collect::<Vec<_>>() })).into_response(),
+        Err(error) => failure(error),
+    }
 }
 
 pub async fn call(State(state):State<AppState>, req:Request)->Response {
@@ -110,8 +113,11 @@ pub async fn mcp(State(state):State<AppState>,req:Request)->Response {
         return bad_token()
     }
     let service=service.clone();
+    let prompts=service.prompts(None).await.unwrap_or_default();
     let deps=McpDeps {
-        tools:service.tools_for(&token),instructions:tools::instructions(),prompts:Vec::new(),
+        tools:service.tools_for(&token),
+        instructions:tools::instructions(),
+        prompts,
         call:move |name,args| {
             let service=service.clone();let chat=chat.clone();
             async move {match chat {

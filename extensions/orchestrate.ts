@@ -16,9 +16,10 @@
 // and the answer's `text` is what the model reads; the server's
 // `{ ok: false, code, message }` becomes an error result reading `code: message`.
 
+import { readFileSync } from "node:fs";
+
 interface ToolContent {
   type: "text";
-  text: string;
 }
 
 interface ToolResult {
@@ -50,6 +51,7 @@ interface Api {
     /** Pi lists a tool in the system prompt's "Available tools" only when it has one; omp ignores both fields. */
     promptSnippet?: string;
     promptGuidelines?: string[];
+    exposure?: "direct" | "search";
     parameters: unknown;
     execute(toolCallId: string, params: Record<string, unknown>): Promise<ToolResult>;
   }): void;
@@ -102,6 +104,7 @@ export default function orchestrate(pi: Api): void {
         name: tool.name,
         label: `awui · ${tool.name}`,
         description: tool.description,
+        exposure: "direct",
         promptSnippet: tool.description.split(/(?<=\.)\s/)[0] ?? tool.description,
         ...(index === 0 && guideline ? { promptGuidelines: [guideline] } : {}),
         parameters: tool.parameters,
@@ -110,6 +113,15 @@ export default function orchestrate(pi: Api): void {
     });
   };
 
+  if (process.env.AWUI_ORCH_TOOLS_FILE) {
+    // The server writes this ordinary catalogue before spawning a child. Registering it now,
+    // before fetch can resolve, is the only guaranteed turn-one direct exposure on Pi/omp.
+    try {
+      const data = JSON.parse(readFileSync(process.env.AWUI_ORCH_TOOLS_FILE, "utf8")) as { tools?: OrchToolDef[]; instructions?: string };
+      if (Array.isArray(data.tools)) register(data.tools, typeof data.instructions === "string" ? data.instructions : "");
+    } catch { /* a missing/malformed optional catalogue cannot register invented tools. */ }
+    return;
+  }
   void fetch(`${url}/tools`, { headers: { "X-Awui-Orch-Token": token }, signal: AbortSignal.timeout(CATALOGUE_TIMEOUT_MS) })
     .then(async (response) => (response.ok ? ((await response.json()) as { tools?: OrchToolDef[]; instructions?: string }) : null))
     .then((body) => {

@@ -52,9 +52,9 @@ fn json_literal(text:&str)->String{serde_json::to_string(text).unwrap_or_default
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]fn empty_options_do_not_change_the_harness(){assert!(!has_orchestrator(&crate::types::OpenChat::default()));assert!(codex_args(None,"awui").is_empty());assert!(claude_args(None,"awui").is_empty());assert!(acp_servers(None,"awui").is_empty());}
+    #[test]fn empty_options_do_not_change_the_harness(){let options=crate::types::OpenChat::default();assert!(Tools::from_env(options.tool_env.as_deref().unwrap_or_default()).is_none());assert!(codex_args(None,"awui").is_empty());assert!(claude_args(None,"awui").is_empty());assert!(acp_servers(None,"awui").is_empty());}
     #[test]fn native_programs_use_own_executable_and_their_own_tokens(){
-        let tools=Tools {token:"not on argv",url:"http://localhost:4800/api/orchestration",catalogue:None};
+        let tools=Tools {token:"not on argv".into(),url:"http://localhost:4800/api/orchestration".into(),catalogue:None};
         let argv=codex_args(Some(&tools),"awui");
         assert!(argv.join(" ").contains("awui"));
         assert!(argv.join(" ").contains("[\"mcp\"]"));
