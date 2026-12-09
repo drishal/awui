@@ -66,7 +66,7 @@ import { StickyPrompt } from "./StickyPrompt.js";
 import { scrollTurnIntoView } from "./scroll-into-turn.js";
 import { IMPLEMENT_TEXT, PlanCard } from "./PlanCard.js";
 import { TurnTiming } from "./TurnTiming.js";
-import { useActiveTurn } from "../turn-spy.js";
+import { MIN_PROMPTS, watchTurns, sameTurnReading, type TurnReading } from "../turn-spy.js";
 import { isModKey } from "../shortcuts.js";
 
 const PIN_DISTANCE_PX = 96;
@@ -1719,8 +1719,8 @@ export function Conversation({
   }, [items, status, runStartedAt]);
   const switches = useMemo(() => modelSwitches(turns), [turns]);
   const promptedIds = useMemo(() => turns.filter((t) => t.prompt !== null).map((t) => t.id), [turns]);
-  // One scroll answer for the transcript: the rail below and the chapters card in the Active work panel.
-  const activeChapter = useActiveTurn(scroller, promptedIds);
+  // One batch feeds the chapter rail and the sticky prompt, so neither measures the turns a second time.
+  const [reading, setReading] = useState<TurnReading>({ chapter: null, sticky: null });
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
 
@@ -1815,6 +1815,9 @@ export function Conversation({
   const settleTimer = useRef(0);
   const wrap = useRef<HTMLDivElement>(null);
 
+  // Follow growth, not resize notifications or content folding back above the end.
+  const followHeight = useRef(0);
+  const follow = useCallback((el: HTMLDivElement) => { if (el.scrollHeight > followHeight.current) el.scrollTop = el.scrollHeight; followHeight.current = el.scrollHeight; }, []);
   const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
   // Land a glide; if the reply grew while it ran, cover the rest instantly.
@@ -1830,10 +1833,10 @@ export function Conversation({
       return;
     }
     jumpingRef.current = false;
-    el.scrollTop = el.scrollHeight;
+    follow(el);
     pinned.current = true;
     setShowJump(false);
-  }, []);
+  }, [follow]);
 
   const armSettle = useCallback(() => {
     window.clearTimeout(settleTimer.current);
@@ -1869,8 +1872,8 @@ export function Conversation({
 
   // The chapters card draws this chapter as current: the panel is the App's, so the answer goes up.
   useEffect(() => {
-    onActiveChapter?.(activeChapter);
-  }, [activeChapter, onActiveChapter]);
+    onActiveChapter?.(reading.chapter);
+  }, [reading.chapter, onActiveChapter]);
   // A chapter picked in that card: the same jump the outline used, with the reveal a turn not drawn yet needs.
   useEffect(() => {
     if (!chapterJump) return;
@@ -1913,6 +1916,7 @@ export function Conversation({
     if (shownChat.current === chatId) return;
     shownChat.current = chatId;
     pinned.current = true;
+    followHeight.current = 0;
     jumpingRef.current = false;
     travelling.current = false;
     turnCountRef.current = turnsRef.current.length;
@@ -1925,6 +1929,12 @@ export function Conversation({
     }
   }, [chatId]);
 
+  // The scroller can change while a chat loads or a pane switches; a callback ref owns the subscription.
+  const idsKey = promptedIds.join(",");
+  const readScroller = useCallback((el: HTMLDivElement | null) => {
+    scroller.current = el;
+    return watchTurns(el, idsKey ? idsKey.split(",") : [], (next) => setReading((value) => sameTurnReading(value, next) ? value : next));
+  }, [idsKey]);
   useLayoutEffect(() => {
     if (pinned.current) {
       const el = scroller.current;
@@ -1938,7 +1948,7 @@ export function Conversation({
       if (grew && below > 1 && below <= el.clientHeight && !reducedMotion()) {
         glide(el);
       } else {
-        el.scrollTop = el.scrollHeight;
+        follow(el);
       }
     } else {
       turnCountRef.current = turnsRef.current.length;
@@ -1947,7 +1957,7 @@ export function Conversation({
     // A chat that opens with its turns already in hand (a restored tab, a switch) changes no
     // items, and drawing the turns before `from` re-renders the ones above: both are reasons
     // to land at the end again, before the browser reports the shifted content as a scroll.
-  }, [items, glide, chatId, from]);
+  }, [items, glide, chatId, from, follow]);
 
   // The thread's own height keeps the end in view while pinned: rows arrive, images load, a
   // call's panel opens. Attached by the node's ref, since a loading chat replaces the thread
@@ -1956,18 +1966,18 @@ export function Conversation({
   const watchThread = useCallback((node: HTMLDivElement | null) => {
     reflow.current ??= new ResizeObserver(() => {
       const el = scroller.current;
-      if (el && pinned.current && !jumpingRef.current) el.scrollTop = el.scrollHeight;
+      if (el && pinned.current && !jumpingRef.current) follow(el);
     });
     reflow.current.disconnect();
     if (node) reflow.current.observe(node);
-  }, []);
+  }, [follow]);
   useEffect(() => () => reflow.current?.disconnect(), []);
   useEffect(() => {
     const el = scroller.current;
     const outer = wrap.current;
     if (!el || !outer) return;
     const observer = new ResizeObserver(() => {
-      if (pinned.current && !jumpingRef.current) el.scrollTop = el.scrollHeight;
+      if (pinned.current && !jumpingRef.current) follow(el);
     });
     observer.observe(el);
     // Listen on the wrap so a turn-rail click also takes over from a glide.
@@ -2150,7 +2160,7 @@ export function Conversation({
           </button>
         </div>
       ) : null}
-      <div className="conversation" ref={scroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
+      <div className="conversation" ref={readScroller} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
         <ChatIdContext.Provider value={chatId}>
           <OpenChatContext.Provider value={onOpenChat ?? null}>
             <RaiseBudgetContext.Provider value={onRaiseBudget ?? null}>
@@ -2200,7 +2210,7 @@ export function Conversation({
       <QuoteButton scope={scroller} />
       <TurnRail
         turns={turns}
-        active={activeChapter}
+        active={promptedIds.length < MIN_PROMPTS ? null : reading.chapter}
         scroller={scroller}
         onReveal={reveal}
         onBeforeGo={leaveEnd}
@@ -2209,6 +2219,7 @@ export function Conversation({
       {/* The find bar owns the top corner while it is open; going back leaves the end of the chat, so the end stops pulling the view down. */}
       <StickyPrompt
         turns={turns}
+        turnId={reading.sticky}
         scroller={scroller}
         hidden={find !== null}
         onBeforeGo={leaveEnd}
