@@ -21,6 +21,7 @@ import type { UsageLimits } from "../../shared/protocol.js";
 import { limitResetAt } from "../../shared/limit-stop.js";
 import { coarse, useRowSwipe } from "../gestures.js";
 import { focusProject, groupByProject, isWorking as statusWorking, localeWeekStart, isTrunkBranch, movedOrder, projectRows, sidebarSections, snoozeOptions, wakeLabel, type ProjectGroup } from "../session-groups.js";
+import { placementKey, placementRows } from "../sidebar-placement.js";
 import { RECENT_PAGE, SHOW_MORE, projectTag, recentRows, type ProjectTag } from "../recent-view.js";
 import { effectiveSidebarView, useSidebarView } from "../sidebar-view.js";
 import { applyHidden, applyQuick, asHideGroups, asQuickFilter, chipsShown, escapeClears, hideCounts, provenanceOf, quickCounts, QUICK_LABELS, type HideGroup, type QuickFilter } from "../sidebar-filter.js";
@@ -1647,14 +1648,20 @@ export function Sidebar(props: {
   // the chip's counts agree with the rows.
   const unhidden = useMemo(
     () => applyHidden(props.overview, hide, hideCtx),
-    [props.overview, hide, now, props.activeSessionId, props.activeChatId],
+    [props.overview.sessions, hide, now, props.activeSessionId, props.activeChatId],
   );
   // Every badge reads the projects' icons from one store (project-icons.ts); the session list is where they arrive.
   useLayoutEffect(() => feedProjectIcons(props.overview.icons), [props.overview.icons]);
-  const overview = useMemo(
-    () => applyQuick(unhidden, quick, now, isWorking),
-    [unhidden, quick, now, props.activeStatus, props.activeSessionId, props.activeChatId],
-  );
+  const filteredKey = placementKey(unhidden.sessions, quick, props.activeStatus, now);
+  const filtered = useMemo(() => {
+    const selected = applyQuick(unhidden, quick, now, isWorking);
+    return { ...selected, sessions: placementRows(selected.sessions) };
+  }, [filteredKey, unhidden.workspaces, unhidden.checkouts, unhidden.orders, props.workspace?.id, props.harnessId, now]);
+  const placement = filtered;
+  const overview = useMemo(() => {
+    const latest = new Map(unhidden.sessions.map((row) => [row.id, row]));
+    return { ...placement, sessions: placement.sessions.map((row) => latest.get(row.id) ?? row) };
+  }, [unhidden.sessions, placement]);
   const groupOptions = {
     currentId: props.workspace?.id ?? null,
     query: props.query,
@@ -1666,12 +1673,12 @@ export function Sidebar(props: {
     now,
   };
   const groups = useMemo(
-    () => groupByProject(overview, groupOptions),
-    [overview, props.workspace, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now],
+    () => groupByProject(placement, groupOptions),
+    [placement, props.workspace, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now],
   );
   const sections = useMemo(
-    () => sidebarSections(overview, groupOptions),
-    [overview, props.query, props.harnessId, props.activeSessionId, props.activeChatId, now],
+    () => sidebarSections(placement, groupOptions),
+    [placement, props.query, props.harnessId, props.activeSessionId, props.activeChatId, now],
   );
   // Focus mode's section scoping happens below, next to `focused`; `sections` stays the global one for
   // its counts (the snoozed/settled/archived toggles) and the empty-state checks.
@@ -1693,8 +1700,8 @@ export function Sidebar(props: {
   // A page of the list belongs to the list it was turned on: a new view, harness, or search starts at 12 again.
   useEffect(() => setRecentLimit(RECENT_PAGE), [view, props.harnessId, props.query]);
   const recent = useMemo(
-    () => recentRows(overview, { ...groupOptions, weekStartsOn: weekStart }, recentLimit),
-    [overview, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now, weekStart, recentLimit],
+    () => recentRows(placement, { ...groupOptions, weekStartsOn: weekStart }, recentLimit),
+    [placement, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now, weekStart, recentLimit],
   );
   // The flat list's first date heading, so a search's list can tuck its first line up under "Search every
   // chat" (sidebar.css, .is-search): a search's results are that row's own, not a group after it.
@@ -1727,8 +1734,18 @@ export function Sidebar(props: {
   const focused = useMemo(() => {
     if (!focusId) return null;
     const order = props.harnessId ? overview.orders?.[`${props.harnessId}:${focusId}`] : undefined;
-    return focusProject(overview, focusId, { ...groupOptions, ...(order ? { order } : {}) });
-  }, [overview, focusId, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now]);
+    return focusProject(placement, focusId, { ...groupOptions, ...(order ? { order } : {}) });
+  }, [placement, focusId, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now]);
+  // Cached placement drives only order and membership. Restore the live row for content, marks and hover.
+  const rowsById = useMemo(() => new Map(overview.sessions.map((session) => [session.id, session])), [overview.sessions]);
+  const currentRows = (rows: readonly ProjectSession[]) => rows.map((row) => rowsById.get(row.id) ?? row);
+  const groupsForRender = groups.map((group) => ({ ...group, sessions: currentRows(group.sessions) }));
+  const focusedForRender = focused === null ? null : {
+    ...focused,
+    sections: focused.sections.map((section) => ({ ...section, sessions: currentRows(section.sessions) })),
+    rest: focused.rest.map((group) => ({ ...group, sessions: currentRows(group.sessions) })),
+  };
+  const recentForRender = recent.rows.map((row) => row.kind === "session" ? { ...row, s: rowsById.get(row.s.id) ?? row.s } : row);
   // The focused project's name, taken from the overview rather than from `focused`: while a search runs the
   // focused list narrows to the query, and a project with no match would have no name to say the scope with.
   const focusedName = focusId === null ? null : (overview.workspaces.find((w) => w.id === focusId)?.name ?? null);
@@ -1802,13 +1819,16 @@ export function Sidebar(props: {
   // counts (computed elsewhere from the whole overview) stay global. A search shows every project
   // instead, and the section lists stay empty then (sidebarSections returns none while searching).
   const scopedOverview = useMemo(() => {
-    if (flat || focusId === null || searching) return overview;
-    return { ...overview, sessions: overview.sessions.filter((s) => s.workspaceId === focusId) };
-  }, [flat, focusId, searching, overview]);
-  const { pinned, needs, working } = useMemo(
-    () => (scopedOverview === overview ? sections : sidebarSections(scopedOverview, groupOptions)),
-    [scopedOverview, overview, sections, groupOptions],
+    if (flat || focusId === null || searching) return placement;
+    return { ...placement, sessions: placement.sessions.filter((s) => s.workspaceId === focusId) };
+  }, [flat, focusId, searching, placement]);
+  const sectionShape = useMemo(
+    () => (scopedOverview === placement ? sections : sidebarSections(scopedOverview, groupOptions)),
+    [scopedOverview, placement, sections, props.query, props.harnessId, props.activeSessionId, props.activeChatId, now],
   );
+  const pinned = currentRows(sectionShape.pinned);
+  const needs = currentRows(sectionShape.needs);
+  const working = currentRows(sectionShape.working);
   // A filter that leaves nothing to list offers to clear it; the matching count reads the full overview.
   // Enter opens the full-text search for an empty local result; local matches still work as usual.
   const noLocalMatches = (searching && props.overview.sessions.every((s) => props.harnessId !== "all" && s.harnessId !== props.harnessId || !s.title.toLowerCase().includes(props.query.trim().toLowerCase())));
@@ -2117,7 +2137,7 @@ export function Sidebar(props: {
               <li className={`project-group is-open flat-group${searchEverywhere ? " is-search" : ""}`} data-marks={marks ? "harness" : "none"}>
                 <ul className="session-sublist">
                   <ActiveWash />
-                  {recent.rows.map((r) =>
+                  {recentForRender.map((r) =>
                     r.kind === "divider" ? (
                       <DateHeading key={`d-${r.key}`} label={r.label} count={r.count} shown={r.shown} first={r === firstHeading} />
                     ) : (
@@ -2134,12 +2154,12 @@ export function Sidebar(props: {
                   ) : null}
                 </ul>
               </li>
-            ) : focused && !searching ? (
+            ) : focusedForRender && !searching ? (
               <FocusedProjectView
-                focused={focused}
+                focused={focusedForRender}
                 query={props.query}
                 home={props.home}
-                order={overview.orders?.[`${props.harnessId}:${focused.workspace.id}`]}
+                order={overview.orders?.[`${props.harnessId}:${focusedForRender.workspace.id}`]}
                 now={now}
                 isActive={isActive}
                 isWorking={isWorking}
@@ -2147,7 +2167,7 @@ export function Sidebar(props: {
                 canStartChat={props.canStartChat}
                 onOpen={props.onOpenSession}
                 onMark={props.onMarkSession}
-                onReorder={(ids) => props.harnessId && props.onReorderSessions(props.harnessId, focused.workspace.id, ids)}
+                onReorder={(ids) => props.harnessId && props.onReorderSessions(props.harnessId, focusedForRender.workspace.id, ids)}
                 onNewChat={props.onNewChatIn}
                 onShowAll={() => setFocus("all")}
                 onFocus={(id) => setFocus(id)}
@@ -2155,7 +2175,7 @@ export function Sidebar(props: {
                 slots={badgeSlots}
               />
             ) : (
-              groups.map((g) => (
+              groupsForRender.map((g) => (
                 <ProjectGroupView
                   key={g.workspace.id}
                   group={g}
