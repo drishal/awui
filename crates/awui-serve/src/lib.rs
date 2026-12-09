@@ -151,6 +151,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
             harness_ids.push(agent.id.clone());
         }
     }
+    materialize_extensions(&config.state_dir);
     for adapter in &adapters { adapter.bind_state_dir(&config.state_dir); }
     let harnesses = harness_rows(&harness_ids, &adapters);
     let mut chats = Chats::new();
@@ -345,6 +346,24 @@ fn harness_rows(ids: &[String], adapters: &[Arc<dyn Adapter>]) -> Vec<HarnessSta
 
 /// The web bundle: `AWUI_WEB_DIR`, else a `dist/web` folder in the working directory
 /// with a built shell, else the copy this binary carries.
+/// Write embedded extension sources without replacing an older or locally modified copy.
+fn materialize_extensions(state_dir: &Path) {
+    let dir = state_dir.join("extensions");
+    let _ = std::fs::create_dir_all(&dir);
+    for (name,bytes) in embedded_extensions::EMBEDDED_EXTENSIONS {
+        let target = dir.join(name);
+        if target.exists() { continue }
+        // create_new keeps an operator's extension edit intact, and 0600 keeps the file private.
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            use std::io::Write as _;
+            if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&target) {
+                let _ = file.write_all(bytes);
+            }
+        }
+    }
+}
+
 mod embedded_extensions {
     include!(concat!(env!("OUT_DIR"), "/extensions_embed.rs"));
 }

@@ -360,12 +360,12 @@ impl PiAdapter {
 
     fn spawn_args(&self, cwd: &Path, resume: Option<&str>, options: &OpenChat) -> Vec<String> {
         let mut args = self.args.clone();
-        let read_only = options.read_only || self.is_awui();
+        let read_only = options.read_only;
         if !read_only {
             for file in ["rewind-to.ts","render-html.ts"] { push_extension(&mut args,file); }
-        } else if self.is_awui() {
-            push_extension(&mut args,"render-html.ts");
-            push_extension(&mut args,"eval-python.ts");
+        }
+        if self.is_awui() {
+            for file in ["render-html.ts","eval-python.ts"] { push_extension(&mut args,file); }
         }
         if !read_only || self.is_awui() {
             if options.tool_env.as_ref().is_some_and(|env| env.iter().any(|(name,_)| name == "AWUI_ORCH_TOKEN")) { push_extension(&mut args,"orchestrate.ts"); }
@@ -665,8 +665,12 @@ mod tests {
         assert!(args.ends_with(&["--no-tools".to_string(),"--tools=read,grep,glob".to_string(),"--no-extensions".to_string(),"--approval-mode=always-ask".to_string(),"--cwd".to_string(),scratch.path.to_string_lossy().to_string()]));
         assert!(!args.contains(&"-e".to_string()));
         let awui = PiAdapter::awui(&scratch.path,Some("pi"));
-        let args = awui.spawn_args(&scratch.path,None,&OpenChat::default());
+        let mut awui_options = awui.open_options(&scratch.path);
+        awui_options.tool_env = Some(Vec::new());
+        let args = awui.spawn_args(&scratch.path,None,&awui_options);
         assert!(args.contains(&"--exclude-tools".to_string()));
+        assert!(args.iter().any(|arg| arg.ends_with("render-html.ts")));
+        assert!(args.iter().any(|arg| arg.ends_with("eval-python.ts")));
         assert!(args.iter().any(|arg| arg.ends_with("render-html.ts")));
         assert!(args.iter().any(|arg| arg.ends_with("eval-python.ts")));
         assert!(!args.iter().any(|arg| arg.ends_with("rewind-to.ts")));
