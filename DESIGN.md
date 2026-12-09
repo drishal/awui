@@ -2,6 +2,18 @@
 
 awui is an operational control surface for coding agents. Its design favors quiet inspection, explicit state, and reversible expert workflows over decorative application chrome. See `docs/ui.md` for the component map and `docs/theme.md` for token configuration.
 
+**Read this file first for any UI work on any surface** (the web UI, the native Rune client, the terminal client). It is the one place the numbers and the rules live; the other files carry detail:
+
+| Need | Where |
+|---|---|
+| The numbers (insets, radii, heights) and the shape of each recurring component | [One scale, three surfaces](#one-scale-three-surfaces) and [Component anatomy](#component-anatomy), below |
+| The rules that keep a layout from looking wrong, and the failures that taught them | [Layout rules](#layout-rules-that-prevent-yuck-ui) and [Failures that taught us](#failures-that-taught-us), below |
+| What a UI change must show before it merges (works for any model, any harness) | [The proof a UI change carries](#the-proof-a-ui-change-carries), below, and `docs/ui.md` section 0 |
+| Which web file draws a part, its tokens, sandbox and measuring steps | `docs/ui.md` (map, tokens, sections 4 to 6) |
+| Base16 themes and how colours derive | `docs/theme.md`, `src/web/styles/tokens.css` |
+| Rune's colours, type ramp, springs | `crates/awui-rune/src/theme.rs`, `controls.rs` |
+| The terminal client's roles and icon sets | `crates/awui-tui/src/theme.rs`, `icons.rs`, `docs/terminal.md` |
+
 ## Character and structure
 
 - Terminal-instrument calm: precise typography, real state, subdued chrome, and no ornamental interface numbers, mascot narratives, or generic dashboard cards.
@@ -18,6 +30,69 @@ Tokens live in `src/web/styles/tokens.css`. Base16/base24 themes override founda
 - Ownership: `--harness` and `--harness-<id>`, distinct from `--accent`, `--thinking`, `--danger`, `--warn`, `--ok`.
 - Interaction states: `--hairline`, `--hairline-strong`, `--hover`, `--active`, `--control-border`, `--selection`, compact density through tokens rather than blanket CSS scaling.
 - Radii and layout: `--r-sm` through `--r-xl`, `--col`, `--chat-col`, `--sidebar-w`.
+
+## One scale, three surfaces
+
+The web is the reference. Rune and the terminal client draw the same design with their own primitives; a value that differs between surfaces is a bug unless this table says why.
+
+| Role | Web (`tokens.css`) | Rune (`crates/awui-rune`) | Terminal (`crates/awui-tui`) |
+|---|---|---|---|
+| Inset inside any bordered, filled or rounded container (text, dots, glyphs, nested cards) | 12 px (`padding: 6px 12px` for a compact row, never 0, never 8) | 12 px: wrap a nested block in `.px(12.0)` | 1 cell left and right of the border column, nothing on the border |
+| Small control radius (buttons, chips, fields, pickers) | `--r-control` 8 | `.radius(8.0)` | rounded border cell |
+| In-page tile / compact row | `--r-sm` 8 or `--r-md` 10 | 8 or 10 | rounded box |
+| Menu, status-dock card | `--r-lg` 12 | 12 | rounded box |
+| Dialog, prompt bubble | `--r-xl` 14 | 14 | rounded box, centred |
+| Approval card, panel | `--r-panel` 16 | 16 | rounded box |
+| Composer | `--r-panel` + 4: the page's softest object | 24 (`composer_ui.rs` header): its chips are fully round (`CHIP_H / 2`), a difference from the web's 8 px controls that Rune keeps on purpose | the one box with the accent border while focused |
+| Control height | `--pill-h` 32 (the composer's pills); a list row's head is at least 38 | `pill()` is 32 (`ui.rs`); compact controls 28 to 30 | 1 row (2 with a subtitle) |
+| Hairline | `--hairline`, `--hairline-strong` | `theme.hairline()`, `hairline_strong()` | `Role::SurfaceBorder` |
+| Colours | CSS custom properties, derived with `color-mix` from the base16 seeds | `theme.rs` methods (`card()`, `raised()`, `dock()` …) from the same server theme | `Role` enum, true colour with a 256 and 16 colour fallback |
+| Motion | `--spring`, `--ease-out`, `motion.css` | `SPRING`, `PRESS`, `EASE_OUT`, `ENTER`, `LEAVE` in `theme.rs` | none, except cursor and spinner |
+
+Never hard-code a colour, radius, duration or font size where a token exists; `tests/unit/ui-guards.test.ts` fails on a new raw value on the web.
+
+## Component anatomy
+
+Build a new thing from the nearest of these. If none fits, say in the hand-off why, then add it to this table.
+
+- **Row in a list** (a harness, an ACP agent, an instance, a session): inset well fill, 1 px `--hairline`, `--r-sm`, `6px 12px` padding. **One head row**, at least 38 px high: mark on the left, the name over a muted mono second line (a command, a path, an id), and the row's controls (Test, a switch, Remove) on that same row at the right. A secondary panel (Advanced, launch) unfurls underneath through `Collapse`. Reference: `.agent-row` and `.acp-record` in `settings.css`.
+- **Card** (a status card, a tool run, a consultation, a plan): its header and everything under it share the card's 12 px inset. A nested card sits in a wrapper that carries that inset. Only a diff line, a selected-row wash or a divider may run edge to edge, and it says so in a comment.
+- **Chip / pill** (model, effort, permission, project): `--pill-h`, `--r-control`, label then chevron, never a marker dot floating over its corner. State shows as the label's colour or a leading glyph inside the chip's padding.
+- **Form row** (Settings): label and description on the left, control on the right, `10px 14px` padding, 54 px minimum, the card's hairline between rows. A stack row puts the control under the text.
+- **Dialog and menu**: a header row with the title left and Close right, a hairline under it, a body inset 12 px, actions right-aligned (the primary one last). A menu is `menu-list`; a dialog keeps itself mounted through its exit.
+- **Status dot and badge**: a dot shares its text's left edge with the lines above and below; a count badge sits fully inside or fully outside its icon, never half over the edge of an unrelated control.
+
+## Layout rules that prevent yuck UI
+
+1. **Find the sibling, measure it, match it.** Before drawing a list, card or control, open the screen it sits beside, read its radius, padding, height and font (`scripts/ui-shot.mjs` prints them on the web; `--tree` on Rune), and use those numbers. Never invent a number the neighbours already have.
+2. **Nothing sits on an edge.** Text, glyphs and nested cards stay at least 12 px from a container's border (1 cell in the terminal). The Rune guard checks this automatically.
+3. **Identity left, controls right, one row.** Buttons never drop to their own line on a desktop width. On a phone they may wrap under the text, still right-aligned.
+4. **Content never outgrows its card.** A long command, path or id ellipsises (`min-width: 0`, `overflow: hidden`, `text-overflow: ellipsis`; `contain: inline-size` on a list that is a flex child), it never pushes the card past its parent. Check at 390 px wide.
+5. **Same role, same shape.** A second copy of an existing component (a hand-made toggle beside `Switch`, a custom menu beside `menu-list`) is a bug.
+6. **Every interaction has motion** from the existing pieces (`Collapse`, `usePane`, `useLeave`, `glide`, `morph`), and reduced motion turns it off.
+7. **State is a word or a glyph a person can read**, not colour alone (WCAG 1.4.1), and every control has an accessible name and keyboard reach.
+
+## Failures that taught us
+
+| What shipped | Cause | Rule it broke |
+|---|---|---|
+| A consultation card's nested run touched the card's border (Rune) | The inner block was laid out edge to edge because "the parent has padding" | 2: the inset belongs to the wrapper of every nested block |
+| Added ACP agents drew as a 4 px card with Test and Remove on their own lines, 8 px from the edge | The row was invented, not copied from the harness rows above it | 1 and 3 |
+| The same list ran out of its card on a phone | A flex child sized to its widest unbroken command | 4 |
+| A grey dot floated on the corner of the model chip (Rune start screen) | A "non-default" marker drawn over the chip instead of inside it | Chip anatomy |
+
+Cause in every case: the author did not look at the rendered picture. Compiling, type checks and e2e tests do not fail on a misplaced box.
+
+## The proof a UI change carries
+
+Any model or harness, including bare ones (Pi, OpenCode, ACP agents) that bring no design prompt of their own, must put this in the hand-off. A change without it is not finished.
+
+1. **The reuse list**: the neighbouring screen, the component or class copied, and its measured numbers. A new class or component needs one sentence on why nothing existing fits.
+2. **Pictures**: dark, light, a phone width (web) or both terminal sizes (TUI), cropped to the changed region at 2x and opened, with the edge walk done (text touching a border, columns not lining up, a crowded right label, uneven gaps, controls of different heights in one row).
+3. **The guards pass**: `npx vitest run tests/unit/ui-guards.test.ts` (web), `python3 scripts/rune-align-check.py` (Rune), and an e2e or unit assertion on the geometry of anything new (position, width, no overflow), by role and accessible name.
+4. **A stronger reviewer** looks at those pictures when a smaller or cheaper model made the change (a delegate, a second opinion, `ui-design-council`).
+
+When briefing a delegate on UI work, paste this section's four items and the sibling to copy into the brief; do not rely on the model finding this file.
 
 ## Interaction hierarchy
 

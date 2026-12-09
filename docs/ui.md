@@ -6,6 +6,8 @@ check that the fix holds. The rules in AGENTS.md (House style, Web UI) still
 apply: no hard-coded colours, no inline styles (the CSP refuses them), every
 control reachable by keyboard and named for screen readers.
 
+The design language itself (the shared scale of insets, radii and heights, the anatomy of a row, card, chip, form row and dialog, and the layout rules) is in [DESIGN.md](../DESIGN.md); read it before section 0. This file is the web's map, tokens and measuring steps.
+
 ## 0. The procedure for any UI change
 
 Most UI that looks off was written without looking: a new class where one

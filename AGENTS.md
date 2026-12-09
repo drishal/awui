@@ -31,6 +31,7 @@ Match the task to a guide before opening code:
 | The task | Read first | Then |
 |---|---|---|
 | "Add support for <agent>"; one harness fails to start, resume, stream, or answer approvals | [docs/harnesses.md](docs/harnesses.md) | `src/server/harness/<id>.ts` and its stand-in `tests/fixtures/fake-<id>.mjs` |
+| **Any UI work on any surface** (web, Rune, terminal): a new or changed control, card, list, dialog, or screen; "misaligned" or "looks wrong" | [DESIGN.md](DESIGN.md): the shared scale, component anatomy, layout rules, and the proof a UI change carries | then docs/ui.md below (web), `crates/awui-rune/src/theme.rs` (Rune), `crates/awui-tui/src/theme.rs` (terminal) |
 | A part of the web UI is broken or "looks off"; restyle or move one; add any new control, card, pane, or menu | [docs/ui.md](docs/ui.md), section 0 (the procedure), then section 2 | Its region table: the component and `src/web/styles/<area>.css` |
 | Messages wrong or out of order in every harness | [docs/ui.md](docs/ui.md), section 1 | `src/server/chats/chat.ts` (the reducer), `src/web/turns.ts` |
 | A new route, setting, or tool rendering; an atui feature | [Making common changes](#making-common-changes) | The files it lists |
@@ -342,10 +343,11 @@ tests/e2e                     Playwright. global-setup.ts starts the built serve
 tests/atui                    bun:test against a real server; helpers.tsx mounts atui in the test renderer;
                               tern-fake.tsx is a stand-in Tern (handshake, frames applied to a document, acks).
 docs/harnesses.md             Adding or fixing a harness: the contract, capabilities, every file a new one touches, tests, pitfalls.
+DESIGN.md                      The design language for every surface: the shared scale (insets, radii, heights) mapped to web, Rune and the terminal, component anatomy, layout rules, the failures that taught them, and the proof a UI change carries. Read first for any UI work.
 docs/ui.md                    Finding and fixing a part of the web UI: regions → components → styles → e2e specs, tokens, a sandbox, measuring.
 docs/install.md, configuration.md, usage.md, terminal.md, architecture.md, security.md, theme.md, testing.md, credits.md
                              The user guide the README points at: install (release, source, desktop, service), settings, the interface, the terminal clients, the harnesses, security, theming, tests, credits.
-scripts/                      dev.mjs (npm run dev), build-binary.ts, service.mjs, set-password.mjs, ui-shot.mjs (see Commands).
+scripts/                      dev.mjs (npm run dev), build-binary.ts, service.mjs, set-password.mjs, ui-shot.mjs (see Commands), rune-align-check.py (Rune's edge-alignment guard: every scene's --tree, text or child cards within 6 px of a container's edge; run before merging any Rune UI change).
 design/                       App icon drafts. .todo/ is gitignored: private notes, never committed.
 ```
 
@@ -463,7 +465,7 @@ if every test passes.
   bug, even when it works. The steps are docs/ui.md section 0, with its
   table of what to reuse; `tests/unit/ui-guards.test.ts` fails on a token or
   keyframe nothing defines and on any new raw colour or duration.
-- **Nothing sits on a container's edge.** A card, panel, menu, dialog, bubble or any element with a border, a fill or
+- **Nothing sits on a container's edge** (DESIGN.md, "Layout rules" and the scale table). A card, panel, menu, dialog, bubble or any element with a border, a fill or
   rounded corners insets *everything* inside it (text, dots, glyphs, nested cards, right-aligned status words) by the
   same padding token as its own header row: 12 px by default, never 0 and never a different number for a nested
   child. A nested block (a run inside a consultation, a row inside a card, a list inside a dialog) goes in a wrapper
@@ -471,7 +473,7 @@ if every test passes.
   "already has padding". Full-bleed children (diff lines, selected-row washes, dividers) are the only exception and
   they say so in a comment. A dot, bullet or icon shares its text's left edge with the lines above and below it.
   Rune and the web must agree: the same card has the same insets on both.
-- **Look before you claim it works (every harness, every model).** A UI change is not finished until you have rendered
+- **Look before you claim it works (every harness, every model)** (DESIGN.md, "The proof a UI change carries"). A UI change is not finished until you have rendered
   it, opened the picture and checked the edges yourself: text or glyphs touching a border, columns that do not line up
   between rows, a right-aligned label crowding the edge, a bullet outside its card, uneven gaps, clipped or ellipsised
   text that has room, controls of different heights in one row, a second copy of a component that already exists.
@@ -631,7 +633,7 @@ history (`historyToItems`) both.
 value), `settings.ts` (read/write, and whether it needs a restart),
 `SettingsDialog.tsx`, `config.example.yml`, and `docs/configuration.md`.
 
-**A UI change** (any model; a smaller one most of all). Follow
+**A UI change** (any model; a smaller one most of all). Read [DESIGN.md](DESIGN.md) first (the scale and the component to copy). Follow
 [docs/ui.md](docs/ui.md) section 0 in order and show your work in the
 handback:
 1. The neighbour screen it sits beside, and the components, classes and
@@ -646,6 +648,7 @@ handback:
 5. For work by a smaller or cheaper model, a stronger reviewer (a delegate,
    a second opinion, or the `ui-design-council` skill) has seen those PNGs
    and found nothing to fix (Review guidance, "UI from another model").
+When you brief a delegate on UI work (a Pi, OpenCode or ACP model brings no design prompt of its own), paste into its brief: the sibling screen to copy and its measured numbers, DESIGN.md's "proof a UI change carries" four items, and the guard commands for its surface (`ui-guards`, `scripts/rune-align-check.py`). Open its pictures yourself before merging; no pictures, no merge.
 Do not invent: a token, a colour, a radius, a curve, or a component that
 the table already has. Do not stop at "it works": a control with browser
 defaults, a size one pixel off its neighbours, or a missing motion is
