@@ -1,0 +1,337 @@
+//! The composer's attach surface: the image chips that sit above the bar, the Attach-images
+//! button, clipboard paste routing (image vs big-text), file-drop routing, and parked-paste chips.
+//! Mirrors `Composer.tsx:190-571` and `StartScreen.tsx:113-241`, sharing `awui-view::{images,
+//! draft_images, image_tags, file_drop, paste_ranges}`.
+//!
+//! The native host has no browser canvas, so images arrive as-is and are only transcoded by an
+//! OS dialog host that offers it; the web's downscale-on-read path is not replicated, only its
+//! same type/size validation messages are.
+
+use rune::{El, row, text};
+use rune::{TextEdit, Tx};
+
+use crate::composer_send::{self, MAX_IMAGES, PASTE_FILE_OFFER};
+use crate::theme::{self, Theme};
+use crate::ui::{self, icon, icons};
+use crate::State;
+
+/// Process a clipboard paste against the composer: an image lands as an attachment, a blob past
+/// PASTE_FILE_OFFER asks whether to inline or park as a file (web: `onPaste`). Returns true when
+/// the paste was consumed and the editor should not insert the text itself.
+pub fn handle_paste(s: &mut State, content: &rune::ClipboardContent) -> bool {
+    // Spreadsheets copy a rendering beside their text; then the text wins. An image with no text
+    // beside it (a screenshot) is the only clipboard case we take as an image.
+    if content.text().is_empty()
+        && let Some(image) = content.image() {
+        let (w, h) = image.size();
+        add_image_from_bytes(s, "image/png", image.png(), Some(w as f64), Some(h as f64));
+        return true;
+    }
+    let blob = content.text();
+    if blob.len() > PASTE_FILE_OFFER {
+        s.composer.pending_paste = Some(blob.to_string());
+        return true;
+    }
+    false
+}
+
+/// Take ownership of bytes as a new pending image. At most MAX_IMAGES chips, with the same error
+/// the web surfaces past that count.
+pub fn add_image_from_bytes(s: &mut State, mime: &str, bytes: &[u8], width: Option<f64>, height: Option<f64>) {
+    if s.composer.images.len() >= MAX_IMAGES {
+        s.composer.error = Some(format!("Up to {MAX_IMAGES} images per message"));
+        return;
+    }
+    match composer_send::prepare_image(mime, bytes, width, height, &mut s.composer.ids) {
+        Ok(image) => insert_image(s, image),
+        Err(error) => s.composer.error = Some(error),
+    }
+}
+
+/// Insert the `[Image #N]` token at the caret so what the user sees names the attachment.
+/// The token ranges then flow through `normalize_image_tags` so ordinals always match text order.
+fn insert_image(s: &mut State, image: awui_view::images::PendingImage) {
+    let id = image.id as i64;
+    s.composer.images.push(image);
+    let caret_bytes = s.draft.range().1;
+    let text = s.draft.text.clone();
+    let before = &text[..caret_bytes];
+    let after = &text[caret_bytes..];
+    let mut next = before.to_string();
+    if !next.is_empty() && !next.ends_with(char::is_whitespace) { next.push(' '); }
+    let token_start_utf16 = awui_view::strings::utf16_len(&next) as i64;
+    // The ordinal is just the next free chip position; normalize_image_tags keeps it truthful.
+    let ordinal = s.composer.refs.len() + 1;
+    let token = awui_view::draft_chips::image_ref(ordinal);
+    next.push_str(&token);
+    next.push(' ');
+    let caret_after = next.len();
+    next.push_str(after);
+    // Shift any ranges after the insertion point.
+    let shift = (caret_after + after.len()) as i64 - text.len() as i64 + 0; // = delta of insertion
+    let mut refs: Vec<_> = s.composer.refs.iter().map(|r| {
+        if r.start >= awui_view::strings::utf16_len(before) as i64 {
+            awui_view::draft_chips::ImageRefRange { start: r.start + (awui_view::strings::utf16_len(&next) as i64 - awui_view::strings::utf16_len(&text) as i64), ..*r }
+        } else { *r }
+    }).collect();
+    refs.push(awui_view::draft_chips::ImageRefRange { id, start: token_start_utf16, length: awui_view::strings::utf16_len(&token) as i64 });
+    refs.sort_by_key(|r| r.start);
+    let _ = shift;
+    let scope = awui_view::image_tags::normalize_image_tags(&next, &refs);
+    let mut draft = TextEdit::new(&scope.text);
+    draft.focused = true;
+    draft.set_caret(caret_after.min(scope.text.len()));
+    s.draft = draft;
+    s.composer.refs = scope.refs;
+    s.composer.error = None;
+}
+
+/// Route a picked file's bytes into an image attachment by extension. The protocol caps are shared
+/// with the web (`composer_send::prepare_image`).
+pub fn add_image_file(s: &mut State, name: &str, bytes: &[u8]) {
+    let ext = std::path::Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => {
+            s.composer.error = Some(format!("{name} is not an image (PNG, JPEG, GIF, WebP)"));
+            return;
+        }
+    };
+    let (w, h) = if mime == "image/png" {
+        composer_send::png_dimensions(bytes).map(|(w, h)| (Some(w as f64), Some(h as f64))).unwrap_or((None, None))
+    } else { (None, None) };
+    add_image_from_bytes(s, mime, bytes, w, h);
+}
+
+/// Remove an image chip: drop the attachment and the `[Image #N]` token that names it.
+pub fn remove_image(s: &mut State, id: i64) {
+    s.composer.images.retain(|p| p.id as i64 != id);
+    let Some(range) = s.composer.refs.iter().find(|r| r.id == id).copied() else { return };
+    if let Some(scope) = awui_view::image_tags::remove_image_ref_at(&s.draft.text, &s.composer.refs, range.start) {
+        let focused = s.draft.focused;
+        s.draft = TextEdit::new(&scope.text);
+        s.draft.focused = focused;
+        s.composer.refs = scope.refs;
+    }
+}
+
+/// Inline the pending oversize paste as plain text. Long pastes get a chip range so later edits
+/// go through `paste_ranges::shift_ranges_diff` and drop the chip cleanly on damage.
+pub fn inline_pending_paste(s: &mut State) {
+    let Some(blob) = s.composer.pending_paste.take() else { return };
+    let start_bytes = s.draft.text.len();
+    let start_utf16 = awui_view::strings::utf16_len(&s.draft.text) as i64;
+    let next = format!("{}{}", s.draft.text, blob);
+    let mut draft = TextEdit::new(&next);
+    draft.focused = true;
+    draft.set_caret(next.len());
+    s.draft = draft;
+    if awui_view::paste_ranges::is_long_paste(&blob) {
+        let id = s.composer.ids.take() as i64;
+        s.composer.paste_ranges = awui_view::paste_ranges::add_range(
+            &s.composer.paste_ranges,
+            awui_view::paste_ranges::PasteRange { id, start: start_utf16, length: awui_view::strings::utf16_len(&blob) as i64 },
+        );
+    }
+    let _ = start_bytes;
+}
+
+/// Park the pending oversize paste as a file on the server (web: `attachPaste`). On error the offer
+/// stays up so the user can inline it instead.
+pub fn attach_pending_paste(s: &mut State) {
+    let Some(blob) = s.composer.pending_paste.clone() else { return };
+    if blob.len() > composer_send::MAX_PASTE_BYTES {
+        s.composer.error = Some("That paste is larger than the 1 MiB file limit".into());
+        s.composer.pending_paste = None;
+        return;
+    }
+    if s.composer.pastes.len() >= composer_send::MAX_PASTES {
+        s.composer.error = Some("Up to 4 pastes per message".into());
+        return;
+    }
+    let Some(session) = s.session.as_ref() else {
+        // A fixture has no paste store; fall back to the inline path as the web does without a chat.
+        inline_pending_paste(s);
+        return;
+    };
+    match session.create_paste(&blob) {
+        Ok(value) => {
+            let paste = composer_send::ParkedPaste {
+                id: value.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                path: value.get("path").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                bytes: value.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0),
+                lines: value.get("lines").and_then(|v| v.as_u64()).unwrap_or(0),
+            };
+            s.composer.pastes.push(paste);
+            s.composer.pending_paste = None;
+            s.composer.error = None;
+        }
+        Err(error) => s.composer.error = Some(error),
+    }
+}
+
+/// Remove a parked paste's chip; the server forgets the file (delete-on-unsent).
+pub fn drop_parked_paste(s: &mut State, id: &str) {
+    s.composer.pastes.retain(|p| p.id != id);
+    if let Some(session) = s.session.as_ref() {
+        let _ = session.delete_paste(id);
+    }
+}
+
+/// Open the platform file picker for images. `on_answer` runs back on the UI thread, so all the
+/// mutation it does is against `State` directly.
+pub fn pick_images(tx: &mut Tx) {
+    let mut options = rune::file_dialog::FileDialogOptions::default();
+    options.title = "Attach images".into();
+    options.filters.push(("Images".into(), vec!["png".into(), "jpg".into(), "jpeg".into(), "gif".into(), "webp".into()]));
+    tx.pick_files(options, |s: &mut State, answer, _tx| {
+        let handles = match answer {
+            Ok(Some(handles)) => handles,
+            Ok(None) => return,
+            Err(error) => {
+                s.composer.error = Some(format!("Could not open the file picker: {error}"));
+                return;
+            }
+        };
+        for handle in handles {
+            let name = handle.name().to_string();
+            match handle.read_bytes() {
+                Ok(bytes) => add_image_file(s, &name, &bytes),
+                Err(error) => s.composer.error = Some(format!("Could not read {name}: {error}")),
+            }
+        }
+    });
+}
+
+/// Drop a file path the compositor handed over. Images become chips; everything else is inserted
+/// as an `@path` reference (file-drop.ts's happy case for one path inside the project).
+pub fn drop_files(s: &mut State, paths: &[std::path::PathBuf]) {
+    for path in paths {
+        let is_image = path.extension().and_then(|e| e.to_str()).map(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")).unwrap_or(false);
+        if is_image {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("image.png").to_string();
+                    add_image_file(s, &name, &bytes);
+                }
+                Err(error) => s.composer.error = Some(format!("Could not read {}: {error}", path.display())),
+            }
+        } else {
+            let reference = path.strip_prefix(&s.workspace_path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string_lossy().into_owned());
+            insert_file_reference(s, &reference);
+        }
+    }
+    s.composer.dragging = false;
+}
+
+/// Insert `@path ` at the caret (single trailing space, like the web's `insertReference`).
+pub fn insert_file_reference(s: &mut State, path: &str) {
+    let caret = s.draft.range().1;
+    let text = s.draft.text.clone();
+    let before = &text[..caret];
+    let after = &text[caret..];
+    let mut next = before.to_string();
+    if !next.is_empty() && !next.ends_with(char::is_whitespace) { next.push(' '); }
+    next.push('@');
+    next.push_str(path);
+    next.push(' ');
+    let caret_after = next.len();
+    next.push_str(after);
+    let mut draft = TextEdit::new(&next);
+    draft.focused = true;
+    draft.set_caret(caret_after);
+    s.draft = draft;
+}
+
+/// Whether anything above the bar needs a row: the image/paste chips or the drag hint strip.
+pub fn has_chips(s: &State) -> bool { !s.composer.images.is_empty() || !s.composer.pastes.is_empty() }
+
+/// The strip of chips above the composer bar: images first, then parked pastes. Each chip carries
+/// the same 26 px pill face as the queue chip (composer.css), with a hover × inside its own padding.
+pub fn composer_chips(s: &State) -> Option<El> {
+    if !has_chips(s) { return None; }
+    let mut strip = row().key("composer-chips").w_full().gap(6.0).center_y().flex_wrap();
+    for image in &s.composer.images {
+        let id = image.id as i64;
+        let ordinal = s.composer.images.iter().position(|p| p.id as i64 == id).unwrap_or(0) + 1;
+        let label = awui_view::draft_chips::image_ref(ordinal);
+        strip = strip.child(chip_pill(s, format!("image-chip-{id}"), label, format!("Remove image #{ordinal}"), move |st: &mut State| remove_image(st, id)));
+    }
+    for paste in &s.composer.pastes {
+        let id = paste.id.clone();
+        let label = format!("Pasted {} lines", paste.lines);
+        let remove_id = id.clone();
+        strip = strip.child(chip_pill(s, format!("paste-chip-{id}"), label, "Remove this pasted file".to_string(), move |st: &mut State| drop_parked_paste(st, &remove_id)));
+    }
+    Some(strip)
+}
+
+/// One removable chip: the label and a small × on the right. The × never sits over the pill's edge,
+/// and an 8 px vertical pad keeps the text off the border (the layout rule, same as every stack row).
+fn chip_pill(s: &State, key: String, label: String, accessible_name: String, on_remove: impl Fn(&mut State) + 'static) -> El {
+    let t: &Theme = &s.theme;
+    row()
+        .key(key)
+        .min_h(30.0)
+        .pl(10.0)
+        .pr(4.0)
+        .py(6.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .fill(t.hover())
+        .border(1.0, t.hairline())
+        .child(text(label).font(theme::label()).color(t.text_2))
+        .child(
+            rune::el()
+                .key("remove")
+                .role("button")
+                .label(accessible_name)
+                .focusable(true)
+                .size(18.0, 18.0)
+                .radius(6.0)
+                .hover(t.active())
+                .center()
+                .on_press(on_remove)
+                .child(icon("x", icons::X, 12.0, t.muted)),
+        )
+}
+
+/// The offer row for an oversize paste: inline as plain text, or park as a file the agent can read.
+/// Wording matches Composer.tsx's `pendingPaste` branch (line counts come from `paste_lines`).
+pub fn pending_paste_offer(s: &State) -> Option<El> {
+    let pending = s.composer.pending_paste.as_ref()?;
+    let t = &s.theme;
+    let lines = awui_view::paste_ranges::paste_lines(pending);
+    Some(
+        row()
+            .key("paste-offer")
+            .w_full()
+            .max_w(ui::CHAT_COL)
+            .px(12.0)
+            .py(8.0)
+            .gap(8.0)
+            .radius(12.0)
+            .fill(t.card())
+            .border(1.0, t.hairline())
+            .center_y()
+            .child(icon("paste-mark", icons::FILE, 14.0, t.muted))
+            .child(text(format!("Pasted {lines} lines — keep it in the draft or send it as a file the agent can read?")).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
+            .child(rune_kit::Button::new("Keep as text").variant(rune_kit::ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| inline_pending_paste(s)).build(&s.kit).key("paste-inline"))
+            .child(rune_kit::Button::new("Send as file").variant(rune_kit::ButtonVariant::Outline).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| attach_pending_paste(s)).build(&s.kit).key("paste-park")),
+    )
+}
+
+/// The error line under the composer (web's `imageError`).
+pub fn error_line(s: &State) -> Option<El> {
+    let error = s.composer.error.as_ref()?;
+    Some(text(error.clone()).key("composer-error").font(theme::label()).color(s.theme.danger).wrap())
+}
+
+/// Screenshot capture is not wired on the native host yet (no portal integration); the button
+/// stays hidden rather than inert so no Attach affordance promises what it cannot do.
+#[allow(dead_code)]
+pub const SCREENSHOT_SUPPORTED: bool = false;

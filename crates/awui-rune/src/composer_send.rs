@@ -1,0 +1,268 @@
+//! The composer's send pipeline: the chosen mode (normal / Steer / Follow-up / stop-then-send),
+//! prepared images and parked pastes, and the idempotency key that keeps a retry of the exact
+//! same prompt from becoming a duplicate (the web's `Composer.tsx:326-366`).
+//!
+//! The composer's own draft text stays in `State.draft`; this module owns everything that hangs
+//! off it: images staged from pickers, pastes dropped or pasted, paste files already parked on the
+//! server, and the pending attempt. Keeping it as one struct lets history recall, image chips and
+//! the send action share one bookkeeping place instead of threading State through three modules.
+
+use awui_view::draft_chips::ImageRefRange;
+use awui_view::images::{ImageMimeType, PendingImage, PendingImageIds};
+use awui_view::paste_ranges::PasteRange;
+
+/// How many images a prompt may carry (`MAX_IMAGES` in the wire protocol).
+pub const MAX_IMAGES: usize = 8;
+/// A paste of at least this many UTF-16 code units offers the file route (`PASTE_FILE_OFFER`).
+pub const PASTE_FILE_OFFER: usize = 12_000;
+/// Upper bound on parked paste files per prompt (`pasteRefSchema.max(4)`).
+pub const MAX_PASTES: usize = 4;
+/// A parked paste over this size is refused client-side first (`MAX_PASTE_BYTES`).
+pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
+/// Longest prompt the server accepts (`MAX_MESSAGE_CHARS`).
+pub const MAX_MESSAGE_CHARS: usize = 100_000;
+
+/// A paste whose text is already stored on the server, awaiting the next send's `attachments`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedPaste {
+    pub id: String,
+    pub path: String,
+    pub bytes: u64,
+    pub lines: u64,
+}
+
+/// The exact words a send was made of. If the user retries without touching anything we reuse the
+/// idempotency key, so a lost acceptance never turns into two prompts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attempt {
+    pub key: String,
+    pub text: String,
+    pub mode: SendMode,
+    pub image_ids: Vec<f64>,
+    /// The data of every image in the attempt, compared by reference equality on the web; here we
+    /// hash the (id, len) pair because preparing an image is deterministic per id.
+    pub attachments: Vec<String>,
+    pub compact_first: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct ComposerSend {
+    /// Images chosen for the next prompt, in chip order (`PendingImage.id` is the stable local key).
+    pub images: Vec<PendingImage>,
+    /// The id counter that matches the JS module (images.ts).
+    pub ids: PendingImageIds,
+    /// Inline `[Image #N]` ranges inside the draft (image-tags.ts).
+    pub refs: Vec<ImageRefRange>,
+    /// Server-parked big pastes (their ids are what the next body carries).
+    pub pastes: Vec<ParkedPaste>,
+    /// An oversized paste the user has not yet decided to inline or park as a file.
+    pub pending_paste: Option<String>,
+    /// Inline chip ranges when the user keeps a long paste as text rather than parking it.
+    pub paste_ranges: Vec<PasteRange>,
+    /// The last attempt; `Some` only from a failed send, so its retry can reuse the key. Discarded on success.
+    pub attempt: Option<Attempt>,
+    /// True while the HTTP call is in flight: Send shows a spinner and typing is still accepted.
+    pub sending: bool,
+    /// The most recent attachment/paste error, shown under the input (web's `imageError`).
+    pub error: Option<String>,
+    /// The sheet that shows an attached image enlarged (`viewing` in Composer.tsx).
+    pub viewing: Option<usize>,
+    /// True while a drop is over the composer: draws the dashed frame and the drop hint.
+    pub dragging: bool,
+    pub drag_hint: String,
+}
+
+/// What the user asked the harness to do with this prompt, mirroring `SendMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendMode {
+    Normal,
+    Steer,
+    FollowUp,
+    StopAndSend,
+}
+
+impl SendMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Steer => "steer",
+            Self::FollowUp => "followUp",
+            Self::StopAndSend => "stopAndSend",
+        }
+    }
+}
+
+/// How the mode segments beside Send look while a run is going (Composer.tsx:1476-1494).
+pub fn segments_available(supports_steer: bool, supports_follow_up: bool, running: bool) -> (bool, bool) {
+    (running && supports_steer, running && supports_follow_up)
+}
+
+/// True when the draft alone may not be sent but image-only content may (web: `imageOnlyText`).
+/// Mirrors `proseAt(imageRefs).trim()`: the visible prose is the draft with `[Image #N]` tokens removed.
+pub fn image_only_text(draft: &str, refs: &[ImageRefRange]) -> String {
+    let mut out = String::new();
+    let mut from = 0_i64;
+    // Ranges come from normalize_image_tags: already ordered and non-overlapping.
+    for r in refs {
+        let start = r.start.max(from);
+        if start > from {
+            push_slice(&mut out, draft, from, start);
+        }
+        from = r.start + r.length;
+    }
+    push_slice(&mut out, draft, from, awui_view::strings::utf16_len(draft) as i64);
+    out.trim().to_string()
+}
+
+fn push_slice(out: &mut String, text: &str, from: i64, to: i64) {
+    if to <= from { return; }
+    let (from, to) = (from.max(0) as usize, to.max(0) as usize);
+    out.push_str(&awui_view::strings::utf16_slice(text, from, to));
+}
+
+/// Pick a fresh idempotency key, or keep the prior one when nothing differs. Returns the key to send.
+pub fn attempt_key(previous: Option<&Attempt>, text: &str, mode: SendMode, images: &[PendingImage], attachments: &[String], compact_first: bool, fresh: &str) -> String {
+    let image_ids: Vec<f64> = images.iter().map(|p| p.id).collect();
+    match previous {
+        Some(a) if a.text == text && a.mode == mode && a.image_ids == image_ids && a.attachments == *attachments && a.compact_first == compact_first => a.key.clone(),
+        _ => fresh.to_string(),
+    }
+}
+
+/// Trim large data out of a prepared image so what crosses the wire is exactly {mimeType, data}.
+pub fn outgoing(images: &[PendingImage]) -> Vec<awui_api::endpoints::OutgoingImage> {
+    images.iter().map(|p| awui_api::endpoints::OutgoingImage { mime_type: p.mime_type.as_str().to_string(), data: p.data.clone() }).collect()
+}
+
+pub fn attachments_of(pastes: &[ParkedPaste]) -> Vec<String> {
+    pastes.iter().map(|p| p.id.clone()).collect()
+}
+
+/// `Session::send_with` body for this send, borrowing the staged images and attachments.
+pub fn body_for<'a>(text: &'a str, mode: SendMode, images: &'a [awui_api::endpoints::OutgoingImage], attachments: &'a [String], compact_first: bool) -> awui_api::endpoints::SendBody<'a> {
+    awui_api::endpoints::SendBody { text, mode: mode.as_str(), images, attachments, compact_first }
+}
+
+/// Build a pending image from raw bytes we loaded from disk or the clipboard PNG. Returns the
+/// client-side error string for the same rejections the web `prepareImage` performs (images.ts):
+/// wrong type and over the byte cap. PNG and JPEG pass through when they fit; anything larger or
+/// another type is rejected rather than silently transcoded (no canvas in the native host).
+pub fn prepare_image(mime: &str, bytes: &[u8], width: Option<f64>, height: Option<f64>, ids: &mut PendingImageIds) -> Result<PendingImage, String> {
+    let mime_type = match mime {
+        "image/png" => ImageMimeType::Png,
+        "image/jpeg" | "image/jpg" => ImageMimeType::Jpeg,
+        "image/gif" => ImageMimeType::Gif,
+        "image/webp" => ImageMimeType::Webp,
+        other => return Err(format!("Images must be PNG, JPEG, GIF, or WebP ({other} is not)")),
+    };
+    if bytes.len() as u64 > awui_view::images::MAX_IMAGE_BYTES {
+        return Err("That image is larger than 5 MB".into());
+    }
+    let data = base64(bytes);
+    let id = ids.take();
+    Ok(PendingImage { id, mime_type, data, width, height })
+}
+
+/// Read PNG dimensions from the IHDR without a decoder dependency: width and height are the two
+/// big-endian u32s at offsets 16 and 20.
+pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" { return None; }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    Some((w, h))
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Drop the staged images/attachments on success, matching the web's clear-on-send.
+pub fn clear_after_send(s: &mut ComposerSend) {
+    s.images.clear();
+    s.refs.clear();
+    s.pastes.clear();
+    s.paste_ranges.clear();
+    s.pending_paste = None;
+    s.error = None;
+    s.attempt = None;
+}
+
+/// A freshly generated idempotency key: eight random-looking hex pairs derived from the clock plus a
+/// process counter, enough uniqueness for the server's ten-minute in-memory dedupe (idempotency.ts).
+pub fn new_key() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("rune-{:016x}{:08x}", nanos ^ (n << 17), (n * 2654435761) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_image_tokens_leaves_real_prose() {
+        // The web `proseAt(refs).trim()` only removes the tags, leaving the spaces around them —
+        // sendability is judged by that string, not the raw draft. Match that exactly.
+        let text = "look [Image #1] now";
+        let refs = vec![ImageRefRange { id: 1, start: 5, length: 10 }];
+        assert_eq!(image_only_text(text, &refs), "look  now");
+        let blank = image_only_text("[Image #1]", &[ImageRefRange { id: 1, start: 0, length: 10 }]);
+        assert_eq!(blank, "");
+    }
+
+    #[test]
+    fn attempt_keys_reused_only_when_everything_matches() {
+        let prior = Attempt { key: "k1".into(), text: "hi".into(), mode: SendMode::Normal, image_ids: vec![], attachments: vec![], compact_first: false };
+        // Same text/mode → same key.
+        assert_eq!(attempt_key(Some(&prior), "hi", SendMode::Normal, &[], &[], false, "fresh"), "k1");
+        // Different mode → new key.
+        assert_eq!(attempt_key(Some(&prior), "hi", SendMode::Steer, &[], &[], false, "fresh"), "fresh");
+        // Different text → new key.
+        assert_eq!(attempt_key(Some(&prior), "hi!", SendMode::Normal, &[], &[], false, "fresh"), "fresh");
+        // No prior → always fresh.
+        assert_eq!(attempt_key(None, "hi", SendMode::Normal, &[], &[], false, "fresh"), "fresh");
+    }
+
+    #[test]
+    fn base64_matches_rfc4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn png_ihdr_reads_dimensions() {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 13]); // IHDR length
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        assert_eq!(png_dimensions(&png), Some((640, 480)));
+    }
+
+    #[test]
+    fn prepare_image_rejects_oversize_and_unknown_types() {
+        let mut ids = PendingImageIds::new();
+        let big = vec![0u8; (awui_view::images::MAX_IMAGE_BYTES + 1) as usize];
+        assert!(prepare_image("image/png", &big, None, None, &mut ids).is_err());
+        assert!(prepare_image("image/tiff", b"x", None, None, &mut ids).is_err());
+        let ok = prepare_image("image/png", b"smol", Some(2.0), Some(2.0), &mut ids).expect("small png");
+        assert_eq!(ok.id, 1.0);
+    }
+}

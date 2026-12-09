@@ -5,6 +5,9 @@
 
 pub use awui_view::{fold, model, session};
 mod chat_ui;
+mod composer_images;
+mod composer_keys;
+mod composer_send;
 mod composer_ui;
 mod picker_ui;
 mod queue_ui;
@@ -237,6 +240,12 @@ struct State {
     base: Option<String>,
     open_row: Option<usize>,
     draft: TextEdit,
+    /// The composer's staged attachments, send mode helpers, and last-attempt bookkeeping (`composer_send.rs`).
+    composer: composer_send::ComposerSend,
+    /// ↑/↓ prompt-recall state (`awui-view::prompt_history`), and whether the composer is open for list continuation.
+    recall: Option<awui_view::prompt_history::Recall>,
+    /// A fixture-only hint that the in-flight run can be steered/followed-up (a real session answers from its record).
+    fixture_steer: bool,
     /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
     player: feed::Player,
     /// The tool card's body is open.
@@ -464,6 +473,9 @@ impl State {
             base: None,
             open_row: None,
             draft,
+            composer: Default::default(),
+            recall: None,
+            fixture_steer: false,
             player: feed::Player::new(),
             card_open: false,
             tool_open: false,
@@ -1501,6 +1513,96 @@ impl State {
                 }
             }
             None => self.working = false,
+        }
+    }
+
+    /// Whether the harness can take a steer / follow-up mid-run (its declared capabilities).
+    /// A fixture without a live session can declare its own for the composer-modes still.
+    pub(crate) fn supports_steer(&self) -> bool {
+        match self.session.as_ref() {
+            Some(s) => s.capability("supportsSteer"),
+            None => self.fixture_steer,
+        }
+    }
+
+    pub(crate) fn supports_follow_up(&self) -> bool {
+        match self.session.as_ref() {
+            Some(s) => s.capability("supportsFollowUp"),
+            None => self.fixture_steer,
+        }
+    }
+
+    /// Send the draft with the given mode. Driven by the three buttons (and Enter, which is Normal
+    /// or Steer on the image-only path, mirroring `Composer.tsx:781`).
+    pub(crate) fn send_mode(&mut self, mode: crate::composer_send::SendMode, tx: &mut rune::Tx) {
+        if self.composer.sending { return; }
+        let (steer, follow_up) = (self.supports_steer(), self.supports_follow_up());
+        // Refuse the modes the harness cannot take before any HTTP call, with the server's wording.
+        if matches!(mode, crate::composer_send::SendMode::Steer) && !steer {
+            let now = self.now;
+            self.toasts.push("send-unsupported", "This harness cannot steer", toasts::Kind::Danger, now);
+            return;
+        }
+        if matches!(mode, crate::composer_send::SendMode::FollowUp) && !follow_up {
+            let now = self.now;
+            self.toasts.push("send-unsupported", "This harness has no follow-up queue", toasts::Kind::Danger, now);
+            return;
+        }
+        // The web's submit: only the visible prose decides the prompt; image tokens aren't content.
+        let value = crate::composer_send::image_only_text(&self.draft.text, &self.composer.refs);
+        // But the text the server receives is the draft verbatim (with its `[Image #N]` placeholders).
+        let raw = self.draft.text.trim().to_string();
+        if value.is_empty() || self.draft.text.len() > crate::composer_send::MAX_MESSAGE_CHARS {
+            return;
+        }
+        // /side stays a special-case chat command, handled by ui::send. The mode segments never
+        // trigger it (they are about the in-flight run only).
+        if matches!(mode, crate::composer_send::SendMode::Normal)
+            && awui_view::chat_actions::side_command(&raw).is_some()
+        {
+            crate::ui::send(self, tx);
+            return;
+        }
+        let (images, attachments, compact_first) = (
+            crate::composer_send::outgoing(&self.composer.images),
+            crate::composer_send::attachments_of(&self.composer.pastes),
+            false,
+        );
+        let key = crate::composer_send::attempt_key(self.composer.attempt.as_ref(), &raw, mode, &self.composer.images, &attachments, compact_first, &crate::composer_send::new_key());
+        self.composer.attempt = Some(crate::composer_send::Attempt { key: key.clone(), text: raw.clone(), mode, image_ids: self.composer.images.iter().map(|p| p.id).collect(), attachments: attachments.clone(), compact_first });
+        self.composer.sending = true;
+        self.composer.error = None;
+        self.recall = None;
+        let body = crate::composer_send::body_for(&raw, mode, &images, &attachments, compact_first);
+        // One small blocking POST on the UI thread, as the existing `Session::send` does; a refusal
+        // puts the draft back so nothing is lost.
+        let result = match &self.session {
+            Some(session) => session.send_with(&body, Some(&key)),
+            None => {
+                // The demo transcript just appends the prompt; the fake player answers it.
+                crate::feed::push_capped(&mut self.messages, crate::feed::Message::prompt(&raw));
+                self.player.stream = None;
+                self.player.next_turn_at = self.now + crate::feed::TURN_GAP_SECONDS;
+                tx.request_poll();
+                Ok(())
+            }
+        };
+        self.composer.sending = false;
+        match result {
+            Ok(()) => {
+                self.draft = TextEdit::new("");
+                self.draft.focused = true;
+                crate::composer_send::clear_after_send(&mut self.composer);
+            }
+            Err(error) => {
+                // Web's submit failure restores the draft but keeps whatever the user typed in flight.
+                if self.draft.text.trim().is_empty() {
+                    self.draft = TextEdit::new(&raw);
+                    self.draft.focused = true;
+                }
+                let now = self.now;
+                self.toasts.push("send-failed", &format!("Could not send: {error}"), toasts::Kind::Danger, now);
+            }
         }
     }
 
@@ -2638,6 +2740,13 @@ fn scene_target(s: &mut State) {
 
 fn setup(_s: &mut State, _waker: Waker) {}
 
+/// A tiny PNG the demo scenes use for composer image chips: the bytes don't need to decode for the
+/// chips to render, only to satisfy the protocol's sniff on a live send (an 8×8 red PNG here).
+fn make_demo_image(id: f64) -> awui_view::images::PendingImage {
+    const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR4nGP8z8DwnwEKmBgYGJ4BACTUA/9rVnpxAAAAAElFTkSuQmCC";
+    awui_view::images::PendingImage { id, mime_type: awui_view::images::ImageMimeType::Png, data: RED_PNG_B64.to_string(), width: Some(8.0), height: Some(8.0) }
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     // `AWUI_SPIKE_DEBUG=1` prints what the view was handed, once: the only way to tell a
     // live row from a seeded one in a headless tree, and how the `--live` transcript was
@@ -2803,6 +2912,49 @@ fn main() {
             ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),
             ("rec-testrun", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")))),
             ("rec-todo", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/todo.json")))),
+            ("composer-modes", |s| {
+                // A live-looking chat mid-run with two staged images: Steer and Follow-up appear
+                // enabled when the harness declares them, as the web's segments are.
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.working = true;
+                s.fixture_steer = true;
+                s.composer.images.push(make_demo_image(1.0));
+                s.composer.images.push(make_demo_image(2.0));
+                s.draft = rune::TextEdit::new("one more commit and we are done [Image #1] and [Image #2]");
+                s.draft.focused = true;
+                s.composer.refs = vec![awui_view::draft_chips::ImageRefRange { id: 1, start: 38, length: 10 }, awui_view::draft_chips::ImageRefRange { id: 2, start: 53, length: 10 }];
+            }),
+            ("composer-images", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.composer.images.push(make_demo_image(1.0));
+                s.composer.images.push(make_demo_image(2.0));
+                s.composer.images.push(make_demo_image(3.0));
+                s.draft = rune::TextEdit::new("compare [Image #1] with [Image #2] then [Image #3]");
+                s.draft.focused = true;
+                s.composer.refs = vec![awui_view::draft_chips::ImageRefRange { id: 1, start: 8, length: 10 }, awui_view::draft_chips::ImageRefRange { id: 2, start: 24, length: 10 }, awui_view::draft_chips::ImageRefRange { id: 3, start: 41, length: 10 }];
+            }),
+            ("composer-paste", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                let blob = (1..=42).map(|i| format!("row {i}: some server log line mentioning port 4783 and a stack frame\n")).collect::<String>();
+                s.composer.pending_paste = Some(blob);
+                s.composer.pastes.push(crate::composer_send::ParkedPaste { id: "paste_prev".into(), path: "/tmp/paste-prev.txt".into(), bytes: 812, lines: 18 });
+                s.draft = rune::TextEdit::new("here is the log tail");
+                s.draft.focused = true;
+            }),
+            ("composer-history", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                // Recall prior prompts on this chat: the field shows the newest one back from ↑,
+                // with the caret at the end and Steer/Follow-up hidden because nothing is running.
+                let user_prompts: Vec<String> = s.chat_items.iter().filter_map(|item| match item {
+                    awui_view::turns::ChatItem::User(u) => Some(u.text.trim().to_string()),
+                    _ => None,
+                }).filter(|t| !t.is_empty()).collect();
+                if let Some(text) = user_prompts.last() {
+                    s.draft = rune::TextEdit::new(text);
+                    s.draft.focused = true;
+                    s.recall = Some(awui_view::prompt_history::Recall { index: 0, text: text.clone() });
+                }
+            }),
             ("more", |s| s.more_open = true),
             ("more-narrow", |s| {
                 s.load_fixture("showcase");

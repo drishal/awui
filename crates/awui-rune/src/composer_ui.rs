@@ -53,6 +53,9 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(hint) = cold_card(s) {
         dock = dock.child(hint).child(el().h(6.0));
     }
+    if let Some(offer) = crate::composer_images::pending_paste_offer(s) {
+        dock = dock.child(offer).child(el().h(6.0));
+    }
     // In the panel, the stack and its hide chip leave the dock: the panel's slot draws the cards.
     let in_panel = status_in_panel(s);
     let chip = status_count(s).filter(|_| !in_panel).map(|count| status_chip(s, count));
@@ -545,7 +548,13 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .width(None)
         .placeholder(if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
         .on_edit(|s: &mut State| &mut s.draft)
-        .on_submit(|s: &mut State, tx: &mut rune::Tx| ui::send(s, tx))
+        .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| crate::composer_keys::composer_key(s, ev, tx))
+        .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _tx: &mut rune::Tx| {
+            // Consumed when an image attached or the big-paste offer took the blob; otherwise the
+            // editor inserts the text as usual.
+            crate::composer_images::handle_paste(s, content)
+        })
         .build(&s.kit)
         .key("composer-input");
 
@@ -555,12 +564,12 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     // permission as its shield alone and drops the context figure; 3 drops the branch, 4 drops the attach button and shortens the model name. The chips and Send never go
     let tier = tier_for(ui::chat_width());
     if tier <= 3 {
-        bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t));
+        bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t).on_press_tx(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
     }
+    // The screenshot capture is not wired on the native host yet, so its button stays hidden rather than
+    // inert (the parity audit's rule: no Attach affordance that nothing answers).
     if tier == 0 {
-        bar = bar
-            .child(ui::icon_button("screen", icons::SCREEN, "Attach a screenshot", t.muted, t))
-            .child(ui::icon_button("stash", icons::DOWNLOAD, "Stash this draft", t.muted, t));
+        bar = bar.child(ui::icon_button("stash", icons::DOWNLOAD, "Stash this draft", t.muted, t));
     }
     bar = bar.child(el().w(8.0)).child(chip_group(s, tier)).child(el().w(6.0)).child(permission_pill(s, tier >= 2));
     if tier <= 2 {
@@ -573,11 +582,20 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         if let Some(context) = context_figure(s) { bar = bar.child(context); }
     }
     if s.working {
-        bar = bar
-            .child(el().w(10.0))
-            .child(segment(t, "steer", "Steer"))
-            .child(segment(t, "followup", "Follow-up"))
-            .child(el().w(8.0));
+        let steer = s.supports_steer();
+        let follow = s.supports_follow_up();
+        if steer {
+            bar = bar
+                .child(el().w(10.0))
+                .child(segment(t, "steer", "Steer", true).on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Steer, tx)));
+        }
+        if follow {
+            let pad = if steer { 0.0 } else { 10.0 };
+            bar = bar
+                .child(el().w(pad))
+                .child(segment(t, "followup", "Follow-up", true).on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::FollowUp, tx)));
+        }
+        bar = bar.child(el().w(8.0));
     } else {
         bar = bar.child(el().w(10.0));
     }
@@ -587,7 +605,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     layer.push(actions);
     let menu_anchor = crate::menus_ui::menus(s, layer);
 
-    col()
+    let mut card = col()
         .key("composer-card")
         .w_full()
         .max_w(CHAT_COL)
@@ -600,6 +618,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .backdrop_blur(sigma)
         .border(1.0, t.hairline())
         .shadow(10.0, 30.0, t.bg.alpha(0.5))
+        // The composer accepts OS drops of image files (image chips) and other paths (@references).
+        .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| crate::composer_images::drop_files(s, paths))
+        .on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside)
         .child(field)
         .child(if crate::context_details::data(s).is_none() {
             // The web keeps a large draft's estimate when no harness can supply a percentage.
@@ -608,7 +629,14 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .child(bar)
         .child(menu_anchor)
         .matched("start-card")
-        .matched_motion(theme::SPRING_ANIM)
+        .matched_motion(theme::SPRING_ANIM);
+    if let Some(chips) = crate::composer_images::composer_chips(s) {
+        card = card.child(chips);
+    }
+    if let Some(error) = crate::composer_images::error_line(s) {
+        card = card.child(error);
+    }
+    card
 }
 
 /// How much of the composer's bar fits at a chat-column width, from the measured sizes of its parts (the chip group is about
@@ -724,20 +752,21 @@ fn permission_pill(s: &State, compact: bool) -> El {
         .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
 }
 
-/// Steer / Follow-up: the two ways to speak while a run is going, outlined and joined.
-fn segment(t: &Theme, key: &str, label: &str) -> El {
+/// Steer / Follow-up: the two ways to speak while a run is going, outlined and joined. Inert when the
+/// harness has no such capability; otherwise an honest button.
+fn segment(t: &Theme, key: &str, label: &str, enabled: bool) -> El {
     row()
         .key(format!("seg-{key}"))
         .role("button")
         .label(label.to_string())
-        .focusable(true)
+        .focusable(enabled)
         .h(32.0)
         .px(12.0)
         .radius(8.0)
         .center_y()
-        .border(1.0, t.hairline_strong())
-        .hover(t.hover())
-        .child(text(label.to_string()).font(theme::label()).color(t.text_2))
+        .border(1.0, if enabled { t.hairline_strong() } else { t.hairline() })
+        .hover(if enabled { t.hover() } else { t.card() })
+        .child(text(label.to_string()).font(theme::label()).color(if enabled { t.text_2 } else { t.muted }))
 }
 
 /// The context figure: a small ring that fills, and its share beside it.
@@ -784,7 +813,7 @@ fn send_button(s: &State) -> El {
     } else {
         let b = btn
             .fill(t.accent)
-            .on_press_tx(|s: &mut State, tx: &mut rune::Tx| ui::send(s, tx))
+            .on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
             .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
         crate::ripple::on(b, "composer-send", 20.0, t.accent_fg, 0.30)
     }
