@@ -1648,7 +1648,7 @@ export function Sidebar(props: {
   // the chip's counts agree with the rows.
   const unhidden = useMemo(
     () => applyHidden(props.overview, hide, hideCtx),
-    [props.overview.sessions, hide, now, props.activeSessionId, props.activeChatId],
+    [props.overview.sessions, props.overview.orders, hide, now, props.activeSessionId, props.activeChatId],
   );
   // Every badge reads the projects' icons from one store (project-icons.ts); the session list is where they arrive.
   useLayoutEffect(() => feedProjectIcons(props.overview.icons), [props.overview.icons]);
@@ -1656,7 +1656,8 @@ export function Sidebar(props: {
   const filtered = useMemo(() => {
     const selected = applyQuick(unhidden, quick, now, isWorking);
     return { ...selected, sessions: placementRows(selected.sessions) };
-  }, [filteredKey, unhidden.workspaces, unhidden.checkouts, unhidden.orders, props.workspace?.id, props.harnessId, now]);
+  }, [filteredKey, unhidden.workspaces, unhidden.checkouts, unhidden.orders, props.workspace?.id, props.harnessId, props.overview.orders, now]);
+  // Cached placement drives only order and membership. Restore the live row for content, marks and hover.
   const placement = filtered;
   const overview = useMemo(() => {
     const latest = new Map(unhidden.sessions.map((row) => [row.id, row]));
@@ -1735,7 +1736,7 @@ export function Sidebar(props: {
     if (!focusId) return null;
     const order = props.harnessId ? overview.orders?.[`${props.harnessId}:${focusId}`] : undefined;
     return focusProject(placement, focusId, { ...groupOptions, ...(order ? { order } : {}) });
-  }, [placement, focusId, props.query, props.harnessId, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now]);
+  }, [placement, focusId, props.query, props.harnessId, overview.orders, showArchived, showSettled, showSnoozed, props.activeSessionId, props.activeChatId, now]);
   // Cached placement drives only order and membership. Restore the live row for content, marks and hover.
   const rowsById = useMemo(() => new Map(overview.sessions.map((session) => [session.id, session])), [overview.sessions]);
   const currentRows = (rows: readonly ProjectSession[]) => rows.map((row) => rowsById.get(row.id) ?? row);

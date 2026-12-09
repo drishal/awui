@@ -100,8 +100,9 @@ export function useSessions({ boot, workspace, chat }: { boot: Bootstrap | null;
     }));
   }, []);
 
-  /** Show a hand-made order at once; the server keeps it for every device. */
+  /** Show a hand-made order at once; an in-flight older read must not remove it. */
   const orderSessions = useCallback((key: string, ids: string[]) => {
+    sessionsRequest.current += 1;
     setOverview((o) => ({ ...o, orders: { ...o.orders, [key]: ids } }));
   }, []);
 
