@@ -311,10 +311,16 @@ pub struct Turn {
 /// What a request asks of the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestKind {
-    /// A plain approval: Deny and Approve.
+    /// A plain approval: Deny and Approve, with an optional denial note.
     Approval,
     /// A question with choices.
     Question { choices: Vec<String> },
+    /// A one-line text answer (`input`). A secret one masks the field and never starts from the prefill.
+    Text { secret: bool },
+    /// A multi-line answer (`editor`), 8 rows as the web draws it.
+    Editor,
+    /// A whole structured form (`form`), answered by controls rather than choice buttons.
+    Form,
 }
 
 /// A request waiting on the person: the card above the composer.
@@ -330,6 +336,10 @@ pub struct Request {
     pub waited: u32,
     /// A question's option descriptions (`optionDetails`), aligned with its choices by index; empty when it sent none.
     pub details: Vec<String>,
+    /// An input field's prefill (never a secret's; the web never fills a masked answer back).
+    pub prefill: String,
+    /// An input field's placeholder.
+    pub placeholder: String,
 }
 
 /// The status a header or a row shows for a chat.

@@ -5,6 +5,7 @@
 
 pub use awui_view::{fold, model, session};
 mod chat_ui;
+mod request_ui;
 mod composer_images;
 mod composer_keys;
 mod composer_send;
@@ -221,6 +222,11 @@ struct State {
     /// This device's own choices ("Don't ask again"), kept beside the client rather than in the server's config.
     prefs: prefs::Prefs,
     requests: Vec<Request>,
+    /// Typed answers, denial notes and form controls, scoped per request id (`request_ui`): a different
+    /// request never inherits another's text, and a secret never leaves the in-memory field.
+    request_drafts: request_ui::Drafts,
+    /// Form fetches in flight, keyed by request id; one thread each, the reply folded in `poll`.
+    form_rx: std::collections::HashMap<String, std::sync::mpsc::Receiver<request_ui::FormSource>>,
     /// Which folds are open, by key: a process card, a call, a thought.
     open: std::collections::HashSet<String>,
     /// Prompts waiting for the run to settle, in the order they will be sent.
@@ -497,6 +503,8 @@ impl State {
             continue_at: None,
             prefs: prefs::Prefs::load(),
             requests: Vec::new(),
+            request_drafts: request_ui::Drafts::default(),
+            form_rx: std::collections::HashMap::new(),
             open: std::collections::HashSet::new(),
             queued: Vec::new(),
             queue: Default::default(),
@@ -1289,6 +1297,99 @@ impl State {
                 }
             }
             None => self.requests.retain(|r| r.id != id),
+        }
+    }
+
+    /// The card's folded last moment, worded exactly as the web's `foldRequest`: Denied/Dismissed/Submitted/Chose.
+    /// Only generic outcome words survive; an answer's text, and a secret's value above all, never enters it.
+    fn fold_answer(&mut self, request: &model::Request, answer: session::Answer) {
+        let kind = match &request.kind {
+            model::RequestKind::Approval => "confirm",
+            model::RequestKind::Question { .. } => "select",
+            model::RequestKind::Text { .. } => "input",
+            model::RequestKind::Editor => "editor",
+            model::RequestKind::Form => "form",
+        };
+        let request = awui_view::turns::InteractionRequest { id: request.id.clone(), kind: kind.into(), title: request.title.clone(), options: None, extra: Default::default() };
+        let wire = match answer {
+            session::Answer::Approve => awui_view::approval_fold::InteractionAnswer::Confirm { confirmed: true },
+            session::Answer::Deny => awui_view::approval_fold::InteractionAnswer::Confirm { confirmed: false },
+            session::Answer::DenyWithReason(_) => awui_view::approval_fold::InteractionAnswer::Confirm { confirmed: false },
+            session::Answer::Choice(value) => awui_view::approval_fold::InteractionAnswer::Select { value },
+            session::Answer::Input(value) => awui_view::approval_fold::InteractionAnswer::Input { value },
+            session::Answer::Editor(value) => awui_view::approval_fold::InteractionAnswer::Editor { value },
+            session::Answer::Form(data) => awui_view::approval_fold::InteractionAnswer::Form { data },
+            session::Answer::Cancel => awui_view::approval_fold::InteractionAnswer::Cancel,
+        };
+        let folded = awui_view::approval_fold::fold_request(&request, &wire);
+        self.request_drafts.folded = Some((folded, self.now));
+    }
+
+    /// Fold by the pending request's id without borrowing it while mutably answering.
+    fn fold_answer_with(&mut self, id: &str, answer: session::Answer) {
+        if let Some(request) = self.requests.iter().find(|r| r.id == id).cloned() {
+            self.fold_answer(&request, answer);
+        }
+    }
+
+    /// Stop the run a waiting request is part of (`ApprovalStack`'s third choice). Only the server settles it:
+    /// the request card leaves when the stream says so, never because a button was pressed.
+    fn stop_request_run(&mut self, _id: &str) {
+        self.stop_run();
+    }
+
+    /// A form request's document is fetched once per id, on a worker thread; the reply parsed by the
+    /// shared `interaction_form` reader. Fixture menus use the fake harness's own form HTML so scenes
+    /// draw the identical controls a live `formquestion` raises.
+    fn load_form(&mut self, id: &str) {
+        if self.request_drafts.form_source.contains_key(id) || self.form_rx.contains_key(id) {
+            return;
+        }
+        let live = self.session.as_ref().map(|session| (session.base.clone(), session.chat_id.clone()));
+        let (tx, rx) = std::sync::mpsc::channel::<request_ui::FormSource>();
+        self.form_rx.insert(id.to_string(), rx);
+        self.request_drafts.form_source.insert(id.to_string(), request_ui::FormSource::Loading);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            let source = match live {
+                Some((base, chat_id)) => match awui_client::Client::new(base.as_str()) {
+                    Ok(client) => match client.form_document(&chat_id, &id) {
+                        Ok(html) => request_ui::FormSource::Ready(awui_view::interaction_form::parse_native_form(&html)),
+                        Err(error) => request_ui::FormSource::Unavailable(error.to_string()),
+                    },
+                    Err(error) => request_ui::FormSource::Unavailable(error.to_string()),
+                },
+                None => request_ui::FormSource::Ready(awui_view::interaction_form::parse_native_form(crate::fixture::FAKE_FORM_HTML)),
+            };
+            let _ = tx.send(source);
+        });
+    }
+
+    /// Seed answer fields for the current pending list, and fetch any form the card needs, once each.
+    fn request_data(&mut self) {
+        let now = self.now;
+        let pending = self.requests.clone();
+        self.request_drafts.retain(&pending, now);
+        for r in &pending {
+            if matches!(r.kind, model::RequestKind::Form) {
+                self.load_form(&r.id);
+                continue;
+            }
+            if matches!(r.kind, model::RequestKind::Text { .. } | model::RequestKind::Editor) {
+                let secret = matches!(r.kind, model::RequestKind::Text { secret: true });
+                self.request_drafts.answers.entry(r.id.clone()).or_insert_with(|| {
+                    let mut edit = rune::TextEdit::new(r.prefill.as_str());
+                    if secret { edit = edit.secure(); }
+                    edit.focused = true;
+                    edit
+                });
+            }
+        }
+        // The form answer arrives from its own channel; a stale id is dropped with its request.
+        let ready: Vec<(String, request_ui::FormSource)> = self.form_rx.iter_mut().filter_map(|(id, rx)| rx.try_recv().ok().map(|reply| (id.clone(), reply))).collect();
+        for (id, source) in ready {
+            self.form_rx.remove(&id);
+            self.request_drafts.form_source.insert(id, source);
         }
     }
 
@@ -2134,6 +2235,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.folder_rx = None;
         for reply in folders { changed |= workspace_ui::receive(s, reply); }
     } else if s.folder_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
+    s.request_data();
+    if !s.form_rx.is_empty() || s.request_drafts.folded.is_some() { tx.wake_after(Duration::from_millis(50)); changed = true; }
     // The picker's two background answers: a saved model-prefs map replaces the local one, and only
     // the newest refresh seq may settle its spinner (a late reply after a newer click is dropped).
     if let Some(rx) = &s.prefs_rx {
@@ -3229,6 +3333,37 @@ fn main() {
             ("ask", |s| {
                 s.load_fixture("ask");
             }),
+            // Every human answer: the masked secret, the optional denial note, the native form,
+            // an answered card's folded line, and Stop wired to the run. The theatre piece is the
+            // state each scene leaves behind, not a screenshot-only arrangement.
+            ("secret-question", |s| {
+                s.load_fixture("ask");
+                let secret = fixture::secret_request();
+                s.request_drafts.answers.insert(secret.id.clone(), rune::TextEdit::new("hunter2-not-real").secure());
+                s.requests = vec![secret];
+                s.request_data();
+            }),
+            ("denial-reason", |s| {
+                s.load_fixture("ask");
+                let first = s.requests[0].id.clone();
+                s.request_drafts.reason_open.insert(first.clone());
+                s.request_drafts.reasons.insert(first, rune::TextEdit::new("The project rule is to read files through the file viewer."));
+            }),
+            ("form-question", |s| {
+                s.load_fixture("quiz");
+                s.requests = vec![fixture::form_request()];
+                s.request_data();
+            }),
+            ("request-folded", |s| {
+                s.load_fixture("ask");
+                let request = s.requests[0].clone();
+                s.fold_answer(&request, session::Answer::Deny);
+                s.requests.clear();
+            }),
+            ("request-stop", |s| {
+                s.load_fixture("ask");
+                s.working = true;
+            }),
             ("quiz", |s| {
                 s.load_fixture("quiz");
             }),
@@ -3355,6 +3490,8 @@ fn main() {
                     subject: "The fake agent wants to read README.md".into(),
                     waited: 2,
                     details: Vec::new(),
+                    prefill: String::new(),
+                    placeholder: String::new(),
                 });
                 s.ctx_open = true;
             }),

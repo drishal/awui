@@ -121,6 +121,12 @@ pub fn answer_request_with(chat_id: &str, request_id: &str, answer: &Interaction
     };
     Req::json(Method::Post, format!("/api/chats/{}/requests/{}", path_segment(chat_id), path_segment(request_id)), &body)
 }
+
+/// The HTML a `form` request is answered with (the server's own `chat_form_document`): a native client
+/// parses its controls with `awui_view::interaction_form::parse_native_form`, never sandboxing a DOM.
+pub fn form_document(chat_id: &str, request_id: &str) -> Req {
+    Req::get(format!("/api/chats/{}/requests/{}/form", path_segment(chat_id), path_segment(request_id)))
+}
 pub fn patch_config(chat_id: &str, patch: &Value) -> Result<Req, ApiError> {
     Req::json(Method::Patch, format!("/api/chats/{}/config", path_segment(chat_id)), patch)
 }

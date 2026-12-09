@@ -941,6 +941,14 @@ impl Client {
         }
     }
 
+    /// One form request's HTML document, for the native controls in `awui_view::interaction_form`.
+    /// Bounded like every other body; a form that is no longer waiting is the server's own error words.
+    pub fn form_document(&self, chat_id: &str, request_id: &str) -> Result<String, ClientError> {
+        let (status, body) = read_response(self.execute(api::endpoints::form_document(chat_id, request_id), None)?)?;
+        if !(200..300).contains(&status) { return Err(api::server_error(status, &body)); }
+        String::from_utf8(body).map_err(|_| ClientError::Decode("the form document was not UTF-8".into()))
+    }
+
     /// A receipt derives from the complete request, so a retry cannot repeat another body or route.
     pub fn idempotency_key(&self, method: &str, route: &str, body: &Value) -> Result<String, ClientError> {
         let request_id = format!("{method} {route} {}", api::json_body(body)?);

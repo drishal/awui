@@ -201,6 +201,12 @@ pub fn request_rows(request: &Request, width: usize) -> Vec<Vec<Cell>> {
         RequestKind::Question { choices } => for (index, choice) in choices.iter().enumerate() {
             rows.extend(wrap(&[span(&format!("{} · {}", index + 1, choice), Role::Accent)], width));
         },
+        // The terminal does not mask a secret inline: it names the answer the chat expects, and the
+        // Rune card or the web takes the typed value. No secret text ever reaches these rows.
+        RequestKind::Text { secret: true } => rows.push(vec![span("Answer with your secret (Rune card or web UI)", Role::Muted)]),
+        RequestKind::Text { secret: false } => rows.push(vec![span("Answer in the Rune card or web UI", Role::Muted)]),
+        RequestKind::Editor => rows.push(vec![span("Answer in the Rune editor card or web UI", Role::Muted)]),
+        RequestKind::Form => rows.push(vec![span("Answer the form in the Rune card or web UI", Role::Muted)]),
     }
     rows
 }

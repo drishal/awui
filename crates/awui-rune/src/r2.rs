@@ -149,13 +149,21 @@ impl State {
                 Ok(client) => match &request {
                     SideRequest::Send(text) => client.send_message(&chat_id, text).map_err(|error| error.to_string()),
                     SideRequest::Stop => client.stop(&chat_id).map_err(|error| error.to_string()),
-                    SideRequest::Approval { id, request, answer } => match answer {
-                        crate::session::Answer::Approve if request["kind"].as_str() == Some("confirm") => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Confirm { confirmed: true }).map_err(|error| error.to_string()),
-                        crate::session::Answer::Deny if request["kind"].as_str() == Some("confirm") => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Confirm { confirmed: false }).map_err(|error| error.to_string()),
-                        crate::session::Answer::Approve => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Select { value: "Approve".into() }).map_err(|error| error.to_string()),
-                        crate::session::Answer::Deny => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Select { value: "Deny".into() }).map_err(|error| error.to_string()),
-                        crate::session::Answer::Choice(value) => client.answer_request(&chat_id, id, &awui_api::InteractionAnswer::Select { value: value.clone() }).map_err(|error| error.to_string()),
-                    },
+                    SideRequest::Approval { id, request, answer } => {
+                        let wire: Result<awui_api::InteractionAnswer, String> = match answer {
+                            crate::session::Answer::Approve if request["kind"].as_str() == Some("confirm") => Ok(awui_api::InteractionAnswer::Confirm { confirmed: true }),
+                            crate::session::Answer::Deny if request["kind"].as_str() == Some("confirm") => Ok(awui_api::InteractionAnswer::Confirm { confirmed: false }),
+                            crate::session::Answer::Approve => Ok(awui_api::InteractionAnswer::Select { value: "Approve".into() }),
+                            crate::session::Answer::Deny => Ok(awui_api::InteractionAnswer::Select { value: "Deny".into() }),
+                            crate::session::Answer::Choice(value) => Ok(awui_api::InteractionAnswer::Select { value: value.clone() }),
+                            // A side chat dismisses what it cannot draw a field for: the main card owns typing.
+                            crate::session::Answer::Cancel | crate::session::Answer::DenyWithReason(_) | crate::session::Answer::Input(_) | crate::session::Answer::Editor(_) | crate::session::Answer::Form(_) => Ok(awui_api::InteractionAnswer::Cancel),
+                        };
+                        match wire {
+                            Ok(wire) => client.answer_request_with(&chat_id, id, &wire, match answer { crate::session::Answer::DenyWithReason(reason) => Some(reason.as_str()), _ => None }).map_err(|error| error.to_string()),
+                            Err(error) => Err(error),
+                        }
+                    }
                 },
                 Err(error) => Err(error.to_string()),
             })();

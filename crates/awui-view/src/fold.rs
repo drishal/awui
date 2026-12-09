@@ -801,14 +801,25 @@ fn pending_request(request: &Value) -> Request {
     let is_approval = kind == "confirm" || (kind == "select" && lowered.len() == 2 && lowered.contains(&"approve".to_string()) && lowered.contains(&"deny".to_string()));
     let choices = options;
     let details = request.get("optionDetails").and_then(Value::as_array).map(|list| list.iter().take(MAX_CHOICES).map(|detail| cut(detail.as_str().unwrap_or(""), 500)).collect()).unwrap_or_default();
+    let secret = request.get("secret").and_then(Value::as_bool).unwrap_or(false);
+    // A secret input never starts from the prefill: nothing the harness already saw is typed back into the mask.
+    let prefill = if secret { String::new() } else { request.get("prefill").and_then(Value::as_str).unwrap_or("").to_string() };
     Request {
         id: text_at(request, "id").to_string(),
-        kind: if is_approval { RequestKind::Approval } else { RequestKind::Question { choices } },
+        kind: match kind {
+            "input" => RequestKind::Text { secret },
+            "editor" => RequestKind::Editor,
+            "form" => RequestKind::Form,
+            _ if is_approval => RequestKind::Approval,
+            _ => RequestKind::Question { choices },
+        },
         title: request.get("title").and_then(Value::as_str).unwrap_or("Request").to_string(),
         detail: ["description", "detail"].iter().find_map(|key| request.get(*key).and_then(Value::as_str)).unwrap_or("").to_string(),
         subject: cut(subject(request), 1000),
         waited: request.get("waited").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32,
         details,
+        prefill,
+        placeholder: request.get("placeholder").and_then(Value::as_str).unwrap_or("").to_string(),
     }
 }
 
@@ -1059,6 +1070,23 @@ mod tests {
         assert_eq!(ask.turns[0].process.as_ref().unwrap().label, "Waiting for you");
         let select = fold(&json!({"items":[],"pending":[{"id":"yes-no","kind":"select","title":"Save?","options":["Approve","Deny"]}],"status":"idle","title":""}));
         assert_eq!(select.requests[0].kind, RequestKind::Approval);
+    }
+
+    #[test]
+    fn text_secret_editor_and_form_requests_fold_into_their_own_kinds() {
+        let secret = fold(&json!({"items":[],"pending":[{"id":"s","kind":"input","title":"Sudo password","message":"The fake agent wants to run sudo","secret":true,"prefill":"must-not-appear"}],"status":"running","title":""}));
+        assert_eq!(secret.requests[0].kind, RequestKind::Text { secret: true });
+        // A secret's prefill never starts in the field: the mask would confirm a value the harness asked for.
+        assert_eq!(secret.requests[0].prefill, "");
+        assert!(secret.requests[0].subject.contains("sudo"));
+        let plain = fold(&json!({"items":[],"pending":[{"id":"t","kind":"input","title":"Branch?","prefill":"release/rune","placeholder":"branch name","createdAt":1}],"status":"running","title":""}));
+        assert_eq!(plain.requests[0].kind, RequestKind::Text { secret: false });
+        assert_eq!(plain.requests[0].prefill, "release/rune");
+        assert_eq!(plain.requests[0].placeholder, "branch name");
+        let editor = fold(&json!({"items":[],"pending":[{"id":"e","kind":"editor","title":"Write the announcement"}],"status":"running","title":""}));
+        assert_eq!(editor.requests[0].kind, RequestKind::Editor);
+        let form = fold(&json!({"items":[],"pending":[{"id":"f","kind":"form","title":"Answer the form"}],"status":"running","title":""}));
+        assert_eq!(form.requests[0].kind, RequestKind::Form);
     }
 
     #[test]

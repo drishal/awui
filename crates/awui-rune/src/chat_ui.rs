@@ -878,7 +878,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
     let id = r.id.clone();
     // A question's "(1/2)" rides in the status line as a chip ("1 of 2"), off the question itself.
     let split = match r.kind {
-        RequestKind::Question { .. } => awui_view::questions::split_step(&r.title),
+        RequestKind::Question { .. } | RequestKind::Text { .. } | RequestKind::Editor | RequestKind::Form => awui_view::questions::split_step(&r.title),
         RequestKind::Approval => awui_view::questions::SplitStep { text: r.title.clone(), step: None },
     };
     let head = row()
@@ -891,7 +891,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
         .child(
             text(match r.kind {
                 RequestKind::Approval => "Waiting for approval",
-                RequestKind::Question { .. } => "Waiting for your answer",
+                RequestKind::Question { .. } | RequestKind::Text { .. } | RequestKind::Editor | RequestKind::Form => "Waiting for your answer",
             })
             .font(TextStyleHelper::strip())
             .color(th.warn),
@@ -907,7 +907,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
             row()
                 .key("req-stop")
                 .role("button")
-                .label("Stop")
+                .label("Stop the run instead of answering")
                 .focusable(true)
                 .h(32.0)
                 .px(10.0)
@@ -915,6 +915,8 @@ pub fn request_card(s: &State, r: &Request) -> El {
                 .radius(8.0)
                 .center_y()
                 .hover(th.danger.alpha(0.10))
+                .motion(theme::PRESS)
+                .on_press({ let id = r.id.clone(); move |s: &mut State| s.stop_request_run(&id) })
                 .child(icon("stop", icons::STOP, 12.0, th.danger.alpha(0.8)))
                 .child(text("Stop").font(theme::label()).color(th.danger.alpha(0.85))),
         );
@@ -949,16 +951,41 @@ pub fn request_card(s: &State, r: &Request) -> El {
     let actions = match &r.kind {
         RequestKind::Approval => {
             let (a, d) = (id.clone(), id.clone());
-            row()
+            let reason_id = r.id.clone();
+            let reason_visible = s.request_drafts.reason_open.contains(&r.id);
+            let mut row_ = row()
                 .w_full()
                 .gap(8.0)
                 .pt(4.0)
-                .center_y()
-                .child(button(th, "reason", "Add reason…", Tone::Quiet, |_st: &mut State| {}))
+                .center_y();
+            // The note is an aside, not a field every approval asks for: the web keeps it one quiet word
+            // until someone writes one, so the card stays two decisions tall.
+            if !reason_visible {
+                row_ = row_.child(button(th, "reason", "Add reason…", Tone::Quiet, move |st: &mut State| { st.request_drafts.reason_open.insert(reason_id.clone()); }));
+            }
+            row_ = row_
                 .child(el().grow(1.0))
-                .child(button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| st.answer_request(&d, crate::session::Answer::Deny)))
-                .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| st.answer_request(&a, crate::session::Answer::Approve)))
+                .child(button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| {
+                    let note = st.request_drafts.reasons.get(&d).map(|e| e.text.clone());
+                    let answer = match note {
+                        Some(note) if !note.trim().is_empty() => crate::session::Answer::DenyWithReason(note),
+                        _ => crate::session::Answer::Deny,
+                    };
+                    st.fold_answer_with(&d, crate::session::Answer::Deny);
+                    st.answer_request(&d, answer);
+                }))
+                .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| {
+                    st.fold_answer_with(&a, crate::session::Answer::Approve);
+                    st.answer_request(&a, crate::session::Answer::Approve);
+                }));
+            if reason_visible {
+                col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
+            } else {
+                row_
+            }
         }
+        RequestKind::Text { .. } | RequestKind::Editor => crate::request_ui::input_body(s, r),
+        RequestKind::Form => crate::request_ui::form_body(s, r),
         RequestKind::Question { choices } => {
             let request = awui_view::turns::InteractionRequest {
                 id: r.id.clone(),
@@ -972,13 +999,15 @@ pub fn request_card(s: &State, r: &Request) -> El {
             let mut list = col().key("choice-list").w_full().gap(4.0).pt(4.0).on_key(move |st: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
                 let rune::Key::Text(typed) = &k.key else { return false };
                 let Some(option) = typed.parse::<usize>().ok().filter(|n| (1..=9).contains(n)).and_then(|n| options.get(n - 1)) else { return false };
+                st.fold_answer_with(&key_id, crate::session::Answer::Choice(option.clone()));
                 st.answer_request(&key_id, crate::session::Answer::Choice(option.clone()));
                 true
             });
             for (i, c) in awui_view::questions::choices_of(&request).into_iter().enumerate() {
                 list = list.child(choice_row(th, &id, i, c));
             }
-            list
+            // The card's foot: its key hints, then the way out of the question without an answer.
+            col().w_full().child(list).child(crate::request_ui::question_foot(s, r))
         }
     };
     body = body.child(actions);
@@ -1058,7 +1087,7 @@ fn choice_row(th: &Theme, request_id: &str, i: usize, c: awui_view::questions::C
 /// The three faces awui's `.btn` wears: the accent for the answer you want, an outline for the other,
 /// and a quiet text button for a side path.
 #[derive(Clone, Copy)]
-enum Tone {
+pub enum Tone {
     Primary,
     Outline,
     Quiet,
@@ -1066,7 +1095,7 @@ enum Tone {
 
 /// A 38 px, 10 px-radius button in awui's own face (`controls.css` `.btn`), drawn here rather than by
 /// the kit so its height, radius and weight match the web's.
-fn button(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&mut State) + 'static) -> El {
+pub fn button(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&mut State) + 'static) -> El {
     let (fill, hover, ink, edge) = match tone {
         Tone::Primary => (t.accent, t.accent_hover, t.accent_fg, Color::TRANSPARENT),
         Tone::Outline => (Color::TRANSPARENT, t.hover(), t.text, t.hairline_strong()),
@@ -1091,7 +1120,7 @@ fn button(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&mut 
 }
 
 /// The same button with a transaction: Implement must use the ordinary send path, not a second sender.
-fn button_tx(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+pub fn button_tx(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
     let (fill, hover, ink, edge) = match tone {
         Tone::Primary => (t.accent, t.accent_hover, t.accent_fg, Color::TRANSPARENT),
         Tone::Outline => (Color::TRANSPARENT, t.hover(), t.text, t.hairline_strong()),
@@ -1117,6 +1146,12 @@ fn button_tx(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&m
 
 /// The status line's weight (12 / 600).
 struct TextStyleHelper;
+
+/// The primary 38 px Submit with a transaction (`ApprovalStack`'s `type=submit`): it never starts a
+/// send of its own; `request_ui::submit` is the only path an input/editor/form answer takes.
+pub fn primary_tx(t: &Theme, key: &str, label: &str, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+    button_tx(t, key, label, Tone::Primary, on_press)
+}
 
 impl TextStyleHelper {
     fn strip() -> rune::TextStyle {

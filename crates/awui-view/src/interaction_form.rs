@@ -11,6 +11,299 @@ pub const INTERACTION_FORM_HEIGHT: &str = "awui-interaction-form/height";
 pub const INTERACTION_FORM_MIN_HEIGHT: f64 = 140.0;
 pub const INTERACTION_FORM_MAX_HEIGHT: f64 = 560.0;
 
+// ---------------------------------------------------------------- native forms
+//
+// A native client has no iframe: it draws the harness's semantic form itself. This is the one bounded
+// reader the Rune card uses, against the same HTML `chat_form_document` frames (after the frame script's
+// own Submit/Cancel row, which is not part of the payload). It is deliberately not an HTML parser: it
+// reads only the controls the web form answers (checkbox/radio groups, text-like inputs, number inputs,
+// selects), their labels and the nearest fieldset legend; anything else is dropped rather than guessed.
+
+/// A value one control already carries: a ticked box, the text typed, the default a number starts from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormValue {
+    Text(String),
+    Number(f64),
+    /// A group's checked members, by their `value` attributes.
+    Checked(Vec<String>),
+}
+
+/// The controls a native card draws, in source order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormControl {
+    /// One checkbox or radio group per `name`, in document order of their `<input>` tags.
+    Group { legend: Option<String>, name: String, radio: bool, options: Vec<FormOption>, checked: Vec<String> },
+    /// A single-line text-like input (`text`, `email`, `url`, `search`, `tel`) or a `type=number`.
+    Field { label: String, name: String, number: bool, placeholder: String, value: String, min: Option<f64>, max: Option<f64> },
+    /// A `<select>` with its options (one may be preselected); the answer is the chosen value.
+    Select { label: String, name: String, options: Vec<String>, selected: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormOption {
+    pub value: String,
+    pub label: String,
+    pub checked: bool,
+}
+
+/// The parsed form: its leading paragraphs (plain text), then its controls. Empty for a form with none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NativeForm {
+    /// Bounded plain-text lines before the first control (the question the form asks).
+    pub intro: Vec<String>,
+    pub controls: Vec<FormControl>,
+}
+
+#[derive(Clone, Default)]
+struct Tag {
+    name: String,
+    attrs: std::collections::BTreeMap<String, String>,
+}
+
+impl Tag {
+    fn attr(&self, key: &str) -> Option<&str> { self.attrs.get(key).map(String::as_str) }
+    fn kind(&self) -> String { self.attr("type").unwrap_or("text").to_ascii_lowercase() }
+}
+
+/// Read a tag at `<` (bounded at the tag's end, honoring quoted attributes like the navigation stripper).
+fn read_tag(html: &str, at: usize) -> Option<(Tag, usize)> {
+    let bytes = html.as_bytes();
+    let mut end = at + 1;
+    let closing = bytes.get(end) == Some(&b'/');
+    if closing { end += 1; }
+    let name_start = end;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-') { end += 1; }
+    let name = html.get(name_start..end)?.to_ascii_lowercase();
+    let mut attrs = std::collections::BTreeMap::new();
+    let mut quote = None;
+    let mut cur = String::new();
+    let mut pieces: Vec<String> = Vec::new();
+    while end < bytes.len() {
+        let b = bytes[end];
+        if quote.is_none() && (b == b'>') { break; }
+        if quote.is_none() && b == b'/' && bytes.get(end + 1) == Some(&b'>') { end += 1; break; }
+        if quote.is_none() && matches!(b, b'\'' | b'"') { quote = Some(b); cur.push(b as char); }
+        else if quote == Some(b) { quote = None; cur.push(b as char); }
+        else { cur.push(b as char); }
+        if quote.is_none() && (b as char).is_whitespace() {
+            if !cur.trim().is_empty() { pieces.push(cur.trim().to_string()); }
+            cur.clear();
+        }
+        end += 1;
+    }
+    if end >= bytes.len() { return None; }
+    if !cur.trim().is_empty() { pieces.push(cur.trim().to_string()); }
+    // A closing tag (`</fieldset>`) still resets the block context, but carries no attributes and must not
+    // parse as an open input; its name stays the element's so the caller can match on either.
+    if closing { return Some((Tag { name: format!("/{name}"), attrs }, end + 1)); }
+    for piece in pieces {
+        // Remove the quotes around an attribute's value, so `name="t1"` and `name=t1` read alike.
+        let Some((key, raw)) = piece.split_once('=') else { attrs.insert(piece, String::new()); continue };
+        let mut value = raw.trim().to_string();
+        if value.len() >= 2 && (value.starts_with('"') && value.ends_with('"') || value.starts_with('\'') && value.ends_with('\'')) {
+            value = value[1..value.len() - 1].to_string();
+        }
+        attrs.insert(key.to_string(), unescape(&value));
+    }
+    Some((Tag { name, attrs }, end + 1))
+}
+
+/// The handful of entities a label carries; numeric references cover the rest of the common cases.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let Some(end) = rest[at..].find(';').map(|e| at + e) else { out.push_str(&rest[at..]); return out };
+        let entity = &rest[at + 1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            _ => entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")).and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32)
+                .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse::<u32>().ok()).and_then(char::from_u32)),
+        };
+        match decoded {
+            Some(c) => out.push(c),
+            None => out.push_str(&rest[at..=end]),
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Visible label text with the tags removed (a `<code>` span keeps its words), whitespace collapsed.
+fn label_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let Some(end) = rest[at..].find('>').map(|e| at + e) else { break };
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    unescape(out.split_whitespace().collect::<Vec<_>>().join(" ").trim())
+}
+
+/// Parse the HTML form the fake harness and omp's ask tool send into native controls.
+/// Groups collapse by name (t1's three checkboxes are one answer), so the answer map's shape is
+/// exactly the frame's `FormData`: a checked group's values, a text value, or a number.
+pub fn parse_native_form(html: &str) -> NativeForm {
+    let mut form = NativeForm::default();
+    let mut at = 0usize;
+    let mut legend: Option<String> = None;
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<FormOption>> = std::collections::BTreeMap::new();
+    let mut radios: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut controls: Vec<FormControl> = Vec::new();
+    // The trailing paragraph between controls is not an intro: only lines before the first control count.
+    let mut text_run = String::new();
+    while at < html.len() {
+        let Some(open) = html[at..].find('<').map(|i| at + i) else {
+            if controls.is_empty() && groups.is_empty() { text_run.push_str(&html[at..]); }
+            break;
+        };
+        if controls.is_empty() && groups.is_empty() { text_run.push_str(&html[at..open]); }
+        let Some((tag, end)) = read_tag(html, open) else { break };
+        at = end;
+        match tag.name.as_str() {
+            "fieldset" => { legend = None; }
+            // A closing fieldset keeps the legend for the groups it enclosed: they are assembled at the end,
+            // so the reset belongs to the next open tag only.
+            "legend" => {
+                if let Some(close) = html[at..].find("</legend>").map(|i| at + i) {
+                    legend = Some(label_text(&html[at..close]));
+                    at = close + "</legend>".len();
+                }
+            }
+            "input" => {
+                let Some(name) = tag.attr("name").map(str::to_string) else { continue };
+                let kind = tag.kind();
+                if matches!(kind.as_str(), "hidden") { continue; }
+                // The label wraps its input (<label><input …> words</label>) or names it by `for`.
+                let (label, next) = wrapping_label(html, end, &tag);
+                at = next;
+                match kind.as_str() {
+                    "checkbox" | "radio" => {
+                        let option = FormOption { value: tag.attr("value").unwrap_or("on").to_string(), label, checked: tag.attr("checked").is_some() };
+                        groups.entry(name.clone()).or_default().push(option);
+                        if kind == "radio" { radios.insert(name.clone()); }
+                        if !order.contains(&name) { order.push(name); }
+                    }
+                    "number" | "text" | "email" | "url" | "search" | "tel" | "password" => {
+                        controls.push(FormControl::Field {
+                            label,
+                            name,
+                            number: kind == "number",
+                            placeholder: tag.attr("placeholder").unwrap_or("").to_string(),
+                            value: tag.attr("value").unwrap_or("").to_string(),
+                            min: tag.attr("min").and_then(|v| v.parse().ok()),
+                            max: tag.attr("max").and_then(|v| v.parse().ok()),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            "select" => {
+                if let Some(close) = html[at..].find("</select>").map(|i| at + i) {
+                    let body = &html[at..close];
+                    let mut options = Vec::new();
+                    let mut selected = None;
+                    let mut scan = 0usize;
+                    while let Some(o) = body[scan..].find("<option").map(|i| scan + i) {
+                        let Some((tag, after)) = read_tag(body, o) else { break };
+                        let end = body[after..].find("</option>").map(|i| after + i).unwrap_or(after);
+                        let value = tag.attr("value").map(str::to_string).unwrap_or_else(|| label_text(&body[after..end]));
+                        if tag.attr("selected").is_some() { selected = Some(value.clone()); }
+                        options.push(value);
+                        scan = end + "</option>".len().min(body.len().saturating_sub(end));
+                        if scan >= body.len() { break; }
+                    }
+                    let picked = selected.or_else(|| options.first().cloned()).unwrap_or_default();
+                    let name = tag.attr("name").unwrap_or("").to_string();
+                    if !name.is_empty() && !options.is_empty() {
+                        let (label, next) = wrapping_label(html, close + "</select>".len(), &tag);
+                        controls.push(FormControl::Select { label, name, options, selected: picked });
+                        at = next;
+                    } else {
+                        at = close + "</select>".len();
+                    }
+                }
+            }
+            "form" | "p" | "div" | "br" => {}
+            _ => {}
+        }
+    }
+    // A checked group is one control, in the place its first member appeared.
+    for name in order {
+        let Some(options) = groups.get(&name) else { continue };
+        form.controls.push(FormControl::Group {
+            legend: legend.clone(),
+            name: name.clone(),
+            radio: radios.contains(&name),
+            checked: options.iter().filter(|o| o.checked).map(|o| o.value.clone()).collect(),
+            options: options.clone(),
+        });
+    }
+    form.controls.extend(controls);
+    let intro = label_text(&text_run);
+    // Keep the paragraphs rather than the markup: the card draws them as its own wrapped lines.
+    form.intro = text_run.split("</p>").map(label_text).filter(|line| !line.is_empty()).take(4).collect();
+    let _ = intro;
+    form
+}
+
+/// The words after `<input>` to its enclosing `</label>`, or its `<label for="…">`/`aria-label`.
+/// Returns that label and where the scan should continue (past the close tag when there was one).
+fn wrapping_label(html: &str, after: usize, tag: &Tag) -> (String, usize) {
+    if let Some(label) = tag.attr("aria-label") { return (label.to_string(), after); }
+    let close = html[after..].find("</label>").map(|i| after + i);
+    if let Some(close) = close {
+        // Only a label that started before this control: `<label>` may contain the input directly.
+        let start = html[..after].rfind("<label").unwrap_or(usize::MAX);
+        if start != usize::MAX && start < after {
+            let words = label_text(&html[after..close]);
+            if !words.is_empty() { return (words, close + "</label>".len()); }
+        }
+    }
+    if let Some(id) = tag.attr("id") {
+        let needle = format!("for=\"{id}\"");
+        if let Some(pos) = html.find(needle.as_str()).or_else(|| html.find(&format!("for='{id}'"))) {
+            if let Some(start) = html[..pos].rfind("<label") {
+                if let Some(end) = html[pos..].find("</label>").map(|i| pos + i) {
+                    let body = &html[pos..end];
+                    // Drop the attributes: the text of the label only.
+                    let text_start = body.find('>').map(|i| i + 1).unwrap_or(0);
+                    let _ = start;
+                    return (label_text(&body[text_start..]), after);
+                }
+            }
+        }
+    }
+    (tag.attr("placeholder").unwrap_or("").to_string(), after)
+}
+
+/// First answers as the form ships them (before the person edits): what a click on Submit sends now.
+pub fn native_form_data(form: &NativeForm) -> Map<String, Value> {
+    let mut data = Map::new();
+    for control in &form.controls {
+        match control {
+            FormControl::Group { name, options, .. } => {
+                data.insert(name.clone(), Value::Array(options.iter().filter(|o| o.checked).map(|o| Value::String(o.value.clone())).collect()));
+            }
+            FormControl::Field { name, number, value, .. } => {
+                data.insert(name.clone(), if *number { value.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).unwrap_or(Value::Null) } else { Value::String(value.clone()) });
+            }
+            FormControl::Select { name, selected, .. } => { data.insert(name.clone(), Value::String(selected.clone())); }
+        }
+    }
+    data
+}
+
 /// A reported frame height clamped to the card's limits, with JavaScript rounding.
 pub fn clamp_interaction_form_height(height: f64) -> f64 { INTERACTION_FORM_MAX_HEIGHT.min(INTERACTION_FORM_MIN_HEIGHT.max(crate::words::js_round(height))) }
 
@@ -330,5 +623,73 @@ mod tests {
         assert_eq!(clamp_interaction_form_height(10_000.0), 560.0);
         assert_eq!(clamp_interaction_form_height(333.4), 333.0);
         assert_eq!(clamp_interaction_form_height(332.5), 333.0);
+    }
+
+    /// The fake harness's `formquestion` (`FAKE_FORM_HTML` in src/server/harness/fake.ts), verbatim:
+    /// a checkbox group, a text field and a bounded number, so the native parser cannot drift from it.
+    const FAKE_FORM_HTML: &str = r#"<form>
+<p><b>Which models are safe to delete?</b> Ticked files are the evidence-backed tier.</p>
+<fieldset>
+<legend>Tier 1 — evidence says dead</legend>
+<label><input type="checkbox" name="t1" value="mirai" checked> <code>qwen3.8-s/</code> 11.3 GiB</label>
+<label><input type="checkbox" name="t1" value="lfm" checked> <code>LFM2.5-24B</code> 13.5 GiB</label>
+<label><input type="checkbox" name="t1" value="bonsai"> <code>bonsai/</code> 39.0 GiB</label>
+</fieldset>
+<label>Notes <input type="text" name="notes" placeholder="Optional"></label>
+<label>Count <input type="number" name="count" min="1" max="10" value="2"></label>
+</form>"#;
+
+    #[test]
+    fn reads_the_fake_harness_form_as_native_controls() {
+        let form = parse_native_form(FAKE_FORM_HTML);
+        assert_eq!(form.controls.len(), 3, "{:?}", form.controls);
+        let FormControl::Group { name, legend, options, checked, radio } = &form.controls[0] else { panic!("expected a group: {:?}", form.controls[0]) };
+        assert_eq!(name, "t1");
+        assert_eq!(legend.as_deref(), Some("Tier 1 — evidence says dead"));
+        assert!(!radio);
+        assert_eq!(options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["mirai", "lfm", "bonsai"]);
+        assert_eq!(checked, &["mirai".to_string(), "lfm".to_string()]);
+        assert!(options[0].label.contains("qwen3.8-s/") && options[0].label.contains("11.3 GiB"), "{}", options[0].label);
+        let FormControl::Field { name, number, placeholder, value, min, max, .. } = &form.controls[1] else { panic!("expected notes input") };
+        assert_eq!((name.as_str(), number, placeholder.as_str(), value.as_str()), ("notes", &false, "Optional", ""));
+        assert!(min.is_none() && max.is_none());
+        let FormControl::Field { name, number, value, min, max, .. } = &form.controls[2] else { panic!("expected count input") };
+        assert_eq!((name.as_str(), number, value.as_str()), ("count", &true, "2"));
+        assert_eq!((*min, *max), (Some(1.0), Some(10.0)));
+        // The intro carries the question with the bold markers dropped and their words kept.
+        assert_eq!(form.intro, vec!["Which models are safe to delete? Ticked files are the evidence-backed tier.".to_string()]);
+    }
+
+    #[test]
+    fn submits_the_first_answers_exactly_as_the_frame_would() {
+        let form = parse_native_form(FAKE_FORM_HTML);
+        let data = native_form_data(&form);
+        assert_eq!(data["t1"], json!(["mirai","lfm"]));
+        assert_eq!(data["notes"], json!(""));
+        assert_eq!(data["count"], json!(2.0));
+    }
+
+    #[test]
+    fn radios_keep_one_choice_and_labels_through_for_attributes() {
+        let form = parse_native_form("<form><fieldset><legend>Pick one</legend><input type=\"radio\" id=\"a\" name=\"mode\" value=\"fast\" checked><label for=\"a\">Fast &amp; loose</label><input type=\"radio\" id=\"b\" name=\"mode\" value=\"slow\"><label for=\"b\">Slow &lt;careful&gt;</label></fieldset><select name=\"lang\"><option value=\"ts\">TypeScript</option><option value=\"rust\" selected>Rust</option></select></form>");
+        let FormControl::Group { name, radio, checked, options, .. } = &form.controls[0] else { panic!("expected one radio group") };
+        assert!(radio);
+        assert_eq!(name, "mode");
+        assert_eq!(checked, &["fast".to_string()]);
+        assert_eq!(options[0].label, "Fast & loose");
+        assert!(options[1].label.contains("careful"));
+        let FormControl::Select { name, selected, options, .. } = &form.controls[1] else { panic!("expected select") };
+        assert_eq!((name.as_str(), selected.as_str()), ("lang", "rust"));
+        assert_eq!(options.len(), 2);
+        let data = native_form_data(&form);
+        assert_eq!(data["mode"], json!(["fast"]));
+        assert_eq!(data["lang"], json!("rust"));
+    }
+
+    #[test]
+    fn quoted_attributes_with_a_gt_sign_cannot_break_a_tag() {
+        let form = parse_native_form("<form><input type=\"text\" name=\"note\" value=\"a>b\"><input type=\"checkbox\" name=\"c\" value=\"x\" checked></form>");
+        assert_eq!(native_form_data(&form)["note"], json!("a>b"));
+        assert_eq!(native_form_data(&form)["c"], json!(["x"]));
     }
 }

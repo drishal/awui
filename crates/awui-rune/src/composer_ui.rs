@@ -44,6 +44,10 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     for r in &s.requests {
         dock = dock.child(crate::chat_ui::request_card(s, r)).child(el().h(8.0));
     }
+    // The answered card's quiet last moment above the composer (ApprovalFolded), leaving on its own clock.
+    if let Some((folded, _)) = &s.request_drafts.folded {
+        dock = dock.child(crate::request_ui::folded_line(s, folded)).child(el().h(6.0));
+    }
     if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
         dock = dock.child(ui::approvals_card(s));
     }

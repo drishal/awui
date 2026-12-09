@@ -246,6 +246,8 @@ pub fn approval() -> Request {
         subject: "The fake agent wants to read README.md".into(),
         waited: 2,
         details: Vec::new(),
+        prefill: String::new(),
+        placeholder: String::new(),
     }
 }
 
@@ -259,6 +261,69 @@ pub fn question() -> Request {
         subject: String::new(),
         waited: 5,
         details: vec!["Ours: one scene graph, the web's tokens.".into(), "Zed's toolkit, a second design language.".into(), String::new()],
+        prefill: String::new(),
+        placeholder: String::new(),
+    }
+}
+
+/// The fake harness's exact `formquestion` document (`FAKE_FORM_HTML` in src/server/harness/fake.ts):
+/// a checkbox group, a text field and a bounded number. Scenes with no server parse the same HTML the
+/// live form route serves, so the native card and the web frame answer identical controls.
+pub const FAKE_FORM_HTML: &str = r#"<form>
+<p><b>Which models are safe to delete?</b> Ticked files are the evidence-backed tier.</p>
+<fieldset>
+<legend>Tier 1 — evidence says dead</legend>
+<label><input type="checkbox" name="t1" value="mirai" checked> <code>qwen3.8-s/</code> 11.3 GiB</label>
+<label><input type="checkbox" name="t1" value="lfm" checked> <code>LFM2.5-24B</code> 13.5 GiB</label>
+<label><input type="checkbox" name="t1" value="bonsai"> <code>bonsai/</code> 39.0 GiB</label>
+</fieldset>
+<label>Notes <input type="text" name="notes" placeholder="Optional"></label>
+<label>Count <input type="number" name="count" min="1" max="10" value="2"></label>
+</form>"#;
+
+
+/// The secret input the fake harness raises for `sudo` (title and message are its own).
+pub fn secret_request() -> Request {
+    Request {
+        id: "sec1".into(),
+        kind: RequestKind::Text { secret: true },
+        title: "Sudo password".into(),
+        detail: String::new(),
+        subject: "The fake agent wants to run:\n\nsudo du -xh --max-depth=1 /".into(),
+        waited: 3,
+        details: Vec::new(),
+        prefill: String::new(),
+        placeholder: String::new(),
+    }
+}
+
+/// A plain text question (the same `input` kind without its secret flag).
+pub fn text_request() -> Request {
+    Request {
+        id: "txt1".into(),
+        kind: RequestKind::Text { secret: false },
+        title: "What should the release branch be called?".into(),
+        detail: String::new(),
+        subject: String::new(),
+        waited: 4,
+        details: Vec::new(),
+        prefill: "release/rune".into(),
+        placeholder: "branch name".into(),
+    }
+}
+
+/// The form request `formquestion` raises; its HTML is loaded per request, live or fixture.
+pub fn form_request() -> Request {
+    Request {
+        id: "fq1".into(),
+        kind: RequestKind::Form,
+        title: "Answer the form".into(),
+        detail: String::new(),
+        subject: String::new(),
+        waited: 2,
+        details: Vec::new(),
+        prefill: String::new(),
+        placeholder: String::new(),
     }
 }
 

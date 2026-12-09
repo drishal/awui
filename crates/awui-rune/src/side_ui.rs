@@ -290,6 +290,12 @@ fn side_request(s: &State, request: &awui_view::model::Request, i: usize) -> El 
                     .on_press(move |s: &mut State| respond(s, &id, if yes { session::Answer::Approve } else { session::Answer::Deny })).build(&s.kit).key(format!("side-request-{i}-{yes}")));
             }
         }
+        // Text, editor and form requests are answered on the main card: a side chat lets a dismissal through
+        // rather than showing a second copy of an input whose secret masking lives in `request_ui`.
+        _ => {
+            let id = request.id.clone();
+            card = card.child(Button::new("Dismiss").variant(ButtonVariant::Outline).on_press(move |s: &mut State| respond(s, &id, session::Answer::Cancel)).build(&s.kit).key(format!("side-request-{i}-dismiss")));
+        }
     }
     card
 }
