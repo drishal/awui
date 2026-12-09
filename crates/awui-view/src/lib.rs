@@ -143,6 +143,7 @@ pub mod terminal_peers;
 pub mod project_path;
 
 pub mod overview_events;
+pub mod sidebar_view;
 pub mod project_badge;
 
 pub mod worktree_seed;
