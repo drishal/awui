@@ -365,28 +365,32 @@ fn switch(s: &State, slot: usize, label: &str) -> El {
     crate::controls::switch(s, format!("flag-{slot}"), s.settings.flags[slot], label, move |s: &mut State| flip(s, slot))
 }
 
-/// A choice as joined pills: the chosen one on the raised face.
+/// A choice as joined pills: the chosen one on the raised face. One pill persists under the labels and its offset springs
+/// to the chosen slot (the web's `glide()` on `--spring-indicator`); slots share one width, sized to the longest label, so
+/// the offset is known without measuring. Reduce Motion lands it in place.
 pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(2.0).radius(10.0).fill(t.hover());
+    let longest = options.iter().map(|o| o.chars().count()).max().unwrap_or(0) as f32;
+    let slot = (longest * 7.4 + 24.0).ceil();
+    let at = chosen.min(options.len().saturating_sub(1)) as f32;
+    let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(0.0).radius(10.0).fill(t.hover());
+    group = group.child(
+        el().key(format!("{key}-pill"))
+            .absolute(2.0 + at * slot, 2.0)
+            .w(slot)
+            .h(28.0)
+            .radius(8.0)
+            .fill(t.raised())
+            .border(1.0, t.hairline())
+            .motion(theme::SPRING),
+    );
     for (i, name) in options.iter().enumerate() {
         let pick = on_pick.clone();
         let item_key = format!("{key}-{i}");
-        let mut b = el()
-            .key(item_key.clone())
-            .role("button")
-            .label(name.to_string())
-            .focusable(true)
-            .h(28.0)
-            .px(12.0)
-            .radius(8.0)
-            .center()
-            .on_press(move |s: &mut State| pick(s, i))
-            .child(text(name.to_string()).font(theme::body_medium_13()).color(if i == chosen { t.text } else { t.muted }));
-        if i == chosen {
-            b = b.fill(t.raised()).border(1.0, t.hairline());
-        } else {
+        let mut b = el().key(item_key.clone()).role("button").label(name.to_string()).focusable(true).w(slot).h(28.0).radius(8.0).center().on_press(move |s: &mut State| pick(s, i));
+        if i != chosen {
             b = b.hover(t.hover());
         }
+        b = b.child(text(name.to_string()).font(theme::body_medium_13()).color(if i == chosen { t.text } else { t.muted }).motion(theme::SPRING));
         group = group.child(crate::ripple::on(b, &item_key, 8.0, t.text, 0.12));
     }
     group
