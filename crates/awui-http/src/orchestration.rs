@@ -159,6 +159,7 @@ impl ChatHost for ServerChatHost {
 struct Inner {
     engine: AsyncMutex<Engine>,
     credentials: Mutex<HashMap<String, Credential>>,
+    decisions: AsyncMutex<awui_orchestrate::decisions::DecisionStore>,
     host: ServerChatHost,
     settings: Settings,
     base_url: String,
@@ -175,7 +176,12 @@ impl OrchestrationService {
         let host = ServerChatHost::new(chats, adapters);
         let engine = Engine::open(host.clone(), TaskStore::new(Some(state_dir))).await?;
         let base_url = std::env::var("AWUI_BASE_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
-        let inner = Arc::new(Inner { engine: AsyncMutex::new(engine), credentials: Mutex::new(HashMap::new()), host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), log });
+        let inner = Arc::new(Inner {
+            engine: AsyncMutex::new(engine),
+            decisions: AsyncMutex::new(awui_orchestrate::decisions::DecisionStore::new(Some(state_dir.join("orchestration").join("decisions.json"))).ready(now_ms())),
+            credentials: Mutex::new(HashMap::new()),
+            host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), log,
+        });
         let service = Self { inner };
         let effects = {
             let mut engine = service.inner.engine.lock().await;
@@ -283,10 +289,13 @@ impl OrchestrationService {
         let mut context = self.context(chat).await;
         context.limits = limits;
         context.roles = roles;
-        let mut services = ToolServices::default();
+        let mut decisions=self.inner.decisions.lock().await;
+        let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),..Default::default()};
         let mut engine = self.inner.engine.lock().await;
         let result = tools::dispatch(ToolCall { name, arguments }, &mut *engine, &context, &mut services).await;
         let effects = engine.take_effects();
+        if let Some(store)=services.decisions {*decisions=store;}
+        drop(decisions);
         let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
         drop(engine);
         self.observe_children(children).await;
@@ -305,9 +314,15 @@ impl OrchestrationService {
             let mut context = service.context(parent.clone()).await;
             let tool = ToolCall::new("delegate_task", serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, peer: None, peer_cwd: None }).unwrap_or(Value::Null));
             context.limits = limits; context.roles = roles;
-            let mut services = ToolServices::default();
+            let mut decisions = service.inner.decisions.lock().await;
+            let mut services = ToolServices { decisions: Some(std::mem::replace(&mut *decisions, awui_orchestrate::decisions::DecisionStore::memory())), ..Default::default() };
             let mut engine = service.inner.engine.lock().await;
-            let _ = tools::dispatch(tool, &mut *engine, &context, &mut services).await;
+            let dispatch_result = tools::dispatch(tool, &mut *engine, &context, &mut services).await;
+            if let Some(store)=services.decisions {*decisions=store;}
+            drop(decisions);
+            if let Err(error) = dispatch_result {
+                (service.inner.log)(&format!("orchestration dispatch: {error}"));
+            }
             let effects = engine.take_effects();
             let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
             drop(engine);
@@ -324,6 +339,36 @@ impl OrchestrationService {
             if let Some(receiver) = receiver { self.inner.host.watch(self, child, receiver); }
         }
     }
+    pub async fn all_decisions(&self) -> Vec<awui_orchestrate::decisions::StoredDecision> {
+        self.inner.decisions.lock().await.decisions().to_vec()
+    }
+
+    pub async fn ask_decision_once(
+        &self,
+        chat: Arc<Chat>,
+        id: &str,
+    ) -> Result<Value, OrchestrationError> {
+        let context = self.context(chat.clone()).await;
+        let task = {
+            let engine = self.inner.engine.lock().await;
+            let id = TaskId::parse(id).map_err(|error| OrchestrationError::new("unknown_task", error.to_string()))?;
+            engine.owned_task(&context.caller, &id).cloned()?
+        };
+        let Some(child_id) = task.child_chat_id.filter(|_|task.state.is_live()) else { return Err(OrchestrationError::new("task_not_running", "The delegated child is not live")); };
+        let child_context = self.context(self.host_child(child_id).await?).await;
+        let mut decisions = self.inner.decisions.lock().await;
+        let mut engine = self.inner.engine.lock().await;
+        let mut services = ToolServices { decisions: Some(std::mem::replace(&mut *decisions, awui_orchestrate::decisions::DecisionStore::memory())), ..Default::default() };
+        let outcome = tools::dispatch(ToolCall::new("request_decision", serde_json::json!({"question":"Keep this decision?", "decisionId":"restart"})), &mut *engine, &child_context, &mut services).await;
+        drop(engine);
+        if let Some(store) = services.decisions { *decisions = store; }
+        match outcome { Ok(output) => Ok(output.data), Err(error) => Err(error) }
+    }
+
+    async fn host_child(&self, id: ChatId) -> Result<Arc<Chat>, OrchestrationError> {
+        self.inner.host.chats.get(id.as_str()).ok_or_else(|| OrchestrationError::new("chat_not_found", "No live delegated child"))
+    }
+
     async fn child_settled(&self, child: &ChatId, outcome: ChildSettled) {
         let mut engine = self.inner.engine.lock().await;
         let Some(id) = engine.task_by_child(child).map(|task| task.id.clone()) else { return };
@@ -413,6 +458,32 @@ mod tests {
     use super::*;
     use awui_core::workspaces::WorkspaceInfo;
     use std::time::Duration;
+
+    async fn fake_host(root: &std::path::Path) -> (Arc<Chats>, OrchestrationService, Arc<Chat>, Arc<dyn Adapter>) {
+        let adapter: Arc<dyn Adapter> = Arc::new(awui_harness::fake::FakeAdapter::default());
+        let chats = Arc::new(Chats::new()); chats.set_self();
+        let service = OrchestrationService::open(chats.clone(), vec![adapter.clone()], root, 4977, Arc::new(|| (OrchestrationLimits::default(), Vec::new())), Arc::new(|_|{})).await.unwrap();
+        let parent = chats.create(adapter.as_ref(), WorkspaceInfo { id:"project".into(),path:root.to_string_lossy().into(),name:"root".into(),direnv:None });
+        (chats, service, parent, adapter)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pending_ask_persists_between_service_instances() {
+        let root = std::env::temp_dir().join(format!("awui-o3b-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
+        let (_chats, service, parent, _adapter) = fake_host(&root).await;
+        let started = service.call(parent.clone(), "delegate_task".into(), json!({"brief":"inspect"})).await.unwrap();
+        let id = started.data["id"].as_str().unwrap();
+        let child_caller = service.ask_decision_once(parent.clone(), id).await.unwrap();
+        assert!(child_caller["decision"]["state"].as_str().is_some());
+        let (chats, adapter, _, root2) = (Arc::new(Chats::new()), awui_harness::fake::FakeAdapter::default(), (), root);
+        let continued = OrchestrationService::open(chats, vec![Arc::new(adapter)], &root2, 4977, Arc::new(||(OrchestrationLimits::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
+        let decisions = continued.all_decisions().await;
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].state, awui_orchestrate::decisions::DecisionState::Pending);
+        let _ = std::fs::remove_dir_all(root2);
+    }
+
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn three_skill_prompts_and_named_filter_read_the_files() {
         let root=std::env::temp_dir().join(format!("awui-o3b-prompts-{}",std::process::id()));
