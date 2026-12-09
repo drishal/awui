@@ -34,8 +34,9 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let Some(r) = s.rows.get(index) else { return el() };
     let open = index == s.active_tab_row();
     let (status, end) = status(s, r);
+    let marker_position = position;
     let mut line = row()
-        .key(format!("session-{position}"))
+        .key(format!("session-{marker_position}"))
         .w_full()
         .h(ROW_H - 2.0)
         .px(10.0)
@@ -85,7 +86,10 @@ pub fn project_head(s: &State, id: &str, count: usize, current: bool) -> El {
     let t = &s.theme;
     let name = s.sessions.workspaces.iter().find(|workspace| workspace.id == id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| id.into());
     row().key(format!("project-{id}")).w_full().h(HEAD_H).px(10.0).gap(7.0).radius(10.0).center_y()
-        .role("button").label(format!("{name}, {count} sessions; {}", if current { "current project" } else { "focus project" })).focusable(true).fill(if current { t.hover() } else { t.surface }).hover(t.active())
+        .role("button").label(format!("{name}, {count} sessions; {}", if current { "current project; Shift F10 folds" } else { "focus project" })).focusable(true).fill(if current { t.hover() } else { t.surface }).hover(t.active())
+        .on_key({ let id = id.to_string(); move |s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            if key.mods.shift && key.key == rune::Key::Function(10) { crate::session_nav::toggle_project(s, &id); true } else { false }
+        } })
         .on_press({ let id = id.to_string(); move |s: &mut State| crate::session_nav::focus_project(s, Some(id.clone())) })
         .child(badge(t, &name)).child(text(if current { format!("{name} · current") } else { name }).font(theme::row_title()).color(t.text).truncate().grow(1.0))
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
