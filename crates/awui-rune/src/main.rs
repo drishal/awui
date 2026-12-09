@@ -1863,8 +1863,7 @@ impl State {
     }
 
     /// The level the effort slider's stop names, mapped across the harness's own levels.
-    fn effort_label(&self) -> String {
-        if self.levels.is_empty() {
+    fn effort_label(&self) -> String {        if self.levels.is_empty() {
             return EFFORT_LABELS[self.effort_last_stop.min(4)].to_string();
         }
         let n = self.levels.len();
@@ -1901,6 +1900,11 @@ impl State {
         if DESKTOP.load(Ordering::Relaxed) && !self.window_focused {
             desktop::notify(desktop::alerts(&self.rows, &rows));
         }
+        // The dock is where a notice lives, not only the OS: a chat that started asking or finished working
+        // arrives as a toast with its session id, so pressing it opens that chat. The currently open chat
+        // is already on screen and a first listing establishes a baseline rather than a burst of arrivals.
+        let open_chat_id = self.session.as_ref().map(|s| s.chat_id.clone());
+        toasts::apply_arrivals(&mut self.toasts, &self.rows, &rows, open_chat_id.as_deref(), self.now);
         if DESKTOP.load(Ordering::Relaxed) {
             let ids = |keep: &dyn Fn(&awui_view::session_groups::ProjectSession) -> bool| overview.sessions.iter().filter(|s| keep(s)).map(|s| s.id.clone()).collect::<Vec<_>>();
             desktop::set_attention(&ids(&|s| s.asking == Some(true)), &ids(&|s| s.unread == Some(true)));
@@ -1997,9 +2001,20 @@ impl State {
         }
     }
 
+    /// A toast's chat: the row it names, opened the way the sidebar opens it (live chat as-is, else one
+    /// explicit resume). A toast whose chat is already open only brings it forward — never a second writer.
+    fn open_session_row(&mut self, session_id: &str) {
+        if self.session.as_ref().is_some_and(|s| s.chat_id == session_id) {
+            return;
+        }
+        // Prefer the row's own live chat id; a session that is not live resumes in its harness on open.
+        if let Some(at) = self.rows.iter().position(|r| r.id == session_id || r.live_chat.as_deref() == Some(session_id)) {
+            self.open_row(at);
+        }
+    }
+
     /// Force the next authoritative server snapshot after a confirmed session write.
-    fn refresh_listing(&mut self) {
-        let Some(base) = self.base.clone() else { return };
+    fn refresh_listing(&mut self) {        let Some(base) = self.base.clone() else { return };
         if let Ok(overview) = inbox::fetch(&base) { self.apply_listing(&overview); }
     }
 
@@ -3455,6 +3470,30 @@ fn main() {
                 s.toasts.push("c1", "Restyle an empty state finished", toasts::Kind::Ok, 0.0);
                 s.toasts.push("c2", "Fix the approval card needs you", toasts::Kind::Warn, 0.0);
                 s.toasts.push("c3", "Session search failed to start", toasts::Kind::Danger, 0.0);
+            }),
+            // Gap 9: arrivals carry their chat into the dock. The same merge key means a second ask on
+            // one session bumps the count rather than stacking duplicates, and the open chat stays silent.
+            ("toast-arrival", |s| {
+                s.load_fixture("showcase");
+                s.toasts.push_session("session-run-42", "Port the request cards finished", toasts::Kind::Ok, 0.0);
+                s.toasts.push_session("session-run-43", "Pick a markdown renderer needs you", toasts::Kind::Warn, 0.0);
+            }),
+            ("toast-open", |s| {
+                s.load_fixture("showcase");
+                s.toasts.push_session("session-run-42", "Port the request cards finished", toasts::Kind::Ok, 0.0);
+            }),
+            ("toast-background", |s| {
+                s.load_fixture("showcase");
+                s.toasts.push_session("session-run-42", "Port the request cards finished", toasts::Kind::Ok, 0.0);
+                s.toasts.push_session("session-run-42", "Port the request cards finished", toasts::Kind::Ok, 0.0);
+                s.toasts.push_session("session-run-43", "Pick a markdown renderer needs you", toasts::Kind::Warn, 0.0);
+            }),
+            ("toast-focused", |s| {
+                s.load_fixture("ask");
+            }),
+            ("notice-approval", |s| {
+                s.load_fixture("ask");
+                s.toasts.push_session("session-run-43", "Run the migrations needs you", toasts::Kind::Warn, 0.0);
             }),
             ("context", |s| {
                 s.load_fixture("showcase");

@@ -12,10 +12,52 @@
 use awui_view::toast_stack::{self as model, ToastInput, ToastKind};
 use rune::{Align, El, Side, Transition, col, el, row, text};
 
+use crate::feed::{Row, RowState};
 use crate::icons;
 use crate::theme::{self, Theme};
 use crate::ui::icon_button;
 use crate::State;
+
+/// Why a listing refresh put a card in the dock: the background chat asked, or it settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival { Asking, Finished }
+
+/// The arrival rule for one refreshed row, matched across listings by session id (`desktop::alerts`'s
+/// own rule, now shared with the dock): a new ask while it was not asking, or a working chat that
+/// settled. A chat already on screen never toasts — its waiting card and running pillar say it live.
+pub fn row_arrival(before: Option<RowState>, now: RowState) -> Option<Arrival> {
+    match (before, now) {
+        (Some(prev), RowState::Asking) if prev != RowState::Asking => Some(Arrival::Asking),
+        (Some(RowState::Working), RowState::Done | RowState::Idle) => Some(Arrival::Finished),
+        _ => None,
+    }
+}
+
+/// Feed one listing refresh: every background row whose state changed into a need or a finish becomes
+/// a session-keyed toast. `open_chat` is the currently opened live chat (already painted on screen).
+pub fn apply_arrivals(stack: &mut Stack, before: &[Row], rows: &[Row], open_chat: Option<&str>, now: f64) {
+    if before.is_empty() {
+        // The first listing establishes a baseline: everything in it is old, not an arrival.
+        return;
+    }
+    for row in rows {
+        if row.id.is_empty() {
+            continue;
+        }
+        let focused = row.live_chat.as_deref().is_some() && row.live_chat.as_deref() == open_chat;
+        if focused {
+            continue;
+        }
+        let previous = before.iter().find(|o| o.id == row.id).map(|o| o.state);
+        let Some(arrival) = row_arrival(previous, row.state) else { continue };
+        let title = if row.title.is_empty() { "A chat".to_string() } else { row.title.clone() };
+        let (text, kind) = match arrival {
+            Arrival::Asking => (format!("{title} needs you"), Kind::Warn),
+            Arrival::Finished => (format!("{title} finished"), Kind::Ok),
+        };
+        stack.push_session(&row.id, &text, kind, now);
+    }
+}
 
 /// How many cards are drawn; the rest are only counted.
 pub const MAX_VISIBLE: usize = model::MAX_VISIBLE;
@@ -66,6 +108,13 @@ impl Stack {
     /// Add a notice in front. One with the same key merges into the card there: it moves to the front and counts up.
     pub fn push(&mut self, key: &str, text: &str, kind: Kind, now: f64) {
         let input = ToastInput { key: key.to_string(), text: text.to_string(), session_id: None, action: None, ms: kind.life_ms(), kind: kind.model() };
+        self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.fanned, &mut self.counter);
+    }
+
+    /// A background chat's arrival keeps its session id, so a press opens that chat instead of a new tab:
+    /// the merge key is the stable session id, not its changeable title (`toast-stack.ts` merges on it).
+    pub fn push_session(&mut self, session_id: &str, text: &str, kind: Kind, now: f64) {
+        let input = ToastInput { key: session_id.to_string(), text: text.to_string(), session_id: Some(session_id.to_string()), action: None, ms: kind.life_ms(), kind: kind.model() };
         self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.fanned, &mut self.counter);
     }
 
@@ -166,7 +215,27 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32) -> El {
             s.toasts.dismiss(&id, now)
         })
     };
-    c.child(words.child(close))
+    // A background row's toast opens its own session: no second writer and no new tab for a chat that is
+    // already live (its sidebar row already knows how to open it, and one Session stays the writer).
+    let body = words.child(close);
+    let Some(open_session) = toast.session_id.clone() else { return c.child(body) };
+    let dismiss_id = open_session.clone();
+    let click = row()
+        .key(format!("toast-open-{open_session}"))
+        .role("button")
+        .label(format!("Open {}", toast.text))
+        .focusable(true)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(CARD_H)
+        .center_y()
+        .on_press(move |s: &mut State| {
+            let now = s.now;
+            s.toasts.dismiss(&dismiss_id, now);
+            s.open_session_row(&dismiss_id);
+        })
+        .child(body);
+    c.child(click)
 }
 
 /// The stack, pushed onto the overlay layer and hung off the right edge below the header.
@@ -251,5 +320,59 @@ mod tests {
             s.push(&format!("k{i}"), "x", Kind::Plain, 0.0);
         }
         assert_eq!(s.hidden(), 2);
+    }
+
+    fn listing(id: &str, state: RowState) -> Row {
+        Row { title: format!("Chat {id}"), subtitle: String::new(), time: String::new(), state, harness: "pi".into(), id: id.into(), live_chat: None, workspace: String::new(), harness_id: "pi".into(), handover: false }
+    }
+
+    #[test]
+    fn a_first_listing_never_toasts_and_a_repeat_merges_on_the_session() {
+        let mut stack = Stack::default();
+        apply_arrivals(&mut stack, &[], &[listing("a", RowState::Done)], None, 0.0);
+        assert!(stack.toasts.is_empty(), "the baseline is not an arrival");
+        let before = vec![listing("a", RowState::Working), listing("b", RowState::Working)];
+        apply_arrivals(&mut stack, &before, &[listing("a", RowState::Done), listing("b", RowState::Asking)], None, 1.0);
+        assert_eq!(stack.toasts.len(), 2);
+        assert_eq!(stack.toasts[0].key, "b");
+        assert_eq!(stack.toasts[0].text, "Chat b needs you");
+        assert_eq!(stack.toasts[1].text, "Chat a finished");
+        assert_eq!(stack.toasts[0].session_id.as_deref(), Some("b"));
+        // The same session asking again merges into its one card, not a second row for the same chat.
+        apply_arrivals(&mut stack, &[listing("a", RowState::Done), listing("b", RowState::Working)], &[listing("a", RowState::Done), listing("b", RowState::Asking)], None, 2.0);
+        let b = stack.toasts.iter().filter(|t| t.key == "b").count();
+        assert_eq!(b, 1);
+        assert!(stack.toasts.iter().find(|t| t.key == "b").unwrap().count >= 2.0);
+    }
+
+    #[test]
+    fn the_first_listing_after_the_baseline_only_reports_asked_or_finished_changes() {
+        // A chat whose id was never in the listing is new history, not an arrival: matches desktop::alerts.
+        assert!(row_arrival(None, RowState::Asking).is_none());
+        assert_eq!(row_arrival(Some(RowState::Working), RowState::Done), Some(Arrival::Finished));
+        assert_eq!(row_arrival(Some(RowState::Idle), RowState::Asking), Some(Arrival::Asking));
+    }
+
+    #[test]
+    fn the_chat_on_screen_stays_quiet_even_against_the_os_notification_path() {
+        let before = vec![listing("open", RowState::Working), listing("bg", RowState::Working)];
+        let mut next = vec![listing("open", RowState::Asking), listing("bg", RowState::Done)];
+        next[0].live_chat = Some("live-open".into());
+        next[1].live_chat = Some("live-bg".into());
+        let mut stack = Stack::default();
+        // Seed the baseline so this refresh is a real transition, not the first listing.
+        stack.push_session("seed", "old", Kind::Plain, 0.0);
+        apply_arrivals(&mut stack, &before, &next, Some("live-open"), 1.0);
+        assert!(stack.toasts.iter().all(|t| t.key != "open"), "the open chat already draws its own waiting card");
+        assert_eq!(stack.toasts.iter().find(|t| t.key == "bg").map(|t| t.text.as_str()), Some("Chat bg finished"));
+    }
+
+    #[test]
+    fn unchanged_rows_and_new_rows_say_nothing() {
+        let before = vec![listing("a", RowState::Idle)];
+        let mut stack = Stack::default();
+        stack.push_session("seed", "old", Kind::Plain, 0.0);
+        apply_arrivals(&mut stack, &before, &[listing("a", RowState::Idle), listing("brand-new", RowState::Asking)], None, 1.0);
+        assert!(stack.toasts.iter().all(|t| t.key == "seed"), "no history is rewritten into arrivals");
     }
 }
