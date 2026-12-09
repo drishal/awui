@@ -16,6 +16,7 @@ pub mod pr_tour;
 pub mod pr_watches;
 pub mod pr_writer;
 pub mod project;
+pub mod orchestration_store;
 pub mod project_config;
 pub mod saved_prompts;
 pub mod settings_edit;
