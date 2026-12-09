@@ -65,6 +65,7 @@ mod tool_body;
 mod output_ui;
 mod code_ui_actions;
 mod transcript_nav;
+mod find_exact;
 mod restore_notice;
 
 use awui_view::settings::SettingsDraft;
@@ -299,6 +300,8 @@ struct State {
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
     find: find_ui::FindState,
+    /// The query's exact tool hit, separate from the turn list the count shows.
+    find_hit: Option<find_exact::Target>,
     /// The transcript is scrolled away from its end: the "Scroll to end" pill shows.
     scrolled_up: bool,
     rename: rename_ui::RenameState,
@@ -527,6 +530,7 @@ impl State {
             work_links: WorkLinks::default(),
             sidebar_pref: None,
             find: find_ui::FindState::default(),
+            find_hit: None,
             scrolled_up: false,
             rename: rename_ui::RenameState::default(),
             rename_rx: None,
@@ -3369,6 +3373,10 @@ fn main() {
                 ripple::start_at("save-button", 28.0, 18.0, 64.0, 36.0, -0.22);
                 ripple::start_at("switch-Grok Build", 24.0, 10.0, 34.0, 20.0, -0.15);
                 ripple::start_at("switch-Pi", 8.0, 10.0, 34.0, 20.0, -0.30);
+            }),
+            ("find-exact", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                find_ui::open(s);
             }),
             ("find", |s| {
                 s.load_fixture("rich");

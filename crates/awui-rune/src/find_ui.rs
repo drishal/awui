@@ -3,13 +3,13 @@
 //! each prompt and answer, and the folded work as its rows say it (case-insensitive, no overlaps, every occurrence
 //! counted). Stepping scrolls the matching turn into view, opens its run when the match is inside it, and the turn wears a
 //! wash, the current one a stronger one. The web paints the exact words with the CSS Custom Highlight API; this client has no DOM to range over,
-//! so it marks the turn that holds the match rather than the glyphs.
+//! so it marks the turn and the exact work row that holds the match rather than the glyphs.
 //!
 //! Enter steps forward, Shift+Enter back, Escape closes and returns focus to the composer.
 
 use std::collections::HashMap;
 
-use awui_view::find::{find_offsets, find_turns, folds_to_open, ToolSentence};
+use awui_view::find::{find_offsets, find_turns, ToolSentence};
 use awui_view::model::Turn;
 use awui_view::turns::ToolItem;
 use rune::{Color, El, TextEdit, TextStyle, Transition, col, row, text};
@@ -34,6 +34,11 @@ impl Default for FindState {
 
 /// The turn id of every occurrence of the query, in reading order (a turn with three hits appears three times).
 pub fn hits(s: &State) -> Vec<String> {
+    hits_with_ordinals(s).into_iter().map(|(id, _)| id).collect()
+}
+
+/// Each occurrence's turn and zero-based index within that turn, using the shared find count.
+pub fn hits_with_ordinals(s: &State) -> Vec<(String, usize)> {
     let query = s.find.text.text.trim();
     if !s.find.open || query.is_empty() {
         return Vec::new();
@@ -43,13 +48,13 @@ pub fn hits(s: &State) -> Vec<String> {
         // A demo scene has drawn turns and no record behind them: its prompts and answers are all there is to search.
         for t in &s.turns {
             let n = find_offsets(&t.prompt, query).len() + find_offsets(&t.answer, query).len();
-            out.extend(std::iter::repeat_n(t.id.clone(), n));
+            out.extend((0..n).map(|ordinal| (t.id.clone(), ordinal)));
         }
         return out;
     }
     let said = sentences(&s.turns);
     for found in find_turns(&s.source, query, 60, |item| sentence(&said, item)) {
-        out.extend(std::iter::repeat_n(found.turn_id, found.count));
+        out.extend((0..found.count).map(|ordinal| (found.turn_id.clone(), ordinal)));
     }
     out
 }
@@ -85,32 +90,47 @@ pub fn wash(s: &State, turn_id: &str) -> u8 {
 pub fn open(s: &mut State) {
     s.find.open = true;
     s.find.text.focused = true;
+    s.find_hit = None;
     s.draft.focused = false;
 }
 
 pub fn close(s: &mut State) {
     s.find.open = false;
     s.find.at = 0;
+    s.find_hit = None;
     s.draft.focused = true;
 }
 
 /// Move to the next (`dir` 1) or previous (-1) occurrence, wrapping, and bring its turn into view.
 pub fn step(s: &mut State, dir: i32, tx: &mut rune::Tx) {
-    let found = hits(s);
+    let found = hits_with_ordinals(s);
     if found.is_empty() {
+        s.find_hit = None;
         return;
     }
     let n = found.len() as i32;
     s.find.at = (s.find.at as i32 + dir).rem_euclid(n) as usize;
-    let turn_id = found[s.find.at].clone();
-    // A match inside the run's rows is only visible with the run open, as the web opens the fold that holds it.
-    let said = sentences(&s.turns);
+    let (turn_id, ordinal) = found[s.find.at].clone();
     let query = s.find.text.text.trim().to_string();
-    if folds_to_open(&s.source, &query, |item| sentence(&said, item)).contains(&turn_id)
-        && let Some(p) = s.turns.iter().find(|t| t.id == turn_id).and_then(|t| t.process.as_ref()) {
-        s.open.insert(format!("proc-{}", p.id));
+    let native_index = s.turns.iter().position(|turn| turn.id == turn_id);
+    let source = native_index.and_then(|index| s.source.get(index));
+    let visible = source.map_or_else(|| format!("{}\n{}", s.turns.iter().find(|turn| turn.id == turn_id).map_or("", |turn| turn.prompt.as_str()), s.turns.iter().find(|turn| turn.id == turn_id).map_or("", |turn| turn.answer.as_str())), |turn| format!("{}\n{}", turn.prompt.as_ref().map_or("", |prompt| prompt.text.as_str()), turn.answer.as_ref().map_or("", |answer| answer.text.as_str())));
+    let visible_total = find_offsets(&visible, &query).len();
+    let mut hit = if s.source.is_empty() {
+        if ordinal < visible_total { Some(crate::find_exact::Target::Other { turn_id: turn_id.clone() }) } else { crate::find_exact::from_turn(s.turns.iter().find(|turn| turn.id == turn_id).unwrap(), &query).into_iter().next() }
+    } else if ordinal < visible_total {
+        let source = source.unwrap();
+        let prompts = find_offsets(source.prompt.as_ref().map_or("", |prompt| prompt.text.as_str()), &query).len();
+        Some(if ordinal < prompts { crate::find_exact::Target::Prompt { turn_id: turn_id.clone() } } else { crate::find_exact::Target::Answer { turn_id: turn_id.clone() } })
+    } else {
+        crate::find_exact::source_work_target(source.unwrap(), &sentences(&s.turns), &query, ordinal - visible_total)
+    };
+    if let Some(hit) = &mut hit {
+        if let Some(turn) = s.turns.iter().find(|turn| turn.id == turn_id) { crate::find_exact::bind_process(hit, turn); }
+        for key in crate::find_exact::open_keys(hit) { s.open.insert(key); }
+        tx.scroll_into_view_in("transcript", crate::find_exact::scroll_key(hit));
     }
-    tx.scroll_into_view(format!("turn-{turn_id}"));
+    s.find_hit = hit;
 }
 
 /// The card: a search mark, the field, the count, previous and next, close. Absent while closed.
@@ -135,6 +155,7 @@ pub fn bar(s: &State) -> Option<El> {
         .placeholder("Find in chat")
         .on_edit(|s: &mut State| {
             s.find.at = 0;
+            s.find_hit = None;
             &mut s.find.text
         })
         .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {

@@ -304,6 +304,41 @@ fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
 }
 
 #[test]
+fn an_exact_tool_hit_has_its_own_fold_and_scroll_target() {
+    use crate::model::{Process, Step, ToolCall, Kind};
+    let turn = crate::model::Turn {
+        id: "u1".into(), prompt: "look up the ticket".into(), time: "9:40".into(), answer: "Found it".into(),
+        process: Some(Process { id: "p1".into(), label: "Worked".into(), steps: vec![Step::Tool(ToolCall::new("show-8", Kind::Mcp, "Asked tracker:", "triage ticket"))], live: false }),
+        files: Vec::new(), plan: None, running: false,
+    };
+    let hits = crate::find_exact::from_turn(&turn, "TRIAGE TICKET");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(crate::find_exact::scroll_key(&hits[0]), "call-show-8");
+    assert_eq!(crate::find_exact::open_keys(&hits[0]), ["proc-p1", "call-show-8"]);
+    assert!(crate::find_exact::from_turn(&turn, "nonsense").is_empty());
+    let mut s = fixture("find-sequential", awui_api::QueueState { steering: Vec::new(), follow_up: Vec::new() });
+    s.session.as_mut().unwrap().value["items"] = serde_json::json!([
+        {"kind":"user","id":"prompt-1","text":"ticket"},
+        {"kind":"tool","id":"read-1","name":"read","args":"","status":"done","output":"","truncated":false,"category":"read","toolKind":"read","summary":"/workspace/demo/ticket","paths":["/workspace/demo/ticket"]},
+        {"kind":"assistant","id":"answer-1","text":"ticket solved","thinking":"","streaming":false},
+    ]);
+    s.session.as_mut().unwrap().value["status"] = serde_json::Value::String("idle".into());
+    s.apply_session();
+    crate::find_ui::open(&mut s);
+    s.find.text = rune::TextEdit::new("ticket");
+    crate::find_ui::step(&mut s, 0, &mut rune::Tx::default());
+    let turn_id = s.turns[0].id.clone();
+    assert_eq!(s.find_hit, Some(crate::find_exact::Target::Prompt { turn_id: turn_id.clone() }), "the first occurrence is the prompt");
+    crate::find_ui::step(&mut s, 1, &mut rune::Tx::default());
+    assert_eq!(s.find_hit, Some(crate::find_exact::Target::Answer { turn_id: turn_id.clone() }), "the next occurrence is the answer");
+    crate::find_ui::step(&mut s, 1, &mut rune::Tx::default());
+    assert!(matches!(s.find_hit, Some(crate::find_exact::Target::Call { ref call_id, .. }) if call_id == "read-1"), "the third occurrence is the tool's own row");
+    assert!(s.open.contains("call-read-1"));
+    crate::find_ui::step(&mut s, 1, &mut rune::Tx::default());
+    assert_eq!(s.find_hit, Some(crate::find_exact::Target::Prompt { turn_id }), "navigation wraps in occurrence order");
+}
+
+#[test]
 fn base16_scenes_use_a_server_palette_without_changing_session_facts() {
     let context = context_details::ContextData::from_value(&serde_json::json!({"context":{"window":10000,"tokens":2400,"percent":24}}),"",0.0);
     assert_eq!(context.context.window,10000.0);

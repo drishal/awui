@@ -1,0 +1,6 @@
+[
+  {"t": 0.1, "focus_key": "find-input", "wait_s": 8.0},
+  {"t": 0.2, "type": "type", "text": "triage ticket", "every": 0.02},
+  {"t": 0.8, "type": "tap", "key": "find-next", "wait_s": 8.0},
+  {"t": 1.2, "type": "tap", "key": "call-show-8", "wait_s": 8.0}
+]

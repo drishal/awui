@@ -349,6 +349,7 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
         None => icon("lead", path, 14.0, ink),
     };
     let quiet = looks_only(c.kind);
+    let matching = s.find_hit.as_ref().is_some_and(|hit| matches!(hit, crate::find_exact::Target::Call { call_id, .. } if call_id == &c.id));
     let mut sentence = row().key("sentence").grow(1.0).min_w(0.0).gap(5.0).center_y().child(
         text(c.verb.as_str())
             .font(theme::small())
@@ -403,6 +404,10 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
         .child(chevron(format!("{key}-chev"), open, th, true));
 
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default());
+    if matching {
+        // Exact find paints the matching row itself rather than merely washing its whole turn.
+        r = r.radius(4.0).outline(1.0, 2.0, th.accent.alpha(0.55));
+    }
     if c.status == Status::Running {
         r = r.fill(th.accent.alpha(0.06));
     }

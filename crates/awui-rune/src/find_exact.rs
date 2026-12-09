@@ -1,0 +1,136 @@
+//! Which native row holds a find match and how its scroll key reads.
+//!
+//! The shared `find_turns` owns occurrence totals and their source ordering. These targets consume
+//! its source work items in that same order and pick the native row for the requested ordinal.
+//! Presented sentences are searched, never hidden args or output; equal wording in two calls stays distinct.
+
+use awui_view::find::{ToolSentence, find_offsets};
+use awui_view::turns::{ChatItem, Turn as SourceTurn};
+use crate::model::{Step, Turn};
+
+/// The place in the transcript that holds a match: its turn or one disclosed work row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Prompt { turn_id: String },
+    Answer { turn_id: String },
+    Other { turn_id: String },
+    Call { turn_id: String, process_id: String, call_id: String },
+    Thought { turn_id: String, process_id: String, thought_id: String },
+}
+
+impl Target {
+    pub fn turn_id(&self) -> &str {
+        match self {
+            Target::Prompt { turn_id } | Target::Answer { turn_id } | Target::Other { turn_id } | Target::Call { turn_id, .. } | Target::Thought { turn_id, .. } => turn_id,
+        }
+    }
+
+    /// The native target and its fold key; prompt and answer already draw outside folds.
+    pub fn key(&self) -> String {
+        match self {
+            Target::Prompt { turn_id } | Target::Answer { turn_id } | Target::Other { turn_id } => format!("turn-{turn_id}"),
+            Target::Call { call_id, .. } => format!("call-{call_id}"),
+            Target::Thought { thought_id, .. } => format!("thought-{thought_id}"),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn open_into(&self, folds: &mut std::collections::BTreeSet<String>) {
+        let process = match self { Target::Call { process_id, .. } | Target::Thought { process_id, .. } => Some(process_id), _ => None };
+        if let Some(process) = process { folds.insert(format!("proc-{process}")); }
+        if !matches!(self, Target::Prompt { .. } | Target::Answer { .. } | Target::Other { .. }) { folds.insert(self.key()); }
+    }
+}
+
+fn tool_sentence(call: &crate::model::ToolCall) -> ToolSentence {
+    let text = [call.verb.as_str(), call.target.as_str(), call.tail.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    let facts = if call.fact.is_empty() { Vec::new() } else { vec![call.fact.clone()] };
+    ToolSentence { text, facts, error: Some(call.error.clone()).filter(|error| !error.is_empty()) }
+}
+
+/// The first work hit's target. `find_ui::hits` carries the ordinal through the same source fields;
+/// matching within one field is enough to reveal its row. The shared matcher consumes exact occurrences.
+pub fn source_work_target(turn: &SourceTurn, sentences: &std::collections::HashMap<&str, ToolSentence>, query: &str, mut ordinal: usize) -> Option<Target> {
+    for item in turn.process.iter().chain(&turn.work_after) {
+        match item {
+            ChatItem::Assistant(item) => {
+                for thinking in [false, true] {
+                    let text = if thinking { &item.thinking } else { &item.text };
+                    if find_offsets(text, query).len() > ordinal {
+                        return Some(Target::Thought { turn_id: turn.id.clone(), process_id: String::new(), thought_id: format!("{}-{}", item.id, if thinking { "thought" } else { "reply" }) });
+                    }
+                    ordinal = ordinal.saturating_sub(find_offsets(text, query).len());
+                }
+            }
+            ChatItem::Tool(item) => {
+                let sentence = sentences.get(item.id.as_str()).cloned().unwrap_or_else(|| ToolSentence { text: item.summary.clone(), facts: Vec::new(), error: None });
+                for text in [sentence.text, sentence.facts.join(" "), sentence.error.unwrap_or_default()] {
+                    if find_offsets(&text, query).len() > ordinal {
+                        return Some(Target::Call { turn_id: turn.id.clone(), process_id: String::new(), call_id: item.id.clone() });
+                    }
+                    ordinal = ordinal.saturating_sub(find_offsets(&text, query).len());
+                }
+            }
+            ChatItem::Notice(item) => {
+                if find_offsets(&item.text, query).len() > ordinal { return None; }
+                ordinal = ordinal.saturating_sub(find_offsets(&item.text, query).len());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// All work targets from one drawn turn, in row order. Used by native-only fixture scenes without `source`.
+pub fn from_turn(turn: &Turn, query: &str) -> Vec<Target> {
+    if query.trim().is_empty() { return Vec::new(); }
+    let mut out = Vec::new();
+    let Some(process) = &turn.process else { return out };
+    for step in &process.steps {
+        match step {
+            Step::Tool(call) => {
+                let sentence = tool_sentence(call);
+                let matches = !find_offsets(&sentence.text, query).is_empty() || !find_offsets(&sentence.facts.join(" "), query).is_empty() || !find_offsets(sentence.error.as_deref().unwrap_or(""), query).is_empty();
+                if matches { out.push(Target::Call { turn_id: turn.id.clone(), process_id: process.id.clone(), call_id: call.id.clone() }); }
+            }
+            Step::Thought { id, text, .. } if !find_offsets(text, query).is_empty() => {
+                out.push(Target::Thought { turn_id: turn.id.clone(), process_id: process.id.clone(), thought_id: id.clone() });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Fill in the actual process id from the native row while retaining the shared source item's id.
+pub fn bind_process(target: &mut Target, turn: &Turn) {
+    let process = turn.process.as_ref().map(|process| process.id.clone()).unwrap_or_default();
+    match target {
+        Target::Call { process_id, .. } | Target::Thought { process_id, .. } => *process_id = process,
+        _ => {}
+    }
+}
+
+pub fn scroll_key(target: &Target) -> String { target.key() }
+
+pub fn open_keys(target: &Target) -> Vec<String> {
+    let mut keys = Vec::new();
+    let process = match target { Target::Call { process_id, .. } | Target::Thought { process_id, .. } => Some(process_id), _ => None };
+    if let Some(process) = process { keys.push(format!("proc-{process}")); }
+    if !matches!(target, Target::Prompt { .. } | Target::Answer { .. } | Target::Other { .. }) { keys.push(target.key()); }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ToolCall;
+    #[test]
+    fn a_tool_target_not_its_arguments_yields_a_row() {
+        let call = ToolCall::new("c1", crate::model::Kind::Command, "Ran", "cargo test").fact("1 passed").error("one failed");
+        let sentence = tool_sentence(&call);
+        assert!(!find_offsets(&sentence.text, "CARGO").is_empty());
+        assert!(!find_offsets(&sentence.facts[0], "1 passed").is_empty());
+        assert!(!find_offsets(sentence.error.as_deref().unwrap_or(""), "one failed").is_empty());
+    }
+}
