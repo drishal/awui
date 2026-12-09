@@ -3,7 +3,8 @@
 
 #![forbid(unsafe_code)]
 
-
+pub mod assist;
+pub mod vim;
 pub mod app_update;
 pub mod attention;
 pub mod harness_status;
