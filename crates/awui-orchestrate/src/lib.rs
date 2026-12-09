@@ -2,6 +2,7 @@
 //! No harness or HTTP types cross this boundary: the server supplies model availability
 //! and launch capabilities, and receives a checked launch specification.
 
+pub mod decisions;
 pub mod ids;
 pub mod limits;
 pub mod lifecycle;
