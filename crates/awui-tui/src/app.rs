@@ -471,7 +471,7 @@ impl App {
         match self.focus {
             Focus::Sessions => self.open_selected(),
             Focus::Processes => self.toggle_process(),
-            Focus::Composer if self.folded.as_ref().is_some_and(|folded| folded.requests.is_empty()) => self.send(),
+            Focus::Composer if self.folded.as_ref().map_or(true, |folded| folded.requests.is_empty()) => self.send(),
             Focus::Composer => self.toggle_process(),
         }
     }
@@ -726,14 +726,19 @@ impl App {
 
 
     fn send(&mut self) {
-        if self.session.is_none() { self.stash_tab(); self.new_chat(); }
-        let Some(session) = &self.session else { return };
-        if self.draft().text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
+        let text = self.composer.draft.text.clone();
         if self.composer.slash_menu(false).is_some_and(|commands| !commands.is_empty()) && !self.draft().text.contains(char::is_whitespace) {
             self.edit(crate::composer::EditAction::Complete(false));
             return;
         }
+        if self.session.is_none() {
+            self.stash_tab();
+            self.new_chat();
+            self.composer.draft.text = text;
+        }
         let text = std::mem::take(&mut self.composer.draft.text);
+        let Some(session) = &self.session else { return };
+        if text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
         if let Some(title) = text.trim().strip_prefix("/rename ") {
             match session.rename(title.trim()) { Ok(_) => { self.composer.clear(); self.notice = "Chat renamed".into(); }, Err(error) => { self.composer.set_text(text); self.notice = format!("Could not rename: {error}"); } }
             return;
