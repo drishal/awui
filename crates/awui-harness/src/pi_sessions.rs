@@ -196,7 +196,7 @@ pub fn session_items(text: &str) -> Vec<Value> {
                 let text = content_text(content);
                 if !text.trim().is_empty() {
                     next += 1;
-                    items.push(serde_json::json!({ "kind": "assistant", "id": format!("h{next}"), "text": text, "at": at }));
+                    items.push(serde_json::json!({ "kind": "assistant", "id": format!("h{next}"), "text": text, "thinking": "", "streaming": false, "at": at }));
                 }
                 // A call rides after the text that asked for it, as the live path draws it.
                 for block in content.and_then(Value::as_array).into_iter().flatten() {
@@ -213,7 +213,7 @@ pub fn session_items(text: &str) -> Vec<Value> {
                         "args": crate::chats::stringify_args(&args),
                         "status": "running",
                         "category": crate::tool_kind::tool_category(name).as_str(),
-                        "at": at,
+                        "paths": crate::chats::tool_paths(&args), "at": at,
                     });
                     if item.get("category").is_none() {
                         item["category"] = Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
@@ -386,6 +386,9 @@ mod tests {
         assert_eq!(items[2].get("status").and_then(|s| s.as_str()), Some("done"));
         let args = items[2].get("args").and_then(|a| a.as_str()).unwrap_or("");
         assert!(args.contains("ls"), "args were {args:?}");
+        assert!(items.iter().filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("assistant")).all(|item| item.get("thinking").and_then(Value::as_str).is_some()));
+        assert!(items.iter().filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("tool")).all(|item| item.get("paths").and_then(Value::as_array).is_some()));
+        assert_eq!(items[2]["paths"].as_array().map(Vec::len), Some(0), "a command names no file, but its paths field is present");
     }
 
     #[test]

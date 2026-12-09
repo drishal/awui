@@ -262,6 +262,7 @@ pub fn session_items(text: &str) -> Vec<Value> {
                             item["status"] = Value::String("running".to_string());
                             item["category"] =
                                 Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
+                            item["paths"] = serde_json::to_value(crate::chats::tool_paths(&args)).unwrap_or_default();
                             items.push(item);
                         }
                         _ => {}
@@ -530,6 +531,8 @@ mod tests {
         assert_eq!(items[2].get("name").and_then(|n| n.as_str()), Some("Read"));
         assert_eq!(items[2].get("output").and_then(|o| o.as_str()), Some("3 tests"));
         assert_eq!(items[2].get("status").and_then(|s| s.as_str()), Some("done"));
+        assert!(items.iter().filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("assistant")).all(|item| item.get("thinking").and_then(Value::as_str).is_some()));
+        assert_eq!(items[2]["paths"], serde_json::json!(["a.test.ts"]));
         // Ids are the chat's own, and a tool item keeps the harness's call id so a result finds it.
         assert_eq!(items[0].get("id").and_then(|i| i.as_str()), Some("h1"));
         assert_eq!(items[2].get("id").and_then(|i| i.as_str()), Some("t1"));
