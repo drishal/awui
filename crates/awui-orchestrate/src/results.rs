@@ -105,18 +105,18 @@ fn take_chars(text: &str, count: usize) -> (&str, usize) { text.char_indices().n
 fn drop_chars(text: &str, count: usize) -> &str { text.char_indices().nth(count).map_or("", |(byte, _)| &text[byte..]) }
 
 fn safe_cut(text: &str, limit: usize) -> usize {
-    let mut offset = 0_usize;
-    let mut candidates = Vec::new();
+    let mut offset = 0;
     let mut table = false;
     let mut fence: Option<(char, usize)> = None;
+    let mut safe = 0;
     let total = text.chars().count();
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
         if trimmed.starts_with('|') { table = true; } else if !trimmed.trim().is_empty() { table = false; }
+        // Boundary follows all the free text before an upcoming table/fence, but never its rows.
+        if !table && fence.is_none() { safe = offset; }
         let marker = trimmed.chars().next().filter(|symbol| *symbol == '`' || *symbol == '~');
         let run = marker.map_or(0, |symbol| trimmed.chars().take_while(|candidate| *candidate == symbol).count());
-        let opens = run >= 3 && fence.is_none();
-        if !opens && !table && fence.is_none() && offset > 0 { candidates.push(offset); }
         if run >= 3 {
             let symbol = marker.unwrap_or('`');
             match fence {
@@ -126,12 +126,30 @@ fn safe_cut(text: &str, limit: usize) -> usize {
             }
         }
         offset += line.chars().count();
-        if !opens && !table && fence.is_none() && offset < total { candidates.push(offset); }
     }
-    candidates.sort_unstable(); candidates.dedup();
-    candidates.into_iter().filter(|boundary| *boundary > 0 && *boundary <= limit).max().unwrap_or(total)
+    if safe > 0 && safe <= limit { safe } else {
+        let mut offset = 0;
+        let mut table = false;
+        let mut fence: Option<(char, usize)> = None;
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('|') { table = true; } else if !trimmed.trim().is_empty() { table = false; }
+            let marker = trimmed.chars().next().filter(|symbol| *symbol == '`' || *symbol == '~');
+            let run = marker.map_or(0, |symbol| trimmed.chars().take_while(|candidate| *candidate == symbol).count());
+            if run >= 3 {
+                let symbol = marker.unwrap_or('`');
+                match fence {
+                    None => fence = Some((symbol, run)),
+                    Some((open, size)) if open == symbol && run >= size && trimmed[run..].trim().is_empty() => fence = None,
+                    _ => {}
+                }
+            }
+            offset += line.chars().count();
+            if !table && fence.is_none() && offset < total && offset > limit { return offset; }
+        }
+        total
+    }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -186,7 +204,7 @@ mod tests {
         let paragraph = "intro\n\n".repeat(20);
         let preview = preview_result(&id, &paragraph, 8, 0);
         let offset = preview.next_offset.expect("cut paragraph");
-        assert_eq!(paragraph.chars().take(offset).collect::<String>(), "intro\n\n");
+        assert_eq!(paragraph.chars().take(offset).collect::<String>(), "intro\n\nintro\n");
         assert!(preview.text.ends_with(&format!("\n{}", crate::results::continuation_hint(&id, paragraph.chars().count() - offset, offset))));
         let complete = preview_result(&id, &report.text, report.text.chars().count() + 100, 0);
         assert_eq!(complete.text, report.text);
@@ -197,15 +215,28 @@ mod tests {
     fn previews_never_split_a_table_or_fence_and_cut_before_not_after_a_paragraph() {
         let id = TaskId::parse("markdown").unwrap();
         let table = format!("Conclusion\n| column | value |\n|---|---|\n| a | {} |\nAfter table", "x".repeat(60));
-        let preview = preview_result(&id, &table, 45, 0);
+        let preview = preview_result(&id, &table, table.chars().count() - 5, 0);
         let next = preview.next_offset.expect("cut table");
         assert!(preview.text.ends_with(&format!("[{} chars more: thread_read(\"markdown\", {{ offset: {next} }})]", table.chars().count() - next)));
-        assert!(!preview.text.contains("| a |"));
+        assert!(drop_chars(&table, next).starts_with("After table"));
+        assert!(preview.text.contains("| a |"));
         let fenced = format!("Before\n```rust\n{}\n```\nAfter", "let value = 42;".repeat(10));
+        let preview = preview_result(&id, &fenced, 80, 0);
         let cut = preview.next_offset.expect("fenced cut");
-        assert!(!preview.text.starts_with("```rust"));
-        assert!(preview.text.contains("thread_read(\"markdown\", { offset:"));
-        assert!(drop_chars(&fenced, cut).starts_with("\nlet value"));
+        assert_eq!(cut, 170);
+        assert_eq!(preview.text, format!("Before\n```rust\n{}\n```\n[5 chars more: thread_read(\"markdown\", {{ offset: {cut} }})]", "let value = 42;".repeat(10)));
+        assert!(preview.text.contains("let value ="));
+        assert!(preview.text.ends_with(&continuation_hint(&id, fenced.chars().count() - cut, cut)));
+        assert!(fenced.chars().take(cut).collect::<String>().ends_with("```\n"));
+        let after_fence = preview_result(&id, &fenced, fenced.chars().count() - 10, 0);
+        let closing = after_fence.next_offset.unwrap();
+        assert!(drop_chars(&fenced, closing).starts_with(&fenced[fenced.rfind("\nAfter").unwrap() + 1..]));
+        assert!(after_fence.text.contains("```\n[5 chars"));
+        let tail = "Summary\n\n```rust\nlet answer = 1;\n```\nEnd";
+        let separated = preview_result(&id, tail, tail.chars().count() - "\nEnd".chars().count() - 1, 0);
+        assert_eq!(separated.next_offset, Some(tail.find("\nEnd").unwrap() + 1));
+        assert_eq!(drop_chars(tail, separated.next_offset.unwrap()), "End");
+        assert!(after_fence.text.contains("let value ="));
 
         let one_line = preview_result(&id, &"x".repeat(30), 10, 0);
         assert_eq!(one_line.text, "x".repeat(30));
