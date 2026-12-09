@@ -102,6 +102,7 @@ pub mod paste_ranges;
 pub mod composer_fold;
 pub mod draft_segments;
 pub mod draft_history;
+pub mod draft_images;
 pub mod draft_chips;
 pub mod image_tags;
 pub mod images;
