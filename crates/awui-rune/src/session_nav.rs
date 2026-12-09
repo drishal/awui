@@ -39,7 +39,6 @@ pub struct SessionNav {
     pub case_sensitive: bool,
     pub selected: usize,
     pub search_at: f64,
-    pub opened_at: f64,
     pub results: Vec<ProjectSession>,
     pub hits: Vec<Vec<awui_api::ChatSearchHit>>,
     pub matches: Vec<awui_api::ProjectSearchMatch>,
@@ -55,6 +54,7 @@ pub struct SessionNav {
     pub quick: Option<QuickFilter>,
     pub hide: Vec<HideGroup>,
     pub project_focus: Option<String>,
+    pub project_folds: HashSet<String>,
     pub recent_page: usize,
     pub row_menu: Option<usize>,
     pub selection: HashSet<String>,
@@ -69,7 +69,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, opened_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, quick: None, hide: Vec::new(), project_focus: None, recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
     }
 }
 
@@ -86,7 +86,10 @@ pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
     if s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.nav.view == SidebarView::Recent && s.nav.hide.is_empty() {
-        return s.items.iter().map(|item| match *item { crate::inbox::SidebarItem::GroupHead { group, count } => ListItem::Group(group, count), crate::inbox::SidebarItem::Session(index) => ListItem::Session(index) }).collect();
+        return s.items.iter().filter_map(|item| match *item {
+            crate::inbox::SidebarItem::GroupHead { group: group_index, count } => Some(ListItem::Group(group_index, count)),
+            crate::inbox::SidebarItem::Session(row_index) => { let row = s.inbox.rows.get(row_index)?; s.rows.iter().position(|canonical| canonical.id == row.id).map(ListItem::Session) }
+        }).collect();
     }
     let listed = s.inbox.clone();
     let mut out = Vec::new();
@@ -141,7 +144,6 @@ pub fn open(s: &mut State, scope: Scope) {
     s.nav.busy = false;
     s.nav.seq = s.nav.seq.wrapping_add(1);
     s.draft.focused = false;
-    s.nav.opened_at = crate::millis_now() as f64 / 1000.0;
 }
 
 pub fn close(s: &mut State) {
@@ -190,8 +192,7 @@ pub fn request_search(s: &mut State) {
     let scope = s.nav.scope;
     let sensitive = s.nav.case_sensitive;
     let workspace = s.session.as_ref().and_then(|session| session.file_client()).map(|(_, workspace)| workspace);
-    let (tx, rx) = std::sync::mpsc::channel();
-    s.nav_reply = Some(rx);
+    let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let reply = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| match scope {
             Scope::Sessions => client.search_sessions(&query, None).map_err(|error| error.to_string()).map(|answer| Reply::Search { scope, seq, result: Ok(answer) }),
@@ -297,6 +298,10 @@ pub fn saved_project(prefs: &crate::prefs::Prefs) -> Option<String> {
     prefs.value(PROJECT_KEY).as_str().filter(|id| !id.is_empty()).map(str::to_string)
 }
 
+pub fn toggle_project(s: &mut State, workspace: &str) {
+    if s.nav.project_folds.contains(workspace) { s.nav.project_folds.remove(workspace); } else { s.nav.project_folds.insert(workspace.to_string()); }
+}
+
 pub fn focus_project(s: &mut State, workspace: Option<String>) {
     s.nav.project_focus = workspace;
     s.nav.view = SidebarView::Projects;
@@ -310,9 +315,20 @@ pub fn rebuild(s: &mut State) {
     s.apply_listing(&overview);
 }
 
+/// Replace exactly the client-owned mark fields the server returned. Parking and inbox remain server-owned.
+pub fn apply_mark(session: &mut ProjectSession, mark: &SessionMarkState) {
+    session.pinned = mark.pinned;
+    session.archived = mark.archived;
+    session.settled = mark.settled;
+    session.snoozed_until = mark.snoozed_until;
+    session.unread = mark.unread;
+    if mark.inbox.is_some() { session.inbox = mark.inbox; }
+    if mark.parked.is_some() { session.parked = mark.parked; }
+}
+
 pub fn counts(s: &State) -> (awui_view::sidebar_filter::QuickCounts, awui_view::sidebar_filter::HideCounts) {
     let now = wall_ms();
-    let opts = GroupOptions { now: Some(now), utc_offset_ms: Some(local_offset_ms()), ..Default::default() };
+    let opts = GroupOptions { harness_id: Some("all".into()), now: Some(now), utc_offset_ms: Some(local_offset_ms()), ..Default::default() };
     (quick_counts(&s.sessions, &opts), hide_counts(&s.sessions, &HideContext { now, checkouts: s.sessions.checkouts.clone(), ..Default::default() }))
 }
 
@@ -344,8 +360,7 @@ pub fn mark(s: &mut State, ids: Vec<String>, kind: &str) {
     let seq = s.nav.marks_seq;
     s.nav.busy_ids.extend(ids.iter().cloned());
     s.nav.row_menu = None;
-    let (tx, rx) = std::sync::mpsc::channel();
-    s.nav_reply = Some(rx);
+    let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let reply = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| if ids.len() == 1 {
             client.set_session_marks(&ids[0], &change).map(|mark| std::collections::BTreeMap::from([(ids[0].clone(), mark)])).map_err(|error| error.to_string())
@@ -364,8 +379,7 @@ pub fn bulk_mark_read(s: &mut State) {
     s.nav.busy_ids.extend(ids.iter().cloned());
     s.nav.selection.clear();
     s.nav.selecting = false;
-    let (tx, rx) = std::sync::mpsc::channel();
-    s.nav_reply = Some(rx);
+    let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.bulk_session_marks(&ids, &SessionMarkChange { unread: Some(false), ..Default::default() }).map_err(|error| error.to_string()));
         let _ = tx.send(Reply::Marks { seq, ids, result });
@@ -384,12 +398,11 @@ pub fn resume(s: &mut State, index: usize) {
     let Some(base) = s.base.clone() else { s.nav.row_menu = None; return; };
     let (harness, workspace, id) = (row.harness_id.clone(), row.workspace.clone(), row.id.clone());
     s.nav.row_menu = None;
-    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.resume_command(&harness, &workspace, &id).map(|answer| answer.command).map_err(|error| error.to_string()));
         let _ = tx.send(Reply::Resume { session: id, result });
     });
-    s.nav_reply = Some(rx);
 }
 
 pub fn copy_result(s: &mut State, text: &str, tx: &mut rune::Tx) {
@@ -403,7 +416,7 @@ pub fn queue_preview(s: &mut State, index: usize) {
     let key = awui_view::session_preview::preview_key(&session.id, session.updated_at.as_deref());
     if s.nav.previews.iter().any(|(known, _)| known == &key) { return; }
     let Some(base) = s.base.clone() else { return; };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| match client.session_preview(&session.harness_id, &session.workspace_id, &session.id) {
             Ok(preview) => Ok(Some(preview)),
@@ -414,7 +427,6 @@ pub fn queue_preview(s: &mut State, index: usize) {
         let result = result.map(|value| value.map(|preview| awui_view::session_preview::SessionPreview { prompt: preview.prompt, answer: preview.answer, turns: preview.turns, model: preview.model, files: preview.files }));
         let _ = tx.send(Reply::Preview { key, result });
     });
-    s.nav_reply = Some(rx);
 }
 
 pub fn hover_card(s: &State) -> Option<ElData> {
@@ -432,7 +444,7 @@ pub fn hover_card(s: &State) -> Option<ElData> {
 pub struct ElData { pub title: String, pub subtitle: String, pub line: Option<String>, pub model: Option<String>, pub turns: Option<String>, pub provenance: Option<String>, pub files: Vec<String> }
 
 pub fn recent(s: &State) -> Vec<RecentRow> {
-    let opts = GroupOptions { current_id: current_project(s), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..Default::default() };
+    let opts = GroupOptions { current_id: current_project(s), harness_id: Some("all".into()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..Default::default() };
     recent_rows(&filtered(s), &opts, s.nav.recent_page).rows
 }
 
@@ -441,11 +453,10 @@ pub fn project_rows(s: &State) -> Vec<awui_view::sidebar_nav::SidebarRow> {
     let opts = GroupOptions { current_id: current.clone(), harness_id: Some("all".into()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..Default::default() };
     let mut folded = if current.is_some() { HashSet::new() } else { awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| format!("shut:project:{}", project.workspace.id)).collect() };
     if let Some(current) = current { for id in awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| project.workspace.id.clone()).filter(|id| *id != current) { folded.insert(format!("shut:project:{id}")); } }
+    folded.extend(s.nav.project_folds.iter().map(|id| format!("shut:project:{id}")));
     awui_view::sidebar_nav::sidebar_rows(&filtered(s), &opts, &folded)
 }
 
-pub fn project_count(s: &State) -> usize { s.nav.selection.len() }
-pub fn shown_count(s: &State, filter: QuickFilter) -> usize { let counts = counts(s).0; match filter { QuickFilter::Running => counts.running, QuickFilter::Needs => counts.needs, QuickFilter::Today => counts.today } }
 pub fn quick_filters() -> &'static [QuickFilter] { QUICK_FILTERS }
 
 /// Adopt only the server's confirmed state. Refusals leave the previous listing untouched.
@@ -477,20 +488,17 @@ pub fn apply(s: &mut State, reply: Reply) {
                 Ok(marks) => {
                     for (id, mark) in marks {
                         if let Some(session) = s.sessions.sessions.iter_mut().find(|session| session.id == id) {
-                            if mark.pinned.is_some() { session.pinned = mark.pinned; }
-                            if mark.archived.is_some() { session.archived = mark.archived; }
-                            if mark.settled.is_some() { session.settled = mark.settled; }
-                            session.snoozed_until = mark.snoozed_until;
-                            session.unread = mark.unread;
-                            session.inbox = mark.inbox.or(session.inbox);
-                            session.parked = mark.parked.or(session.parked);
+                            apply_mark(session, &mark);
                         }
                     }
                     rebuild(s);
-                    s.refresh_listing();
                     s.nav.error = None;
                 }
-                Err(error) => s.nav.error = Some(format!("Session change refused: {error}")),
+                Err(error) => {
+                    s.nav.error = Some(format!("Session change refused: {error}"));
+                    let now = s.now;
+                    s.toasts.push("session-change-failed", &format!("Session change refused: {error}"), crate::toasts::Kind::Danger, now);
+                }
             }
             for id in ids { s.nav.busy_ids.remove(&id); }
         }
@@ -536,8 +544,7 @@ pub fn order(s: &mut State, source: usize, up: bool) {
     s.nav.order_seq = s.nav.order_seq.wrapping_add(1);
     let seq = s.nav.order_seq;
     s.nav.row_menu = None;
-    let (tx, rx) = std::sync::mpsc::channel();
-    s.nav_reply = Some(rx);
+    let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.set_session_order(&harness, &workspace, &ids).map_err(|error| error.to_string()));
         let _ = tx.send(Reply::Order { seq, key, result });
@@ -580,6 +587,46 @@ mod tests {
         assert_eq!(s.sessions.sessions[0].pinned, None);
         assert!(s.nav.busy_ids.is_empty());
         assert!(s.nav.error.is_some());
+    }
+
+    #[test]
+    fn confirmed_marks_replace_only_client_state_and_clear_place_inverses() {
+        let mut session = ProjectSession { id: "one".into(), inbox: Some(true), parked: Some(true), pinned: Some(true), settled: Some(true), snoozed_until: Some(42), unread: Some(true), ..Default::default() };
+        apply_mark(&mut session, &SessionMarkState::default());
+        assert_eq!((session.pinned, session.settled, session.snoozed_until, session.unread), (None, None, None, None));
+        assert_eq!(session.inbox, Some(true));
+        assert_eq!(session.parked, Some(true));
+        apply_mark(&mut session, &SessionMarkState { unread: Some(true), ..Default::default() });
+        assert_eq!(session.unread, Some(true));
+    }
+
+    #[test]
+    fn the_current_project_stays_focused_and_the_fold_is_reversible() {
+        let mut s = state();
+        s.nav.project_focus = Some("current".into());
+        s.sessions.workspaces = vec![awui_client::Workspace { id: "other".into(), path: "/other".into(), name: "Other".into(), direnv: None }];
+        s.sessions.sessions = vec![ProjectSession { id: "other".into(), harness_id: "fake".into(), workspace_id: "other".into(), inbox: Some(true), updated_at: Some("2026-12-09T10:00:00Z".into()), ..Default::default() }];
+        s.inbox = crate::inbox::inbox(&s.sessions, crate::wall_ms());
+        s.rows = s.inbox.rows.clone();
+        // Rows opened in a different project do not replace the current-project scope.
+        s.open_row = Some(0);
+        assert_eq!(s.nav.project_focus.as_deref(), Some("current"));
+        assert!(project_rows(&s).into_iter().all(|row| !matches!(row, awui_view::sidebar_nav::SidebarRow::Project { current: true, .. })));
+        toggle_project(&mut s, "current");
+        assert!(s.nav.project_folds.contains("current"));
+        toggle_project(&mut s, "current");
+        assert!(!s.nav.project_folds.contains("current"));
+    }
+
+    #[test]
+    fn a_new_tab_is_not_a_bulk_selection() {
+        let mut s = state();
+        let session = ProjectSession { id: "new-tab".into(), live_chat_id: Some("live-tab".into()), ..Default::default() };
+        retain_tab(&mut s, &session);
+        assert_eq!(s.tab_ids, ["new-tab"]);
+        assert!(s.nav.selection.is_empty());
+        retain_tab(&mut s, &session);
+        assert_eq!(s.tab_ids.len(), 1);
     }
 
     #[test]

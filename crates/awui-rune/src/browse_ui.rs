@@ -62,7 +62,6 @@ fn session_result(s: &State, index: usize) -> El {
 /// The overlay stays closed in ordinary mode, so the transcript retains keyboard focus.
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
-    if s.nav.results.is_empty() && s.nav.mode == session_nav::SearchMode::Titles { /* draw fills a local copy below */ }
     let fields = TextInput::new(&s.nav.text).label("Search sessions").plain().width(None).placeholder(if s.nav.mode == session_nav::SearchMode::Titles { "Find a session by title, project, or harness" } else { "Search what was said in every session" })
         .on_edit(|s: &mut State| { session_nav::edit(s); &mut s.nav.text })
         .on_key(|s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| session_nav::key(s, key, tx))
@@ -82,7 +81,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
 pub fn row_actions(s: &State, index: usize) -> El {
     let t = &s.theme;
     let Some(entry) = s.rows.get(index).cloned() else { return el() };
-    let Some(session) = s.sessions.sessions.iter().find(|session| session.id == entry.id) else { return el() };
+    let Some(session) = s.sessions.sessions.iter().find(|session| session.id == entry.id).cloned() else { return el() };;
     let pinned = session.pinned.unwrap_or(false);
     let settled = session.settled.unwrap_or(false);
     let snoozed = session.snoozed_until.is_some_and(|until| until as f64 > crate::wall_ms());
@@ -104,10 +103,11 @@ pub fn row_actions(s: &State, index: usize) -> El {
     for (action, name, glyph) in actions {
         let index_of = index;
         let id = entry.id.clone();
+        let owned_session = session.clone();
         list = list.child(row().key(format!("row-{action}-{index}")).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { t.card() }).role("menuitem").label(if busy { format!("{name}; waiting for server") } else { name.to_string() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
             if s.nav.busy_ids.contains(&id) { return; }
             match action {
-                "new-tab" => { s.nav.row_menu = None; s.open_row(index_of); }
+                "new-tab" => { s.nav.row_menu = None; session_nav::retain_tab(s, &owned_session); s.open_row(index_of); }
                 "resume" => session_nav::resume(s, index_of),
                 "up" => session_nav::order(s, index_of, true),
                 "down" => session_nav::order(s, index_of, false),
@@ -130,7 +130,7 @@ pub fn preview(s: &State) -> Option<El> {
     if let Some(provenance) = data.provenance { card = card.child(text(provenance).font(theme::small()).color(t.muted).wrap()); }
     card = card.child(text(data.line.unwrap_or_else(|| "Loading…".into())).font(theme::small()).color(t.text_2).wrap());
     for file in data.files.into_iter().take(4) { card = card.child(text(file).font(theme::mono()).color(t.muted).truncate()); }
-    Some(rune_kit::popover::anchored(&s.kit, card, &format!("slot-{index}"), rune_kit::Placement::RightStart, 8.0))
+    Some(rune_kit::popover::anchored(&s.kit, card, &format!("session-menu-anchor-{index}"), rune_kit::Placement::RightStart, 8.0))
 }
 
 pub fn bulk_bar(s: &State) -> Option<El> {

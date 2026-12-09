@@ -7,7 +7,7 @@
 //! and "Working", or the amber dot of "needs you". The open row takes a wash and a 2 px accent rule on
 //! its left edge. The list is one roving focus group, so 300 rows are one Tab stop.
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::inbox::{SECTIONS, Section};
 use crate::session_nav::ListItem;
@@ -212,21 +212,3 @@ fn section_head(s: &State, i: usize, group: usize, count: usize) -> El {
         )
         .on_press(move |s: &mut State| s.toggle_fold(group))
 }
-
-/// A project's badge: its first letter on a hue the name picks, 16 px, a 4 px radius.
-fn badge(t: &Theme, name: &str) -> El {
-    let palette = [t.accent, t.ok, t.orange, t.info, t.thinking, t.danger, t.warn];
-    let hash = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    let hue = palette[(hash as usize) % palette.len()];
-    let letter = name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
-    el()
-        .key("badge")
-        .size(16.0, 16.0)
-        .radius(4.0)
-        .center()
-        .fill(hue.alpha(0.22))
-        .child(text(letter).font(theme::monogram()).color(hue))
-}
-
-#[allow(dead_code)]
-fn _unused(_: Color) {}

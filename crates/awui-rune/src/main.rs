@@ -289,6 +289,7 @@ struct State {
     palette_sel: usize,
     nav: session_nav::SessionNav,
     nav_reply: Option<std::sync::mpsc::Receiver<session_nav::Reply>>,
+    nav_reply_tx: std::sync::mpsc::Sender<session_nav::Reply>,
     pending_copy: Option<String>,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
@@ -420,6 +421,7 @@ impl State {
             }
         }
         let kit = kit_for(&theme);
+        let (nav_reply_tx, nav_reply) = std::sync::mpsc::channel();
         let mut draft = TextEdit::new("");
         draft.focused = true;
         let effort = effort::initial_state(EFFORT_STOPS[2], &EFFORT_STOPS);
@@ -489,7 +491,8 @@ impl State {
             palette: TextEdit::new(""),
             palette_sel: 0,
             nav: session_nav::SessionNav::default(),
-            nav_reply: None,
+            nav_reply: Some(nav_reply),
+            nav_reply_tx,
                     pending_copy: None,
             settings: settings_ui::SettingsState::default(),
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
@@ -2592,7 +2595,7 @@ fn scene_session_nav(s: &mut State, scene: &str) {
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
     let first = s.rows.first().cloned().map(|row| row.id).unwrap_or_else(|| "demo-0".into());
-    let last = s.rows.get(1).cloned().map(|row| row.id).unwrap_or_else(|| "demo-1".into());
+    let last = s.sessions.sessions.get(1).map(|session| session.id.clone()).unwrap_or_else(|| "demo-1".into());
     match scene {
         "browse" => {
             browse_ui::open(s);
@@ -2603,6 +2606,7 @@ fn scene_session_nav(s: &mut State, scene: &str) {
             s.nav.results = s.sessions.sessions.iter().take(3).cloned().collect();
             s.nav.hits = vec![vec![awui_api::ChatSearchHit { kind: "answer".into(), turn: Some(1), snippet: "The stale result was rejected and this answer opened the right session.".into(), ranges: vec![] }], Default::default()];
             s.nav.answered_seq = s.nav.seq;
+            s.nav.busy = false;
         }
         "browse-search" | "project-focus" | "filter-focus" => {
             s.nav.view = awui_view::sidebar_view::SidebarView::Projects;
@@ -2613,7 +2617,7 @@ fn scene_session_nav(s: &mut State, scene: &str) {
         "sidebar-filters" => { s.nav.filters_open = true; s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Running); session_nav::rebuild(s); }
         "sidebar-projects" => s.nav.view = awui_view::sidebar_view::SidebarView::Projects,
         "row-actions" => s.nav.row_menu = Some(s.rows.iter().position(|row| row.id == first).unwrap_or(0)),
-        "row-snoozed" => { if let Some(session) = s.sessions.sessions.iter_mut().find(|session| session.id == last) { session.snoozed_until = Some((wall_ms() + 86_400_000.0) as i64); } s.folded[5] = false; session_nav::rebuild(s); },
+        "row-snoozed" => { s.nav.view = awui_view::sidebar_view::SidebarView::Recent; s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Today); if let Some(session) = s.sessions.sessions.iter_mut().find(|session| session.id == last) { session.snoozed_until = Some((wall_ms() + 86_400_000.0) as i64); } s.folded[5] = false; session_nav::rebuild(s); },
         "row-selection" => { s.nav.selecting = true; s.nav.selection.insert(first); s.nav.selection.insert(last); },
         "row-hover" => {
             s.nav.hover = Some(0);
