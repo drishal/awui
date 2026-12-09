@@ -2068,34 +2068,16 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         if chat.is_hidden() {
             continue;
         }
-        let snapshot = chat.snapshot();
-        if snapshot["status"] == "disposed" {
+        let mut row = chat.session_meta();
+        if row["status"] == "disposed" {
             continue;
         }
         let workspace = chat.workspace.clone();
         if !projects.iter().any(|project| project.id == workspace.id) {
             projects.push(workspace.clone());
         }
-        let session_id = chat
-            .session_id()
-            .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
-        let mut row = json!({
-            "id": session_id,
-            "harnessId": chat.harness_id,
-            "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
-            // The chat's own last activity, not the moment the list is built: a list
-            // ordered by "now" for every row has no order, and a row created a moment ago
-            // can fall onto a later page than rows that have not been touched for hours.
-            "updatedAt": awui_harness::chats::iso_of(chat.talked_at()),
-            "liveChatId": chat.chat_id,
-            "status": snapshot["status"],
-            "workspaceId": workspace.id,
-        });
-        // An approval or question waiting on a person: the sidebar's Needs you group reads
-        // `asking`, and the reference omits the key unless one is pending.
-        if !chat.pending_requests().is_empty() {
-            row["asking"] = json!(true);
-        }
+        let session_id = row["id"].as_str().unwrap_or("").to_string();
+        row["workspaceId"] = json!(workspace.id);
         // A session open in a herdr pane is marked, so a person sees where it runs.
         if let Some(pane) = herdr_panes.get(&session_id) {
             row["herdr"] = json!({ "paneId": pane.pane_id, "status": pane.status });
@@ -2408,7 +2390,7 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
             return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None);
         }
     }
-    (StatusCode::CREATED, Json(chat.snapshot())).into_response()
+    (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
 }
 
 /// `POST /api/chats/resume { harnessId, workspaceId, sessionId }`: open a session the harness
@@ -2451,7 +2433,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     // The live registry is authoritative: reopening an open session attaches to its writer,
     // instead of constructing a second child that could write the same native session.
     if let Some(chat) = state.chats().live_for(harness_id, native) {
-        return Json(chat.snapshot()).into_response();
+        return Json(chat.snapshot_json()).into_response();
     }
     // A herdr pane already runs this session's harness: a resume here would write the same
     // session file from a second process.
@@ -2495,7 +2477,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         );
     }
     let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
-    (StatusCode::CREATED, Json(chat.snapshot())).into_response()
+    (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
 }
 
 /// `GET /api/chats/{id}/commands`: the slash commands this harness offers, with `/rewind-to`
@@ -2563,7 +2545,7 @@ async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): ax
     old.dispose("Restarted");
     state.chats().remove(&old.chat_id);
     let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
-    Json(chat.snapshot()).into_response()
+    Json(chat.snapshot_json()).into_response()
 }
 
 /// The chat a route names, or the 404 its client draws.
@@ -2589,14 +2571,15 @@ async fn get_chat(
     }
     match chat_or_404(&state, &id) {
         Ok(chat) => {
-            let mut snapshot = chat.snapshot();
-            if chat.side_id().is_none()
+            let snapshot = if chat.side_id().is_none()
                 && let Some(session) = chat.session_id()
             {
                 // A parent's children are part of its snapshot, even on a process that has just
                 // read them from the state folder: the panel needs no second fetch.
-                snapshot["sideChats"] = side_list_of(&state, &session);
-            }
+                chat.snapshot_json_with_side_chats(side_list_of(&state, &session))
+            } else {
+                chat.snapshot_json()
+            };
             Json(snapshot).into_response()
         }
         Err(response) => response,
@@ -2833,12 +2816,7 @@ async fn chat_events(
     let opening = if resumable {
         None
     } else {
-        let snapshot = chat.snapshot();
-        let log_id = snapshot["lastEventId"].as_u64().unwrap_or(0);
-        Some(format!(
-            "id: {log_id}\nevent: chat\ndata: {}\n\n",
-            json!({ "type": "snapshot", "snapshot": snapshot })
-        ))
+        Some(chat.snapshot_sse())
     };
     // A chat's first frame is its whole snapshot, the largest thing a phone loads:
     // a client that asks for compression (`?z=1`) gets the frames as gzip, flushed
@@ -2885,7 +2863,7 @@ async fn chat_events(
             return;
         }
         for frame in replay {
-            if !send(&mut encoder, bytes::Bytes::from(frame_text(&frame))) {
+            if !send(&mut encoder, frame.bytes()) {
                 return;
             }
         }
@@ -2895,7 +2873,7 @@ async fn chat_events(
             tokio::select! {
                 frame = live.recv() => match frame {
                     Ok(frame) => {
-                        if !send(&mut encoder, bytes::Bytes::from(frame_text(&frame))) {
+                        if !send(&mut encoder, frame.bytes()) {
                             return;
                         }
                     }
@@ -2904,13 +2882,8 @@ async fn chat_events(
                         // replay cannot rebuild its transcript, so send a fresh snapshot at the
                         // current log cursor. The client replaces its state rather than guessing
                         // which item deltas disappeared while this socket was backpressured.
-                        let snapshot = chat.snapshot();
-                        let marker = snapshot["lastEventId"].as_u64().unwrap_or(0);
-                        let opening = format!(
-                            "id: {marker}\nevent: chat\ndata: {}\n\n",
-                            json!({ "type": "snapshot", "snapshot": snapshot })
-                        );
-                        if !send(&mut encoder, bytes::Bytes::from(opening)) {
+                        let opening = chat.snapshot_sse();
+                        if !send(&mut encoder, opening) {
                             return;
                         }
                         continue;
@@ -2948,9 +2921,6 @@ async fn chat_events(
     response
 }
 
-fn frame_text(frame: &awui_harness::chats::Frame) -> String {
-    format!("id: {}\nevent: chat\ndata: {}\n\n", frame.id, frame.data())
-}
 
 /// `GET /api/guests/:harnessId/:nativeId`: the live links of one session.
 async fn list_guests(
@@ -3120,12 +3090,7 @@ async fn guest_history_route(State(state): State<AppState>, req: Request) -> Res
                 .unwrap_or_default()
                 .as_str(),
         )
-        .map(|chat| {
-            chat.snapshot()["items"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
+        .map(|chat| chat.with_items(guest_history))
         .unwrap_or_default();
     Json(json!({
         "title": view.title,
@@ -4366,7 +4331,7 @@ async fn fork_chat(
         );
     }
     let forked = state.chats().fork(&chat, through as u32);
-    (StatusCode::CREATED, Json(forked.snapshot())).into_response()
+    (StatusCode::CREATED, Json(forked.snapshot_json())).into_response()
 }
 
 /// `POST /api/workspaces/{id}/terminal { cols, rows }`: one real shell in the project.
@@ -5307,7 +5272,7 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
         }
         for frame in replay {
             if tx
-                .send(Ok(bytes::Bytes::from(frame_text(&frame))))
+                .send(Ok(frame.bytes()))
                 .await
                 .is_err()
             {
@@ -5320,7 +5285,7 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
             tokio::select! {
                 frame = live.recv() => match frame {
                     Ok(frame) => {
-                        if tx.send(Ok(bytes::Bytes::from(frame_text(&frame)))).await.is_err() {
+                        if tx.send(Ok(frame.bytes())).await.is_err() {
                             return;
                         }
                     }
@@ -5951,7 +5916,7 @@ async fn pr_repair(State(state): State<AppState>, axum::extract::Path(id): axum:
     {
         return watch_refusal(error);
     }
-    (StatusCode::CREATED, Json(json!({ "chat": chat.snapshot() }))).into_response()
+    (StatusCode::CREATED, Json(json!({ "chat": chat.snapshot_json() }))).into_response()
 }
 
 async fn deliver_watch(state: &AppState, watch: &awui_core::pr_watches::PrWatch, report: String) -> Result<(), awui_core::pr_shared::Error> {
@@ -6012,7 +5977,7 @@ async fn pr_draft(
     if !adapter.capabilities().supports_read_only_open {
         return error_response(StatusCode::CONFLICT, "writer_unavailable", &format!("{} cannot write a pull request read-only", adapter.display_name()), None);
     }
-    let conversation = awui_core::pr_writer::conversation_notes(&chat.snapshot()["items"].as_array().cloned().unwrap_or_default());
+    let conversation = chat.with_items(awui_core::pr_writer::conversation_notes);
     let context = awui_core::pr_writer::gather_pr_context(state.github(), &chat.workspace, base, conversation).await;
     if context.base.is_none() && context.uncommitted.is_none() && context.conversation.is_none() {
         return error_response(StatusCode::CONFLICT, "nothing_to_describe", &format!("No branch called {base} was found, and there is nothing else to describe"), None);
@@ -6717,7 +6682,7 @@ async fn handoff_chat(
         StatusCode::CREATED,
         Json(json!({
             "chatId": fresh.chat_id,
-            "snapshot": fresh.snapshot(),
+            "snapshot": fresh.snapshot_json(),
             // The wire's own word for what happened: `copied`, `summary` or `written`.
             "how": done,
             "turns": turns,
@@ -7434,10 +7399,11 @@ async fn sessions_search(State(state): State<AppState>, req: Request) -> Respons
             continue;
         }
         scanned += 1;
-        let snapshot = chat.snapshot();
-        let items = snapshot.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-        let entries = awui_core::chat_search::search_entries(&items);
-        let hits = awui_core::chat_search::session_hits(&chat.title(), &entries, &words);
+        let title = chat.title();
+        let hits = chat.with_items(|items| {
+            let entries = awui_core::chat_search::search_entries(items);
+            awui_core::chat_search::session_hits(&title, &entries, &words)
+        });
         if hits.is_empty() {
             continue;
         }
@@ -8058,11 +8024,11 @@ async fn usage(State(state): State<AppState>, req: Request) -> Response {
     let mut calls: Vec<awui_core::usage_report::SessionCalls> = Vec::new();
     let mut workspaces: Vec<Value> = Vec::new();
     for chat in &chats {
-        let snapshot = chat.snapshot();
-        let Some(usage) = snapshot.get("usage").filter(|u| !u.is_null()) else { continue };
+        let Some(meta) = chat.usage_meta() else { continue };
+        let usage = meta.get("usage").filter(|u| !u.is_null()).unwrap_or(&Value::Null);
         // When this chat was last worked in: the report's day is that moment, and a chat never
         // worked in has no day to report.
-        let at = chat.talked_at();
+        let at = meta.get("talkedAt").and_then(Value::as_i64).unwrap_or(0);
         let entry = awui_core::usage_report::UsageEntry {
             at,
             input: usage.get("input").and_then(Value::as_i64).unwrap_or(0),
@@ -8070,19 +8036,14 @@ async fn usage(State(state): State<AppState>, req: Request) -> Response {
             cache_write: usage.get("cacheWrite").and_then(Value::as_i64).unwrap_or(0),
             output: usage.get("output").and_then(Value::as_i64).unwrap_or(0),
             cost: usage.get("cost").and_then(Value::as_f64),
-            // The call's own model when the harness reported one, else the chat's current model: a
-            // row that says "unknown" for every chat reads as if no model ran.
-            model: usage
-                .get("model")
-                .and_then(Value::as_str)
-                .or_else(|| snapshot.get("config").and_then(|c| c.get("model")).and_then(Value::as_str))
-                .map(str::to_string),
+            // The call's own model wins; usage_meta read the config only when it was absent.
+            model: meta.get("model").and_then(Value::as_str).map(str::to_string),
         };
         let session = json!({
-            "id": snapshot.get("sessionId").and_then(Value::as_str).unwrap_or(chat.chat_id.as_str()),
+            "id": meta.get("sessionId").and_then(Value::as_str).unwrap_or(chat.chat_id.as_str()),
             "harnessId": chat.harness_id,
             "workspaceId": chat.workspace.id,
-            "title": snapshot.get("title").and_then(Value::as_str).unwrap_or(""),
+            "title": meta.get("title").and_then(Value::as_str).unwrap_or(""),
             "updatedAt": at,
             "model": entry.model,
         });
@@ -8316,7 +8277,7 @@ async fn compare_agents(State(state): State<AppState>, req: Request) -> Response
             "harnessId": harness,
             "tree": { "id": tree_id, "name": name, "branch": branch, "base": base, "path": path.to_string_lossy() },
             "workspace": opened,
-            "snapshot": chat.snapshot(),
+            "snapshot": chat.snapshot_json(),
             "error": Value::Null,
         }));
     }
@@ -8890,26 +8851,22 @@ fn side_summary_of(state: &AppState, record: &crate::side_chats::SideChatRecord)
         return state.side_chats().summary(record, None);
     };
     let pending = chat.pending_requests().len();
-    let snapshot = chat.snapshot();
     let status = if pending > 0 {
         "needs_attention"
     } else {
-        match snapshot.get("status").and_then(Value::as_str) {
-            Some("running") | Some("compacting") => "running",
-            Some("error") => "error",
+        match chat.status() {
+            awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => "running",
+            awui_harness::chats::Status::Error => "error",
             _ => "done",
         }
     };
     let title = if chat.title().is_empty() { record.title.clone() } else { chat.title() };
-    let tool = snapshot
-        .get("items")
-        .and_then(Value::as_array)
-        .is_some_and(|items| items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool")));
+    let tool = chat.with_items(|items| items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool")));
     let mut out = state.side_chats().summary(record, Some(&chat.chat_id));
     out["status"] = json!(status);
     out["title"] = json!(title);
     out["toolActivity"] = json!(tool && !record.read_only);
-    out["sessionId"] = snapshot.get("sessionId").cloned().unwrap_or(Value::Null);
+    out["sessionId"] = chat.session_id().map(Value::from).unwrap_or(Value::Null);
     let _ = state.side_chats().note(
         &record.id,
         crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool && !record.read_only), interrupted: Some(false) },
@@ -9035,7 +8992,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
         state.side_chats().opened(&record.id);
         refresh_side_chats(&state, &parent_session);
         let summary = side_summary_of(&state, &state.side_chats().get(&record.id).unwrap_or(record.clone()));
-        return Json(json!({ "snapshot": child.snapshot(), "readOnly": record.read_only, "side": summary, "reused": true })).into_response();
+        return Json(json!({ "snapshot": child.snapshot_json(), "readOnly": record.read_only, "side": summary, "reused": true })).into_response();
     }
     if side_id.is_some() {
         return error_response(StatusCode::BAD_REQUEST, "bad_side_body", "Ask a question, or open a side chat by its id, not both", None);
@@ -9100,7 +9057,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     child.rename(&record.title);
     refresh_side_chats(&state, &parent_session);
     let summary = side_summary_of(&state, &state.side_chats().get(&record_id).unwrap_or(record));
-    (StatusCode::CREATED, Json(json!({ "snapshot": child.snapshot(), "readOnly": read_only, "side": summary, "reused": false }))).into_response()
+    (StatusCode::CREATED, Json(json!({ "snapshot": child.snapshot_json(), "readOnly": read_only, "side": summary, "reused": false }))).into_response()
 }
 
 /// Discard one record: close its writer, hide its native session, and tell the parent's viewers.

@@ -143,6 +143,7 @@ name = "awui-harness"
 version = "0.1.0"
 dependencies = [
  "awui-core",
+ "bytes",
  "rand",
  "serde",
  "serde_json",

@@ -27,13 +27,25 @@ const BROADCAST_CAPACITY: usize = 1024;
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub id: u64,
-    pub event: Value,
+    pub event: Arc<Value>,
+    bytes: Arc<bytes::Bytes>,
 }
 
 impl Frame {
-    /// The event as the stream's `data:` line sends it.
-    pub fn data(&self) -> String {
-        serde_json::to_string(&self.event).unwrap_or_else(|_| "{}".to_string())
+    /// Serialize the whole SSE message while assigning its cursor. Every receiver and replay
+    /// shares these bytes; serializing the event per subscriber would repeat the same work.
+    fn new(id: u64, event: Value) -> Self {
+        let event = Arc::new(event);
+        let data = serde_json::to_vec(&*event).unwrap_or_else(|_| b"{}".to_vec());
+        let mut wire = format!("id: {id}\nevent: chat\ndata: ").into_bytes();
+        wire.extend_from_slice(&data);
+        wire.extend_from_slice(b"\n\n");
+        Self { id, event, bytes: Arc::new(bytes::Bytes::from(wire)) }
+    }
+
+    /// The event's already serialized bytes, shared by the log and every subscriber.
+    pub fn bytes(&self) -> bytes::Bytes {
+        (*self.bytes).clone()
     }
 }
 
@@ -1149,10 +1161,7 @@ impl Chat {
         let frame = {
             let Ok(mut log) = self.log.lock() else { return };
             log.next += 1;
-            let frame = Frame {
-                id: log.next,
-                event,
-            };
+            let frame = Frame::new(log.next, event);
             log.frames.push_back(frame.clone());
             while log.frames.len() > LOG_CAPACITY {
                 log.frames.pop_front();
@@ -1208,6 +1217,104 @@ impl Chat {
         let item = state.items.get_mut(at)?;
         edit(item);
         Some(item.clone())
+    }
+
+    /// A streaming text update returns only the item id. Its caller publishes the incoming
+    /// delta, not a second copy of the whole item it just extended.
+    fn edit_streaming_item(&self, at: usize, edit: impl FnOnce(&mut Value)) -> Option<String> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        let item = state.items.get_mut(at)?;
+        edit(item);
+        item.get("id").and_then(Value::as_str).map(str::to_string)
+    }
+
+    /// Append to a text field without copying its current contents.
+    fn append_text(item: &mut Value, key: &str, delta: &str) {
+        let Some(Value::String(text)) = item.get_mut(key) else {
+            // A harness whose first field was not a string keeps the old attachment behavior.
+            // This is not streamed into all text; a normal delta stays contiguous in one String.
+            let previous = item.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+            item[key] = json!(format!("{previous}{delta}"));
+            return;
+        };
+        text.push_str(delta);
+    }
+
+
+    /// The tool row is announced on its own event; searches never need to deserialize a snapshot.
+    fn edit_streaming_tool(&self, tool_call_id: &str, edit: impl FnOnce(&mut Value)) -> Option<()> {
+        let mut state = self.state.lock().ok()?;
+        let item = state.items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(tool_call_id))?;
+        edit(item);
+        Some(())
+    }
+
+    /// A snapshot's state-derived fields borrow one lock for the whole serialization. The
+    /// adapter's config/models live outside that lock and are read first, as they were before.
+    fn write_snapshot_with_cursor(&self) -> (String, u64) {
+        match SnapshotBorrowed::new(self) {
+            Some(snapshot) => {
+                let cursor = snapshot.last_event_id;
+                (serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string()), cursor)
+            }
+            None => ("{}".to_string(), 0),
+        }
+    }
+
+    /// Run one synchronous read over the transcript without cloning its `Value` tree. Search
+    /// and guest-history folds can therefore borrow items while omitting all snapshot metadata.
+    pub fn with_items<R>(&self, read: impl FnOnce(&[Value]) -> R) -> R {
+        match self.state.lock() {
+            Ok(state) => read(&state.items),
+            Err(_) => read(&[]),
+        }
+    }
+
+    /// The list page needs one coherent metadata row, never a deep clone of a live transcript.
+    pub fn session_meta(&self) -> Value {
+        let Ok(state) = self.state.lock() else { return json!({}) };
+        let session_id = state.session_id.clone().unwrap_or_else(|| format!("{}:live-{}", self.harness_id, self.chat_id));
+        let mut event = json!({
+            "id": session_id,
+            "harnessId": self.harness_id,
+            "title": if state.title.is_empty() { "New chat" } else { state.title.as_str() },
+            "liveChatId": self.chat_id,
+            "status": state.status.as_str(),
+            "updatedAt": iso_of(state.talked_at),
+        });
+        // A request waiting on a person is the sidebar's "Needs you" mark.
+        if !state.pending.is_empty()
+            && let Some(row) = event.as_object_mut()
+        {
+            row.insert("asking".to_string(), json!(true));
+        }
+        if self.ran_here()
+            && let Some(row) = event.as_object_mut()
+        {
+            row.insert("inbox".to_string(), json!(true));
+        }
+        event
+    }
+
+    /// The usage report's metadata, including only the harness's own small usage record.
+    pub fn usage_meta(&self) -> Option<Value> {
+        let state = self.state.lock().ok()?;
+        let usage = state.usage.as_ref()?;
+        let model = usage.get("model").cloned().unwrap_or(Value::Null);
+        let mut meta = json!({
+            "sessionId": state.session_id,
+            "title": state.title,
+            "talkedAt": state.talked_at,
+            "usage": usage,
+            "model": model,
+        });
+        drop(state);
+        if meta["model"].is_null() {
+            meta["model"] = self.config_json().get("model").cloned().unwrap_or(Value::Null);
+        }
+        Some(meta)
     }
 
     /// Take one event from the adapter into the items and the log.
@@ -1320,22 +1427,11 @@ impl Chat {
                 {
                     state.first_token_at = Some(now_ms());
                 }
-                let Some(item) = self.edit_item(at, |item| {
-                    let key = field.as_str();
-                    let current = item
-                        .get(key)
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    item[key] = json!(format!("{current}{delta}"));
+                let Some(id) = self.edit_streaming_item(at, |item| {
+                    Self::append_text(item, field.as_str(), &delta);
                 }) else {
                     return;
                 };
-                let id = item
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
                 self.publish(json!({ "type": "delta", "itemId": id, "field": field.as_str(), "append": delta }));
             }
             HarnessEvent::AssistantEnd {
@@ -1508,18 +1604,17 @@ impl Chat {
                 details,
             } => {
                 let folded = details.is_some();
-                let updated = self.update_tool(&tool_call_id, |item| {
-                    let current = item
-                        .get("output")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    item["output"] = json!(format!("{current}{output}"));
-                    if let Some(details) = details.as_ref() {
-                        Self::fold_runs(item, details);
-                        Self::fold_jobs(item, details, &output);
-                    }
-                });
+                let updated = if folded {
+                    self.update_tool(&tool_call_id, |item| {
+                        Self::append_text(item, "output", &output);
+                        if let Some(details) = details.as_ref() {
+                            Self::fold_runs(item, details);
+                            Self::fold_jobs(item, details, &output);
+                        }
+                    })
+                } else {
+                    self.edit_streaming_tool(&tool_call_id, |item| Self::append_text(item, "output", &output)).map(|_| Value::Null)
+                };
                 // A details update changes the item's own subagent rows; an output delta cannot
                 // carry them, so the whole row is published. Text-only updates stay deltas.
                 if folded {
@@ -2153,80 +2248,109 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
         })
     }
 
+    /// The owned compatibility view, for folds that require a `Value` rather than JSON bytes.
+    /// Direct serialization routes should use `snapshot_json` to avoid cloning this tree first.
     pub fn snapshot(&self) -> Value {
-        let (status, items, session_id, title, run_started_at, pending, usage) = {
-            let Ok(state) = self.state.lock() else {
-                return json!({});
-            };
-            (
-                state.status,
-                state.items.clone(),
-                state.session_id.clone(),
-                state.title.clone(),
-                state.run_started_at,
-                state.pending.clone(),
-                state.usage.clone(),
-            )
-        };
-        let last_event_id = self.log.lock().map(|log| log.next).unwrap_or(0);
-        let mut snapshot = json!({
-            "chatId": self.chat_id,
-            "harnessId": self.harness_id,
-            "sessionId": session_id,
-            "workspace": self.workspace,
-            "title": title,
-            "status": status.as_str(),
-            "runStartedAt": run_started_at,
-            "items": items,
-            "queue": {
-                "steering": self.state.lock().map(|state| state.queue.0.clone()).unwrap_or_default(),
-                "followUp": self.state.lock().map(|state| state.queue.1.clone()).unwrap_or_default(),
-            },
-            "pending": pending,
-            "config": self.config_json(),
-            "capabilities": self.capabilities,
-            "extensionStatus": self
-                .state
-                .lock()
-                .map(|state| serde_json::to_value(&state.extension_status).unwrap_or_else(|_| json!({})))
-                .unwrap_or_else(|_| json!({})),
-            "context": self.state.lock().ok().and_then(|state| state.context.clone()),
-            "delegated": self.state.lock().map(|state| state.delegated.clone()).unwrap_or_default(),
-            "lineage": self.state.lock().ok().and_then(|state| state.lineage.clone()),
-            "contextHistory": self.state.lock().map(|state| state.context_history.clone()).unwrap_or_default(),
-            "usage": usage,
-            // The harness's own list, read from the live chat: a harness without one answers empty.
-            "todos": self.live.todos(),
-            "checkpoints": self
-                .checkpoints
-                .as_ref()
-                .and_then(|checkpoints| checkpoints.points().as_array().map(|points| points.iter().filter_map(|p| p.get("turn").cloned()).collect::<Vec<_>>()))
-                .unwrap_or_default(),
-            "chain": self.state.lock().map(|state| state.chain.clone()).unwrap_or_default(),
-            "chainPaused": self.state.lock().ok().and_then(|state| state.chain_paused.clone()),
-            "continueAt": self.state.lock().ok().and_then(|state| state.continue_at).map(serde_json::Value::from).unwrap_or(Value::Null),
-            "viewers": self.viewers(),
-            "generation": 1,
-            "lastEventId": last_event_id,
-            "limitedAccounts": [],
-        });
-        if let Some(reason) = self.disposed_reason() {
-            snapshot["disposedReason"] = json!(reason);
+        match SnapshotBorrowed::new(self) {
+            Some(snapshot) => serde_json::to_value(snapshot).unwrap_or_else(|_| json!({})),
+            None => json!({}),
         }
-        if let Some(side) = self.side_meta() {
-            let pending = snapshot.get("pending").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
-            let status = match status {
+    }
+
+    /// One borrowed, coherent snapshot serialized exactly once, ready for a JSON response.
+    pub fn snapshot_json(&self) -> Box<serde_json::value::RawValue> {
+        self.write_snapshot_json(None)
+    }
+
+    pub fn snapshot_sse(&self) -> bytes::Bytes {
+        let (body, marker) = self.write_snapshot_with_cursor();
+        let snapshot = Self::raw_snapshot(body);
+        let event = serde_json::to_vec(&json!({ "type": "snapshot", "snapshot": snapshot })).unwrap_or_else(|_| b"{}".to_vec());
+        let mut wire = format!("id: {marker}\nevent: chat\ndata: ").into_bytes();
+        wire.extend_from_slice(&event);
+        wire.extend_from_slice(b"\n\n");
+        bytes::Bytes::from(wire)
+    }
+
+    /// The full snapshot route adds the parent's durable children beside the live items.
+    pub fn snapshot_json_with_side_chats(&self, children: Value) -> Box<serde_json::value::RawValue> {
+        self.write_snapshot_json(Some(children))
+    }
+
+    fn write_snapshot_json(&self, children: Option<Value>) -> Box<serde_json::value::RawValue> {
+        match children {
+            Some(children) => SnapshotBorrowed::new(self).map(|snapshot| Self::raw_snapshot(serde_json::to_string(&snapshot.with_side_chats(children)).unwrap_or_else(|_| "{}".to_string()))),
+            None => Some(Self::raw_snapshot(self.write_snapshot_with_cursor().0)),
+        }
+        .unwrap_or_else(|| Self::raw_snapshot("{}".to_string()))
+    }
+
+    fn raw_snapshot(body: String) -> Box<serde_json::value::RawValue> {
+        serde_json::value::RawValue::from_string(body).unwrap_or_else(|_| serde_json::value::RawValue::from_string("{}".to_string()).expect("{} is JSON"))
+    }
+
+}
+
+/// An ISO-8601 timestamp for an overview row.
+/// A read-only snapshot view. Its guard is held through serde's synchronous walk of the items,
+/// so no transcript clone can go stale while another thread streams a delta into it.
+struct SnapshotBorrowed<'a> {
+    chat: &'a Chat,
+    state: std::sync::MutexGuard<'a, State>,
+    config: Value,
+    todos: Vec<crate::types::TodoItem>,
+    checkpoints: Vec<Value>,
+    last_event_id: u64,
+    side_chats: Option<Value>,
+    side: Option<SideMeta>,
+}
+
+impl<'a> SnapshotBorrowed<'a> {
+    fn new(chat: &'a Chat) -> Option<Self> {
+        let config = chat.config_json();
+        let todos = chat.live.todos();
+        let checkpoints = chat.checkpoints.as_ref().and_then(|checkpoints| checkpoints.points().as_array().map(|points| points.iter().filter_map(|p| p.get("turn").cloned()).collect())).unwrap_or_default();
+        let side = chat.side_meta();
+        let state = chat.state.lock().ok()?;
+        // Publisher mutations take state before log; never hold these locks in reverse order.
+        let last_event_id = chat.log.lock().map(|log| log.next).unwrap_or(0);
+        let side_chats = chat.side_chats.lock().ok().and_then(|children| {
+            let children = children.clone();
+            (!children.is_null()).then_some(children)
+        });
+        Some(Self { chat, state, config, todos, checkpoints, last_event_id, side_chats, side })
+    }
+
+    fn with_side_chats(mut self, children: Value) -> Self {
+        self.side_chats = Some(children);
+        self
+    }
+}
+
+impl serde::Serialize for SnapshotBorrowed<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Queue<'a> {
+            steering: &'a [String],
+            follow_up: &'a [String],
+        }
+        let state = &*self.state;
+        let status = state.status.as_str();
+        let side = self.side.as_ref().map(|side| {
+            let pending = state.pending.len();
+            let status = match state.status {
                 Status::Running | Status::Compacting => "running",
                 Status::Error => "error",
                 _ if pending > 0 => "needs_attention",
                 _ => "done",
             };
-            let tool_activity = items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool"));
-            snapshot["side"] = json!({
+            let tool_activity = state.items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool"));
+            json!({
                 "id": side.id,
-                "chatId": self.chat_id,
-                "sessionId": snapshot.get("sessionId").cloned().unwrap_or(Value::Null),
-                "title": snapshot.get("title").cloned().unwrap_or(Value::Null),
+                "chatId": self.chat.chat_id,
+                "sessionId": state.session_id,
+                "title": state.title,
                 "status": if pending > 0 && status == "done" { "needs_attention" } else { status },
                 "anchorTurn": side.anchor_turn,
                 "throughTurn": side.through_turn,
@@ -2235,24 +2359,50 @@ fn settle_item_runs(item: &mut Value, output: &str, is_error: bool) {
                 "toolActivity": tool_activity && !side.read_only,
                 "createdAt": side.created_at,
                 "updatedAt": now_ms(),
-            });
+            })
+        });
+        use serde::ser::SerializeStruct;
+        let mut wire = serializer.serialize_struct("Snapshot", 31)?;
+        wire.serialize_field("chatId", &self.chat.chat_id)?;
+        wire.serialize_field("harnessId", &self.chat.harness_id)?;
+        wire.serialize_field("sessionId", &state.session_id)?;
+        wire.serialize_field("workspace", &self.chat.workspace)?;
+        wire.serialize_field("title", &state.title)?;
+        wire.serialize_field("status", status)?;
+        wire.serialize_field("runStartedAt", &state.run_started_at)?;
+        wire.serialize_field("items", &state.items)?;
+        wire.serialize_field("queue", &Queue { steering: &state.queue.0, follow_up: &state.queue.1 })?;
+        wire.serialize_field("pending", &state.pending)?;
+        wire.serialize_field("config", &self.config)?;
+        wire.serialize_field("capabilities", &self.chat.capabilities)?;
+        wire.serialize_field("extensionStatus", &state.extension_status)?;
+        wire.serialize_field("context", &state.context)?;
+        wire.serialize_field("delegated", &state.delegated)?;
+        wire.serialize_field("lineage", &state.lineage)?;
+        wire.serialize_field("contextHistory", &state.context_history)?;
+        wire.serialize_field("usage", &state.usage)?;
+        wire.serialize_field("todos", &self.todos)?;
+        wire.serialize_field("checkpoints", &self.checkpoints)?;
+        wire.serialize_field("chain", &state.chain)?;
+        wire.serialize_field("chainPaused", &state.chain_paused)?;
+        wire.serialize_field("continueAt", &state.continue_at)?;
+        wire.serialize_field("viewers", &self.chat.viewers())?;
+        wire.serialize_field("generation", &1)?;
+        wire.serialize_field("lastEventId", &self.last_event_id)?;
+        wire.serialize_field("limitedAccounts", &[] as &[Value])?;
+        if let Some(reason) = &state.disposed_reason {
+            wire.serialize_field("disposedReason", reason)?;
         }
-        let children = self.side_chats.lock().map(|list| list.clone()).unwrap_or(Value::Null);
-        if !children.is_null() {
-            snapshot["sideChats"] = children;
+        if let Some(side) = &side {
+            wire.serialize_field("side", side)?;
         }
-        snapshot
-    }
-
-    fn disposed_reason(&self) -> Option<String> {
-        self.state
-            .lock()
-            .ok()
-            .and_then(|state| state.disposed_reason.clone())
+        if let Some(children) = &self.side_chats {
+            wire.serialize_field("sideChats", children)?;
+        }
+        wire.end()
     }
 }
 
-/// An ISO-8601 timestamp for an overview row.
 fn now_iso() -> String {
     let millis = now_ms();
     iso_of(millis)
@@ -2761,42 +2911,17 @@ impl OverviewSink {
     /// One metadata row: a chat's status, title or last activity, with the marks a
     /// sidebar places it by.
     fn emit(&self, chat: &Chat) {
-        let native_id = chat
-            .session_id()
-            .unwrap_or_else(|| format!("{}:live-{}", chat.harness_id, chat.chat_id));
-        let mut event = json!({
-            "type": "session",
-            "nativeId": native_id.split_once(':').map(|(_, native)| native).unwrap_or(""),
-            "harnessId": chat.harness_id,
-            "workspaceId": chat.workspace.id,
-            "title": if chat.title().is_empty() { "New chat".to_string() } else { chat.title() },
-            "liveChatId": chat.chat_id,
-            "status": chat.status().as_str(),
-            "updatedAt": iso_of(chat.talked_at()),
-        });
-        // A live sidebar places the row by this mark, so it must travel with the row:
-        // without it a just-worked session would fall out of the inbox until a reload.
-        if chat.ran_here.load(std::sync::atomic::Ordering::SeqCst)
-            && let Some(row) = event.as_object_mut()
-        {
-            row.insert("inbox".to_string(), json!(true));
-        }
-        // A request waiting on a person is the sidebar's "Needs you" mark, and it travels
-        // with the row so a live list moves the chat the moment the harness asks.
-        if !chat.pending_requests().is_empty()
-            && let Some(row) = event.as_object_mut()
-        {
-            row.insert("asking".to_string(), json!(true));
-        }
+        let mut event = chat.session_meta();
+        let native_id = event["id"].as_str().unwrap_or("").to_string();
+        event["type"] = json!("session");
+        event["nativeId"] = json!(native_id.split_once(':').map(|(_, native)| native).unwrap_or(""));
+        event["workspaceId"] = json!(chat.workspace.id);
         let frame = {
             let Ok(mut next) = self.next.lock() else {
                 return;
             };
             *next += 1;
-            let frame = Frame {
-                id: *next,
-                event,
-            };
+            let frame = Frame::new(*next, event);
             if let Ok(mut log) = self.log.lock() {
                 log.push(frame.clone());
                 while log.len() > OVERVIEW_LOG {
@@ -2815,10 +2940,7 @@ impl OverviewSink {
                 return;
             };
             *next += 1;
-            let frame = Frame {
-                id: *next,
-                event: json!({ "type": "session", "liveChatId": chat_id, "disposed": true }),
-            };
+            let frame = Frame::new(*next, json!({ "type": "session", "liveChatId": chat_id, "disposed": true }));
             if let Ok(mut log) = self.log.lock() {
                 log.push(frame.clone());
                 while log.len() > OVERVIEW_LOG {
@@ -2837,10 +2959,7 @@ impl OverviewSink {
                 return;
             };
             *next += 1;
-            let frame = Frame {
-                id: *next,
-                event: json!({ "type": "room", "room": room }),
-            };
+            let frame = Frame::new(*next, json!({ "type": "room", "room": room }));
             if let Ok(mut log) = self.log.lock() {
                 log.push(frame.clone());
                 while log.len() > OVERVIEW_LOG {
@@ -2926,7 +3045,7 @@ pub fn session_preview(items: &[Value], cwd: &str) -> Value {
     })
 }
 
-#[cfg(test)]
+
 mod tests {
     use super::*;
     use serde_json::json;
@@ -2987,6 +3106,92 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn large_stream_delta_frames_are_identical_across_receivers_and_replay() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.seed(Vec::new());
+        {
+            let mut state = chat.state.lock().unwrap();
+            state.status = Status::Running;
+            state.next_item = 1;
+            state.stream_item = Some(0);
+            state.items.push(json!({ "kind": "assistant", "id": "large", "text": "prefix", "thinking": "", "streaming": true }));
+        }
+        chat.publish(json!({ "type": "item", "item": { "kind": "assistant", "id": "large" } }));
+        let mut subscribers: Vec<_> = (0..5).map(|_| chat.subscribe(None).1).collect();
+        let mut ids = Vec::new();
+        for _ in 0..20 {
+            chat.apply(HarnessEvent::AssistantDelta { field: crate::types::DeltaField::Text, delta: "d".repeat(100 * 1024) });
+            let mut shared: Option<Frame> = None;
+            for subscriber in &mut subscribers {
+                let frame = subscriber.try_recv().unwrap();
+                ids.push(frame.id);
+                std::hint::black_box(frame.bytes());
+                assert_eq!(*frame.event, json!({ "type": "delta", "itemId": "large", "field": "text", "append": "d".repeat(100 * 1024) }));
+                if let Some(shared) = &shared {
+                    assert!(Arc::ptr_eq(&frame.event, &shared.event) && Arc::ptr_eq(&frame.bytes, &shared.bytes), "every receiver shares one event and byte allocation");
+                } else {
+                    shared = Some(frame);
+                }
+            }
+        }
+        assert!(ids.chunks(5).all(|window| window.iter().all(|id| *id == window[0])), "one event goes to every subscriber before the next delta");
+        assert_eq!(chat.state.lock().unwrap().items[0]["text"].as_str().unwrap().len(), 6 + 20 * 100 * 1024);
+        let (replay, _, _) = chat.subscribe(Some(1));
+        assert_eq!(replay.len(), 20, "the replay keeps one small delta per chunk, never the growing body");
+        for (at, frame) in replay.iter().enumerate() {
+            assert_eq!(frame.id, at as u64 + 2);
+            let replayed = replay[at].clone();
+            assert!(Arc::ptr_eq(&frame.bytes, &replayed.bytes), "replay shares the same serialized allocation");
+            let bytes = frame.bytes();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.starts_with(&format!("id: {}\nevent: chat\ndata: ", at + 2)) && text.ends_with("\n\n"));
+            assert!(!text.contains(&format!("\"text\":\"{}\"", "x".repeat(100))));
+            assert!(frame.bytes().len() < 103_000, "the complete SSE frame, not a transcript clone");
+        }
+        assert_eq!(chat.items(), chat.snapshot()["items"].as_array().unwrap().as_slice());
+        let snapshot = chat.snapshot_json();
+        assert_eq!(serde_json::from_str::<Value>(snapshot.get()).unwrap(), chat.snapshot(), "borrowed JSON keeps the snapshot's wire shape");
+        let expected = ["chatId", "harnessId", "sessionId", "workspace", "title", "status", "runStartedAt", "items", "queue", "pending", "config", "capabilities", "extensionStatus", "context", "delegated", "lineage", "contextHistory", "usage", "todos", "checkpoints", "chain", "chainPaused", "continueAt", "viewers", "generation", "lastEventId", "limitedAccounts"];
+        let positions = expected.map(|key| snapshot.get().find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} is in the wire snapshot")));
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "top-level field order stays identical");
+    }
+    #[tokio::test]
+    async fn session_and_usage_metadata_do_not_build_the_transcript() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("hello");
+        while chat.status() == Status::Running {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let row = chat.session_meta();
+        assert_eq!(row["status"], "idle");
+        assert!(row.get("items").is_none());
+        chat.state.lock().unwrap().usage = Some(json!({ "model": "harness/model", "output": 1 }));
+        let usage = chat.usage_meta().unwrap();
+        assert_eq!(usage["model"], usage["usage"]["model"], "the harness's own model wins over config");
+        assert!(usage.get("items").is_none());
+    }
+
+
+    #[tokio::test]
+    async fn tool_output_is_a_delta_but_details_keep_the_whole_item_event() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        let (_, mut live, _) = chat.subscribe(None);
+        chat.apply(HarnessEvent::ToolStart { tool_call_id: "call-1".into(), name: "read".into(), args: json!({ "path": "/tmp/a" }) });
+        let _ = live.try_recv().unwrap();
+        chat.apply(HarnessEvent::ToolUpdate { tool_call_id: "call-1".into(), output: "part".into(), details: None });
+        let frame = live.try_recv().unwrap();
+        assert_eq!(*frame.event, json!({ "type": "delta", "itemId": "call-1", "field": "output", "append": "part" }));
+        chat.apply(HarnessEvent::ToolUpdate { tool_call_id: "call-1".into(), output: " two".into(), details: Some(json!({ "runs": [] })) });
+        let frame = live.try_recv().unwrap();
+        assert_eq!(frame.event["type"], "item");
+        assert_eq!(frame.event["item"]["output"], "part two");
+        assert_eq!(chat.items()[0]["output"], "part two");
+    }
+
     #[test]
     fn bound_text_keeps_the_head_and_tail_and_says_it_cut() {
         let short = bound_text("hello", 16_000);
@@ -3016,10 +3221,7 @@ mod tests {
     fn log_with(oldest: u64, next: u64) -> Log {
         Log {
             frames: (oldest..=next)
-                .map(|id| Frame {
-                    id,
-                    event: json!({ "type": "status" }),
-                })
+                .map(|id| Frame::new(id, json!({ "type": "status" })))
                 .collect(),
             next,
         }
