@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
 use crate::app::App;
 use crate::config::status;
 use crate::input::Focus;
-use crate::sidebar::{Mark, group_row};
+use awui_view::sidebar_nav::SidebarRow;
 use crate::text::{Cell, bold, clip, span, style, width as text_width};
 use crate::theme::{Role, Theme};
 use crate::transcript::request_rows;
@@ -16,41 +16,34 @@ use crate::transcript::request_rows;
 #[derive(Clone, Copy)]
 pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub composer: Rect }
 
-pub fn areas(width: u16, height: u16) -> Areas {
-    let sidebar_width = if width >= 80 { width.clamp(25, 34) } else { width.min(20) };
+#[allow(dead_code)]
+pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, false) }
+
+pub fn areas_for(width: u16, height: u16, show_sidebar: bool, show_tabs: bool) -> Areas {
+    let sidebar_width = if show_sidebar { if width >= 80 { width.clamp(25, 34) } else { width.min(20) } } else { 0 };
     let columns = Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(1)]).split(Rect::new(0, 0, width, height));
-    let chat_height = height.saturating_sub(8);
+    let chat_height = height.saturating_sub(if show_tabs { 9 } else { 8 });
     let composer_height = height.saturating_sub(chat_height + 1).clamp(3, 7);
     let rows = Layout::vertical([Constraint::Min(2), Constraint::Length(composer_height), Constraint::Length(1)]);
     let chat_rows = rows.split(columns[1]);
     Areas { sidebar: columns[0], chat: chat_rows[0], composer: chat_rows[1] }
 }
 
-pub enum SessionLine { New, Group(String), Row(usize), Blank }
+pub enum SessionLine { New, Row(usize) }
 
-/// The list before its two-line session rows are drawn: mouse and scrolling use this too.
+/// One shared row per terminal line. Mouse targets use this same list.
 pub fn session_lines(app: &App) -> Vec<SessionLine> {
-    let mut lines = vec![SessionLine::New];
-    let mut previous = None;
-    for (index, row) in app.rows.iter().enumerate() {
-        if previous != Some(row.group) {
-            if previous.is_some() { lines.push(SessionLine::Blank); }
-            lines.push(SessionLine::Group(group_row(row).into()));
-            previous = Some(row.group);
-        }
-        lines.push(SessionLine::Row(index));
-    }
-    lines
+    [SessionLine::New].into_iter().chain((0..app.rows.len()).map(SessionLine::Row)).collect()
 }
 
 pub fn row_before(lines: &[SessionLine], selected: usize) -> usize {
-    lines.iter().take_while(|line| !matches!(line, SessionLine::Row(index) if *index == selected)).map(|line| if matches!(line, SessionLine::Row(_)) { 2 } else { 1 }).sum()
+    lines.iter().take_while(|line| !matches!(line, SessionLine::Row(index) if *index == selected)).count()
 }
 
 pub fn mouse_row(app: &App, scroll: u16, row: u16) -> Option<usize> {
     let mut target = scroll as usize + row as usize;
     for line in session_lines(app) {
-        let height = if matches!(line, SessionLine::Row(_)) { 2 } else { 1 };
+        let height = 1;
         if target < height { if let SessionLine::Row(index) = line { return Some(index); } else { return None; } }
         target -= height;
     }
@@ -58,9 +51,9 @@ pub fn mouse_row(app: &App, scroll: u16, row: u16) -> Option<usize> {
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let areas = areas(frame.area().width, frame.area().height);
+    let areas = areas_for(frame.area().width, frame.area().height, app.sidebar_visible, !app.tabs.tabs.is_empty());
     if let Some(background) = app.theme.background { frame.render_widget(Block::default().style(Style::default().bg(background)), frame.area()); }
-    sidebar(frame, app, areas.sidebar);
+    if app.sidebar_visible { sidebar(frame, app, areas.sidebar); }
     let body = pane("Chat", &app.theme, false);
     let inner = body.inner(areas.chat);
     app.viewport = (inner.width.saturating_sub(2) as usize, inner.height, sidebar_inner_height(areas.sidebar));
@@ -72,7 +65,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(lines.into_iter().map(|visible| line(&app.theme, &visible.cells)).collect::<Vec<_>>()).scroll((scroll, 0)).block(Block::default().padding(Padding::horizontal(1))), inner);
     request(frame, app, areas);
     frame.render_widget(Paragraph::new(minimap), Rect { x: inner.right().saturating_sub(1), y: inner.y, width: 1, height: inner.height });
+    palette_popup(frame, app, areas);
     picker(frame, app, areas);
+    find_popup(frame, app, areas);
+    leader_popup(frame, app, areas);
+    if !app.tabs.tabs.is_empty() {
+        let label = crate::tabs::strip(&app.tabs, areas.chat.width.saturating_sub(2));
+        frame.render_widget(Paragraph::new(clip(&label, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, Role::Accent, false)), Rect { x: areas.chat.x + 1, y: 0, width: areas.chat.width.saturating_sub(2), height: 1 });
+    }
     composer(frame, app, areas.composer);
     help(frame, app, areas);
     let note = if app.notice.is_empty() { status(app.session.as_ref()) } else { app.notice.clone() };
@@ -90,19 +90,30 @@ fn sidebar(frame: &mut Frame, app: &App, area: Rect) {
     for item in session_lines(app) {
         match item {
             SessionLine::New => lines.push(Line::from(Span::styled(" n  New chat", style(&app.theme, Role::Accent, app.focus == Focus::Sessions)))),
-            SessionLine::Group(group) => lines.push(Line::from(Span::styled(group.clone(), style(&app.theme, if group == "Needs you" { Role::Warn } else { Role::Muted }, true)))),
-            SessionLine::Blank => lines.push(Line::default()),
             SessionLine::Row(index) => {
                 let Some(row) = app.rows.get(index) else { continue };
                 let selected = index == app.selected;
                 let marker = if selected { if app.focus == Focus::Sessions { "› " } else { "• " } } else { "  " };
-                let state = match row.mark { Mark::Working => "working", Mark::Asking => "▲ asking", Mark::None => row.age.as_str() };
-                let title = format!("{}{}", marker, clip(&row.session.title, inner.width.saturating_sub(4) as usize));
-                let mut title_line = line(&app.theme, &[span(&title, if selected { Role::Accent } else { Role::Text })]);
+                let (label, indent, role) = match row {
+                    SidebarRow::Section { label, .. } => {
+                        let key = awui_view::sidebar_nav::sidebar_key(Some(row), index, &app.rows).unwrap_or_default();
+                        let closed = app.sidebar_folds.contains(&format!("shut:{key}")) && !app.sidebar_folds.contains(&format!("open:{key}"));
+                        (format!("{marker}{} {label}", if closed { "▸" } else { "▾" }), 0usize, crate::theme::Role::Muted)
+                    }
+                    SidebarRow::Project { workspace, current, .. } => {
+                        let open = awui_view::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, *current);
+                        (format!("{marker}{} {}", if open { "▾" } else { "▸" }, workspace.name), 0usize, crate::theme::Role::Muted)
+                    }
+                    SidebarRow::Session { s, child, project, .. } => {
+                        let state = crate::sidebar::state(row, crate::app::now_ms());
+                        let project = project.clone().unwrap_or_else(|| crate::sidebar_nav::project_of(s, &app.overview));
+                        (format!("{marker}{}{} · {project} · {state}", s.title, if child == &Some(true) { "  ↳ " } else { "" }), 1usize, crate::theme::Role::Text)
+                    }
+                };
+                let label = format!("{}{}", "  ".repeat(indent), label);
+                let mut title_line = line(&app.theme, &[span(&clip(&label, inner.width.saturating_sub(1) as usize), if selected { Role::Accent } else { role })]);
                 if app.focus == Focus::Sessions && selected { title_line = title_line.style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)); }
                 lines.push(title_line);
-                let detail = format!("  {} · {state}", row.project);
-                lines.push(line(&app.theme, &[span(&clip(&detail, inner.width as usize), row.role)]));
             }
         }
     }
@@ -151,6 +162,80 @@ fn picker(frame: &mut Frame, app: &App, areas: Areas) {
     frame.render_widget(Paragraph::new(rows).block(Block::default().padding(Padding::horizontal(1))), inner);
     let footer = format!(" {}/{} · ↑/↓ choose · Enter apply · Esc close ", picker.selected.saturating_add(1), picker.choices.len());
     frame.render_widget(Paragraph::new(line(&app.theme, &[span(&footer, Role::Muted)])), Rect { y: area.y + area.height.saturating_sub(1), ..inner });
+}
+
+fn palette_popup(frame: &mut Frame, app: &App, areas: Areas) {
+    let Some(palette) = &app.palette else { return };
+    let available = Rect { x: areas.chat.x, y: areas.chat.y, width: areas.chat.width, height: areas.chat.height };
+    let width = (available.width * 4 / 5).min(70).min(available.width);
+    let height = (palette.matches().len().min(9) as u16 + 5).min(available.height);
+    let area = Rect { x: available.x + available.width.saturating_sub(width) / 2, y: available.y + 1, width, height };
+    let inner = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
+    let block = pane(&palette.title, &app.theme, true);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let mut lines = vec![Line::from(vec![Span::styled("> ", style(&app.theme, Role::Accent, true)), Span::styled(palette.query.clone(), style(&app.theme, Role::Text, false))])];
+    let (visible, _) = palette.page(inner.height.saturating_sub(3) as usize);
+    let mut section = "";
+    for index in visible {
+        let Some(entry) = palette.matches().get(index) else { continue };
+        if entry.item.section != section { section = &entry.item.section; lines.push(Line::from(Span::styled(section, style(&app.theme, Role::Muted, true)))); }
+        let selected = index == palette.selected;
+        let hint = match (&entry.item.hint, &entry.disabled) { (Some(hint), _) => format!(" · {hint}"), (None, Some(reason)) => format!(" · {reason}"), _ => String::new() };
+        let row = format!("{}{}{}", if selected { "› " } else { "  " }, entry.item.label, hint);
+        lines.push(line(&app.theme, &[span(&clip(&row, inner.width.saturating_sub(2) as usize), if selected { Role::Accent } else { Role::Text })]));
+    }
+    if palette.matches().is_empty() { lines.push(line(&app.theme, &[span("No matches", Role::Muted)])); }
+    lines.push(line(&app.theme, &[span("Enter run · Esc close", Role::Muted)]));
+    frame.render_widget(Paragraph::new(lines).block(Block::default().padding(Padding::horizontal(1))), inner);
+}
+
+fn find_popup(frame: &mut Frame, app: &App, areas: Areas) {
+    let Some(find) = &app.find else { return };
+    if !find.editing { return; }
+    let available = Rect { x: areas.chat.x, y: areas.chat.y, width: areas.chat.width, height: areas.chat.height };
+    let width = (available.width * 4 / 5).min(64).min(available.width);
+    let height = (find.matches.len().min(8) as u16 + 5).min(available.height);
+    let area = Rect { x: available.x + available.width.saturating_sub(width) / 2, y: available.y + 1, width, height };
+    let inner = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
+    frame.render_widget(Clear, area);
+    frame.render_widget(pane("Find in chat", &app.theme, true), area);
+    let mut lines = vec![line(&app.theme, &[span(&format!("⌕ {}", find.query), Role::Accent)]), line(&app.theme, &[span(&format!("{} matches", find.matches.len()), Role::Muted)])];
+    let (range, _) = find.page(inner.height.saturating_sub(3) as usize);
+    for index in range {
+        let Some(found) = find.matches.get(index) else { continue };
+        let selected = index == find.selected;
+        let marker = if selected { "› " } else { "  " };
+        let work = if found.in_work { " · in the work" } else { "" };
+        lines.push(line(&app.theme, &[span(&marker, Role::Accent), bold(&format!("turn {}", found.index + 1), if selected { Role::Accent } else { Role::Text }), span(&format!(" · {}×{work}", found.count), Role::Muted)]));
+        lines.push(line(&app.theme, &[span(&clip(&format!("  {}", found.snippet), inner.width.saturating_sub(2) as usize), Role::Muted)]));
+    }
+    if find.matches.is_empty() && !find.query.is_empty() { lines.push(line(&app.theme, &[span("No results", Role::Muted)])); }
+    lines.push(line(&app.theme, &[span("↑/↓ select · Enter land · Esc done", Role::Muted)]));
+    frame.render_widget(Paragraph::new(lines).block(Block::default().padding(Padding::horizontal(1))), inner);
+}
+
+fn leader_popup(frame: &mut Frame, app: &App, areas: Areas) {
+    if !app.leader { return; }
+    let width = areas.chat.width.saturating_sub(4).min(74);
+    let rows = crate::palette::LEADER_KEYS.len().div_ceil(3) as u16;
+    let height = (rows + 4).min(areas.chat.height);
+    let area = Rect { x: areas.chat.x + areas.chat.width.saturating_sub(width) / 2, y: areas.chat.y + areas.chat.height.saturating_sub(height) / 2, width, height };
+    let inner = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
+    frame.render_widget(Clear, area);
+    frame.render_widget(pane("C-x · which key · Esc cancel", &app.theme, true), area);
+    let columns = 3usize;
+    let cell = inner.width as usize / columns;
+    let mut lines = Vec::new();
+    for row in 0..rows as usize {
+        let mut cells = Vec::new();
+        for column in 0..columns {
+            let index = column * rows as usize + row;
+            if let Some((key, label)) = crate::palette::LEADER_KEYS.get(index) { cells.push(span(&format!("{key} {:width$}", label.trim_start_matches('+'), width = cell.saturating_sub(5)), Role::Text)); }
+        }
+        lines.push(line(&app.theme, &cells));
+    }
+    frame.render_widget(Paragraph::new(lines).block(Block::default().padding(Padding::horizontal(1))), inner);
 }
 
 fn help(frame: &mut Frame, app: &App, areas: Areas) {
@@ -252,6 +337,33 @@ mod tests {
         assert!(text.contains("Edited src/server.ts"), "{text}");
         assert!(text.contains("Read src/net.ts"));
     }
+    #[test]
+    fn palette_and_find_draw_their_records_and_actions() {
+        let value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).expect("showcase JSON");
+        let mut app = App::recorded(value);
+        app.session = Some(crate::app::fixture_session());
+        app.action(crate::input::Action::OpenPalette, 36);
+        for ch in "Find in chat".chars() { app.action(crate::input::Action::PaletteInsert(ch), 36); }
+        let mut terminal = Terminal::new(TestBackend::new(110, 38)).expect("test terminal");
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw palette");
+        let text = screen(&terminal);
+        assert!(text.contains("Find in chat"), "{text}");
+        assert!(text.contains("Commands"), "{text}");
+        app.action(crate::input::Action::PickerAccept, 36);
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw find");
+        let text = screen(&terminal);
+        assert!(text.contains("Find in chat"), "{text}");
+        for character in "src/server.ts".chars() { app.action(crate::input::Action::FindChar(character), 36); }
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw match");
+        let text = screen(&terminal);
+        assert!(text.contains("src/server.ts"), "{text}");
+        assert!(text.contains("1 matches"), "{text}");
+        app.action(crate::input::Action::FindLand, 36);
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw landed match");
+        let text = screen(&terminal);
+        assert!(text.contains("Edited src/server.ts"), "{text}");
+        assert!(text.contains("match 1/1"), "{text}");
+    }
 
     #[test]
     fn the_help_draws_shared_bindings_and_scrolls_to_the_last_one() {
@@ -267,7 +379,7 @@ mod tests {
         app.action(crate::input::Action::HelpScroll(i32::MAX), 16);
         terminal.draw(|frame| draw(frame, &mut app)).expect("scroll help");
         let last = screen(&terminal);
-        assert!(last.contains("Ctrl+C"), "{last}");
+        assert!(last.contains("Move tab right"), "{last}");
         assert!(!last.contains("Model picker"), "{last}");
     }
     #[test]

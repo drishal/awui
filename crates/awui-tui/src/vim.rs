@@ -160,9 +160,11 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
         }
         VimAction::Sidebar => app.focus = Focus::Sessions,
         VimAction::Leave => { app.focus = Focus::Composer; app.vim.to_normal(); }
-        // This cut has neither browser tabs nor a command palette. The session list is the equivalent history surface;
-        // unsupported global actions explain themselves instead of silently closing or replacing a chat.
-        VimAction::Tab { .. } | VimAction::CloseTab => app.notice = "Tabs are not in this terminal cut yet.".into(),
+        // Navigation actions use the same tab and palette surfaces as the shared key table.
+        VimAction::Tab { to: Some(index), .. } => app.switch_tab(index),
+        VimAction::Tab { step: Some(step), .. } => app.step_tab(i32::from(step)),
+        VimAction::Tab { .. } => app.step_tab(1),
+        VimAction::CloseTab => app.close_tab(),
         VimAction::Quit => app.quit = true,
         VimAction::Leader | VimAction::Palette => { app.action(Action::Help, viewport); app.notice = VIM_HELP.into(); }
         VimAction::History => { app.vim.to_normal(); app.focus = Focus::Sessions; app.notice = "Choose a sent prompt in the composer with ↑/↓, or open a session here.".into(); }
@@ -290,7 +292,7 @@ mod tests {
         assert!(app.notice.contains("no project") || app.notice.contains("Could not start a chat"));
         app.notice = "old notice".into();
         normal_key(&mut app, &key("q"), 12);
-        assert!(app.notice.contains("Tabs are not"));
+        assert!(app.tabs.tabs.is_empty() || app.notice.contains("No tab"));
         normal_key(&mut app, &VimKey { ctrl: true, ..key("u") }, 12);
         assert!(app.visible_scroll(12, 42) <= next.saturating_sub(6));
     }

@@ -4,7 +4,7 @@
 pub enum Focus { Sessions, Processes, #[default] Composer }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Overlay { #[default] None, Picker, Help }
+pub enum Overlay { #[default] None, Picker, Palette, Help }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status { pub working: bool, pub choices: usize, pub approval: bool }
 
@@ -12,6 +12,10 @@ pub struct Status { pub working: bool, pub choices: usize, pub approval: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     None, Quit, New, Open(usize), Previous(usize), Next(usize), FocusNext, FocusBack,
+    LeaderStart, Leader(char), OpenPalette, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
+    SidebarOpenTab,
+    FindOpen, FindNext, FindPrevious, StepMatch(i32), FindChar(char), FindBackspace, FindPaste(String), FindLand,
+    PaletteInsert(char), PaletteBackspace, PalettePaste(String), ToggleWork,
     Enter, Space, Character(char), Backspace, Delete, Left, Right, Home, Paste(String),
     Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), ProcessPrevious, ProcessNext,
     OpenPicker(crate::picker::PickerKind), PickerPrevious, PickerNext, PickerAccept, CloseOverlay, Help, HelpScroll(i32),
@@ -27,7 +31,7 @@ pub struct KeyBinding {
 /// One table names the key, action and description. Help and the short status
 /// hint use this same contract, so a new key cannot have an invented label.
 pub fn bindings() -> Vec<KeyBinding> {
-    vec![
+    let mut rows = vec![
         ("m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model picker"),
         ("p", Action::OpenPicker(crate::picker::PickerKind::Permission), "Permission-mode picker"),
         ("e", Action::OpenPicker(crate::picker::PickerKind::Effort), "Effort picker (when levels exist)"),
@@ -54,17 +58,24 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("delete", Action::Delete, "Delete at the caret"),
         ("escape", Action::Stop, "Close overlay / stop a run / next pane"),
         ("ctrl+c", Action::Stop, "Stop a run; otherwise quit"),
-        ("shift+enter", Action::Composer(crate::composer::EditAction::Newline), "Newline; continue the Markdown list"),
-        ("up / down", Action::Composer(crate::composer::EditAction::History(true)), "Recall an older / newer prompt when the box allows it"),
-        ("@", Action::Composer(crate::composer::EditAction::Complete(true)), "Mention a project file; arrows choose, Tab or Enter inserts"),
-        ("/", Action::Composer(crate::composer::EditAction::Complete(true)), "Open command matches; Tab completes its ghost text"),
-        ("tab", Action::Composer(crate::composer::EditAction::Indent(false)), "Indent a list; Shift+Tab outdents"),
-        ("escape", Action::Composer(crate::composer::EditAction::Dismiss), "Dismiss file or command completion first"),
-        ("v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
-    ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }).collect()
+        ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
+    ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }).collect::<Vec<_>>();
+    rows.extend(crate::palette::leader_bindings());
+    rows.extend([
+        ("alt+k", Action::OpenPalette, "Command palette (Ctrl+K)"),
+        ("ctrl+s", Action::FindOpen, "Find in chat"),
+        ("alt+n", Action::StepMatch(1), "Next find match"),
+        ("alt+p", Action::StepMatch(-1), "Previous find match"),
+        ("alt+1–9", Action::SwitchTab(0), "Switch to tab 1–9"),
+        ("alt+left", Action::MoveTab(-1), "Move tab left"),
+        ("alt+right", Action::MoveTab(1), "Move tab right"),
+        ("ctrl+k", Action::OpenPalette, "Command palette (Ctrl+P / Alt+K)"),
+    ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }));
+    rows
 }
 
 pub fn display_key(key: &str) -> &str {
+    if !key.starts_with("ctrl+") && crate::palette::LEADER_KEYS.iter().any(|(leader, _)| leader == &key) { return Box::leak(format!("C-x {key}").into_boxed_str()); }
     match key {
         "tab" => "Tab", "backtab" => "Shift+Tab", "up" => "↑ / k", "down" => "↓ / j",
         "enter" => "Enter", "space" => "Space", "home" => "Home", "end / G" => "End / G",
@@ -74,13 +85,17 @@ pub fn display_key(key: &str) -> &str {
         "ctrl+c" => "Ctrl+C", other => other,
     }
 }
-fn action_for(key: &str) -> Option<Action> { bindings().into_iter().find(|binding| binding.key == key).map(|binding| binding.action) }
+fn action_for(key: &str) -> Option<Action> {
+    bindings().into_iter().find(|binding| binding.key == key).map(|binding| binding.action)
+}
 pub fn hint(has_effort: bool) -> String {
     bindings().into_iter().take(4).filter(|binding| has_effort || binding.key != "e").map(|binding| format!("{} {}", binding.key, if binding.key == "?" { "help".into() } else { binding.help.split(" picker").next().unwrap_or(binding.help).to_lowercase() })).collect::<Vec<_>>().join(" · ")
 }
 /// startup sequence can then be replayed as key/actions in a regression test.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyState {
+    pub leader: bool,
+    pub finding: bool,
     pub focus: Focus,
     /// INSERT allows question marks, spaces and letters to reach the prompt instead of global navigation.
     pub insert_mode: bool,
@@ -102,6 +117,39 @@ pub struct KeyDecision {
 /// new-chat readiness before this trusts the returned focus.
 pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working: bool) -> KeyDecision {
     let status = Status { working, approval: false, choices: 0 };
+    if state.finding {
+        let action = match (name, ch) {
+            ("escape", _) => Action::CloseOverlay, ("enter", _) => Action::FindLand,
+            ("up", _) => Action::PickerPrevious, ("down", _) => Action::PickerNext,
+            ("backspace", _) => Action::FindBackspace,
+            (_, Some(ch)) if !ctrl => Action::FindChar(ch),
+            _ => Action::None,
+        };
+        return KeyDecision { action, focus: state.focus };
+    }
+    if state.leader {
+        let action = if matches!(name, "escape" | "ctrl+g" | "ctrl+x") { Action::CloseOverlay } else if let Some(ch) = ch { Action::Leader(ch) } else { Action::None };
+        return KeyDecision { action, focus: state.focus };
+    }
+    if name == "ctrl+x" && state.overlay == Overlay::None { return KeyDecision { action: Action::LeaderStart, focus: state.focus }; }
+    if (name == "ctrl+k" || name == "ctrl+p") && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::OpenPalette, focus: state.focus }; }
+    if name == "ctrl+s" && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::FindOpen, focus: state.focus }; }
+    if state.overlay != Overlay::None {
+        if name == "alt+n" { return KeyDecision { action: Action::StepMatch(1), focus: state.focus }; }
+        if name == "alt+p" { return KeyDecision { action: Action::StepMatch(-1), focus: state.focus }; }
+    } else if let Some(at) = name.strip_prefix("alt+").and_then(|key| key.parse::<usize>().ok()).filter(|at| *at >= 1 && *at <= 9) { return KeyDecision { action: Action::SwitchTab(at - 1), focus: state.focus }; }
+    if state.overlay == Overlay::None {
+        match name { "alt+n" => return KeyDecision { action: Action::StepMatch(1), focus: state.focus }, "alt+p" => return KeyDecision { action: Action::StepMatch(-1), focus: state.focus }, "alt+left" => return KeyDecision { action: Action::MoveTab(-1), focus: state.focus }, "alt+right" => return KeyDecision { action: Action::MoveTab(1), focus: state.focus }, _ => {} }
+    }
+    if state.overlay == Overlay::Palette {
+        let action = match (name, ch) {
+            ("escape", _) => Action::CloseOverlay, ("up", _) => Action::PickerPrevious, ("down", _) => Action::PickerNext,
+            ("enter", _) => Action::PickerAccept, ("backspace", _) => Action::PaletteBackspace,
+            (_, Some(ch)) if !ctrl => Action::PaletteInsert(ch),
+            _ => Action::None,
+        };
+        return KeyDecision { action, focus: state.focus };
+    }
     if state.overlay == Overlay::Picker {
         let action = match (name, ch) {
             ("escape", _) => Action::CloseOverlay,
@@ -166,9 +214,10 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
         ("tab", _) | ("backtab", _) | ("pageup", _) | ("pagedown", _) | ("home", _) | ("end", _) | ("enter", _) | ("backspace", _) | ("delete", _) => return if name == "end" { action_for("end / G").unwrap_or(Action::None) } else { action_for(name).unwrap_or(Action::None) },
         ("space", _) => return action_for("space").unwrap_or(Action::None),
         ("end / G", _) => return action_for("end / G").unwrap_or(Action::None),
+        ("alt+k", _) => return Action::OpenPalette,
         ("up", _) => return match focus { Focus::Composer => Action::Scroll(-1), Focus::Processes => action_for("k").unwrap_or(Action::None), _ => action_for("up").unwrap_or(Action::None) },
         ("down", _) => return match focus { Focus::Composer => Action::Scroll(1), Focus::Processes => action_for("j").unwrap_or(Action::None), _ => action_for("down").unwrap_or(Action::None) },
-        ("left", _) => return if focus == Focus::Sessions { Action::FocusBack } else { action_for("left").unwrap_or(Action::None) },
+        ("left", _) => return if focus == Focus::Sessions { Action::Left } else { action_for("left").unwrap_or(Action::None) },
         ("right", _) => return if focus == Focus::Sessions { Action::FocusNext } else { action_for("right").unwrap_or(Action::None) },
         _ => {}
     }
@@ -182,6 +231,7 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
     }
     if focus != Focus::Composer {
         return match ch {
+            Some('t') if focus == Focus::Sessions => Action::SidebarOpenTab,
             Some('n') => Action::New,
             Some('k') => action_for("k").unwrap_or(Action::None),
             Some('j') => action_for("j").unwrap_or(Action::None),

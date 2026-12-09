@@ -103,6 +103,14 @@ effort picker when levels are available. Each is a centred popup with **↑/↓*
 The status line displays the selected model, permission mode, effort, and the
 available picker shortcuts. **?** opens a scrollable help overlay generated from
 the commands used by the keyboard handler, so its table matches actual behavior.
+**Ctrl+K** (or **Alt+K**) opens a ranked command palette with actions, sessions, tabs,
+models, effort levels, and harnesses. **Ctrl+X** opens the leader's which-key table.
+**C-x a** adds a tab, **C-x ]** and **C-x [** switch, **C-x w** closes,
+**Alt+1** through **Alt+9** select one, and **Alt+Left/Right** reorder the active tab.
+Ctrl+S searches the current chat. Enter lands on a matching turn and opens its work;
+**Alt+N/P** step through matches. In the session list, **Space** folds a section or
+session project, **Right** selects its parent, **Left** folds it, **t** opens in a new tab,
+and **Home/End** select its ends.
 
 **--vim** selects NORMAL-first vim keys and **--no-vim** leaves them off. The choice is
 also read from `ATUI_KEYBINDS=vim`, `ATUI_VIM=1`, or the keybind setting in atui's
@@ -110,10 +118,14 @@ also read from `ATUI_KEYBINDS=vim`, `ATUI_VIM=1`, or the keybind setting in atui
 composer. **i/a/A/I/Enter** enters INSERT and **Esc** leaves it for NORMAL.
 NORMAL supports **j/k** with counts, **gg/G**, half/page scrolling with **Ctrl+D/U/F/B**,
 **{/}** between turns, **zz**, **zR/zM**, **Ctrl+O/Ctrl+I**, and **h/l** between the
-sessions and composer. **Ctrl+X v** or **SPC v** switches styles. Tabs and the full
-command palette remain separate work; **:** and **SPC** open this TUI's key help.
-**Not in this cut:** the full command palette, OSC 8 terminal hyperlinks, images, tabs,
-terminal/image protocols, and the Tern client.
+sessions and composer. **Ctrl+X v** or **SPC v** switches styles. **:** and the palette's
+keybind entry open the command palette. **SPC** opens key help, which lists every ordinary,
+Ctrl+X, and vim binding. NORMAL's **gt/gT** and **q** step and close tabs.
+Tabs preserve each chat's composer text, caret, and prompt-history position. The palette,
+find, and leader surfaces handle keys before composer editing.
+
+**Not in this cut:** the remaining non-navigation surfaces, OSC 8 terminal hyperlinks,
+images, terminal/image protocols, and the Tern client.
 
 atui does not sign in yet, so it is for a server on this machine, which needs no sign-in. Web only for now: a chat beside, a file viewer that edits or opens a tab, and setting a chain (one set in the browser still runs).
 
