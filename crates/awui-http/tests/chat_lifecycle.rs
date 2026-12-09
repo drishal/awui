@@ -124,10 +124,19 @@ async fn returned_session_row_carries_the_agent_status() {
     let t=Temporary::new();let(router,state)=fixture_with_service(&t,true).await;let server=serve(router).await;
     let parent=chat(&server,&t).await;
     send(&server,&state,parent["chatId"].as_str().unwrap(),"delegate a slow task to another agent").await;
-    let session=state.chats().list().iter().find_map(|chat|chat.session_id().filter(|session|session.starts_with("fake:")&&session==parent["sessionId"].as_str().unwrap())).unwrap();
+    let deadline=Instant::now()+Duration::from_secs(6);
+    let(session,row)=loop {
+        let (_,listed)=http(&server.base,"GET",&format!("/api/sessions?path={}",t.0.join("project").display()),None).await;
+        let row=listed["sessions"].as_array().unwrap().iter().find(|row|row["lineage"].is_object()).cloned();
+        if let Some(row)=row{break(row["id"].as_str().unwrap().to_string(),row);}
+        assert!(Instant::now()<deadline,"delegated child is absent: {listed}");tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     state.agent_statuses().set(session.as_str(),json!({"state":"review","comment":"Reviewing the diff","at":1}));
+    assert_eq!(row["harnessId"],"fake");
+    assert_eq!(row["lineage"]["kind"],"delegate");
     let (_,listed)=http(&server.base,"GET",&format!("/api/sessions?path={}",t.0.join("project").display()),None).await;
     let row=listed["sessions"].as_array().unwrap().iter().find(|row|row["id"]==session).unwrap();
-    assert_eq!(row["liveChatId"],parent["chatId"]);
+    assert_ne!(row["liveChatId"],parent["chatId"]);
+    assert_ne!(row["lineage"]["parentChatId"],Value::Null);
     assert_eq!(row["agentStatus"]["state"],"review");
 }

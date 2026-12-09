@@ -831,6 +831,9 @@ impl Chat {
         }
     }
 
+    /// A delegated child keeps its parent-task fact on the session row, never its transcript there.
+    pub fn lineage(&self) -> Option<Value> { self.state.lock().ok()?.lineage.clone() }
+
     pub fn publish_snapshot(&self) {
         self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
     }
@@ -1345,10 +1348,13 @@ impl Chat {
             row.insert("asking".to_string(), json!(true));
         }
         if self.ran_here()
+            && state.lineage.is_none()
             && let Some(row) = event.as_object_mut()
         {
             row.insert("inbox".to_string(), json!(true));
         }
+        if let Some(lineage)=&state.lineage {event["lineage"]=lineage.clone();}
+        if !state.delegated.is_empty() {event["delegatedCount"]=json!(state.delegated.len());}
         event
     }
 

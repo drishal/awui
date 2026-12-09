@@ -461,6 +461,19 @@ impl OrchestrationService {
             for task in views { if let Some(id) = task["id"].as_str() { chat.update_delegated(id, json!({})); } }
         }
     }
+    /// Re-attach a resumed/opened chat to its native-session-owned task and lineage facts.
+    /// This stamps the live registry before the route returns its snapshot or row.
+    pub async fn attach_chat(&self, chat: &Arc<Chat>) {
+        let tasks = self.inner.engine.lock().await.ledger.tasks.clone();
+        if chat.lineage().is_none()
+            && let Some(task) = tasks.iter().find(|task| task.child_session_id.as_ref().is_some_and(|session|Some(session.as_str())==chat.session_id().as_deref()) || task.child_chat_id.as_ref().is_some_and(|id|id.as_str()==chat.chat_id))
+        {
+            chat.set_lineage(json!({"kind":"delegate", "taskId":task.id, "parentChatId":task.parent_chat_id, "parentTitle":task.parent_title, "parentSessionId":task.parent_session_id, "depth":task.depth, "taskTitle":task.title, "role":(!task.role.is_empty()).then(||task.role.clone())}));
+        }
+        let session = chat.session_id();
+        let views = tasks.into_iter().filter(|task|task.parent_chat_id.as_str()==chat.chat_id || session.as_ref().is_some_and(|session|task.parent_session_id.as_ref().is_some_and(|id|id.as_str()==session))).map(|task|serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect();
+        chat.replace_delegated(views,false);
+    }
     pub async fn sync_chat(&self, chat: &Arc<Chat>) { self.announce().await; let _ = chat; }
     pub async fn tasks_json(&self, chat: &Arc<Chat>) -> Vec<Value> {
         let context = self.context(chat.clone()).await;

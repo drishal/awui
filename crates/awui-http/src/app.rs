@@ -2178,7 +2178,9 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     };
     let mut sessions: Vec<serde_json::Value> = Vec::new();
     for chat in state.chats().list() {
-        if chat.is_hidden() {
+        // Delegated children are ordinary listed sessions with their parent-task provenance;
+        // internal writers and side chats remain hidden rather than leaking into this list.
+        if chat.is_hidden() && !chat.lineage().is_some() {
             continue;
         }
         let mut row = chat.session_meta();
@@ -2212,7 +2214,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
                 row.insert(key.clone(), value.clone());
             }
         }
-        if worked
+        if worked && chat.lineage().is_none()
             && let Some(row) = row.as_object_mut()
         {
             row.insert("inbox".to_string(), json!(true));
@@ -2515,6 +2517,7 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
             return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None);
         }
     }
+    attach_metadata(&state,&chat).await;
     (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
 }
 
@@ -2602,6 +2605,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         );
     }
     let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
+    attach_metadata(&state,&chat).await;
     (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
 }
 
@@ -2670,8 +2674,13 @@ async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): ax
     old.dispose("Restarted");
     state.chats().remove(&old.chat_id);
     let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
+    attach_metadata(&state,&chat).await;
     Json(chat.snapshot_json()).into_response()
 }
+
+/// Attach an ordinary open to the task records, without starting a second harness writer.
+/// A delegated child already has a session; its lineage is recovered from the native id.
+async fn attach_metadata(state:&AppState,chat:&Arc<Chat>){if let Some(service)=state.orchestration(){service.attach_chat(chat).await;}}
 
 /// The chat a route names, or the 404 its client draws.
 pub(crate) fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
