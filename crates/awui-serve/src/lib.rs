@@ -166,7 +166,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|message: &str| eprintln!("awui: {message}"));
     let tool_runner = || awui_core::github::Runner::new(std::env::var("GH_BIN").unwrap_or_else(|_| "gh".to_string()), std::env::var("GIT_BIN").unwrap_or_else(|_| "git".to_string()));
     let endpoint_file = config.state_dir.join(awui_proto::desktop::ENDPOINT_FILE);
-    let options = AppOptions {
+    let mut options = AppOptions {
         config: config.clone(),
         web: web.clone(),
         secret,
@@ -176,15 +176,24 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         version: VERSION.to_string(),
         terminals,
         workspaces: Arc::new(workspaces),
-        chats,
+        chats: chats.clone(),
         harnesses,
-        adapters,
+        adapters: adapters.clone(),
         github: tool_runner(),
         trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(tool_runner())),
         stacks: Arc::new(awui_core::stacks::PrStacks::open(tool_runner(), &config.state_dir.join("pr-stacks.json"))),
+        orchestration: None,
         log,
         normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
     };
+    let service_settings = options.config.config_dir.clone();
+    let service_settings = move || {
+        let read = awui_core::user_config::read_user_config(service_settings.as_deref()).ok().flatten();
+        let config = read.as_ref().map(|read|&read.config);
+        (awui_core::user_config::orchestration_limits(config),
+         config.and_then(|config|config.orchestration.as_ref()).map(|orch|orch.roles.clone()).unwrap_or_default())
+    };
+    options.orchestration = Some(awui_http::orchestration::OrchestrationService::open(options.chats.clone(), options.adapters.clone(), &config.state_dir, address.port(), std::sync::Arc::new(service_settings), options.log.clone()).await.map_err(|error|ServeError::new(format!("awui: orchestration could not start: {error}")))?);
     let (router, app_state) = build_app(options, invites, boards, prompts);
     let endpoint = serde_json::json!({
         "port": address.port(),
