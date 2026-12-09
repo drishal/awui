@@ -91,6 +91,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.rename.open {
         frame = frame.child(crate::rename_ui::dialog(s, cx.window_size()));
     }
+    if s.team.editor.open { frame = frame.child(crate::team_ui::dialog(s, cx.window_size())); }
     if s.shortcuts_open {
         frame = frame.child(crate::shortcuts_ui::dialog(s, cx.window_size()));
     }

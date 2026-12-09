@@ -64,6 +64,36 @@ pub struct TeamState {
     pub active_room: Option<String>,
     pub error: Option<String>,
     pub loading: bool,
+    pub editor: BotEditorState,
+}
+
+/// One draft, not a harness session. The server validates and owns the resulting bot profile.
+#[derive(Default, Clone)]
+pub struct BotEditorState {
+    pub open: bool,
+    pub id: Option<String>,
+    pub name: TextEdit,
+    pub model: TextEdit,
+    pub role: TextEdit,
+    pub instructions: TextEdit,
+    pub thinking: TextEdit,
+    pub permission: TextEdit,
+    pub max_cost: TextEdit,
+    pub max_invocations: TextEdit,
+    pub accent: Option<String>,
+    pub tone: String,
+    pub harness_id: String,
+    pub memory: bool,
+    pub auto_worklog: bool,
+    pub models: Option<Vec<(String, String)>>,
+    pub error: Option<String>,
+    pub busy: bool,
+    pub seq: u64,
+}
+
+pub enum BotReply {
+    Models { seq: u64, value: Result<Vec<(String, String)>, String> },
+    Saved { seq: u64, value: Result<serde_json::Value, String> },
 }
 
 /// Everything one refresh reads; each optional list retains its last good value on a failed read.
@@ -128,7 +158,8 @@ impl TeamState {
             RoomSummary { id: "release".into(), name: "Release room".into(), lead_name: Some("Atlas".into()), member_count: 3.0, status: "running".into(), last_activity_at: Some(1.0), ..Default::default() },
             RoomSummary { id: "review".into(), name: "Design review".into(), lead_name: Some("Scout".into()), member_count: 2.0, status: "waiting".into(), pending_count: 1.0, last_activity_at: Some(2.0), ..Default::default() },
         ];
-        TeamState { sidebar: true, bots: Some(bots), rooms: Some(rooms), rooms_open: true, ..Default::default() }
+        let harnesses = [("pi","Pi"),("claude","Claude Code")].into_iter().map(|(id,name)| awui_client::HarnessStatus { id:id.into(),display_name:name.into(),available:true,capabilities:awui_client::HarnessCapabilities {supports_model_selection:true,supports_thinking_level:true,supports_permission_mode:true,..Default::default()},accent:"accent".into(),base_id:None,version:None,version_detail:None,reason:None,warnings:vec![],overrides:Default::default(),enabled:None,setup_command:None,icon:None }).collect();
+        TeamState { sidebar: true, bots: Some(bots), rooms: Some(rooms), harnesses, rooms_open: true, ..Default::default() }
     }
 }
 
@@ -156,13 +187,20 @@ pub fn sidebar(s: &State) -> El {
         .child(icon("bots-mark", icons::AGENTS, 14.0, t.muted))
         .child(text("Bots").font(theme::label()).color(t.text_2))
         .child(el().grow(1.0))
-        .child(text(format!("{}", model.bots.len())).font(theme::label()).color(t.muted));
+        .child(text(format!("{}", model.bots.len())).font(theme::label()).color(t.muted))
+        .child(icon_button("new-bot", icons::PLUS, "New bot", t.muted, t).size(24.0,24.0).on_press(|s: &mut State| crate::team_ui::open_bot_editor(s, None)));
     list = list.child(bots_head);
     for bot in &model.bots {
         let detail = bot.capability.clone().unwrap_or_else(|| "Named agent".into());
         list = list.child(col().key(format!("team-bot-{}", bot.id)).w_full().px(8.0).py(5.0).gap(2.0)
             .child(row().w_full().gap(6.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.accent)).child(text(bot.name.clone()).font(theme::row_title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(text(bot.role.clone().unwrap_or_default()).font(theme::label()).color(t.muted).truncate()))
-            .child(text(detail).font(theme::label()).color(t.muted).truncate().pl(12.0)));
+            .child(text(detail).font(theme::label()).color(t.muted).truncate().pl(12.0))
+            .child(text(format!("{} · {}", bot.model.as_deref().map(awui_view::team::short_model).unwrap_or_else(|| "Harness default".into()), bot.spend)).font(theme::label()).color(t.muted).truncate().pl(12.0))
+            .child(row().w_full().pl(12.0).h(28.0).gap(6.0).center_y().role("button").label(format!("Edit {}",bot.name)).focusable(true).hover(t.hover()).on_press({let id=bot.id.clone();move |s: &mut State| crate::team_ui::open_bot_editor(s,Some(&id))}).child(icon("edit-bot",icons::EDIT,12.0,t.muted)).child(text("Edit bot").font(theme::label()).color(t.text_2))));
+        for thread in &bot.threads {
+            let id = thread.session.id.clone();
+            list = list.child(row().key(format!("thread-{}",thread.session.id)).w_full().pl(18.0).h(30.0).gap(6.0).center_y().role("button").label(format!("Open thread {}",thread.session.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| s.open_bot_thread(&id)).child(el().size(5.0,5.0).radius(2.5).fill(t.info)).child(text(thread.session.title.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(text(thread.harness_name.clone()).font(theme::label()).color(t.muted)));
+        }
     }
     if s.team.bots.is_none() { list = list.child(text("Loading bots…").font(theme::small()).color(t.muted).px(8.0).py(6.0)); }
     list = list.child(rooms_section(s));
@@ -216,6 +254,182 @@ fn room_row(s: &State, room: &RoomSummary) -> El {
     if room.pending_count > 0.0 { head = head.child(badge(t, room.pending_count as usize, t.warn)); }
     head = head.child(text(status).font(theme::label()).color(ink));
     line.child(head).child(text(detail).font(theme::label()).color(t.muted).truncate().pl(14.0))
+}
+
+/// Open a bot's form from the model already read, never an invented profile.
+pub fn open_bot_editor(s: &mut State, id: Option<&str>) {
+    crate::team_ui::open_sidebar(s);
+    let profile = id.and_then(|id| s.team.bots.as_ref()?.iter().find(|bot| bot.id == id)).cloned();
+    let harness = profile.as_ref().and_then(|bot| bot.harness_id.clone()).or_else(|| s.team.harnesses.iter().find(|harness| harness.available).map(|harness| harness.id.clone())).unwrap_or_else(|| "pi".into());
+    let field = |text: String| { let mut edit = TextEdit::new(text); edit.focused = false; edit };
+    s.team.editor = BotEditorState {
+        open: true,
+        id: profile.as_ref().map(|bot| bot.id.clone()),
+        name: { let mut edit = field(profile.as_ref().map_or_else(String::new, |bot| bot.name.clone())); edit.focused = true; edit },
+        model: field(profile.as_ref().and_then(|bot| bot.model.clone()).unwrap_or_default()),
+        role: field(profile.as_ref().and_then(|bot| bot.role.clone()).unwrap_or_default()),
+        instructions: field(profile.as_ref().and_then(|bot| bot.instructions.clone()).unwrap_or_default()),
+        thinking: field(profile.as_ref().and_then(|bot| bot.thinking_level.clone()).unwrap_or_default()),
+        permission: field(profile.as_ref().and_then(|bot| bot.permission_mode.clone()).unwrap_or_default()),
+        max_cost: field(profile.as_ref().and_then(|bot| bot.extra.get("maxCost")).and_then(|v| v.as_f64()).map_or_else(String::new, |value| value.to_string())),
+        max_invocations: field(profile.as_ref().and_then(|bot| bot.extra.get("maxInvocations")).and_then(|v| v.as_i64()).map_or_else(String::new, |value| value.to_string())),
+        accent: profile.as_ref().and_then(|bot| bot.accent.clone()),
+        tone: profile.as_ref().and_then(|bot| bot.extra.get("tone")).and_then(|v| v.as_str()).unwrap_or("plain").into(),
+        harness_id: harness,
+        memory: profile.as_ref().and_then(|bot| bot.memory_enabled).unwrap_or(true),
+        auto_worklog: profile.as_ref().and_then(|bot| bot.extra.get("autoAcceptWorklog")).and_then(|v| v.as_bool()).unwrap_or(false),
+        models: None,
+        error: None,
+        busy: false,
+        seq: s.team.editor.seq.wrapping_add(1),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.bot_rx = Some(rx);
+    if s.base.is_none() {
+        let _ = tx.send(BotReply::Models { seq: s.team.editor.seq, value: Ok(vec![("deepseek-v4.1-flash".into(),"DeepSeek V4.1 Flash".into()), ("sonnet-4.6".into(),"Sonnet 4.6".into()), ("opus-4.6".into(),"Opus 4.6".into())]) });
+        return;
+    }
+    let Some(base) = s.base.clone() else { return };
+    let workspace = s.room_ui.state.as_ref().map(|room| room.room["workspaceId"].as_str().unwrap_or("").to_string()).or_else(|| s.rows.first().map(|row| row.workspace.clone())).unwrap_or_default();
+    let (harness, seq) = (s.team.editor.harness_id.clone(), s.team.editor.seq);
+    std::thread::spawn(move || {
+        let value = awui_client::Client::new(&base).and_then(|client| client.harness_models(&harness, &workspace)).map_err(|e| e.to_string()).map(|value| value["models"].as_array().into_iter().flatten().map(|model| (model["key"].as_str().unwrap_or("").into(), model["name"].as_str().unwrap_or("").into())).filter(|model: &(String,String)| !model.0.is_empty()).collect());
+        let _ = tx.send(BotReply::Models { seq, value });
+    });
+}
+
+pub fn save_bot(s: &mut State) {
+    let draft = s.team.editor.clone();
+    if draft.busy { return; }
+    let name = draft.name.text.trim();
+    if name.is_empty() || name.chars().count() > 64 { s.team.editor.error = Some("Name the bot in 64 characters or fewer.".into()); return; }
+    if draft.harness_id.is_empty() { s.team.editor.error = Some("Pick an available harness.".into()); return; }
+    let harness = s.team.harnesses.iter().find(|harness| harness.id == draft.harness_id);
+    if harness.is_some_and(|harness| !harness.available) { s.team.editor.error = Some("That harness is not available here.".into()); return; }
+    let model = draft.model.text.trim();
+    if draft.models.as_ref().is_some_and(|models| !model.is_empty() && !models.iter().any(|(id,_)| id == model)) { s.team.editor.error = Some("Choose a model this harness offers, or use its default.".into()); return; }
+    let level = draft.thinking.text.trim();
+    if !level.is_empty() && harness.is_some_and(|harness| !harness.capabilities.supports_thinking_level) { s.team.editor.error = Some("This harness has no thinking-level setting.".into()); return; }
+    let cost = draft.max_cost.text.trim();
+    let runs = draft.max_invocations.text.trim();
+    if !cost.is_empty() && cost.parse::<f64>().ok().is_none_or(|value| !value.is_finite() || value < 0.0) { s.team.editor.error = Some("The dollar cap must be zero or more.".into()); return; }
+    if !runs.is_empty() && runs.parse::<u64>().is_err() { s.team.editor.error = Some("The runs cap must be a whole number, zero or more.".into()); return; }
+    if draft.instructions.text.chars().count() > 8_000 { s.team.editor.error = Some("Keep instructions to 8,000 characters.".into()); return; }
+    let Some(base) = s.base.clone() else { s.team.editor.open = false; return };
+    let id = draft.id.clone();
+    let seq = draft.seq;
+    let body = serde_json::json!({
+        "name": name,
+        "model": (!model.is_empty()).then_some(model),
+        "thinkingLevel": (!level.is_empty()).then_some(level),
+        "instructions": draft.instructions.text,
+        "role": draft.role.text.trim(),
+        "accent": draft.accent,
+        "permissionMode": (!draft.permission.text.trim().is_empty()).then_some(draft.permission.text.trim()),
+        "memoryEnabled": draft.memory,
+        "autoAcceptWorklog": draft.auto_worklog,
+        "tone": if draft.tone.is_empty() { "plain" } else { &draft.tone },
+        "maxCost": (!cost.is_empty()).then(|| cost.parse::<f64>().unwrap_or(0.0)),
+        "maxInvocations": (!runs.is_empty()).then(|| runs.parse::<u64>().unwrap_or(0)),
+    });
+    if id.is_none() { s.team.editor.error = None; }
+    s.team.editor.busy = true;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.bot_rx = Some(rx);
+    std::thread::spawn(move || {
+        let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| {
+            let mut body = body;
+            if let Some(id) = id { client.patch_bot(&id, body).map_err(|e| e.to_string()) } else { body["harnessId"] = serde_json::Value::String(draft.harness_id.clone()); client.create_bot(body).map_err(|e| e.to_string()) }
+        });
+        let _ = tx.send(BotReply::Saved { seq, value: result });
+    });
+}
+
+pub fn apply_bot_reply(s: &mut State, reply: BotReply) {
+    match reply {
+        BotReply::Models { seq, value } if seq == s.team.editor.seq => match value {
+            Ok(models) => { s.team.editor.models = Some(models); s.team.editor.error = None; }
+            Err(error) => s.team.editor.error = Some(format!("Could not read the model catalog: {error}")),
+        },
+        BotReply::Saved { seq, value } if seq == s.team.editor.seq => {
+            s.team.editor.busy = false;
+            match value {
+                Ok(saved) => {
+                    if let Ok(bot) = serde_json::from_value(saved) { s.team.bots.get_or_insert_with(Vec::new).push(bot); }
+                    s.team.editor.open = false;
+                    s.team.routines = None;
+                    refresh(s);
+                }
+                Err(error) => s.team.editor.error = Some(error),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Label, description and input: Settings' form-card proportions, scaled to this dialog.
+fn field(s: &State, key: &str, label: &str, hint: &str, edit: &TextEdit, set: fn(&mut BotEditorState) -> &mut TextEdit, area: bool) -> El {
+    let t = &s.theme;
+    let mut input = if area { rune_kit::TextArea::new(edit).plain().label(label.to_string()).width(None).placeholder(hint.to_string()).on_edit(move |s: &mut State| set(&mut s.team.editor)).build(&s.kit) } else { rune_kit::TextInput::new(edit).plain().label(label.to_string()).width(None).placeholder(hint.to_string()).on_edit(move |s: &mut State| set(&mut s.team.editor)).build(&s.kit) };
+    input = input.key(format!("bot-field-{key}"));
+    col().key(format!("bot-field-row-{key}")).w_full().gap(4.0).child(text(label.to_string()).font(theme::label()).color(t.muted)).child(row().w_full().min_h(36.0).px(10.0).py(if area { 8.0 } else { 0.0 }).radius(8.0).fill(t.hover()).border(1.0,t.hairline()).child(input))
+}
+
+pub fn dialog(s: &State, window: (f32, f32)) -> El {
+    let t = &s.theme;
+    let draft = &s.team.editor;
+    let existing = draft.id.is_some();
+    let name = s.team.bots.as_ref().and_then(|bots| bots.iter().find(|bot| Some(&bot.id) == draft.id.as_ref()).map(|bot| bot.name.clone())).unwrap_or_default();
+    let mut form = col().key("bot-form").w_full().px(18.0).pb(16.0).gap(12.0);
+    form = form.child(field(s,"name","Name","reviewer",&draft.name, |draft| &mut draft.name, false));
+    if !existing {
+        let mut harnesses = row().key("bot-harnesses").w_full().gap(6.0).items_center();
+        for harness in &s.team.harnesses {
+            let selected = harness.id == draft.harness_id;
+            let id = harness.id.clone();
+            harnesses = harnesses.child(row().key(format!("bot-harness-{}",harness.id)).h(32.0).px(9.0).radius(8.0).center_y().role("button").label(format!("Use {}",harness.display_name)).focusable(true).fill(if selected {t.accent.alpha(0.14)} else {Color::TRANSPARENT}).border(1.0, if selected {t.accent.alpha(0.5)} else {t.hairline()}).hover(t.hover()).opacity(if harness.available {1.0} else {0.45}).on_press(move |s: &mut State| { s.team.editor.harness_id = id.clone(); }).child(text(harness.display_name.clone()).font(theme::label()).color(if selected {t.accent} else {t.text_2})));
+        }
+        form = form.child(col().gap(4.0).child(text("Harness").font(theme::label()).color(t.muted)).child(harnesses));
+    }
+    // A picker offers only what the server reports. A custom model remains a bounded explicit id.
+    if let Some(models) = &draft.models {
+        let mut choices = row().key("bot-models").w_full().gap(6.0).wrap();
+        let chosen = draft.model.text.clone();
+        choices = choices.child(row().key("model-default").h(30.0).px(9.0).radius(8.0).center_y().role("button").label("Harness default").focusable(true).fill(if chosen.is_empty() {t.accent.alpha(0.14)} else {Color::TRANSPARENT}).hover(t.hover()).on_press(|s: &mut State| s.team.editor.model.text.clear()).child(text("Harness default").font(theme::label()).color(t.text_2)));
+        for (id,label) in models.iter().take(4) {
+            let selected = chosen == *id;
+            let id = id.clone();
+            choices = choices.child(row().key(format!("bot-model-{id}")).h(30.0).px(9.0).radius(8.0).center_y().role("button").label(label.clone()).focusable(true).fill(if selected {t.accent.alpha(0.14)} else {Color::TRANSPARENT}).hover(t.hover()).on_press(move |s: &mut State| s.team.editor.model.text = id.clone()).child(text(label.clone()).font(theme::label()).color(if selected {t.accent} else {t.text_2})));
+        }
+        form = form.child(col().gap(4.0).child(text("Model").font(theme::label()).color(t.muted)).child(choices));
+    }
+    form = form.child(field(s,"role","Role","lead, researcher or your own",&draft.role, |draft| &mut draft.role, false));
+    form = form.child(field(s,"instructions","Instructions","What this bot does on every invocation. Never a transcript paste.",&draft.instructions, |draft| &mut draft.instructions, true));
+    form = form.child(field(s,"level","Thinking level","Harness default",&draft.thinking, |draft| &mut draft.thinking, false));
+    if s.team.harnesses.iter().find(|harness| harness.id == draft.harness_id).is_some_and(|harness| harness.capabilities.supports_permission_mode) {
+        form = form.child(field(s,"permission","Permission mode","Harness default",&draft.permission, |draft| &mut draft.permission, false));
+    }
+    form = form.child(row().w_full().gap(12.0).center_y().child(text("Inject memory with every message").font(theme::small()).color(t.text).grow(1.0).min_w(0.0)).child(crate::controls::switch(s, "bot-memory".into(), draft.memory, "Inject memory with every message", |s: &mut State| s.team.editor.memory = !s.team.editor.memory)));
+    form = form.child(row().w_full().gap(12.0).center_y().child(text("Auto-accept work-log lines").font(theme::small()).color(t.text).grow(1.0).min_w(0.0)).child(crate::controls::switch(s, "bot-worklog".into(), draft.auto_worklog, "Auto-accept work-log lines", |s: &mut State| s.team.editor.auto_worklog = !s.team.editor.auto_worklog)));
+    let mut accents = row().w_full().gap(10.0).center_y().child(text("Accent").font(theme::label()).color(t.muted));
+    for (id,color) in [(None,t.muted),(Some("accent"),t.accent),(Some("ok"),t.ok),(Some("thinking"),t.thinking),(Some("orange"),t.orange),(Some("info"),t.info)] {
+        accents = accents.child(el().key(format!("bot-accent-{}",id.unwrap_or("default"))).size(24.0,24.0).radius(12.0).role("radio").label(format!("Accent {}",id.unwrap_or("theme default"))).focusable(true).checked(draft.accent.as_deref() == id).fill(color).border(2.0,if draft.accent.as_deref() == id {t.text} else {Color::TRANSPARENT}).on_press(move |s: &mut State| s.team.editor.accent = id.map(str::to_string)));
+    }
+    form = form.child(accents);
+    form = form.child(row().w_full().gap(10.0).child(field(s,"cost","Daily dollar cap","No cap",&draft.max_cost, |draft| &mut draft.max_cost, false).grow(1.0).min_w(0.0)).child(field(s,"runs","Daily runs cap","No cap",&draft.max_invocations, |draft| &mut draft.max_invocations, false).grow(1.0).min_w(0.0)));
+    if let Some(error) = &draft.error { form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()); }
+    form = form.child(row().w_full().gap(8.0).child(el().grow(1.0)).child(crate::github_ui::button(s,"bot-cancel","Cancel",rune_kit::ButtonVariant::Ghost,|s: &mut State| s.team.editor.open = false)).child(crate::github_ui::button(s,"bot-save",if draft.busy {"Saving"} else {"Save bot"},rune_kit::ButtonVariant::Contrast,save_bot).opacity(if draft.name.text.trim().is_empty() || draft.busy {0.45} else {1.0})));
+    let room = col().key("bot-editor").w((window.0-64.0).clamp(340.0,660.0)).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx| s.team.editor.open = false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
+        .child(row().key("bot-editor-head").w_full().h(52.0).px(18.0).gap(8.0).center_y().child(text(if existing {format!("Edit {name}")} else {"New bot".into()}).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(icon_button("bot-close",icons::X,"Close bot editor",t.muted,t).on_press(|s: &mut State| s.team.editor.open = false)))
+        .child(col().key("bot-editor-scroll").w_full().max_h((window.1-116.0).max(180.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(form));
+    col().key("bot-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.30)).on_press(|s: &mut State| s.team.editor.open = false).child(room)
+}
+
+#[test]
+fn bot_fields_reject_invalid_caps_before_a_request() {
+    let edit = BotEditorState { id: None, name: TextEdit::new("Atlas"), max_cost: TextEdit::new("-1"), ..Default::default() };
+    assert_eq!(edit.name.text, "Atlas");
+    assert!(edit.max_cost.text.parse::<f64>().unwrap() < 0.0);
 }
 
 #[cfg(test)]

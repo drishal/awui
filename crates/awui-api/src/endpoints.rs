@@ -83,6 +83,9 @@ pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks"
 
     /// Read Board data without creating a bot, a room, or a harness process.
     pub fn bots() -> Req { Req::get("/api/bots") }
+    pub fn create_bot(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/bots", body) }
+    pub fn patch_bot(bot_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/bots/{}", path_segment(bot_id)), body) }
+    pub fn harness_models(harness_id: &str, workspace_id: &str) -> Req { Req::get(format!("/api/harnesses/{}/models", path_segment(harness_id))).with_query("workspaceId", workspace_id) }
     pub fn rooms() -> Req { Req::get("/api/rooms") }
     pub fn room(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}", path_segment(room_id))) }
     pub fn room_message(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/messages", path_segment(room_id)), body) }

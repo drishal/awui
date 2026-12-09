@@ -327,6 +327,7 @@ struct State {
     room_rx: Option<std::sync::mpsc::Receiver<team_ui::RoomReply>>,
     room_stream: Option<team_ui::RoomStream>,
     room_seq: u64,
+    bot_rx: Option<std::sync::mpsc::Receiver<team_ui::BotReply>>,
 }
 
 /// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
@@ -484,6 +485,7 @@ impl State {
             room_rx: None,
             room_stream: None,
             room_seq: 0,
+            bot_rx: None,
         }
     }
 }
@@ -1656,6 +1658,24 @@ impl State {
 
 impl State {
     fn room_id(&self) -> String { self.room_ui.state.as_ref().map(|room| room.room_id.clone()).or_else(|| self.team.active_room.clone()).unwrap_or_default() }
+    fn open_bot_thread(&mut self, id: &str) {
+        self.room_ui.view = false;
+        self.room_stream = None;
+        if let Some(thread) = self.team.model().bots.into_iter().flat_map(|bot| bot.threads).find(|thread| thread.session.id == id) {
+            self.team.sidebar = false;
+            let session = thread.session;
+            let row = self.rows.iter().position(|row| row.id == session.id);
+            match row {
+                Some(row) => self.open_row(row),
+                None => if let Some(base) = self.base.clone() {
+                    match crate::session::Session::resume(&base, &session.harness_id, &session.workspace_id, &session.id) {
+                        Ok(opened) => { self.session = Some(opened); self.apply_session(); self.room_ui.view = false; }
+                        Err(error) => { let now = self.now; self.toasts.push("bot-open-failed", &format!("Could not open the bot thread: {error}"), crate::toasts::Kind::Danger, now); }
+                    }
+                },
+            }
+        }
+    }
 
     fn room_send(&mut self) {
         if self.room_ui.busy.is_some() { return; }
@@ -1725,6 +1745,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.now = t;
     s.scale_hint = tx.scale();
     let mut changed = false;
+    if let Some(rx) = &s.bot_rx {
+        let replies: Vec<team_ui::BotReply> = rx.try_iter().collect();
+        for reply in replies { team_ui::apply_bot_reply(s, reply); changed = true; }
+        tx.wake_after(Duration::from_millis(16));
+    }
     let mut room_replies = Vec::new();
     if let Some(rx) = &s.room_rx {
         while let Ok(reply) = rx.try_recv() { room_replies.push(reply); }
@@ -2374,6 +2399,7 @@ fn main() {
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("team", |s| { crate::team_ui::open_sidebar(s); }),
             ("rooms", |s| { crate::team_ui::open_sidebar(s); s.team.rooms_open = true; }),
+            ("bot-editor", |s| { crate::team_ui::open_bot_editor(s,Some("atlas")); s.team.editor.instructions.text = "Lead with the evidence. Keep the change small and report what you verified.".into(); }),
             ("room", |s| { crate::room_ui::open(s, "release"); }),
             ("room-mentions", |s| { crate::room_ui::open(s, "release"); s.room_ui.draft = rune::TextEdit::new("Ask @sc"); s.room_ui.draft.focused = true; }),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),

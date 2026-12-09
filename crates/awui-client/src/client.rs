@@ -213,6 +213,9 @@ impl Client {
 
     /// Reusable bot profiles, not the instructions or memory records their sessions own.
     pub fn bots(&self) -> Result<Vec<Value>, ClientError> { self.decode(self.execute(api::endpoints::bots(), None)) }
+    pub fn create_bot(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::create_bot(&body)?, None)) }
+    pub fn patch_bot(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_bot(bot_id, &body)?, None)) }
+    pub fn harness_models(&self, harness_id: &str, workspace_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::harness_models(harness_id, workspace_id), None)) }
 
     /// Board room summaries for the read-only native room list.
     pub fn rooms(&self) -> Result<Vec<Value>, ClientError> { self.decode(self.execute(api::endpoints::rooms(), None)) }
