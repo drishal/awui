@@ -10,10 +10,11 @@ pub struct Visible {
     pub cells: Vec<Cell>,
     pub process: Option<String>,
     pub turn_index: Option<usize>,
+    pub image: Option<crate::images::Item>,
 }
 impl Visible {
-    fn new(cells: Vec<Cell>, process: Option<String>) -> Self { Self { cells, process, turn_index: None } }
-    pub fn plain(cells: Cell) -> Self { Self { cells: vec![cells], process: None, turn_index: None } }
+    fn new(cells: Vec<Cell>, process: Option<String>) -> Self { Self { cells, process, turn_index: None, image: None } }
+    pub fn plain(cells: Cell) -> Self { Self { cells: vec![cells], process: None, turn_index: None, image: None } }
 }
 
 
@@ -26,11 +27,15 @@ pub fn flat(turns: &[Turn], open: &HashSet<String>, width: usize, selected: Opti
 /// Match the drawing fold with the web-shaped turns, so its own measured time
 /// is the same as the desktop's rather than an average borrowed from a session.
 pub fn flat_timed(turns: &[Turn], source: &[awui_view::turns::Turn], open: &HashSet<String>, width: usize, selected: Option<&str>, icons: crate::icons::Set) -> Vec<Visible> {
+    flat_with_images(turns, source, open, width, selected, icons, &crate::images::Store::fallback(), false)
+}
+
+pub fn flat_with_images(turns: &[Turn], source: &[awui_view::turns::Turn], open: &HashSet<String>, width: usize, selected: Option<&str>, icons: crate::icons::Set, images: &crate::images::Store, links: bool) -> Vec<Visible> {
     let mut out = Vec::new();
     for (index, item) in turns.iter().enumerate() {
         if index > 0 { out.push(Visible::new(Vec::new(), None)); }
         let timing = source.get(index).and_then(|source| awui_view::turn_time::timing_label(&awui_view::turn_time::turn_timing(&with_tool_clock(source), None)));
-        out.extend(turn_with_timing(item, open, width, selected, timing.as_deref(), icons).rows.into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
+        out.extend(pictured_turn(item, source.get(index), open, width, selected, timing.as_deref(), icons, images, links).rows.into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
     }
     out
 }
@@ -72,7 +77,7 @@ pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, sel
     if let Some(plan) = &source.plan { plan_rows(&mut rows, plan, width); }
     if !source.answer.is_empty() {
         rows.push(Visible::new(Vec::new(), None));
-        answer_rows(&mut rows, &source.answer, width);
+        answer_rows(&mut rows, &source.answer, width, false);
         if let Some(timing) = timing {
             let text = format!("{}   {timing}", crate::turn_surfaces::action_labels(icons));
             push(&mut rows, &[span(&text, Role::Muted)], width);
@@ -82,9 +87,86 @@ pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, sel
     Layout { rows }
 }
 
-fn answer_rows(rows: &mut Vec<Visible>, answer: &str, width: usize) {
+/// Images follow their recorded item's real turn, rather than scanning output
+/// for paths. Tool captions and prompt bubbles share the same bounded geometry.
+fn pictured_turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, open: &HashSet<String>, width: usize, selected: Option<&str>, timing: Option<&str>, icons: crate::icons::Set, images: &crate::images::Store, links: bool) -> Layout {
+    let mut rows = Vec::new();
+    if !source.prompt.is_empty() {
+        let prompt_images = raw.and_then(|turn| turn.prompt.as_ref()).map_or_else(Vec::new, |prompt| picture_items(prompt.id.clone(), prompt.images.as_deref().unwrap_or_default(), source, width, true, images));
+        let (left, inner) = crate::turn_surfaces::prompt_geometry(source, width, !prompt_images.is_empty());
+        let bubbles = crate::turn_surfaces::prompt_with_images(source, width, icons, !prompt_images.is_empty());
+        let end = bubbles.len().saturating_sub(if source.time.is_empty() { 2 } else { 3 });
+        let mut extras = Vec::new();
+        for item in &prompt_images {
+            for (cells, image) in crate::turn_surfaces::image_surfaces(item, images, left, inner) {
+                extras.push(Visible { cells, process: None, turn_index: None, image });
+            }
+        }
+        let last = bubbles.len();
+        for (at, cells) in bubbles.into_iter().enumerate() {
+            if at == end { rows.extend(std::mem::take(&mut extras)); }
+            rows.push(Visible::new(cells, None));
+        }
+        if last == 0 { rows.extend(extras); }
+    }
+    if let Some(process) = &source.process {
+        let card_width = crate::turn_cards::size(width);
+        let left = width.saturating_sub(card_width) / 2;
+        for (cells, id) in crate::turn_cards::process_with_links(process, open, card_width, selected, icons, links) {
+            rows.push(Visible::new(with_left(cells, left), id.clone()));
+            if let Some(call_id) = id.as_deref().filter(|_| open.contains(&process.id)) {
+                for item in tool_picture_items(raw, call_id, width, left, images) {
+                    for at in 0..item.height.max(1) {
+                        let mut row = Visible::new(with_left(crate::turn_cards::card_row(&[span("  ", Role::SurfaceMuted)], card_width, None), left), Some(process.id.clone()));
+                        row.image = (at == 0 && item.height > 0).then(|| item.clone());
+                        rows.push(row);
+                    }
+                    let label = fit_label(&images.placeholder(&item), card_width);
+                    rows.push(Visible::new(with_left(crate::turn_cards::card_row(&label, card_width, None), left), None));
+                }
+            }
+        }
+    }
+    if let Some(plan) = &source.plan { plan_rows(&mut rows, plan, width); }
+    if !source.answer.is_empty() {
+        rows.push(Visible::new(Vec::new(), None));
+        answer_rows(&mut rows, &source.answer, width, links);
+        if let Some(timing) = timing { push(&mut rows, &[span(&format!("{}   {timing}", crate::turn_surfaces::action_labels(icons)), Role::Muted)], width); }
+    }
+    if !source.files.is_empty() { file_rows(&mut rows, source, open, width); }
+    Layout { rows }
+}
+
+fn with_left(cells: Vec<Cell>, left: usize) -> Vec<Cell> {
+    let mut line = if left > 0 { vec![span(&" ".repeat(left), Role::Muted)] } else { Vec::new() };
+    line.extend(cells);
+    line
+}
+fn fit_label(cells: &[Cell], width: usize) -> Vec<Cell> {
+    let inner = width.saturating_sub(4);
+    let mut out = vec![span("  ", Role::SurfaceMuted)];
+    for cell in crate::text::wrap(cells, inner.saturating_sub(1)).into_iter().flatten() { out.push(cell); }
+    crate::turn_cards::fit(out, "", inner)
+}
+fn picture_items(id: String, references: &[awui_view::turns::ImageRef], source: &Turn, width: usize, prompt: bool, images: &crate::images::Store) -> Vec<crate::images::Item> {
+    let (left, inner) = crate::turn_surfaces::prompt_geometry(source, width, true);
+    if !prompt { return Vec::new(); }
+    references.into_iter().enumerate().map(|(index, image)| images.item(crate::images::Reference { id: image.id.clone(), mime_type: image.mime_type.clone() }, format!("prompt:{id}:{index}:{image}", image = image.id), (left + 2) as u16, inner.saturating_sub(1) as u16, crate::images::MAX_COLS)).collect()
+}
+fn tool_picture_items(raw: Option<&awui_view::turns::Turn>, call_id: &str, width: usize, left: usize, images: &crate::images::Store) -> Vec<crate::images::Item> {
+    let Some(tool) = raw.into_iter().flat_map(|turn| turn.process.iter().chain(&turn.work_after)).find_map(|item| match item { awui_view::turns::ChatItem::Tool(item) if item.id == call_id => Some(item), _ => None }) else { return Vec::new() };
+    let references = tool.extra.get("images").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|image| {
+        let id = image.get("id")?.as_str()?;
+        let mime = image.get("mimeType")?.as_str()?;
+        matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp").then(|| crate::images::Reference { id: id.into(), mime_type: mime.into() })
+    }).collect::<Vec<_>>();
+    let card_width = crate::turn_cards::size(width);
+    references.into_iter().enumerate().map(|(index, reference)| images.item(reference, format!("tool:{call_id}:{index}"), (left + 3) as u16, card_width.saturating_sub(6) as u16, card_width.saturating_sub(6) as u16)).collect()
+}
+
+fn answer_rows(rows: &mut Vec<Visible>, answer: &str, width: usize, links: bool) {
     // The answer starts with ● without taking two cells out of a full last row.
-    rows.extend(crate::markdown::rows(answer, width.saturating_sub(2), Role::Text).into_iter().enumerate().map(|(at, mut cells)| {
+    rows.extend(crate::markdown::linked_rows(answer, width.saturating_sub(2), Role::Text, links).into_iter().enumerate().map(|(at, mut cells)| {
         if at == 0 { cells.insert(0, bold("● ", Role::Accent)); }
         else if !cells.is_empty() { cells.insert(0, span("  ", Role::Muted)); }
         Visible::new(cells, None)

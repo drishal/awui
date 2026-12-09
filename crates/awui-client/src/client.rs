@@ -725,6 +725,17 @@ impl Client {
         self.close(chat_id)
     }
 
+    /// Read one stored image by the server's opaque id. The protocol's content
+    /// type is not trusted as decoding proof; the renderer validates the bytes.
+    pub fn image(&self, id: &str) -> Result<Vec<u8>, ClientError> {
+        if !id.is_ascii() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) { return Err(ClientError::Decode("invalid image id".into())); }
+        if id.len() > 256 { return Err(ClientError::Decode("image id exceeds 256 bytes".into())); }
+        let request = api::Req { method: api::Method::Get, path: format!("/api/images/{}", api::path_segment(id)), body: None, query: Vec::new() };
+        let response = self.execute(request, None)?;
+        let (status, bytes) = read_bounded_response(response, 5 * 1024 * 1024 + 16)?;
+        if (200..300).contains(&status) { Ok(bytes) } else { Err(api::server_error(status, &bytes)) }
+    }
+
     /// The one configured credential header for terminal SSE. Diagnostics must not print its value.
     pub fn terminal_config(&self) -> Result<(Option<(String, String)>, (String, u16, String)), ClientError> {
         if let Some(header) = &self.inner.header { api::validate_header(&header.name, &header.value)?; }
@@ -873,6 +884,12 @@ fn receipt_id(bytes: [u8; 16]) -> String {
     key
 }
 
+fn read_bounded_response(mut response: ureq::http::Response<ureq::Body>, limit: u64) -> Result<(u16, Vec<u8>), ClientError> {
+    let status = response.status().as_u16();
+    let bytes = response.body_mut().with_config().limit(limit).read_to_vec().map_err(|error| ClientError::Transport(format!("image body exceeds its 5 MiB bound or cannot be read: {error}")))?;
+    Ok((status, bytes))
+}
+
 /// Both current servers expect http; custom deployments can use https only when ureq carries TLS.
 /// Non-local IP literals are not silently altered. This build defaults to loopback/Tailscale http.
 fn valid_base(base: &str) -> Result<String, ClientError> {
@@ -930,6 +947,26 @@ mod tests {
         let error = builder.with_header("Cookie", "bad\nsecret-value").build().unwrap_err();
         assert!(!error.to_string().contains("secret-value"));
     }
+    #[test]
+    fn image_reads_server_bytes_and_rejects_non_opaque_ids() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("connection");
+            let mut request = [0; 1024];
+            let count = socket.read(&mut request).expect("request");
+            let request = String::from_utf8_lossy(&request[..count]);
+            assert!(request.starts_with("GET /api/images/abc-1_2.png "), "{request}");
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n").expect("response");
+        });
+        let client = Client::new(format!("http://{address}")).expect("client");
+        assert_eq!(client.image("abc-1_2.png").expect("image"), b"\x89PNG\r\n\x1a\n");
+        assert!(client.image("../escape").is_err());
+        assert!(client.image(&"x".repeat(257)).is_err());
+        server.join().expect("request thread");
+    }
+
     #[test]
     fn start_reads_and_first_send_keep_the_servers_ids_and_stable_retry_receipts() {
         use std::io::{Read, Write};

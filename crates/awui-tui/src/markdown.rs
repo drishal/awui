@@ -9,7 +9,9 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 
 /// Render answers and opened thoughts with the same block rules. A quiet role
 /// keeps reasoning subdued; code and headings retain their useful distinction.
-pub fn rows(text: &str, width: usize, role: Role) -> Vec<Vec<Cell>> { Renderer::new(width, role).render(text) }
+pub fn rows(text: &str, width: usize, role: Role) -> Vec<Vec<Cell>> { linked_rows(text, width, role, false) }
+
+pub fn linked_rows(text: &str, width: usize, role: Role, links: bool) -> Vec<Vec<Cell>> { Renderer::new(width, role, links).render(text) }
 
 struct List { ordered: Option<u64>, marker_width: usize }
 struct Code { language: Option<String>, label: Option<String>, source: String }
@@ -32,13 +34,14 @@ struct Renderer {
     emphasis: usize,
     heading: bool,
     links: Vec<Link>,
+    link_enabled: bool,
     code: Option<Code>,
     tables: Vec<Table>,
 }
 
 impl Renderer {
-    fn new(width: usize, role: Role) -> Self {
-        Self { width, role, rows: Vec::new(), line: Vec::new(), break_before_block: false, paragraph_pending: false, item_pending: false, list_indents: Vec::new(), lists: Vec::new(), bullet: None, quotes: 0, strong: 0, emphasis: 0, heading: false, links: Vec::new(), code: None, tables: Vec::new() }
+    fn new(width: usize, role: Role, link_enabled: bool) -> Self {
+        Self { width, role, rows: Vec::new(), line: Vec::new(), break_before_block: false, paragraph_pending: false, item_pending: false, list_indents: Vec::new(), lists: Vec::new(), bullet: None, quotes: 0, strong: 0, emphasis: 0, heading: false, links: Vec::new(), link_enabled, code: None, tables: Vec::new() }
     }
 
     fn render(mut self, text: &str) -> Vec<Vec<Cell>> {
@@ -189,9 +192,17 @@ impl Renderer {
             TagEnd::Strikethrough => {}
             TagEnd::Link => {
                 if let Some(link) = self.links.pop() {
-                    let text = if link.text == link.destination || link.destination.strip_prefix("mailto:") == Some(link.text.as_str()) { format!(" <{}>", link.destination) } else { format!(" ({})", link.destination) };
-                    if self.line.is_empty() { self.prefix(); }
-                    self.line.push(span(&text, Role::Muted));
+                    if self.link_enabled {
+                        let text = if link.text == link.destination || link.destination.strip_prefix("mailto:") == Some(link.text.as_str()) { format!("<{}>", link.destination) } else { link.text };
+                        if self.line.is_empty() { self.prefix(); }
+                        let mut cells = vec![span(&text, Role::Link)];
+                        crate::links::mark_markdown(&mut cells, &link.destination);
+                        self.line.extend(cells);
+                    } else {
+                        let text = if link.text == link.destination || link.destination.strip_prefix("mailto:") == Some(link.text.as_str()) { format!(" <{}>", link.destination) } else { format!(" ({})", link.destination) };
+                        if self.line.is_empty() { self.prefix(); }
+                        self.line.push(span(&text, Role::Muted));
+                    }
                 }
             }
             TagEnd::Image | TagEnd::MetadataBlock(_) | TagEnd::DefinitionList | TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition => {}
@@ -224,7 +235,7 @@ impl Renderer {
             let role = if self.heading { Role::Accent } else if !self.links.is_empty() { Role::Link } else { self.role };
             let cell = if self.heading || self.strong > 0 || self.emphasis > 0 { bold(part, role) } else { span(part, role) };
             if let Some(link) = self.links.last_mut() { link.text.push_str(part); }
-            self.line.push(cell);
+            if self.link_enabled && self.links.is_empty() { self.line.extend(crate::links::mark_urls(vec![cell])); } else { self.line.push(cell); }
         }
     }
 

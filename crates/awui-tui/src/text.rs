@@ -10,12 +10,14 @@ pub struct Cell {
     pub text: String,
     pub role: Role,
     pub bold: bool,
+    /// An OSC 8 target written at flush time, never admitted as input text.
+    pub link: Option<String>,
 }
 
-pub fn span(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false } }
-pub fn bold(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: true } }
+pub fn span(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false, link: None } }
+pub fn bold(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: true, link: None } }
 /// A fenced-code span. `view::line` gives these the theme's surface tint.
-pub fn code(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false } }
+pub fn code(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false, link: None } }
 
 pub fn style(theme: &Theme, role: Role, bold: bool) -> Style {
     let mut style = Style::default();
@@ -27,14 +29,14 @@ pub fn style(theme: &Theme, role: Role, bold: bool) -> Style {
 
 pub fn width(text: &str) -> usize { UnicodeWidthStr::width(text) }
 
-#[derive(Clone, Copy)]
-struct Glyph { ch: char, role: Role, bold: bool }
+#[derive(Clone)]
+struct Glyph { ch: char, role: Role, bold: bool, link: Option<String> }
 
 fn row(glyphs: &[Glyph]) -> Vec<Cell> {
     let mut cells: Vec<Cell> = Vec::new();
     for glyph in glyphs {
-        if let Some(last) = cells.last_mut().filter(|cell| cell.role == glyph.role && cell.bold == glyph.bold) { last.text.push(glyph.ch); }
-        else { cells.push(Cell { text: glyph.ch.to_string(), role: glyph.role, bold: glyph.bold }); }
+        if let Some(last) = cells.last_mut().filter(|cell| cell.role == glyph.role && cell.bold == glyph.bold && cell.link == glyph.link) { last.text.push(glyph.ch); }
+        else { cells.push(Cell { text: glyph.ch.to_string(), role: glyph.role, bold: glyph.bold, link: glyph.link.clone() }); }
     }
     cells
 }
@@ -60,7 +62,7 @@ pub fn wrap_indented(parts: &[Cell], limit: usize, indent: usize) -> Vec<Vec<Cel
         let mut output = row(&replace);
         if indent > 0 && !*first_row { output.insert(0, span(&" ".repeat(indent), Role::Muted)); }
         lines.push(output);
-        *current = (0..indent).map(|_| Glyph { ch: ' ', role: Role::Muted, bold: false }).collect();
+        *current = (0..indent).map(|_| Glyph { ch: ' ', role: Role::Muted, bold: false, link: None }).collect();
         *used = indent;
         *first_row = false;
     };
@@ -70,7 +72,7 @@ pub fn wrap_indented(parts: &[Cell], limit: usize, indent: usize) -> Vec<Vec<Cel
             let bold = part.bold;
             if character == '\n' { push(&mut lines, &mut current, &mut used, &mut first_row); continue; }
             for ch in if character == '\t' { vec![' '; 4] } else if character.is_control() { vec![' '; 1] } else { vec![character] } {
-                let glyph = Glyph { ch, role, bold };
+                let glyph = Glyph { ch, role, bold, link: part.link.clone() };
                 let w = UnicodeWidthChar::width(ch).unwrap_or(0);
                 if used + w <= limit { current.push(glyph); used += w; continue; }
                 // The indentation is not a word boundary. A partial word never
@@ -82,7 +84,7 @@ pub fn wrap_indented(parts: &[Cell], limit: usize, indent: usize) -> Vec<Vec<Cel
                     current.truncate(boundary);
                     while current.len() > indent && current.last().is_some_and(|glyph| glyph.ch == ' ') { current.pop(); }
                     push(&mut lines, &mut current, &mut used, &mut first_row);
-                    let padding = (0..indent).map(|_| Glyph { ch: ' ', role: Role::Muted, bold: false }).collect();
+                    let padding = (0..indent).map(|_| Glyph { ch: ' ', role: Role::Muted, bold: false, link: None }).collect();
                     current = padding;
                     used = indent;
                     for glyph in remainder {

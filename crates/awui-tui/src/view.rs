@@ -60,7 +60,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let lines = app.transcript(inner.width.saturating_sub(2) as usize);
     let scroll = app.visible_scroll(inner.height as usize, inner.width.saturating_sub(2) as usize);
     let minimap = crate::minimap::draw(app, &lines, inner, scroll);
-    frame.render_widget(Paragraph::new(lines.into_iter().map(|visible| line(&app.theme, &visible.cells)).collect::<Vec<_>>()).scroll((scroll, 0)).block(Block::default().padding(Padding::new(0, 1, 0, 0))), inner);
+    app.link_cells.clear();
+    let windows = lines.iter().enumerate().skip(scroll as usize).take(inner.height as usize).collect::<Vec<_>>();
+    for (at, visible) in &windows {
+        let mut x = inner.x + 1;
+        for cell in &visible.cells {
+            let width = text_width(&cell.text) as u16;
+            if let Some(target) = &cell.link {
+                app.link_cells.push(crate::links::Hot { y: inner.y + *at as u16, left: x, right: x.saturating_add(width), target: target.clone() });
+            }
+            x = x.saturating_add(width);
+        }
+    }
+    frame.render_widget(Paragraph::new(lines.iter().map(|visible| line(&app.theme, &visible.cells)).collect::<Vec<_>>()).scroll((scroll, 0)).block(Block::default().padding(Padding::new(0, 1, 0, 0))), inner);
+    for (at, visible) in windows {
+        let Some(mut item) = visible.image.as_ref().filter(|item| item.height > 0) else { continue };
+        if at.saturating_add(item.height as usize) > inner.height as usize { continue; }
+        let area = Rect::new(inner.x + 1 + item.x, inner.y + at as u16, item.width.min(inner.width.saturating_sub(item.x + 1)), item.height);
+        app.images.draw(&mut item, area, frame);
+    }
     request(frame, app, areas);
     frame.render_widget(Paragraph::new(minimap), Rect { x: inner.right().saturating_sub(1), y: inner.y, width: 1, height: inner.height });
     palette_popup(frame, app, areas);
@@ -235,6 +253,7 @@ pub fn line(theme: &Theme, cells: &[Cell]) -> Line<'static> {
     let code = |role| matches!(role, Role::CodeComment | Role::CodeString | Role::CodeNumber | Role::CodeKeyword | Role::CodeType | Role::CodePlain);
     Line::from(cells.iter().map(|cell| {
         let mut style = style(theme, cell.role, cell.bold);
+        if cell.link.is_some() { style = style.add_modifier(ratatui::style::Modifier::UNDERLINED); }
         if card {
             if theme.background_for(cell.role).is_some() || cell.text.chars().all(char::is_whitespace) { style = style.bg(theme.surface.unwrap_or(ratatui::style::Color::Reset)); }
             // A bubble can start after ordinary page cells; only its Surface-owned cells inherit the face.

@@ -10,21 +10,21 @@ use crate::theme::Theme;
 
 /// The named recordings offered by `tui-shot --scene`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scene { Plain, Showcase, Toolfail, Planned, Ask }
+pub enum Scene { Plain, Showcase, Toolfail, Planned, Ask, Imagecall, Imagefallback }
 
 impl Scene {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "plain" => Ok(Self::Plain), "showcase" => Ok(Self::Showcase), "toolfail" => Ok(Self::Toolfail),
-            "planned" => Ok(Self::Planned), "ask" => Ok(Self::Ask),
-            other => Err(format!("unknown scene {other:?}: choose plain, showcase, toolfail, planned or ask")),
+            "planned" => Ok(Self::Planned), "ask" => Ok(Self::Ask), "imagecall" => Ok(Self::Imagecall), "imagecall-fallback" => Ok(Self::Imagefallback),
+            other => Err(format!("unknown scene {other:?}: choose plain, showcase, toolfail, planned, ask, imagecall or imagecall-fallback")),
         }
     }
     pub fn name(self) -> &'static str {
-        match self { Self::Plain => "plain", Self::Showcase => "showcase", Self::Toolfail => "toolfail", Self::Planned => "planned", Self::Ask => "ask" }
+        match self { Self::Plain => "plain", Self::Showcase => "showcase", Self::Toolfail => "toolfail", Self::Planned => "planned", Self::Ask => "ask", Self::Imagecall => "imagecall", Self::Imagefallback => "imagecall-fallback" }
     }
     fn source(self) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/chats").join(self.name()).with_extension("json")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/chats").join(if matches!(self, Self::Imagefallback) { "imagecall" } else { self.name() }).with_extension("json")
     }
     fn value(self) -> Result<Value, String> {
         let path = self.source();
@@ -54,6 +54,11 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
     let mut record = scene.value()?;
     let root = record.as_object_mut().ok_or_else(|| format!("fixture {} is not a chat object", scene.source().display()))?;
     root.insert("context".into(), json!({"tokens":33000,"window":100000,"percent":33}));
+    if matches!(scene, Scene::Imagecall | Scene::Imagefallback) {
+        if let Some(prompt) = root.get_mut("items").and_then(Value::as_array_mut).and_then(|items| items.first_mut()) {
+            prompt["images"] = json!([{"id":"21ae735a7862b737f2441f7e7679db84","mimeType":"image/png"}]);
+        }
+    }
     for (key, value) in [
         ("chatId", json!("recorded")), ("harnessId", json!("fake")), ("sessionId", json!("fake:recorded")),
         ("workspace", json!({"id":"fixture","name":"Fixture project","path":"/tmp/awui-tui-fixture"})),
@@ -64,7 +69,17 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
         "sessions":[{"id":"fake:recorded","harnessId":"fake","title":root.get("title").cloned().unwrap_or_else(|| json!(scene.name())),"liveChatId":"recorded","workspaceId":"fixture","updatedAt":"2026-12-05T00:00:00Z","messageCount":2}]
     })).map_err(|error| error.to_string())?;
     let mut app = App::new(base.into(), Client::new(base).map_err(|error| error.to_string())?, overview, theme(light), String::new());
+    if matches!(scene, Scene::Imagefallback) { app.images = crate::images::Store::fallback(); }
+    if matches!(scene, Scene::Imagecall | Scene::Imagefallback) {
+        if let Some(answer) = record.get_mut("items").and_then(Value::as_array_mut).and_then(|items| items.iter_mut().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant")).map(|item| &mut item["text"])) {
+            *answer = json!("Echo: imagecall\n\nDocs: https://example.test and [source](src/lib.rs).\n\nSee https://example.test/path/ reference.");
+        }
+    }
     app.set_session(Session::recorded(base, "recorded", record));
+    if matches!(scene, Scene::Imagecall) {
+        app.work_expanded = true;
+        if let Some(process) = app.latest_process() { app.open.insert(process); }
+    }
     // Fixture commands cannot contact a server; suppress their offline notice.
     app.notice.clear();
     app.rows = crate::sidebar::rows(&app);
@@ -75,7 +90,7 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
 
 /// Size the app before delivering keys, exactly as the event loop's first draw.
 pub fn prepare(app: &mut App, cols: u16, rows: u16) -> Result<(), String> {
-    if cols >= 100 && app.tabs.tabs.len() < 2 {
+    if cols >= 110 && app.tabs.tabs.len() < 2 && app.images.len() == 0 && app.images.len() == 0 {
         let Some(current) = app.session.as_ref().map(|session| (session.chat_id.clone(), session.value.clone())) else { return draw(app, cols, rows).map(|_| ()) };
         let mut other = current.1.clone();
         other["chatId"] = json!("other");
@@ -237,6 +252,54 @@ mod tests {
         let answer = rows.iter().flat_map(|row| row.as_array().into_iter().flatten()).find(|cell| cell["symbol"] == "E").expect("echo cell");
         assert_eq!(answer["style"]["fg"], json!("#f5f6f7"));
         assert!(["bold", "italic", "underline", "dim", "reversed"].iter().all(|name| answer["style"].get(name).is_some()));
+    }
+
+    #[test]
+    fn screenshot_finds_real_image_cells_and_text_backed_fallbacks() {
+        let mut app = app(Scene::Imagecall, false).expect("imagecall app");
+        prepare(&mut app, 160, 48).expect("prepare imagecall");
+        let terminal = draw(&mut app, 160, 48).expect("draw imagecall");
+        let cells = terminal.backend().buffer().content();
+        assert!(cells.iter().any(|cell| matches!(cell.symbol(), "▀" | "▄" | "█")), "halfblocks show an actual decoded image");
+        let document = frame(&terminal);
+        assert!(text(&document).contains("[image 16x8 png]"), "{}", text(&document));
+        assert!(text(&document).contains('╭'));
+        assert!(text(&document).contains("Echo: imagecall"));
+        assert_eq!(app.images.len(), 1);
+        let mut fallback = super::app(Scene::Imagefallback, false).expect("fallback app");
+        prepare(&mut fallback, 160, 48).expect("prepare fallback");
+        if let Some(id) = fallback.latest_process() { fallback.open.insert(id); }
+        let terminal = draw(&mut fallback, 160, 48).expect("draw fallback");
+        let document = frame(&terminal);
+        assert!(text(&document).contains("[image 16x8 png]"), "{}", text(&document));
+        assert!(!terminal.backend().buffer().content().iter().any(|cell| matches!(cell.symbol(), "▀" | "▄" | "█")), "unsupported images draw no graphics");
+        assert!(text(&document).contains("Echo: imagecall"));
+        let document = text(&frame(&terminal));
+        let rows = fallback.transcript(100);
+        let model = rows.iter().map(|row| row.cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert_eq!(model.matches("[image 16x8 png]").count(), 2, "{model}; prompt={:?}", fallback.folded.as_ref().unwrap().source[0].prompt.as_ref().unwrap().images);
+        assert!(rows.iter().all(|row| row.image.is_none()), "off images stay wholly text");
+        assert!(app.transcript(100).iter().any(|row| row.image.as_ref().is_some_and(|item| item.key.starts_with("prompt:"))), "the prompt owns a rendered picture");
+        assert!(document.contains("Echo: imagecall"));
+    }
+
+    #[test]
+    fn osc8_targets_are_cells_not_unsanitised_escape_input() {
+        let mut app = app(Scene::Imagecall, false).expect("imagecall app");
+        app.links = crate::links::LinkSetting::On;
+        if let Some(id) = app.latest_process() { app.open.insert(id); }
+        prepare(&mut app, 160, 48).expect("prepare");
+        let terminal = draw(&mut app, 160, 48).expect("draw");
+        let value = frame(&terminal);
+        assert!(text(&value).contains("Echo: imagecall"));
+        assert!(app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.as_deref() == Some("https://example.test")));
+        assert!(app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.as_deref() == Some("https://example.test/path/")));
+        let urls = app.transcript(100).into_iter().flat_map(|row| row.cells.into_iter().filter_map(|cell| cell.link).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert!(urls.iter().any(|url| url == "file:///tmp/awui-tui-fixture/docs/screenshots/usage.png"), "{urls:?}");
+        app.folded.as_mut().unwrap().turns[0].process.as_mut().unwrap().steps.iter_mut().for_each(|step| if let awui_view::model::Step::Tool(call) = step { call.target = "/tmp/bad\x1b[2J.rs".into(); });
+        assert!(app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.as_deref() == Some("file:///tmp/bad%1B%5B2J.rs")), "escape bytes stay inert");
+        app.links = crate::links::LinkSetting::Off;
+        assert!(!app.transcript(100).iter().flat_map(|row| &row.cells).any(|cell| cell.link.is_some()));
     }
 
     #[test]

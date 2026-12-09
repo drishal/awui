@@ -16,7 +16,7 @@ fn bubble_row(content: &[Cell], left: usize, inner: usize, top: Option<bool>) ->
     let end = match top { Some(true) => "╮", Some(false) => "╯", None => "│" };
     row.push(surface(border, false));
     if top.is_none() { row.push(surface(" ", true)); }
-    row.extend(content.iter().map(|cell| span(&cell.text, Role::SurfaceText)));
+    row.extend(content.iter().map(|cell| Cell { role: Role::SurfaceText, ..cell.clone() }));
     let used = content.iter().map(|cell| cell_width(&cell.text)).sum::<usize>();
     if top.is_some() {
         row.push(surface(&"─".repeat(inner.saturating_sub(used)), false));
@@ -27,15 +27,39 @@ fn bubble_row(content: &[Cell], left: usize, inner: usize, top: Option<bool>) ->
     row
 }
 
-pub fn action_labels(set: crate::icons::Set) -> String { [crate::icons::COPY.label(set, "copy"), crate::icons::FILE.label(set, "file"), crate::icons::MORE.label(set, "more")].join("  ") }
+/// A picture starts with a one-cell gap to the card's preceding row. Its
+/// reserved cell rows and caption follow without changing the prompt's border.
+pub fn image_surfaces(item: &crate::images::Item, store: &crate::images::Store, left: usize, inner: usize) -> Vec<(Vec<Cell>, Option<crate::images::Item>)> {
+    let mut out = Vec::new();
+    out.push((bubble_row(&[], left, inner, None), None));
+    if item.height == 0 {
+        out.push((bubble_row(&store.placeholder(item), left, inner, None), None));
+        return out;
+    }
+    for at in 0..item.height {
+        out.push((bubble_row(&[], left, inner, None), (at == 0).then(|| item.clone())));
+    }
+    out.push((bubble_row(&store.placeholder(item), left, inner, None), None));
+    out
+}
 
-pub fn prompt(source: &Turn, width: usize, icons: crate::icons::Set) -> Vec<Vec<Cell>> {
-    if width < 12 { return wrap(&[span(&source.prompt, Role::Text)], width); }
+pub fn prompt_geometry(source: &Turn, width: usize, has_images: bool) -> (usize, usize) {
     let maximum = width.saturating_sub(width / 5).saturating_sub(2);
     let inner_max = maximum.saturating_sub(2);
     let longest = source.prompt.lines().map(cell_width).max().unwrap_or(0).min(inner_max);
-    let inner = longest.max(6);
-    let left = width.saturating_sub(inner + 4);
+    let inner = if has_images { longest.max(38.min(inner_max)).max(6) } else { longest.max(6) };
+    (width.saturating_sub(inner + 4), inner)
+}
+
+pub fn action_labels(set: crate::icons::Set) -> String { [crate::icons::COPY.label(set, "copy"), crate::icons::FILE.label(set, "file"), crate::icons::MORE.label(set, "more")].join("  ") }
+
+pub fn prompt(source: &Turn, width: usize, icons: crate::icons::Set) -> Vec<Vec<Cell>> {
+    prompt_with_images(source, width, icons, false)
+}
+
+pub fn prompt_with_images(source: &Turn, width: usize, icons: crate::icons::Set, has_images: bool) -> Vec<Vec<Cell>> {
+    if width < 12 { return wrap(&[span(&source.prompt, Role::Text)], width); }
+    let (left, inner) = prompt_geometry(source, width, has_images);
     let mut rows = Vec::new();
     rows.push(bubble_row(&[], left, inner + 2, Some(true)));
     for line in crate::markdown::rows(&source.prompt, inner, Role::SurfaceText) {

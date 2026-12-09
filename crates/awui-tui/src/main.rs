@@ -37,6 +37,8 @@ mod view;
 mod header;
 mod frame;
 mod shot;
+mod images;
+mod links;
 
 use std::io::{self, IsTerminal};
 use std::path::Path;
@@ -77,6 +79,8 @@ fn run() -> Result<(), String> {
     let mut app = found.ok_or_else(|| format!("no awui server answered:\n{}\nstart it first, or set AWUI_URL", errors.join("\n")))?;
     app.vim = vim::Vim::new(style.or_else(|| vim::saved(&|name| std::env::var(name).ok(), &home)).unwrap_or_else(|| vim::environment(std::env::var("ATUI_KEYBINDS").ok().as_deref(), std::env::var("ATUI_VIM").ok().as_deref())));
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() { return Err("awui-tui needs an interactive terminal".into()); }
+    // Query graphics capabilities before crossterm owns stdin's event reader.
+    app.images = images::Store::detect();
     terminal(&mut app, &home)
 }
 
@@ -106,6 +110,7 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
             while let Some(character) = pending_paste.pop_front() { app.action(crate::input::Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
         }
         terminal.draw(|frame| view::draw(frame, app)).map_err(|error| error.to_string())?;
+        if app.links.enabled() && !app.link_cells.is_empty() { links::write(terminal.backend_mut(), &app.link_cells).map_err(|error| error.to_string())?; }
         while crossterm::event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
             match event {

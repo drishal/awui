@@ -18,7 +18,7 @@ pub fn fit(cells: Vec<Cell>, fact: &str, width: usize) -> Vec<Cell> {
         let used = cell_width(&cell.text);
         if used <= available { available -= used; kept.push(cell); continue; }
         let text = clip(&cell.text, available);
-        if !text.is_empty() { kept.push(span(&text, cell.role)); }
+        if !text.is_empty() { kept.push(Cell { text, ..cell }); }
         break;
     }
     let used = width_of(&kept);
@@ -48,6 +48,10 @@ pub fn card_row(content: &[Cell], width: usize, edge: Option<bool>) -> Vec<Cell>
 }
 
 pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected: Option<&str>, icons: crate::icons::Set) -> Vec<(Vec<Cell>, Option<String>)> {
+    process_with_links(process, open, width, selected, icons, false)
+}
+
+pub fn process_with_links(process: &Process, open: &HashSet<String>, width: usize, selected: Option<&str>, icons: crate::icons::Set, links: bool) -> Vec<(Vec<Cell>, Option<String>)> {
     let count = process.tool_count();
     let label = format!("{} · Used {} {}", process.label, count, if count == 1 { "tool" } else { "tools" });
     let expanded = open.contains(&process.id);
@@ -56,7 +60,7 @@ pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected
     let mut head = Vec::new();
     let chevron = if expanded { crate::icons::CHEVRON_DOWN.of(icons) } else { crate::icons::CHEVRON_RIGHT.of(icons) };
     head.push(span(&format!("{chevron} "), Role::SurfaceMuted));
-    head.push(Cell { text: label.clone(), role: if selected == Some(&process.id) { Role::Accent } else { Role::SurfaceText }, bold: true });
+    head.push(Cell { text: label.clone(), role: if selected == Some(&process.id) { Role::Accent } else { Role::SurfaceText }, bold: true, link: None });
     // The header is text first; an optional tool-kind chip row never steals its title border.
     out.push((card_row(&fit(head, "", inner), width, Some(true)), Some(process.id.clone())));
     let all_marks = process.kinds();
@@ -74,14 +78,14 @@ pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected
         let branch = if index + 1 == steps.len() { "└─" } else { "├─" };
         match step {
             Step::Tool(call) => {
-                out.extend(call_rows(call, open, inner, selected, branch, icons).into_iter().map(|(cells, id)| (card_row(&cells, width, None), id)));
+                out.extend(call_rows(call, open, inner, selected, branch, icons, links).into_iter().map(|(cells, id)| (card_row(&cells, width, None), id)));
             }
             Step::Thought { id, text, .. } => {
                 let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let cells = vec![span(&format!("{branch} {} ", crate::icons::THOUGHT.of(icons)), Role::Thinking), span("Thought · ", Role::SurfaceMuted), span(&format!("{}{}", clip(&preview, 160), if open.contains(id) { format!("  {}", crate::icons::CHEVRON_UP.of(icons)) } else { format!("  {}", crate::icons::CHEVRON_RIGHT.of(icons)) }), Role::SurfaceMuted)];
                 out.push((card_row(&fit(cells, "", inner), width, None), Some(id.clone())));
                 if open.contains(id) {
-                    for line in crate::markdown::rows(text, inner.saturating_sub(5), Role::SurfaceMuted) {
+                    for line in crate::markdown::linked_rows(text, inner.saturating_sub(5), Role::SurfaceMuted, links) {
                         let mut content = vec![span("   │ ", Role::SurfaceMuted)];
                         content.extend(line);
                         out.push((card_row(&fit(content, "", inner), width, None), None));
@@ -103,11 +107,19 @@ pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected
     out
 }
 
-fn call_rows(call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>, branch: &str, icons: crate::icons::Set) -> Vec<(Vec<Cell>, Option<String>)> {
+fn call_rows(call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>, branch: &str, icons: crate::icons::Set, links: bool) -> Vec<(Vec<Cell>, Option<String>)> {
     let (status, role) = match call.status { Status::Running => (crate::icons::WORKING.of(icons).to_string(), Role::Accent), Status::Done => ("✓".to_string(), Role::Ok), Status::Failed => ("×".to_string(), Role::Danger) };
     let target = if matches!(call.kind, Kind::Command | Kind::Script) && !call.target.is_empty() && !call.target.starts_with('$') { format!("$ {}", call.target) } else { call.target.clone() };
     let mut cells = vec![span(&format!("{branch} {status} {} ", crate::transcript::tool_icon(call.kind, icons)), if selected == Some(&call.id) { Role::Accent } else { role }), span(&call.verb, Role::SurfaceMuted)];
-    if !target.is_empty() { cells.push(span(&format!(" {target}"), Role::SurfaceText)); }
+    if !target.is_empty() {
+        // A command is not a file target; paths retain their terminal role while links underline at the view boundary.
+        let argument = target.strip_prefix("$ ").unwrap_or(&target);
+        let command = matches!(call.kind, Kind::Command | Kind::Script) && !call.target.starts_with('$');
+        let mut path = vec![span(&format!("{}{argument}", if command { "$ " } else { "" }), Role::SurfaceText)];
+        if links { crate::links::mark_path(&mut path, argument); }
+        cells.push(span(" ", Role::SurfaceText));
+        cells.extend(path);
+    }
     if !call.tail.is_empty() { cells.push(span(&format!(" {}", call.tail), Role::SurfaceMuted)); }
     let fact = call.fact.clone();
     if call.status == Status::Failed && !call.error.is_empty() {
