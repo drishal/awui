@@ -86,7 +86,12 @@ hanging indentation. New output follows the bottom until you scroll up; **End** 
 **G** resumes following. An opened process lists its call rows by kind (read, edit,
 command, test, search) and includes a failed call's reason before expanding it.
 In the composer, type and **Enter** sends; bracketed paste keeps newlines in the
-draft. An empty session-list starts a chat on Enter. **y/n** approve or deny an
+draft. **Shift+Enter** adds a line, continuing a Markdown list, and
+**Tab/Shift+Tab** indents or outdents its items. **↑/↓** in an empty composer recall
+older and newer sent prompts. **@** opens matching project files, and **/** opens
+slash commands: arrows choose, **Tab** completes ghost text, and **Enter** inserts
+or runs as appropriate. The footer estimates the draft's tokens once that is useful,
+using the chat's context when the server provides it. An empty session-list starts a chat on Enter.
 approval; **1–9** choose a question option. **Esc** or **Ctrl+C** stops a running
 chat. Otherwise **Ctrl+C** quits without stopping the server-side work. Colours
 come from the server's `/api/theme` variables; a missing scheme or malformed token
@@ -99,10 +104,16 @@ The status line displays the selected model, permission mode, effort, and the
 available picker shortcuts. **?** opens a scrollable help overlay generated from
 the commands used by the keyboard handler, so its table matches actual behavior.
 
-**Not in this cut:** vim mode, the full command palette, OSC 8 terminal hyperlinks,
-images, tabs, history recall, terminal/image protocols, and the Tern client. Long drafts
-scroll vertically in a bounded input box; there is no multiline editing cursor or
-horizontal word navigation yet.
+**--vim** selects NORMAL-first vim keys and **--no-vim** leaves them off. The choice is
+also read from `ATUI_KEYBINDS=vim`, `ATUI_VIM=1`, or the keybind setting in atui's
+`atui.json`; a switch here updates that preference. NORMAL draws the mode under the
+composer. **i/a/A/I/Enter** enters INSERT and **Esc** leaves it for NORMAL.
+NORMAL supports **j/k** with counts, **gg/G**, half/page scrolling with **Ctrl+D/U/F/B**,
+**{/}** between turns, **zz**, **zR/zM**, **Ctrl+O/Ctrl+I**, and **h/l** between the
+sessions and composer. **Ctrl+X v** or **SPC v** switches styles. Tabs and the full
+command palette remain separate work; **:** and **SPC** open this TUI's key help.
+**Not in this cut:** the full command palette, OSC 8 terminal hyperlinks, images, tabs,
+terminal/image protocols, and the Tern client.
 
 atui does not sign in yet, so it is for a server on this machine, which needs no sign-in. Web only for now: a chat beside, a file viewer that edits or opens a tab, and setting a chain (one set in the browser still runs).
 

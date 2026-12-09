@@ -27,6 +27,8 @@ pub fn resume_chat(harness_id: &str, workspace_id: &str, session_id: &str, optio
     Req::json(Method::Post, "/api/chats/resume", &body)
 }
 pub fn get_chat(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}", path_segment(chat_id))) }
+/// The harness's slash commands for this chat, not the app-owned fixed list.
+pub fn chat_commands(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/commands", path_segment(chat_id))) }
 pub fn send_message(chat_id: &str, text: &str) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/messages", path_segment(chat_id)), &json!({ "text": text }))
 }

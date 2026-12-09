@@ -15,8 +15,8 @@ pub enum Action {
     Enter, Space, Character(char), Backspace, Delete, Left, Right, Home, Paste(String),
     Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), ProcessPrevious, ProcessNext,
     OpenPicker(crate::picker::PickerKind), PickerPrevious, PickerNext, PickerAccept, CloseOverlay, Help, HelpScroll(i32),
+    Composer(crate::composer::EditAction),
 }
-
 #[derive(Clone, Debug)]
 pub struct KeyBinding {
     pub key: &'static str,
@@ -54,6 +54,13 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("delete", Action::Delete, "Delete at the caret"),
         ("escape", Action::Stop, "Close overlay / stop a run / next pane"),
         ("ctrl+c", Action::Stop, "Stop a run; otherwise quit"),
+        ("shift+enter", Action::Composer(crate::composer::EditAction::Newline), "Newline; continue the Markdown list"),
+        ("up / down", Action::Composer(crate::composer::EditAction::History(true)), "Recall an older / newer prompt when the box allows it"),
+        ("@", Action::Composer(crate::composer::EditAction::Complete(true)), "Mention a project file; arrows choose, Tab or Enter inserts"),
+        ("/", Action::Composer(crate::composer::EditAction::Complete(true)), "Open command matches; Tab completes its ghost text"),
+        ("tab", Action::Composer(crate::composer::EditAction::Indent(false)), "Indent a list; Shift+Tab outdents"),
+        ("escape", Action::Composer(crate::composer::EditAction::Dismiss), "Dismiss file or command completion first"),
+        ("v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
     ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }).collect()
 }
 
@@ -75,6 +82,8 @@ pub fn hint(has_effort: bool) -> String {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyState {
     pub focus: Focus,
+    /// INSERT allows question marks, spaces and letters to reach the prompt instead of global navigation.
+    pub insert_mode: bool,
     pub has_chat: bool,
     pub draft_empty: bool,
     pub overlay: Overlay,
@@ -116,9 +125,12 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
         };
         return KeyDecision { action, focus: state.focus };
     }
-    if ch == Some('?') && !ctrl { return KeyDecision { action: action_for("?").unwrap_or(Action::None), focus: state.focus }; }
-    if ch == Some('G') && !ctrl { return KeyDecision { action: action_for("end / G").unwrap_or(Action::None), focus: state.focus }; }
-    if state.focus != Focus::Sessions {
+    if state.insert_mode && state.focus == Focus::Composer && !ctrl && matches!(ch, Some('?' | 'G')) {
+        return KeyDecision { action: Action::Character(ch.expect("matched printable")), focus: state.focus };
+    }
+    if ch == Some('?') && !ctrl && !state.insert_mode { return KeyDecision { action: action_for("?").unwrap_or(Action::None), focus: state.focus }; }
+    if ch == Some('G') && !ctrl && !state.insert_mode { return KeyDecision { action: action_for("end / G").unwrap_or(Action::None), focus: state.focus }; }
+    if !state.insert_mode && state.focus != Focus::Sessions {
         match ch {
             Some('m') if state.has_models => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Model), focus: state.focus },
             Some('p') if state.has_permission_modes => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Permission), focus: state.focus },
@@ -128,7 +140,7 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     }
     // Creating a chat selects its row. Tab goes forward from that row into its
     // composer after a successful creation; an empty composer exposes n again.
-    if name == "n" && ch == Some('n') && state.draft_empty {
+    if !state.insert_mode && name == "n" && ch == Some('n') && state.draft_empty {
         return KeyDecision { action: Action::New, focus: state.focus };
     }
     let action = key(name, ch, ctrl, state.focus, &status);
@@ -150,7 +162,9 @@ pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Stat
         ("ctrl+c", true) => return if status.working { Action::Stop } else { Action::Quit },
         ("escape", false) => return match focus { Focus::Sessions | Focus::Processes => Action::FocusNext, _ if status.working => Action::Stop, _ => Action::None },
         ("enter", _) if status.choices >= 2 && focus != Focus::Sessions => return Action::Choice(0),
-        ("tab", _) | ("backtab", _) | ("pageup", _) | ("pagedown", _) | ("home", _) | ("end", _) | ("enter", _) | ("backspace", _) | ("delete", _) | ("space", _) => return if name == "end" { action_for("end / G").unwrap_or(Action::None) } else { action_for(name).unwrap_or(Action::None) },
+        ("space", _) if focus == Focus::Composer && !status.approval => return Action::Character(' '),
+        ("tab", _) | ("backtab", _) | ("pageup", _) | ("pagedown", _) | ("home", _) | ("end", _) | ("enter", _) | ("backspace", _) | ("delete", _) => return if name == "end" { action_for("end / G").unwrap_or(Action::None) } else { action_for(name).unwrap_or(Action::None) },
+        ("space", _) => return action_for("space").unwrap_or(Action::None),
         ("end / G", _) => return action_for("end / G").unwrap_or(Action::None),
         ("up", _) => return match focus { Focus::Composer => Action::Scroll(-1), Focus::Processes => action_for("k").unwrap_or(Action::None), _ => action_for("up").unwrap_or(Action::None) },
         ("down", _) => return match focus { Focus::Composer => Action::Scroll(1), Focus::Processes => action_for("j").unwrap_or(Action::None), _ => action_for("down").unwrap_or(Action::None) },
@@ -253,5 +267,13 @@ mod tests {
         assert_eq!(key("ctrl+c", None, true, Focus::Composer, &status), Action::Stop);
         assert_eq!(key("3", Some('3'), false, Focus::Composer, &status), Action::Choice(3));
         assert_eq!(key("escape", None, false, Focus::Sessions, &status), Action::FocusNext);
+    }
+    #[test]
+    fn space_and_printable_letters_stay_in_the_composer() {
+        assert_eq!(key("space", Some(' '), false, Focus::Composer, &Status { working: false, approval: false, choices: 0 }), Action::Character(' '));
+        assert_eq!(key("space", Some(' '), false, Focus::Sessions, &Status { working: false, approval: false, choices: 0 }), Action::Space);
+        let state = KeyState { insert_mode: true, focus: Focus::Composer, ..KeyState::default() };
+        assert_eq!(decide(state, "p", Some('p'), false, false).action, Action::Character('p'));
+        assert_eq!(decide(state, "G", Some('G'), false, false).action, Action::Character('G'));
     }
 }

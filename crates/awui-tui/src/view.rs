@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::config::status;
 use crate::input::Focus;
 use crate::sidebar::{Mark, group_row};
-use crate::text::{Cell, bold, clip, span, style, width as text_width, wrap};
+use crate::text::{Cell, bold, clip, span, style, width as text_width};
 use crate::theme::{Role, Theme};
 use crate::transcript::request_rows;
 
@@ -122,18 +122,7 @@ fn request(frame: &mut Frame, app: &App, areas: Areas) {
 }
 
 fn composer(frame: &mut Frame, app: &App, area: Rect) {
-    let draft = if app.draft.text.is_empty() { vec![span("Type a prompt …", Role::Muted)] } else { vec![span(&app.draft.text, Role::Text)] };
-    let block = pane(if app.focus == Focus::Composer { "Composer" } else { "Composer · Tab to type" }, &app.theme, app.focus == Focus::Composer);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(wrap(&draft, inner.width.saturating_sub(2) as usize).into_iter().map(|cells| line(&app.theme, &cells)).collect::<Vec<_>>()).block(Block::default().padding(Padding::horizontal(1))), inner);
-    if app.focus == Focus::Composer {
-        let before = &app.draft.text[..app.draft.cursor.min(app.draft.text.len())];
-        let cursor_row = wrap(&[span(before, Role::Text)], inner.width.saturating_sub(2) as usize).len().saturating_sub(1) as u16;
-        let last = before.rsplit('\n').next().unwrap_or(before);
-        let x = text_width(last).min(inner.width.saturating_sub(3) as usize) as u16;
-        frame.set_cursor_position((inner.x + 1 + x, inner.y + cursor_row));
-    }
+    crate::composer::draw(frame, app, area);
 }
 
 fn picker(frame: &mut Frame, app: &App, areas: Areas) {

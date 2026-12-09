@@ -167,6 +167,11 @@ impl Client {
         self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))
     }
 
+    /// A chat's harness-provided slash commands; merging with awui's own is the client's view model.
+    pub fn chat_commands(&self, chat_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::chat_commands(chat_id), None))
+    }
+
     /// A project-relative source file. The server resolves and confines the path inside its workspace.
     pub fn project_file(&self, workspace_id: &str, path: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::project_file(workspace_id, path), None))
@@ -701,6 +706,26 @@ mod tests {
         assert_eq!(files["path"], "src/a&b.txt");
         receive.join().expect("two requests checked");
     }
+    #[test]
+    fn chat_command_reads_use_the_real_commands_route() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().expect("request");
+            let mut data = [0; 1024];
+            let n = socket.read(&mut data).expect("request bytes");
+            let text = String::from_utf8_lossy(&data[..n]);
+            assert!(text.starts_with("GET /api/chats/chat%2Fid/commands "), "actual chat id is one escaped segment: {text}");
+            let body = r#"{"commands":[{"name":"review","source":"builtin","description":"Review"}]}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+        });
+        let answer = Client::new(format!("http://{addr}")).expect("client").chat_commands("chat/id").expect("command response");
+        assert_eq!(answer["commands"][0]["name"], "review");
+        receive.join().expect("route tested");
+    }
+
 
     #[test]
     fn github_methods_use_escaped_routes_and_decode_their_typed_responses() {

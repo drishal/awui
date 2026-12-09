@@ -14,7 +14,8 @@ use crate::config::{Draft, request_status};
 use crate::input::{Action, Focus, Status};
 use crate::sidebar::{Row, rows as sidebar_rows};
 use crate::theme::Theme;
-use crate::transcript::{Visible, flat};
+use crate::transcript::{Visible, flat, turn};
+use crate::vim::Vim;
 
 pub struct App {
     pub base: String,
@@ -33,7 +34,6 @@ pub struct App {
     pub folded: Option<Folded>,
     pub open: HashSet<String>,
     pub selected_process: usize,
-    pub draft: Draft,
     pub focus: Focus,
     pub scroll: u16,
     pub follow: bool,
@@ -44,6 +44,9 @@ pub struct App {
     pub help_scroll: u16,
     last_list: Instant,
     pub quit: bool,
+    pub composer: crate::composer::Composer,
+    pub vim: Vim,
+    pub leader: bool,
 }
 
 impl App {
@@ -61,7 +64,7 @@ impl App {
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = sidebar_rows(&overview, now_ms());
         let selected_session = rows.first().map(|row| row.session.id.clone());
-        App { base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, draft: Draft::default(), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false }
+        App { base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), leader: false, quit: false }
     }
 
     #[cfg(test)]
@@ -88,6 +91,47 @@ impl App {
             if let Err(error) = self.refresh_rows() { self.notice = error; }
         }
     }
+    /// One draft and caret: view code reads this especially for its ghost text and scroll calculation.
+    pub fn draft(&self) -> &Draft { &self.composer.draft }
+
+    fn edit(&mut self, edit: crate::composer::EditAction) {
+        use crate::composer::EditAction::*;
+        match edit {
+            History(up) => {
+                let items = self.session.as_ref().and_then(|session| session.value.get("items").cloned()).and_then(|value| serde_json::from_value::<Vec<awui_client::ChatItem>>(value).ok()).unwrap_or_default();
+                self.composer.history(&items, up);
+            }
+            Move(delta) => { self.composer.move_file(delta); self.composer.move_command(delta); }
+            Newline => self.composer.newline(),
+            Indent(outdent) => { self.composer.indent(outdent); }
+            Complete(tab) => {
+                if !self.composer.file_menu().is_empty() { self.composer.choose_file(); }
+                else if !self.composer.complete_command(tab) { self.enter(self.viewport.1 as usize); }
+            }
+            Dismiss => {
+                if (!self.composer.file_menu().is_empty() || self.composer.mention().is_some()) && !self.composer.files.dismissed { self.composer.files.dismissed = true; }
+                else if self.composer.slash_menu(false).is_some() { self.composer.commands_dismissed = true; }
+                else if self.vim.style == crate::vim::KeybindStyle::Vim { self.vim.to_normal(); self.notice = crate::vim::VIM_HELP.into(); }
+            }
+            ToggleStyle => self.toggle_style(),
+        }
+    }
+
+    pub fn toggle_style(&mut self) {
+        self.vim.pending.clear();
+        self.leader = false;
+        self.show_help = false;
+        self.vim.style = if self.vim.style == crate::vim::KeybindStyle::Vim { crate::vim::KeybindStyle::Emacs } else { crate::vim::KeybindStyle::Vim };
+        self.vim.mode = if self.vim.style == crate::vim::KeybindStyle::Vim { crate::vim::Mode::Normal } else { crate::vim::Mode::Insert };
+        self.notice = if self.vim.style == crate::vim::KeybindStyle::Vim { crate::vim::VIM_HELP.into() } else { "Emacs keybinds: ordinary typing; v switches back to vim".into() };
+    }
+
+    /// Refresh only newly requested @ queries; no file is read in the terminal.
+    pub fn update_assist(&mut self) {
+        let Some(workspace) = self.session.as_ref().and_then(|session| session.value.pointer("/workspace/id").and_then(serde_json::Value::as_str)).map(String::from).or_else(|| self.workspace_id.clone()) else { return };
+        crate::assist::workspace(&mut self.composer, &self.client, &workspace);
+    }
+
 
     pub fn recompute(&mut self, force: bool) {
         let mut changed = force;
@@ -101,6 +145,7 @@ impl App {
     }
 
     pub fn action(&mut self, action: Action, _viewport_height: usize) {
+        let edit = matches!(&action, Action::Character(_) | Action::Paste(_) | Action::Backspace | Action::Delete | Action::Left | Action::Right | Action::Composer(_));
         let scrolling = matches!(&action, Action::Scroll(_));
         let bottom = matches!(&action, Action::Scroll(_)).then(|| self.visible_scroll(self.viewport.1 as usize, self.viewport.0));
         match action {
@@ -121,13 +166,14 @@ impl App {
             Action::New => self.new_chat(),
             Action::Enter => self.enter(_viewport_height),
             Action::Space => self.toggle_process(),
-            Action::Character(character) => self.draft.insert(character),
-            Action::Backspace => self.draft.backspace(),
-            Action::Delete => self.draft.delete(),
-            Action::Left => self.draft.left(),
-            Action::Right => self.draft.right(),
+            Action::Character(character) => self.composer.insert(character),
+            Action::Backspace => self.composer.backspace(),
+            Action::Delete => self.composer.delete(),
+            Action::Left => self.composer.left(),
+            Action::Right => self.composer.right(),
             Action::Home => { self.follow = false; self.scroll = 0; },
-            Action::Paste(text) => self.draft.paste(&text),
+            Action::Paste(text) => self.composer.paste(&text),
+            Action::Composer(edit) => self.edit(edit),
             Action::Scroll(lines) => { let previous = if self.follow { bottom.unwrap_or(0) } else { self.scroll }; self.follow = false; self.scroll = previous.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16); },
             Action::Bottom => { self.follow = true; self.scroll = 0; },
             Action::Stop => self.stop(),
@@ -144,6 +190,7 @@ impl App {
             // Reaching bottom re-engages follow only after a deliberate scroll.
             self.follow = self.visible_scroll(self.viewport.1 as usize, self.viewport.0) == self.transcript(self.viewport.0).len().saturating_sub(self.viewport.1 as usize) as u16;
         }
+        if edit { self.update_assist(); }
     }
 
     pub fn status(&self) -> Status {
@@ -173,7 +220,7 @@ impl App {
     }
     pub fn overlay(&self) -> bool { self.picker.is_some() || self.show_help }
     pub fn key_state(&self) -> KeyState {
-        KeyState { focus: self.focus, has_chat: self.session.is_some(), draft_empty: self.draft.text.is_empty(), overlay: if self.picker.is_some() { crate::input::Overlay::Picker } else if self.show_help { crate::input::Overlay::Help } else { crate::input::Overlay::None },
+        KeyState { insert_mode: self.vim.style == crate::vim::KeybindStyle::Vim && self.vim.mode == crate::vim::Mode::Insert, focus: self.focus, has_chat: self.session.is_some(), draft_empty: self.draft().text.is_empty(), overlay: if self.picker.is_some() { crate::input::Overlay::Picker } else if self.show_help { crate::input::Overlay::Help } else { crate::input::Overlay::None },
         has_models: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/models").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_permission_modes: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/permissionModes").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_effort: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/thinkingLevels").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())) }
@@ -247,13 +294,14 @@ impl App {
         }
     }
 
-    fn set_session(&mut self, session: Session) {
+    pub(crate) fn set_session(&mut self, session: Session) {
         self.folded = Some(fold(&session.value));
         self.session = Some(session);
         self.show_help = false;
         self.picker = None;
         self.open.clear();
-        self.draft = Draft::default();
+        self.composer.clear();
+        crate::assist::commands(&mut self.composer, &self.client, &self.session.as_ref().expect("opened session").chat_id);
         self.focus = Focus::Composer;
         self.follow = true;
         self.scroll = 0;
@@ -264,11 +312,11 @@ impl App {
     fn send(&mut self) {
         if self.session.is_none() { self.new_chat(); }
         let Some(session) = &self.session else { return };
-        if self.draft.text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
-        let text = std::mem::take(&mut self.draft.text);
+        if self.draft().text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
+        let text = std::mem::take(&mut self.composer.draft.text);
         match session.send(&text) {
-            Ok(()) => { self.draft = Draft::default(); self.notice.clear(); },
-            Err(error) => { self.draft.cursor = text.len(); self.draft.text = text; self.notice = format!("Could not send: {error}"); },
+            Ok(()) => { self.composer.clear(); self.notice.clear(); },
+            Err(error) => { self.composer.draft.cursor = text.len(); self.composer.draft.text = text; self.notice = format!("Could not send: {error}"); },
         }
     }
 
@@ -349,7 +397,7 @@ impl App {
     fn is_process_head(&self, id: &str) -> bool { self.process_heads().iter().any(|head| head == id) }
 
     /// Retain independent folds in the other turns when one process closes.
-    fn close_process(&mut self, id: &str) {
+    pub(crate) fn close_process(&mut self, id: &str) {
         if let Some(process) = self.folded.as_ref().and_then(|folded| folded.turns.iter().filter_map(|turn| turn.process.as_ref()).find(|process| process.id == id)) {
             for step in &process.steps {
                 match step {
