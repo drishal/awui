@@ -377,12 +377,39 @@ pub trait Adapter: Send + Sync {
     fn project_catalog(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
     /// The harness's own default model and reasoning level, for those first choices.
     fn default_model(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
-    /// Open one chat in `cwd`, live: its handle and the events it will send.
+    /// One isolated session copy through `through_turns`, or through an explicit abandoned leaf.
+    /// Writers must create a new native session; they never modify the source file.
+    fn fork_session(&self, _cwd: &std::path::Path, _native_id: &str, _through_turns: u32) -> Result<String, String> {
+        Err("This harness cannot fork a native session".to_string())
+    }
+    fn branches(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<Vec<serde_json::Value>> { None }
+    fn fork_branch(&self, _cwd: &std::path::Path, _native_id: &str, _leaf_id: &str) -> Result<String, String> {
+        Err("This harness cannot fork a native branch".to_string())
+    }
+    /// The new-session path and normalized transcript list a deferred native open supplies.
+    fn open_options(&self, _cwd: &std::path::Path) -> OpenChat { OpenChat::default() }
+    /// The isolated Awui agent directory, for its own settings routes. No other harness exposes one.
+    fn awui_agent_dir(&self) -> Option<std::path::PathBuf> { None }
+    /// Open one chat in `cwd`, live: its handle and the events it will send. Read-only and
+    /// tool scoping are launch-time guarantees, not a transcript-toolbar preference.
     fn open(
         &self,
         resume: Option<&str>,
         cwd: &std::path::Path,
+        options: OpenChat,
     ) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>);
+}
+
+/// Launch-time restrictions and the per-chat tool variables. The manager mints these; the
+/// adapter strips inherited credentials before applying exactly this chat's values.
+#[derive(Debug, Clone, Default)]
+#[must_use]
+pub struct OpenChat {
+    pub read_only: bool,
+    /// Per-chat credentials must include both an endpoint and token. An inherited directory is
+    /// never sufficient to load an extension that publishes to another chat.
+    pub tool_env: Option<Vec<(String, String)>>,
+    pub deferred: bool,
 }
 
 /// One open chat's side of the wire (`LiveChat` in the reference).
@@ -391,6 +418,13 @@ pub trait LiveChat: Send + Sync {
     fn native_id(&self) -> String;
     /// Send a prompt. Returns once the harness accepted it; the events follow.
     fn prompt(&self, text: String, source: Option<&'static str>);
+    /// Ask the harness to rename its own native session. False leaves the harness's title unchanged.
+    fn rename(&self, _name: &str) -> bool { false }
+    /// The native session record as the harness lists it after the initial handshake.
+    fn history(&self) -> Vec<serde_json::Value> { Vec::new() }
+    /// Rewind through the loaded /rewind-to extension, then send `text`. False means no such
+    /// extension exists; it is never silently sent as a plain model prompt.
+    fn rewind(&self, _turn: u64, _text: String) -> bool { false }
     /// Ask the harness to stop the run it is doing. A no-op where it cannot.
     fn stop(&self);
     /// How full the context window is, when the harness can say: what the ring draws and what the
@@ -445,6 +479,8 @@ pub trait LiveChat: Send + Sync {
     /// (`{kind:"select", value}`, `{kind:"confirm", confirmed}`). The adapter maps its own
     /// option words onto its own wire; the chat never learns a harness's dialect.
     fn respond(&self, _request_id: &str, _answer: serde_json::Value) {}
+    /// No stale live writer remains after the chat closes. Async-only transports may override.
+    fn dispose(&self) {}
 
     /// A waiting `form` request's own HTML, for the opaque-origin page the person fills in.
     /// Only a harness that asks by form (omp's `ask`) implements it.

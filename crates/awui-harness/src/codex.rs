@@ -159,7 +159,7 @@ impl Adapter for CodexAdapter {
     fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
         Vec::new()
     }
-    fn open(&self, _resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, _resume: Option<&str>, cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cwd_owned = cwd.to_string_lossy().to_string();
         match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &crate::launch::child_env(&self.env.0)) {

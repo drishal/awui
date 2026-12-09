@@ -53,6 +53,7 @@ impl Frame {
 pub enum Status {
     Idle,
     Running,
+    Starting,
     Compacting,
     Error,
     Disposed,
@@ -63,6 +64,7 @@ impl Status {
         match self {
             Status::Idle => "idle",
             Status::Running => "running",
+            Status::Starting => "starting",
             Status::Compacting => "compacting",
             Status::Error => "error",
             Status::Disposed => "disposed",
@@ -215,7 +217,7 @@ pub fn uuid_v4() -> String {
     )
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -387,6 +389,7 @@ impl Chat {
     /// Take the next queued prompt, if any, as a turn of its own: steering first, then follow-ups.
     /// Only an idle chat does this, so a settle that arrives while another turn runs is ignored.
     fn drain_queue(&self) {
+        if self.harness_id != "fake" && self.harness_id != "fake-b" { return }
         if self.status() != Status::Idle {
             return;
         }
@@ -462,7 +465,7 @@ impl Chat {
 
     /// The slash commands the harness offers, as the chat's own list.
     pub fn commands(&self) -> Vec<Value> {
-        self.live.commands()
+        self.live.commands().into_iter().filter(|command| command.get("name").and_then(Value::as_str) != Some("rewind-to")).collect()
     }
 
     /// Re-read the models the harness offers and say the config that follows.
@@ -653,8 +656,16 @@ impl Chat {
             state.stream_item = None;
             state.disposed_reason = None;
         }
-        self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
-        self.send_with_images(text, images);
+        if !self.live.rewind(turn,text.to_string()) {
+            // Ordinary stand-ins keep their transcript-copy rewind; a native adapter either
+            // performed /rewind-to already or must not be offered this in-place operation.
+            if self.harness_id != "fake" && self.harness_id != "fake-b" { return Err((422,"rewind_failed")) }
+            self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
+            self.send_with_images(text,images);
+        } else if !images.is_empty() {
+            self.publish(json!({"type":"snapshot","snapshot":self.snapshot()}));
+            self.send_with_images(text,images);
+        }
         Ok(())
     }
 
@@ -684,6 +695,7 @@ impl Chat {
     /// Abort the run: the scripted answer stops and the chat settles. A stop calls
     /// off a continuation the user scheduled, as the reference's own stop does.
     pub fn abort(&self) {
+        self.live.stop();
         self.clear_continue(true);
         let mut stopped = None;
         if let Ok(mut state) = self.state.lock()
@@ -864,6 +876,8 @@ impl Chat {
         self.clear_continue(false);
         if let Ok(mut state) = self.state.lock() {
             state.status = Status::Disposed;
+            self.live.stop();
+            self.live.dispose();
             state.disposed_reason = Some(reason.to_string());
             state.run_started_at = None;
         }
@@ -1870,7 +1884,17 @@ impl Chat {
                     self.refresh_context();
                 }
             }
-            HarnessEvent::Busy => {}
+            HarnessEvent::Busy => {
+                if let Ok(mut state) = self.state.lock()
+                    && state.status == Status::Starting
+                {
+                    state.status = Status::Running;
+                    state.run_started_at = Some(now_ms());
+                    let at = state.run_started_at;
+                    drop(state);
+                    self.publish(json!({"type":"status","status":"running","runStartedAt":at}));
+                }
+            }
             HarnessEvent::Settled => {
                 if let Ok(mut state) = self.state.lock()
                     && state.status != Status::Disposed
@@ -2679,7 +2703,9 @@ impl Chats {
         // take one validate its shape, and an id that looks like something else would be
         // refused by a guard written against the reference.
         let chat_id = crate::chats::uuid_v4();
-        let (live, mut rx) = adapter.open(resume, std::path::Path::new(&workspace.path));
+        let mut options = adapter.open_options(std::path::Path::new(&workspace.path));
+        options.deferred = resume.is_some() && !history.is_empty();
+        let (live, mut rx) = adapter.open(resume,std::path::Path::new(&workspace.path),options.clone());
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let checkpoints = self.checkpoint_service.as_ref().map(|service| {
             Arc::new(crate::checkpoints::ChatCheckpoints::new(
@@ -2708,9 +2734,9 @@ impl Chats {
             capabilities: adapter.capabilities(),
             live,
             state: Mutex::new(State {
-                status: Status::Idle,
+                status: if options.deferred { Status::Starting } else { Status::Idle },
                 items: Vec::new(),
-                session_id: Some(format!("{}:{}", adapter.id(), "")),
+                session_id: resume.map(|native| format!("{}:{native}",adapter.id())),
                 title: String::new(),
                 run_started_at: None,
                 talked_at: now_ms(),

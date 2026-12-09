@@ -149,6 +149,7 @@ impl Adapter for ClaudeAdapter {
         &self,
         resume: Option<&str>,
         cwd: &std::path::Path,
+        _options: crate::types::OpenChat,
     ) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         // A resumed session keeps the CLI's own id; a new one is named here so the chat has an

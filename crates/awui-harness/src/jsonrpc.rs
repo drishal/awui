@@ -161,7 +161,7 @@ impl Drop for Client {
     }
 }
 
-fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: UnboundedSender<In>, client: Arc<Client>) {
+fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: UnboundedSender<In>, _client: Arc<Client>) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {

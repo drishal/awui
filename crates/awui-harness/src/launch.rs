@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 
 /// Apply one adapter's own variables and return the whole environment for `Command`.
 pub fn child_env(own: &[(String, String)]) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    // inherited Pi variables belong to the user's own account, not an isolated omp/Awui child;
+    // those adapters explicitly map only the variables they permit. Keychain-related variables are
+    // deliberately left alone, as the harness's own login model remains its source of truth.
+    let mut env: Vec<(String, String)> = std::env::vars().filter(|(name, _)| !name.starts_with("AWUI_") && !name.starts_with("PI_CODING_AGENT_")).collect();
     // A saved AWUI_* token is never a real per-chat token.
-    env.retain(|(name, _)| !matches!(name.as_str(), "AWUI_RENDER_TOKEN" | "AWUI_RENDER_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_URL"));
     for (name, value) in own {
         if matches!(name.as_str(), "AWUI_RENDER_TOKEN" | "AWUI_RENDER_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_URL") { continue; }
         if let Some(current) = env.iter_mut().find(|(existing, _)| existing == name) { current.1 = value.clone(); }

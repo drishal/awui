@@ -193,7 +193,7 @@ pub fn line_diff(a: &[String], b: &[String], first_line: Option<u32>) -> Vec<Dif
     let mut old_no = first_line.unwrap_or(0);
     let mut new_no = first_line.unwrap_or(0);
     let number = |n: u32, first: Option<u32>| if first.is_some() { Some(n) } else { None };
-    let mut push_ctx = |out: &mut Vec<DiffLine>, text: &str, old_no: &mut u32, new_no: &mut u32| {
+    let push_ctx = |out: &mut Vec<DiffLine>, text: &str, old_no: &mut u32, new_no: &mut u32| {
         out.push(DiffLine {
             kind: "ctx",
             text: text.to_string(),

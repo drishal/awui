@@ -1,659 +1,578 @@
-//! The Pi adapter (`pi.ts`), as far as a chat needs it.
-//!
-//! `pi --mode rpc` is not JSON-RPC: it reads one JSON command per line and writes one JSON record
-//! per line, where a command carries `type` and an optional `id`, and the answer repeats the id
-//! with `type: "response"`. Run activity arrives as events with no id at all. The canonical
-//! definitions are the installed package's own `docs/rpc.md`, `docs/json.md` and
-//! `docs/rpc-commands.md`, which is what this module is written against.
-//!
-//! **Ported:** the `prompt` command and its response, `get_state` for the session id, the
-//! `agent_start`/`message_start`/`message_update`/`message_end` stream with text and thinking
-//! deltas, `tool_execution_start`/`_update`/`_end` as tool items, and `agent_settled` as the
-//! settle — the rule that a run is finished only when the harness says it settled.
-//! **Not ported, named rather than guessed:** steering and the follow-up queue, aborts that wait
-//! for the turn's own result, compaction, retries, model and thinking-level changes, extension UI
-//! records, session files and resume. Every capability is declared false.
+//! Pi and omp JSON-lines native adapters. They remain the source of truth for authentication,
+//! models, extension requests, queue ownership and session files; awui only translates their wire.
+//! Pi's `rpc` and omp's `rpc-ui` use one transport, with omp's negotiation and control names kept
+//! at this boundary. A read-only launch always puts its allow/deny flags after configured arguments.
+//! Existing session JSONL files are never rewritten: fork and handoff create separate private files.
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc,Mutex};
+use serde_json::{Value, json};
+use crate::pi_rpc::PiRpc;
+use crate::types::{Adapter, Capabilities, HarnessEvent, HarnessStatus, LiveChat, NoticeLevel, OpenChat, SessionRow, TodoItem};
 
-use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::Notify;
+pub const PI_READ_ONLY_ARGS: [&str; 4] = ["--no-tools", "--tools", "read,grep,find,ls", "--no-mcp"];
+pub const OMP_READ_ONLY_ARGS: [&str; 4] = ["--no-tools", "--tools=read,grep,glob", "--no-extensions", "--approval-mode=always-ask"];
+const AWUI_WRITE_TOOLS: &str = "bash,edit,write,powershell";
 
-use crate::types::{
-    Adapter, Capabilities, DeltaField, HarnessEvent, InteractionRequest, LiveChat, NoticeLevel, SessionRow,
-};
-
-/// The long-lived `pi --mode rpc` child a chat drives.
+/// One live native child, with its most recent complete config and extension-form state shared by
+/// synchronous reads. method() owns command serialization, so list/models/steer may not interleave
+/// in one RPC slot, and the reader owns native event ordering.
 pub struct PiChat {
-    stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<Option<Child>>,
-    /// The session id `get_state` reports, once it has answered.
-    session: Arc<Mutex<String>>,
-    ready: Arc<Notify>,
-    events: UnboundedSender<HarnessEvent>,
-    /// The text this turn has streamed, so the closing frame can carry the whole.
-    streamed: Arc<Mutex<String>>,
-    next_id: AtomicU64,
-    /// A request the harness raised and has not answered, when it asks for one.
-    pending_request: Arc<Mutex<Option<InteractionRequest>>>,
+    rpc: Arc<PiRpc>,
+    fold: Arc<Mutex<crate::pi_events::PiFold>>,
+    omp: bool,
+    pub(crate) events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>,
+    pub(crate) ready: Arc<(Mutex<bool>,std::sync::Condvar)>,
 }
 
 impl PiChat {
-    fn write(&self, record: &Value) -> Result<(), String> {
-        let mut guard = self.stdin.lock().map_err(|_| "the child's stdin is poisoned".to_string())?;
-        let Some(stdin) = guard.as_mut() else {
-            return Err("the child has no stdin".to_string());
-        };
-        writeln!(stdin, "{record}").map_err(|error| error.to_string())?;
-        stdin.flush().map_err(|error| error.to_string())
+    fn method(&self, name: &str, fields: Value) -> Result<Value, String> { self.rpc.call(name, fields) }
+    fn cached_state(&self) -> Option<Value> { self.fold.lock().ok().and_then(|fold| fold.state.clone()) }
+    pub(crate) fn state_is_running(&self) -> bool {
+        if self.fold.lock().ok().is_some_and(|fold| fold.state.as_ref().and_then(|state| state.get("isStreaming")).and_then(Value::as_bool) == Some(true)) { return true }
+        self.method("get_state",json!({})).ok().and_then(|state| state.get("isStreaming").or_else(|| state.get("streaming")).and_then(Value::as_bool)).unwrap_or(false)
+    }
+    pub(crate) fn prompt_result(&self, text: String) -> Result<(),String> { self.method("prompt",json!({"message":text})).map(|_|()) }
+    fn remove_queued(&self) {
+        let queue = self.fold.lock().map(|fold| fold.queue.clone()).unwrap_or_default();
+        for (queue,messages) in [("steering",queue.0),("followUp",queue.1)] {
+            for message in messages { let _ = self.method("remove_queued_message",json!({"message":message,"queue":queue})); }
+        }
+    }
+    fn message(&self, text: String, kind: &str) -> bool { self.method(kind, json!({"message":text})).is_ok() }
+    fn usage_of(stats: &Value) -> Option<Value> {
+        let tokens = stats.get("tokens")?;
+        let n = |key: &str| tokens.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+        let cost = stats.get("cost").and_then(Value::as_f64).filter(|value| *value > 0.0);
+        Some(json!({"turns":stats.get("userMessages").and_then(Value::as_u64).unwrap_or(0),"steps":stats.get("assistantMessages").and_then(Value::as_u64).unwrap_or(0),"input":n("input"),"cachedInput":n("cacheRead"),"cacheWrite":n("cacheWrite"),"output":n("output"),"cost":cost}))
+    }
+    fn publish_ready(&self) {
+        let (lock,wake) = &*self.ready;
+        if let Ok(mut ready) = lock.lock() { *ready = true; }
+        wake.notify_all();
     }
 }
 
 impl LiveChat for PiChat {
-    fn native_id(&self) -> String {
-        self.session.lock().map(|id| id.clone()).unwrap_or_default()
-    }
+    fn native_id(&self) -> String { self.fold.lock().map(|fold| fold.session.clone()).unwrap_or_default() }
     fn prompt(&self, text: String, _source: Option<&'static str>) {
-        let id = format!("req-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        // A successful response means the prompt was accepted — not that the model finished. The
-        // run's own events, and `agent_settled` at the end, are what a chat waits for.
-        if let Err(error) = self.write(&serde_json::json!({ "id": id, "type": "prompt", "message": text })) {
-            let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
-            let _ = self.events.send(HarnessEvent::Settled);
+        // Acceptance is synchronous; output and settling stream separately from the child's events.
+        // An ordinary prompt that cannot be sent is reported by a synthetic local notice event in
+        // the adapter's event channel, without echoing secret input or inventing a successful turn.
+        if let Err(error) = self.prompt_result(text) {
+            if error.to_ascii_lowercase().contains("already processing") { let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Warning,text:error }); }
+            else { let _ = self.events.send(HarnessEvent::Rejected { message:error.clone() }); let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error }); }
         }
     }
     fn stop(&self) {
-        // `abort` is the protocol's own stop; a killed child would take the session with it.
-        let id = format!("req-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let _ = self.write(&serde_json::json!({ "id": id, "type": "abort" }));
+        if self.omp { self.remove_queued(); } else { let _ = self.method("clear_queue",json!({})); }
+        let _ = self.method("abort",json!({}));
+    }
+    fn dispose(&self) {
+        // Disposal wakes every outstanding command before the child is killed; none is allowed
+        // to remain blocked on the response a dead process cannot write.
+        let (answer_lock, wake) = &*self.rpc.answers;
+        if let Ok(mut answers) = answer_lock.lock() { answers.closed = true; }
+        wake.notify_all();
+        self.rpc.kill();
+    }
+    fn steer(&self, text: String) -> bool { self.message(text,"steer") }
+    fn follow_up(&self, text: String) -> bool { self.message(text,"follow_up") }
+    fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
+        if self.omp { self.remove_queued(); } else if self.method("clear_queue",json!({})).is_err() { return false }
+        for text in steering { if !self.message(text.clone(),"steer") { return false } }
+        for text in follow_up { if !self.message(text.clone(),"follow_up") { return false } }
+        true
+    }
+    fn compact(&self, instructions: Option<&str>) -> bool {
+        let fields = instructions.map(|text| json!({"customInstructions":text})).unwrap_or_else(||json!({}));
+        self.method("compact",fields).is_ok()
+    }
+    fn set_config(&self, patch: &Value) -> bool {
+        if let Some(model) = patch.get("model").and_then(Value::as_str) {
+            let Some(slash) = model.find('/').filter(|slash| *slash > 0) else { return false };
+            if self.method("set_model",json!({"provider":&model[..slash],"modelId":&model[slash + 1..]})).is_err() { return false }
+        }
+        if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
+            if self.method("set_thinking_level",json!({"level":level})).is_err() { return false }
+        }
+        if let Ok(state) = self.method("get_state",json!({}))
+            && let Ok(mut fold) = self.fold.lock()
+        { let _ = fold.state_event(&state); }
+        true
+    }
+    fn rename(&self, name: &str) -> bool { self.method("set_session_name",json!({"name":name})).is_ok() }
+    fn config(&self) -> Option<Value> {
+        self.ensure_config().ok()?;
+        Some(self.fold.lock().ok()?.config())
+    }
+    fn models(&self) -> Option<Value> { self.fold.lock().ok()?.models.clone().map(|models| json!(models)) }
+    fn refresh_models(&self) -> bool {
+        if let Ok(mut fold) = self.fold.lock() { fold.models = None; fold.levels = None; }
+        true
+    }
+    fn usage(&self) -> Option<Value> { self.method("get_session_stats",json!({})).ok().and_then(|stats| Self::usage_of(&stats)) }
+    fn context(&self) -> Option<Value> {
+        let state = self.method("get_state",json!({})).ok().or_else(|| self.cached_state())?;
+        let usage = state.get("contextUsage")?;
+        let mut out = json!({"tokens":usage.get("tokens"),"window":usage.get("contextWindow"),"percent":usage.get("percent").cloned().or_else(|| usage.get("tokens").and_then(Value::as_f64).zip(usage.get("contextWindow").and_then(Value::as_f64)).filter(|(_,window)| *window > 0.0).map(|(tokens,window)| json!(tokens/window*100.0)))});
+        if self.omp && state.get("isSettled").and_then(Value::as_bool) == Some(true) {
+            if let Some(categories) = self.context_report() { out["categories"] = json!(categories); }
+        } else if !self.omp {
+            let messages = self.method("get_messages",json!({})).ok().and_then(|messages| messages.get("messages").cloned()).unwrap_or_else(||json!([]));
+            out["categories"] = json!(context_categories(messages.as_array().map_or(&[] as &[_],Vec::as_slice)));
+        }
+        Some(out)
+    }
+    fn todos(&self) -> Vec<TodoItem> {
+        let state = self.method("get_state",json!({})).ok().or_else(|| self.cached_state());
+        if self.omp {
+            state.and_then(|state| state.get("todoPhases").and_then(Value::as_array).cloned()).map(|phases| {
+                let mut out = Vec::new();
+                for phase in phases {
+                    let name = phase.get("name").and_then(Value::as_str);
+                    for task in phase.get("tasks").and_then(Value::as_array).into_iter().flatten() {
+                        let Some(text) = task.get("content").and_then(Value::as_str) else { continue };
+                        out.push(TodoItem { text: text.chars().take(500).collect(), status: task.get("status").and_then(Value::as_str).unwrap_or("pending").to_string(), phase: name.map(str::to_string) });
+                    }
+                }
+                out.truncate(100);
+                out
+            }).unwrap_or_default()
+        } else {
+            let messages = self.method("get_messages",json!({})).ok().and_then(|data| data.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default();
+            for message in messages.iter().rev() {
+                if message.get("role").and_then(Value::as_str) != Some("toolResult") || message.get("toolName").and_then(Value::as_str) != Some("todo") || message.get("isError").and_then(Value::as_bool) == Some(true) { continue }
+                let list = crate::todos::normalize(message.get("details").unwrap_or(&Value::Null));
+                if !list.is_empty() { return list }
+            }
+            Vec::new()
+        }
+    }
+    fn commands(&self) -> Vec<Value> {
+        self.method(if self.omp { "get_available_commands" } else { "get_commands" },json!({})).ok().and_then(|data| data.get("commands").and_then(Value::as_array).cloned()).unwrap_or_default().into_iter().filter_map(|command| {
+            let name = command.get("name").and_then(Value::as_str)?;
+            let mut out = json!({"name":name,"source":command.get("source").and_then(Value::as_str).unwrap_or(if self.omp { "builtin" } else { "extension" })});
+            for key in ["description","hint"] { if let Some(value) = command.get(key).and_then(Value::as_str) { out[key] = json!(value); } }
+            if let Some(hint) = command.get("input").and_then(|input| input.get("hint")).and_then(Value::as_str) { out["hint"] = json!(hint); }
+            Some(out)
+        }).collect()
     }
     fn respond(&self, request_id: &str, answer: Value) {
-        // Pi's own dialogs are extension UI records; a card this build raised maps back to one.
-        let pending = self.pending_request.lock().ok().and_then(|mut held| held.take());
-        let Some(request) = pending.filter(|request| request.id == request_id) else { return };
-        let value = answer.get("value").and_then(Value::as_str).unwrap_or("").to_string();
-        let record = serde_json::json!({
-            "type": "extension_ui_response",
-            "id": request.id,
-            "value": value,
-        });
-        let _ = self.write(&record);
+        if self.fold.lock().ok().is_some_and(|fold| !fold.pending.contains(request_id)) { return }
+        let mut fields = json!({"id":request_id});
+        match answer.get("kind").and_then(Value::as_str) {
+            Some("cancel") => fields["cancelled"] = json!(true),
+            Some("confirm") => fields["confirmed"] = json!(answer.get("confirmed").cloned().unwrap_or(json!(false))),
+            Some("form") => fields["data"] = answer.get("data").cloned().unwrap_or(json!({})),
+            _ => fields["value"] = answer.get("value").cloned().unwrap_or(Value::String(String::new())),
+        }
+        self.rpc.send("extension_ui_response",fields);
+        if let Ok(mut fold) = self.fold.lock() { fold.pending.remove(request_id); fold.forms.remove(request_id); }
+    }
+    fn form_html(&self, request_id: &str) -> Option<String> { self.fold.lock().ok()?.forms.get(request_id).cloned() }
+    fn rewind(&self, turn: u64, text: String) -> bool {
+        if !self.commands().iter().any(|command| command.get("name").and_then(Value::as_str) == Some("rewind-to")) { return false }
+        if self.method("prompt",json!({"message":format!("/rewind-to {turn}")})).is_err() { return false }
+        let history = self.method("get_messages",json!({})).ok().and_then(|data| data.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default();
+        let count = history.iter().filter(|message| message.get("role").and_then(Value::as_str) == Some("user")).count() as u64;
+        if count != turn.saturating_sub(1) { return false }
+        self.prompt(text,None);
+        true
+    }
+    fn raw_tool_names(&self) -> bool { true }
+    fn history(&self) -> Vec<Value> {
+        let messages = self.method("get_messages",json!({})).ok().and_then(|data| data.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default();
+        crate::history::messages_items(&messages)
     }
 }
 
-/// A harness that runs `pi --mode rpc`.
+impl PiChat {
+    fn ensure_config(&self) -> Result<(), String> {
+        let state = self.method("get_state",json!({}))?;
+        if self.fold.lock().ok().is_some_and(|fold| fold.models.is_none()) {
+            let models = self.method("get_available_models",json!({}))?.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(|model| crate::pi_events::model_info(model,self.omp)).collect::<Vec<_>>();
+            if let Ok(mut fold) = self.fold.lock() { fold.models = Some(models); }
+        }
+        if self.fold.lock().ok().is_some_and(|fold| fold.levels.is_none()) {
+            let levels = self.method("get_available_thinking_levels",json!({})).ok().and_then(|answer| answer.get("levels").and_then(Value::as_array).cloned()).unwrap_or_default().into_iter().filter_map(|level| level.as_str().map(str::to_string)).collect();
+            if let Ok(mut fold) = self.fold.lock() { fold.levels = Some(levels); }
+        }
+        if let Ok(mut fold) = self.fold.lock() { let _ = fold.state_event(&state); }
+        Ok(())
+    }
+
+    /// `/context` is checked as an omp builtin first: an extension of that name must not generate a turn.
+    fn context_report(&self) -> Option<Vec<Value>> {
+        let builtin = self.commands().iter().any(|command| command.get("name").and_then(Value::as_str) == Some("context") && command.get("source").and_then(Value::as_str) == Some("builtin"));
+        if !builtin { return None }
+        self.method("prompt",json!({"message":"/context"})).ok()?;
+        // A command's output may arrive just after its acceptance answer.
+        for _ in 0..500 {
+            let text = self.fold.lock().ok()?.command_outputs.join("\n\n");
+            if let Some(report) = parse_context_report(&text) {
+                if let Ok(mut fold) = self.fold.lock() { fold.command_outputs.clear(); }
+                return Some(report);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+}
+
+fn parse_context_report(text: &str) -> Option<Vec<Value>> {
+    let mut plain = String::new();
+    let mut escaped = false;
+    for ch in text.chars() {
+        if escaped {
+            if ch.is_ascii_alphabetic() { escaped = false; }
+        } else if ch == '\x1b' { escaped = true; } else { plain.push(ch); }
+    }
+    if !plain.lines().any(|line| line.starts_with("Context window: ")) { return None }
+    let mut out = Vec::new();
+    for line in plain.lines() {
+        if !line.starts_with("  ") { continue }
+        let trimmed = line.trim();
+        let Some(open) = trimmed.find('[') else { continue };
+        let label = trimmed[..open].trim();
+        if label == "Free" || label.starts_with("Auto-compact") { continue }
+        let suffix = trimmed.rsplit_once(']')?.1;
+        let number = suffix.split_whitespace().find_map(|word| word.parse::<u64>().ok())?;
+        if !suffix.trim_end().ends_with("tokens") { continue }
+        out.push(json!({"id":label.to_ascii_lowercase().split(|ch:char| !ch.is_ascii_alphanumeric()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-"),"label":label,"tokens":number}));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn context_categories(messages: &[Value]) -> Vec<Value> {
+    let mut base = String::new();
+    let mut sections = std::collections::BTreeMap::<String,String>::new();
+    let mut tools = std::collections::BTreeMap::<String,Value>::new();
+    let mut chars = 0;
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) == Some("system") {
+            if let Some(content) = message.get("content").and_then(Value::as_str) { base = content.to_string(); }
+            for (name,text) in message.get("sections").and_then(Value::as_object).into_iter().flatten() { if text.is_null() { sections.remove(name); } else { sections.insert(name.clone(),text.as_str().map(str::to_string).unwrap_or_else(|| text.to_string())); } }
+            for tool in message.get("toolsAdded").and_then(Value::as_array).into_iter().flatten() { if let Some(name) = tool.get("name").and_then(Value::as_str) { tools.insert(name.to_string(),tool.clone()); } }
+            for tool in message.get("toolsRemoved").and_then(Value::as_array).into_iter().flatten() { if let Some(name) = tool.get("name").and_then(Value::as_str) { tools.remove(name); } }
+        } else if let Some(summary) = message.get("summary").and_then(Value::as_str) { chars += summary.encode_utf16().count();
+        } else {
+            match message.get("content") {
+                Some(Value::String(text)) => chars += text.encode_utf16().count(),
+                Some(Value::Array(blocks)) => for block in blocks {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("text") => chars += block.get("text").and_then(Value::as_str).unwrap_or("").encode_utf16().count(),
+                        Some("thinking") => chars += block.get("thinking").and_then(Value::as_str).unwrap_or("").encode_utf16().count(),
+                        Some("toolCall") => chars += block.get("name").and_then(Value::as_str).unwrap_or("").encode_utf16().count() + block.get("arguments").unwrap_or(&json!({})).to_string().encode_utf16().count(),
+                        Some("image") => chars += 4800,
+                        _ => {}
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+    let prompt_chars = base.encode_utf16().count() + sections.values().map(|text| text.encode_utf16().count()).sum::<usize>();
+    let tool_chars = if tools.is_empty() { 0 } else { serde_json::to_string(&tools.values().collect::<Vec<_>>()).unwrap_or_default().encode_utf16().count() };
+    vec![json!({"id":"system","label":"System prompt","tokens":prompt_chars.div_ceil(4)}),json!({"id":"tools","label":"Tool definitions","tokens":tool_chars.div_ceil(4)}),json!({"id":"messages","label":"Messages","tokens":chars.div_ceil(4)})]
+}
+
+/// The process-independent launch configuration for Pi, omp, or the contained Awui subclass.
 pub struct PiAdapter {
-    pub id: String,
-    pub display_name: String,
+    id: String,
+    display_name: String,
     pub program: String,
-    pub args: Vec<String>,
+    args: Vec<String>,
     env: awui_core::user_config::EnvMap,
     meta_cache: Mutex<crate::jsonl::FoldStore<crate::pi_sessions::PiMetaFold>>,
-    // A resume's history lookup and its subsequent open name the same existing file once.
-    resume_paths: Mutex<std::collections::HashMap<(std::path::PathBuf, String), std::path::PathBuf>>,
+    resume_paths: Mutex<std::collections::HashMap<(PathBuf,String),PathBuf>>,
+    /// A generated isolated agent directory overrides any inherited Pi account/session directory.
+    isolated_agent: Option<PathBuf>,
+    hidden: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl PiAdapter {
-    /// The installed CLI, run headless with its own session handling.
     pub fn new() -> PiAdapter {
-        let program = std::env::var("PI_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "pi".to_string());
-        PiAdapter {
-            id: "pi".to_string(),
-            display_name: "Pi".to_string(),
-            program,
-            args: vec!["--mode".to_string(), "rpc".to_string()],
-            env: Default::default(),
-            meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
-            resume_paths: Mutex::new(std::collections::HashMap::new()),
-        }
+        Self::with_parts("pi","Pi",std::env::var("PI_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "pi".to_string()),vec!["--mode".to_string(),"rpc".to_string()],Default::default(),None)
     }
-
-    /// Build an adapter from the resolved `harnesses.<id>` launch. Env overrides have already won.
     pub fn with_launch(id: &str, launch: Option<&awui_core::user_config::LaunchSetting>) -> PiAdapter {
-        let mut adapter = PiAdapter::new();
-        adapter.id = id.to_string();
-        adapter.display_name = if id == "pi" { "Pi".to_string() } else { "omp".to_string() };
-        adapter.meta_cache = Mutex::new(crate::jsonl::FoldStore::from_environment(if id == "pi" { "pi-meta" } else { "omp-meta" }, crate::pi_sessions::META_FOLD_SHAPE));
-        adapter.program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| id.to_string());
-        // Configured arguments follow the mode Pi requires; later resume arguments still belong to the session.
-        adapter.env = launch.map(|launch| launch.env.clone()).unwrap_or_default();
-        adapter.args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
-        adapter
+        let mut args = if id == "omp" { vec!["--mode".to_string(),"rpc-ui".to_string()] } else { vec!["--mode".to_string(),"rpc".to_string()] };
+        args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
+        Self::with_parts(id,if id == "pi" { "Pi" } else { "omp" },launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| id.to_string()),args,launch.map(|launch| launch.env.clone()).unwrap_or_default(),None)
     }
-
-    /// The session store an own variable selects; without one, the server's environment applies.
-    fn session_root(&self) -> Option<std::path::PathBuf> {
+    /// The read-only Awui chat surface uses Pi's command, not its unrestricted launch arguments.
+    pub fn awui(state_dir: &Path, pi_command: Option<&str>) -> PiAdapter {
+        let program = pi_command.map(str::to_string).or_else(|| std::env::var("PI_BIN").ok()).unwrap_or_else(|| "pi".to_string());
+        Self::with_parts("awui","Awui",program,vec!["--mode".to_string(),"rpc".to_string()],Default::default(),Some(state_dir.join("awui-agent")))
+    }
+    fn with_parts(id: &str, display_name: &str, program: String, args: Vec<String>, env: awui_core::user_config::EnvMap, isolated_agent: Option<PathBuf>) -> PiAdapter {
+        PiAdapter { id: id.to_string(), display_name: display_name.to_string(), program, args, env, meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment(if id == "omp" { "omp-meta" } else { "pi-meta" },crate::pi_sessions::META_FOLD_SHAPE)), resume_paths: Mutex::new(std::collections::HashMap::new()), isolated_agent, hidden: Mutex::new(Default::default()) }
+    }
+    pub fn agent_dir(&self) -> Option<PathBuf> { self.isolated_agent.clone() }
+    fn is_omp(&self) -> bool { awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" }
+    fn is_awui(&self) -> bool { self.id == "awui" }
+    fn own(&self, name: &str) -> Option<String> { self.env.0.iter().find(|(key,_)| key == name).map(|(_,value)| value.clone()).filter(|value| !value.is_empty()) }
+    fn agent_root(&self) -> Option<PathBuf> {
+        if let Some(agent) = &self.isolated_agent { return Some(agent.clone()) }
         let own = |name: &str| self.own(name).or_else(|| std::env::var(name).ok()).filter(|value| !value.is_empty());
-        if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" {
-            if let Some(dir) = own("OMP_SESSION_DIR") {
-                return Some(std::path::PathBuf::from(dir));
-            }
-            if let Some(dir) = own("OMP_AGENT_DIR") {
-                return Some(std::path::PathBuf::from(dir).join("sessions"));
-            }
-            // The server's Pi directories never select an OMP account.
-            return std::env::var("HOME").ok().map(|home| std::path::PathBuf::from(home).join(".omp/agent/sessions"));
-        }
-        if let Some(dir) = own("PI_CODING_AGENT_SESSION_DIR") {
-            return Some(std::path::PathBuf::from(dir));
-        }
-        if let Some(dir) = own("PI_CODING_AGENT_DIR") {
-            return Some(std::path::PathBuf::from(dir).join("sessions"));
-        }
-        std::env::var("HOME").ok().map(|home| std::path::PathBuf::from(home).join(".pi/agent/sessions"))
+        if self.is_omp() {
+            if let Some(dir) = own("OMP_AGENT_DIR") { return Some(PathBuf::from(dir)) }
+            std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".omp/agent"))
+        } else if let Some(dir) = own("PI_CODING_AGENT_DIR") { Some(PathBuf::from(dir)) }
+        else { std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".pi/agent")) }
+    }
+    pub fn session_root(&self) -> Option<PathBuf> {
+        if let Some(agent) = &self.isolated_agent { return Some(agent.join("sessions")) }
+        if self.is_omp() {
+            if let Some(dir) = self.own("OMP_SESSION_DIR").or_else(|| std::env::var("OMP_SESSION_DIR").ok()).filter(|dir| !dir.is_empty()) { return Some(PathBuf::from(dir)) }
+        } else if let Some(dir) = self.own("PI_CODING_AGENT_SESSION_DIR").or_else(|| std::env::var("PI_CODING_AGENT_SESSION_DIR").ok()).filter(|dir| !dir.is_empty()) { return Some(PathBuf::from(dir)) }
+        Some(self.agent_root()?.join("sessions"))
+    }
+    fn session_override(&self, cwd: &Path) -> Option<PathBuf> {
+        if let Some(agent) = &self.isolated_agent { return crate::launch::session_dir(cwd,Some(&agent.to_string_lossy())) }
+        if self.is_omp() { return None }
+        let explicit = self.own("PI_CODING_AGENT_SESSION_DIR");
+        if let Some(dir) = explicit { return Some(PathBuf::from(dir)) }
+        self.agent_root().and_then(|root| crate::launch::session_dir(cwd,Some(&root.to_string_lossy())))
+    }
+    fn file_for(&self, cwd: &Path, native_id: &str) -> Option<PathBuf> {
+        if let Some(path) = self.resume_paths.lock().ok()?.get(&(cwd.to_path_buf(),native_id.to_string())).cloned() { return Some(path) }
+        let root = self.session_root()?;
+        // A per-project Pi directory narrows both history reads and new copies to this cwd.
+        let dir = self.session_override(cwd).filter(|dir| dir.is_dir());
+        if let Some(dir) = dir { return crate::pi_sessions::session_file(&dir,native_id).or_else(|| crate::pi_sessions::session_file(&root,native_id)) }
+        crate::pi_sessions::session_file(&root,native_id)
     }
 
-    /// A launch's own arguments precede the server's session choice. Tools are always last, too.
-    fn spawn_args(&self, cwd: &std::path::Path) -> Vec<String> {
-        let (mut args, mut tools) = (self.args.clone(), Vec::new());
-        if let Some(at) = args.iter().position(|arg| matches!(arg.as_str(), "--tools" | "--session-dir")) {
-            tools.extend(args.drain(at..));
+    fn spawn_args(&self, cwd: &Path, resume: Option<&str>, options: &OpenChat) -> Vec<String> {
+        let mut args = self.args.clone();
+        let read_only = options.read_only || self.is_awui();
+        if !read_only {
+            for file in ["rewind-to.ts","render-html.ts"] { push_extension(&mut args,file); }
+        } else if self.is_awui() {
+            push_extension(&mut args,"render-html.ts");
+            push_extension(&mut args,"eval-python.ts");
         }
-        if let Some(dir) = self.session_override(cwd) {
-            args.push("--session-dir".to_string());
-            args.push(dir.to_string_lossy().to_string());
+        if !read_only || self.is_awui() {
+            if options.tool_env.as_ref().is_some_and(|env| env.iter().any(|(name,_)| name == "AWUI_ORCH_TOKEN")) { push_extension(&mut args,"orchestrate.ts"); }
         }
-        args.extend(tools);
+        if self.is_omp() && options.tool_env.as_ref().is_some_and(|env| env.iter().any(|(name,_)| name == "AWUI_ORCH_TOKEN")) {
+            args.extend(["--append-system-prompt".to_string(),orchestration_instructions()]);
+        }
+        // The harness's own read-only settings are last; config.yml cannot loosen them.
+        if options.read_only && !self.is_awui() { args.extend(if self.is_omp() { OMP_READ_ONLY_ARGS.map(str::to_string) } else { PI_READ_ONLY_ARGS.map(str::to_string) }); }
+        if self.is_awui() { args.extend(["--exclude-tools".to_string(),AWUI_WRITE_TOOLS.to_string()]); }
+        if self.is_omp() {
+            args.extend(["--cwd".to_string(),cwd.to_string_lossy().to_string()]);
+            if let Some(id) = resume { args.extend(["--resume".to_string(),id.to_string()]); }
+        } else {
+            if let Some(dir) = self.session_override(cwd) { args.extend(["--session-dir".to_string(),dir.to_string_lossy().to_string()]); }
+            if let Some(id) = resume {
+                args.push("--session".to_string());
+                args.push(self.file_for(cwd,id).map_or_else(|| id.to_string(),|file| file.to_string_lossy().to_string()));
+            }
+        }
         args
     }
-
-    fn own(&self, name: &str) -> Option<String> {
-        self.env.0.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()).filter(|value| !value.is_empty())
-    }
-
-    fn session_override(&self, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
-        if let Some(dir) = self.own("PI_CODING_AGENT_SESSION_DIR").or_else(|| self.own("OMP_SESSION_DIR")) { return Some(std::path::PathBuf::from(dir)); }
-        let agent = self.own("PI_CODING_AGENT_DIR").or_else(|| self.own("OMP_AGENT_DIR")).unwrap_or_else(|| {
-            if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" { "~/.omp/agent".to_string() } else { "~/.pi/agent".to_string() }
-        });
-        crate::launch::session_dir(cwd, Some(&agent))
-    }
-
-    /// Environment adjustments that omp makes beyond the saved map are for its children alone.
-    fn spawn_env(&self, cwd: &std::path::Path) -> Vec<(String, String)> {
-        let mut own: Vec<(String, String)> = self.env.0.clone().into_iter().filter(|(name, _)| if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" { !matches!(name.as_str(), "OMP_AGENT_DIR" | "OMP_SESSION_DIR") } else { name != "PI_CODING_AGENT_SESSION_DIR" }).collect();
-        if awui_core::user_config::instance_base_of(&self.id).unwrap_or(&self.id) == "omp" {
-            for (omp, pi) in [("OMP_AGENT_DIR", "PI_CODING_AGENT_DIR"), ("OMP_SESSION_DIR", "PI_CODING_AGENT_SESSION_DIR")] {
-                if let Some(value) = self.own(omp) { own.push((pi.to_string(), value)); }
+    pub fn spawn_env(&self, cwd: &Path, options: &OpenChat) -> Vec<(String,String)> {
+        let mut own: Vec<(String,String)> = self.env.0.clone().into_iter().filter(|(name,_)| {
+            if name.starts_with("PI_CODING_AGENT_") { return false }
+            !self.is_omp() || !matches!(name.as_str(),"OMP_AGENT_DIR"|"OMP_SESSION_DIR")
+        }).collect();
+        if !self.is_omp()
+            && let Some(agent) = self.own("PI_CODING_AGENT_DIR").or_else(|| std::env::var("PI_CODING_AGENT_DIR").ok()).filter(|dir| !dir.is_empty())
+        { own.push(("PI_CODING_AGENT_DIR".to_string(),agent)); }
+        if self.is_omp() {
+            own.retain(|(name,_)| !matches!(name.as_str(),"PI_CODING_AGENT_DIR"|"PI_CODING_AGENT_SESSION_DIR"));
+            for (omp,pi) in [("OMP_AGENT_DIR","PI_CODING_AGENT_DIR"),("OMP_SESSION_DIR","PI_CODING_AGENT_SESSION_DIR")] {
+                if let Some(value) = self.own(omp) { own.push((pi.to_string(),value)); }
             }
         }
-        if let Some(dir) = self.session_override(cwd) {
-            own.push(("PI_CODING_AGENT_SESSION_DIR".to_string(), dir.to_string_lossy().to_string()));
+        if self.is_awui() {
+            own.retain(|(name,_)| !matches!(name.as_str(),"PI_CODING_AGENT_DIR"|"PI_CODING_AGENT_SESSION_DIR"));
+            if let Some(agent) = &self.isolated_agent { own.push(("PI_CODING_AGENT_DIR".to_string(),agent.to_string_lossy().to_string())); }
+        } else if let Some(dir) = self.session_override(cwd) { own.push(("PI_CODING_AGENT_SESSION_DIR".to_string(),dir.to_string_lossy().to_string())); }
+        let mut env = crate::launch::child_env(&own);
+        for (name,value) in options.tool_env.clone().unwrap_or_default() {
+            if !matches!(name.as_str(),"AWUI_RENDER_TOKEN"|"AWUI_RENDER_URL"|"AWUI_ORCH_TOKEN"|"AWUI_ORCH_URL") { continue }
+            if let Some(existing) = env.iter_mut().find(|(own,_)| own == &name) { existing.1 = value.clone(); } else { env.push((name.clone(),value.clone())); }
         }
-        crate::launch::child_env(&own)
+        env
+    }
+    fn spawn_reader(&self, rpc: &Arc<PiRpc>, stdout: std::process::ChildStdout, fold: &Arc<Mutex<crate::pi_events::PiFold>>, events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>) {
+        let answers = Arc::clone(&rpc.answers);
+        let shared = Arc::clone(fold);
+        let sender = events.clone();
+        let omp = self.is_omp();
+        std::thread::spawn(move || crate::pi_rpc::read_records(stdout,answers,omp,|record| {
+            if omp && record.get("type").and_then(Value::as_str) == Some("ready") { return Vec::new() }
+            if record.get("type").and_then(Value::as_str) == Some("command_output") {
+                if let Ok(mut fold) = shared.lock() {
+                    let text = record.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                    fold.command_outputs.push(text);
+                }
+                return Vec::new();
+            }
+            if record.get("type").and_then(Value::as_str) == Some("response") && record.get("command").and_then(Value::as_str) == Some("get_state") {
+                if let Some(state) = record.get("data") && let Ok(mut fold) = shared.lock() { return fold.state_event(state); }
+            }
+            let events = shared.lock().map(|mut fold| fold.record(record,omp)).unwrap_or_default();
+            events.into_iter().filter(|event| !matches!(event,HarnessEvent::UserMessage { .. }) && !matches!(event,HarnessEvent::ToolImages { tool_call_id, .. } if tool_call_id.is_empty())).collect()
+        },sender));
+    }
+    fn detached_chat(&self, options: &OpenChat, reason: String) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+        let sender_events = tokio::sync::mpsc::unbounded_channel();
+        let _ = sender_events.0.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: reason });
+        let _ = sender_events.0.send(HarnessEvent::Settled);
+        let chat = PiChat { rpc: PiRpc::detached(), fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp:self.is_omp(),events:sender_events.0.clone(),ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
+        (Box::new(chat),sender_events.1)
     }
 }
 
 impl Adapter for PiAdapter {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn display_name(&self) -> &str {
-        &self.display_name
-    }
+    fn id(&self) -> &str { &self.id }
+    fn display_name(&self) -> &str { &self.display_name }
     fn capabilities(&self) -> Capabilities {
+        let extension = |name: &str| extension_file(name).is_some();
         Capabilities {
-            supports_steer: false,
-            supports_follow_up: false,
-            supports_thinking_level: false,
-            supports_compact: false,
-            supports_extensions: false,
-            supports_interactive_requests: false,
-            supports_rename: false,
-            supports_model_selection: false,
-            supports_fork: false,
-            supports_branches: false,
-            supports_read_only_open: false,
-            read_only_harness: false,
-            supports_account_selection: false,
-            supports_handoff: false,
-            supports_rewind: false,
-            supports_html_render: false,
-            supports_queue_edit: false,
-            supports_permission_mode: false,
-            supports_thinking_default: false,
-            supports_agent_selection: false,
-            supports_resume_command: false,
-            supports_project_folders: false,
-            web_only: false,
-            jobs_survive_restart: false,
+            supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true,
+            supports_extensions: extension("render-html.ts"), supports_interactive_requests: true, supports_rename: true, supports_model_selection: true,
+            supports_fork: !self.is_awui(), supports_branches: !self.is_awui(), supports_read_only_open: true, read_only_harness: self.is_awui(), supports_account_selection: self.is_omp(),
+            supports_handoff: !self.is_awui(), supports_rewind: !self.is_awui() && extension("rewind-to.ts"), supports_html_render: extension("render-html.ts"), supports_queue_edit: true,
+            supports_permission_mode: false, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: false, supports_project_folders: !self.is_awui(), web_only: self.is_awui(), jobs_survive_restart: false,
         }
     }
-    /// One session's own file, folded into items, so opening it shows its conversation.
-    fn history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
-        let Some(root) = self.session_root() else { return Vec::new() };
-        let Some(file) = crate::pi_sessions::session_file(&root, native_id) else { return Vec::new() };
-        if let Ok(mut paths) = self.resume_paths.lock() { paths.insert((cwd.to_path_buf(), native_id.to_string()), file.clone()); }
-        crate::pi_sessions::session_items_file(&file).unwrap_or_default()
-    }
-    fn bind_state_dir(&self, dir: &std::path::Path) {
-        if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); }
-    }
-    /// Pi keeps its sessions under `~/.pi/agent/sessions/--<dashed cwd>--/`.
-    fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
+    fn status(&self) -> HarnessStatus { let mut status = HarnessStatus { id:self.id.clone(),display_name:self.display_name.clone(),base_id:awui_core::user_config::instance_base_of(&self.id).map(str::to_string),available:true,version:None,version_detail:None,reason:None,warnings:Vec::new(),capabilities:self.capabilities(),overrides:serde_json::Map::new(),accent:"link".to_string() }; status.accent = if self.is_omp() || self.is_awui() { "thinking".to_string() } else { "link".to_string() }; status }
+    fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { self.hidden.lock().map(|hidden| hidden.clone()).unwrap_or_default() }
+    fn hide_session(&self, native_id: &str) { if let Ok(mut hidden) = self.hidden.lock() { hidden.insert(native_id.to_string()); } }
+    fn bind_state_dir(&self, dir: &Path) { if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); } }
+    fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let Some(root) = self.session_root() else { return Vec::new() };
         let Ok(mut cache) = self.meta_cache.lock() else { return Vec::new() };
-        crate::pi_sessions::list_recent_sessions(&mut cache, &root, roots, limit)
-            .into_iter()
-            .map(|session| SessionRow {
-                native_id: session.id,
-                title: session.title,
-                cwd: session.cwd,
-                updated_at: session.updated_at,
-            })
-            .collect()
+        let hidden = self.hidden_session_ids();
+        crate::pi_sessions::list_recent_sessions(&mut cache,&root,roots,limit + hidden.len()).into_iter().filter(|session| !hidden.contains(&session.id)).take(limit).map(|session| SessionRow { native_id: session.id,title: session.title,cwd: session.cwd,updated_at: session.updated_at }).collect()
     }
-    fn open(&self, resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
-        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
-        // A resumed session is named to the CLI, so the chat continues that conversation rather
-        // than starting a new one beside it.
-        let mut args = self.spawn_args(cwd);
-        if let Some(id) = resume {
-            let root = self.session_root().unwrap_or_default();
-            let file = self.resume_paths.lock().ok().and_then(|mut paths| paths.remove(&(cwd.to_path_buf(), id.to_string()))).or_else(|| crate::pi_sessions::session_file(&root, id));
-            args.push("--session".to_string());
-            args.push(match file {
-                Some(path) => path.to_string_lossy().to_string(),
-                None => id.to_string(),
-            });
-        }
-        let mut command = Command::new(&self.program);
-        command.args(&args).current_dir(cwd).env_clear().envs(self.spawn_env(cwd));
-        let mut child = match command.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(error) => {
-                let _ = events.send(HarnessEvent::Notice {
-                    level: NoticeLevel::Error,
-                    text: format!("pi could not start: {error}"),
-                });
-                return (
-                    Box::new(PiChat {
-                        stdin: Mutex::new(None),
-                        child: Mutex::new(None),
-                        session: Arc::new(Mutex::new(String::new())),
-                        ready: Arc::new(Notify::new()),
-                        events,
-                        streamed: Arc::new(Mutex::new(String::new())),
-                        next_id: AtomicU64::new(1),
-                        pending_request: Arc::new(Mutex::new(None)),
-                    }),
-                    rx,
-                );
-            }
+    fn awui_agent_dir(&self) -> Option<PathBuf> { self.agent_dir() }
+    fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
+        let Some(file) = self.file_for(cwd,native_id) else { return Vec::new() };
+        if let Ok(mut paths) = self.resume_paths.lock() { paths.insert((cwd.to_path_buf(),native_id.to_string()),file.clone()); }
+        crate::pi_sessions::session_items_file(&file).unwrap_or_default()
+    }
+    fn branches(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
+        let file = self.file_for(cwd,native_id)?;
+        let entries = crate::session_files::read_entries(&file).ok()?;
+        Some(crate::session_branches::session_branches(&entries))
+    }
+    fn fork_session(&self, cwd: &Path, native_id: &str, through_turns: u32) -> Result<String,String> { self.fork_impl(cwd,native_id,through_turns,None) }
+    fn fork_branch(&self, cwd: &Path, native_id: &str, leaf_id: &str) -> Result<String,String> { self.fork_impl(cwd,native_id,0,Some(leaf_id)) }
+    fn open_options(&self, cwd: &Path) -> OpenChat {
+        let (url,token) = tool_credentials();
+        OpenChat { read_only: self.is_awui(), tool_env: Some([("AWUI_RENDER_URL".to_string(),url),("AWUI_RENDER_TOKEN".to_string(),token)].into_iter().filter(|(_,value)| !value.is_empty()).collect()), ..OpenChat::default() }
+    }
+    fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+        let mut options = options;
+        if self.is_awui()
+            && let Some(agent) = &self.isolated_agent
+            && let Err(error) = self.mirror_litellm(agent)
+        { return self.detached_chat(&options,error); }
+        // No minted endpoint/token pair means no awui extension credentials. This deliberately
+        // ignores a parent process's AWUI_* variables, even for a caller using the simple open path.
+        if options.tool_env.is_none() { options.tool_env = Some(Vec::new()); }
+        let args = self.spawn_args(cwd,resume,&options);
+        let env = self.spawn_env(cwd,&options);
+        let spawn = PiRpc::spawn(&self.program,&args,cwd,&env);
+        let (rpc,stdout) = match spawn {
+            Ok(spawn) => spawn,
+            Err(error) => return self.detached_chat(&options,format!("{} could not start: {error}",self.display_name)),
         };
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let chat = PiChat {
-            stdin: Mutex::new(stdin),
-            child: Mutex::new(Some(child)),
-            session: Arc::new(Mutex::new(String::new())),
-            ready: Arc::new(Notify::new()),
-            events: events.clone(),
-            streamed: Arc::new(Mutex::new(String::new())),
-            next_id: AtomicU64::new(1),
-            pending_request: Arc::new(Mutex::new(None)),
-        };
-        // The session id comes from `get_state`, not from a startup record: RPC mode does not
-        // send one.
-        let _ = chat.write(&serde_json::json!({ "id": "awui-state", "type": "get_state" }));
-        if let Some(stdout) = stdout {
-            let session = Arc::clone(&chat.session);
-            let ready = Arc::clone(&chat.ready);
-            let streamed = Arc::clone(&chat.streamed);
-            let sender = events.clone();
-            std::thread::spawn(move || read_records(stdout, session, ready, streamed, sender));
-        }
-        (Box::new(chat), rx)
-    }
-}
-
-/// One record from the child, folded into awui's events.
-fn read_records(
-    stdout: impl std::io::Read,
-    session: Arc<Mutex<String>>,
-    ready: Arc<Notify>,
-    streamed: Arc<Mutex<String>>,
-    events: UnboundedSender<HarnessEvent>,
-) {
-    let reader = BufReader::new(stdout);
-    for line in reader.lines() {
-        let Ok(line) = line else { return };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else { continue };
-        for event in fold_record(&record, &session, &streamed) {
-            if matches!(event, HarnessEvent::Session { .. }) {
-                // The first answer names the session; a prompt sent before it waits for this.
-                ready.notify_one();
-            }
-            if events.send(event).is_err() {
-                return;
-            }
-        }
-    }
-}
-
-/// What one record says, in awui's words.
-fn fold_record(record: &Value, session: &Arc<Mutex<String>>, streamed: &Arc<Mutex<String>>) -> Vec<HarnessEvent> {
-    match record.get("type").and_then(Value::as_str).unwrap_or("") {
-        // `get_state`'s answer carries the session id (a response to one of our own commands).
-        "response" => {
-            if record.get("command").and_then(Value::as_str) != Some("get_state") {
-                return Vec::new();
-            }
-            let Some(id) = record.get("data").and_then(|data| data.get("sessionId")).and_then(Value::as_str) else {
-                return Vec::new();
-            };
-            if let Ok(mut held) = session.lock() {
-                if held.as_str() == id {
-                    return Vec::new();
-                }
-                *held = id.to_string();
-            }
-            vec![HarnessEvent::Session { native_id: id.to_string() }]
-        }
-        "message_start" => vec![HarnessEvent::AssistantStart { model: None }],
-        "message_update" => {
-            let Some(inner) = record.get("assistantMessageEvent") else { return Vec::new() };
-            let kind = inner.get("type").and_then(Value::as_str).unwrap_or("");
-            let delta = inner.get("delta").and_then(Value::as_str).unwrap_or("");
-            if delta.is_empty() {
-                return Vec::new();
-            }
-            let field = match kind {
-                "text_delta" => DeltaField::Text,
-                "thinking_delta" => DeltaField::Thinking,
-                _ => return Vec::new(),
-            };
-            if field == DeltaField::Text {
-                if let Ok(mut held) = streamed.lock() {
-                    held.push_str(delta);
+        if self.is_omp() { std::thread::spawn({ let rpc = Arc::clone(&rpc); move || { let _ = rpc.call_timeout("negotiate_protocol",json!({"protocolVersion":2}),std::time::Duration::from_secs(30)); } }); }
+        let ready = Arc::new((Mutex::new(false),std::sync::Condvar::new()));
+        let mut fold_state = crate::pi_events::PiFold::default();
+        fold_state.session = resume.unwrap_or("").to_string();
+        let fold = Arc::new(Mutex::new(fold_state));
+        let (events,rx) = tokio::sync::mpsc::unbounded_channel();
+        self.spawn_reader(&rpc,stdout,&fold,events.clone());
+        let chat = Arc::new(PiChat { rpc:Arc::clone(&rpc),fold:Arc::clone(&fold),omp:self.is_omp(),events:events.clone(),ready:Arc::clone(&ready) });
+        let deferred = options.deferred;
+        let (ready_tx,ready_rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let chat = Arc::new(PiChat{rpc:Arc::clone(&rpc),fold:Arc::clone(&fold),omp:self.is_omp(),events:events.clone(),ready:ready.clone()});
+            let events = events.clone();
+            move || {
+                let result = chat.ensure_config();
+                chat.publish_ready();
+                ready_tx.send(result.is_ok()).ok();
+                match result {
+                    Ok(()) => { let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({})); let _ = events.send(HarnessEvent::Config { config }); }
+                    Err(error) => { let _ = events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:format!("{} failed to open its session: {error}",if chat.omp { "omp" } else { "pi" }) }); }
                 }
             }
-            vec![HarnessEvent::AssistantDelta { field, delta: delta.to_string() }]
-        }
-        // The message is authoritative: its text replaces what the deltas streamed.
-        "message_end" => {
-            let text = record
-                .get("message")
-                .map(|message| message_text(message))
-                .unwrap_or_default();
-            if text.is_empty() {
-                return Vec::new();
-            }
-            if let Ok(mut held) = streamed.lock() {
-                held.clear();
-            }
-            vec![HarnessEvent::AssistantEnd { text, thinking: String::new(), error: None, usage: None }]
-        }
-        "tool_execution_start" => {
-            let id = record.get("toolCallId").and_then(Value::as_str).unwrap_or("tool").to_string();
-            let name = record.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
-            let args = record.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
-            vec![HarnessEvent::ToolStart { tool_call_id: id, name, args }]
-        }
-        "tool_execution_update" => {
-            let id = record.get("toolCallId").and_then(Value::as_str).unwrap_or("tool").to_string();
-            let output = record.get("partialResult").map(|result| result_text(result)).unwrap_or_default();
-            if output.is_empty() {
-                return Vec::new();
-            }
-            vec![HarnessEvent::ToolUpdate { tool_call_id: id, output, details: None }]
-        }
-        "tool_execution_end" => {
-            let id = record.get("toolCallId").and_then(Value::as_str).unwrap_or("tool").to_string();
-            let output = record.get("result").map(|result| result_text(result)).unwrap_or_default();
-            let is_error = record.get("isError").and_then(Value::as_bool).unwrap_or(false);
-            vec![HarnessEvent::ToolEnd { tool_call_id: id, output, is_error, details: None }]
-        }
-        // One low-level run ended; retries and follow-ups may still follow, so this is not the
-        // settle (rpc.md says so in as many words).
-        "agent_end" => Vec::new(),
-        "agent_settled" => {
-            let aborted = record.get("aborted").and_then(Value::as_bool).unwrap_or(false);
-            if aborted {
-                return vec![
-                    HarnessEvent::Notice { level: NoticeLevel::Warning, text: "Stopped".to_string() },
-                    HarnessEvent::Settled,
-                ];
-            }
-            vec![HarnessEvent::Settled]
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// A message's text blocks joined.
-fn message_text(message: &Value) -> String {
-    let Some(content) = message.get("content") else { return String::new() };
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => String::new(),
-    }
-}
-
-/// A tool result's text: `{content: [{type:"text", text}]}`.
-fn result_text(result: &Value) -> String {
-    message_text(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scratch() -> crate::testing::Scratch {
-        crate::testing::Scratch::new("pi")
-    }
-
-    #[test]
-    fn the_record_vocabulary_folds_to_awui_s_events() {
-        let session = Arc::new(Mutex::new(String::new()));
-        let streamed = Arc::new(Mutex::new(String::new()));
-
-        let state = fold_record(
-            &serde_json::json!({ "type": "response", "command": "get_state", "success": true, "data": { "sessionId": "abc" } }),
-            &session,
-            &streamed,
-        );
-        assert_eq!(state, vec![HarnessEvent::Session { native_id: "abc".to_string() }]);
-
-        let delta = fold_record(
-            &serde_json::json!({ "type": "message_update", "assistantMessageEvent": { "type": "text_delta", "delta": "Hel" } }),
-            &session,
-            &streamed,
-        );
-        assert_eq!(delta, vec![HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: "Hel".to_string() }]);
-        assert_eq!(streamed.lock().unwrap().as_str(), "Hel");
-
-        // The completed message is authoritative.
-        let end = fold_record(
-            &serde_json::json!({ "type": "message_end", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Hello" }] } }),
-            &session,
-            &streamed,
-        );
-        assert_eq!(
-            end,
-            vec![HarnessEvent::AssistantEnd { text: "Hello".to_string(), thinking: String::new(), error: None, usage: None }]
-        );
-
-        let start = fold_record(
-            &serde_json::json!({ "type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash", "args": { "command": "ls" } }),
-            &session,
-            &streamed,
-        );
-        assert_eq!(
-            start,
-            vec![HarnessEvent::ToolStart {
-                tool_call_id: "c1".to_string(),
-                name: "bash".to_string(),
-                args: serde_json::json!({ "command": "ls" }),
-            }]
-        );
-
-        let done = fold_record(
-            &serde_json::json!({ "type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash", "result": { "content": [{ "type": "text", "text": "a.txt" }] }, "isError": false }),
-            &session,
-            &streamed,
-        );
-        assert_eq!(
-            done,
-            vec![HarnessEvent::ToolEnd {
-                tool_call_id: "c1".to_string(),
-                output: "a.txt".to_string(),
-                is_error: false,
-                details: None,
-            }]
-        );
-
-        // `agent_end` is not the settle; `agent_settled` is.
-        assert!(fold_record(&serde_json::json!({ "type": "agent_end", "messages": [], "willRetry": false }), &session, &streamed).is_empty());
-        assert_eq!(fold_record(&serde_json::json!({ "type": "agent_settled", "aborted": false }), &session, &streamed), vec![HarnessEvent::Settled]);
-    }
-
-    #[test]
-    fn an_omp_launch_maps_only_its_directories_and_session_args_come_last() {
-        let launch = awui_core::user_config::LaunchSetting {
-            command: Some("node".to_string()),
-            args: vec!["fake-pi.mjs".to_string(), "--extra".to_string(), "--tools".to_string(), "test-only".to_string()],
-            env: awui_core::user_config::EnvMap(vec![
-                ("OMP_AGENT_DIR".to_string(), "/test/agent".to_string()),
-                ("OMP_SESSION_DIR".to_string(), "/test/omp-sessions".to_string()),
-                ("FAKE_CAPTURE".to_string(), "ok".to_string()),
-                ("AWUI_RENDER_TOKEN".to_string(), "server-only".to_string()),
-            ]),
-        };
-        let adapter = PiAdapter::with_launch("omp", Some(&launch));
-        let dir = adapter.session_override(std::path::Path::new("/test/project")).unwrap();
-        assert_eq!(dir, std::path::PathBuf::from("/test/omp-sessions"));
-        let args = adapter.spawn_args(std::path::Path::new("/test/project"));
-        assert!(args.starts_with(&["--mode".to_string(), "rpc".to_string(), "fake-pi.mjs".to_string(), "--extra".to_string()]));
-        assert!(args.ends_with(&["--tools".to_string(), "test-only".to_string()]));
-        let at = args.iter().position(|arg| arg == "--session-dir").unwrap();
-        assert_eq!(args[at - 1], "--extra");
-        assert_eq!(args[at + 1], "/test/omp-sessions");
-        let env = adapter.spawn_env(std::path::Path::new("/test/project"));
-        assert!(env.iter().any(|(name, value)| name == "FAKE_CAPTURE" && value == "ok"));
-        assert!(!env.iter().any(|(name, _)| name == "AWUI_RENDER_TOKEN"));
-        assert!(env.iter().any(|(name, value)| name == "PI_CODING_AGENT_DIR" && value == "/test/agent"));
-        assert!(!env.iter().any(|(name, _)| matches!(name.as_str(), "OMP_AGENT_DIR" | "OMP_SESSION_DIR")));
-    }
-
-    /// The real wire shape, against the stand-in: a whole run through the registry.
-    #[tokio::test]
-    async fn the_resolved_launch_reaches_a_real_pi_child() {
-        let scratch = scratch();
-        use std::os::unix::fs::PermissionsExt;
-        let capture = scratch.path.join("capture.sh");
-        let record = scratch.path.join("capture.json");
-        std::fs::write(&capture, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_OUT\"\nprintf '%s' \"$AWUI_LAUNCH_TEST\" >> \"$CAPTURE_OUT\"\n").unwrap();
-        std::fs::set_permissions(&capture, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let launch = awui_core::user_config::LaunchSetting {
-            command: Some(capture.to_string_lossy().to_string()),
-            args: vec!["--extra".to_string(), "two words".to_string()],
-            env: awui_core::user_config::EnvMap(vec![("CAPTURE_OUT".to_string(), record.to_string_lossy().to_string()), ("AWUI_LAUNCH_TEST".to_string(), "configured".to_string())]),
-        };
-        let adapter = PiAdapter::with_launch("pi", Some(&launch));
-        let (_chat, _events) = adapter.open(None, &scratch.path);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !record.exists() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        let captured = std::fs::read_to_string(&record).unwrap();
-        assert!(captured.contains("--extra"));
-        assert!(captured.contains("two words"));
-        assert!(captured.contains("configured"));
-    }
-
-    #[tokio::test]
-    async fn the_scripted_cli_answers_a_run_through_the_chat() {
-        use crate::chats::Chats;
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-pi.mjs");
-        if !fixture.exists() {
-            eprintln!("skipping: the pi stand-in is not in this checkout");
-            return;
-        }
-        let scratch = scratch();
-        let adapter = PiAdapter {
-            id: "pi".to_string(),
-            display_name: "Pi".to_string(),
-            program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string(), "--mode".to_string(), "rpc".to_string()], resume_paths: Mutex::new(std::collections::HashMap::new()), env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
-        };
-        let chats = Chats::new();
-        let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
-            id: "w".to_string(),
-            path: scratch.path.to_string_lossy().to_string(),
-            name: "scratch".to_string(), direnv: None,
         });
-        chat.send("hello pi");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let mut answer = String::new();
-        while std::time::Instant::now() < deadline {
-            answer = chat
-                .items()
-                .into_iter()
-                .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("assistant"))
-                .and_then(|item| item.get("text").and_then(|t| t.as_str()).map(str::to_string))
-                .unwrap_or_default();
-            if !answer.is_empty() && chat.status() == crate::chats::Status::Idle {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        if options.deferred {
+            let _ = ready_rx;
+        } else {
+            // Ordinary creation remains a synchronous adapter open: its first snapshot has the model.
+            let _ = ready_rx.recv_timeout(std::time::Duration::from_secs(30));
+            let config = chat.fold.lock().map(|fold| fold.config()).unwrap_or(json!({})); let _ = events.send(HarnessEvent::Config { config });
         }
-        assert_eq!(answer, "Echo: hello pi", "the run's message carried the text");
-        assert_eq!(chat.session_id().as_deref(), Some("pi:pi-session-1"), "get_state named the session");
+        let _ = events;
+        if deferred {
+            // The child is still starting; history has already been supplied by Adapter::history.
+            return (Box::new(crate::deferred::DeferredChat::new(chat,ready)),rx);
+        }
+        (Box::new(crate::deferred::DeferredChat::new(chat,ready)),rx)
     }
+}
 
-    /// A tool call, through the same stand-in: the call and its result reach the transcript.
-    #[tokio::test]
-    async fn a_tool_call_crosses_the_scripted_wire() {
-        use crate::chats::Chats;
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-pi.mjs");
-        if !fixture.exists() {
-            return;
-        }
-        let scratch = scratch();
-        let adapter = PiAdapter {
-            id: "pi".to_string(),
-            display_name: "Pi".to_string(),
-            program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string()], resume_paths: Mutex::new(std::collections::HashMap::new()), env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
-        };
-        let chats = Chats::new();
-        let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
-            id: "w".to_string(),
-            path: scratch.path.to_string_lossy().to_string(),
-            name: "scratch".to_string(), direnv: None,
-        });
-        chat.send("use a tool");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let mut tool = None;
-        while std::time::Instant::now() < deadline {
-            tool = chat.items().into_iter().find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("tool"));
-            if tool.as_ref().and_then(|item| item.get("status").and_then(|s| s.as_str())) == Some("done") {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        let tool = tool.expect("the call is a tool item");
-        assert_eq!(tool.get("name").and_then(|n| n.as_str()), Some("bash"));
-        assert_eq!(tool.get("output").and_then(|o| o.as_str()), Some("file.txt"));
+impl PiAdapter {
+    fn fork_impl(&self, cwd: &Path, native_id: &str, through_turns: u32, leaf_id: Option<&str>) -> Result<String,String> {
+        if !self.capabilities().supports_fork { return Err("This harness does not support native forks".to_string()) }
+        let source = self.file_for(cwd,native_id).ok_or_else(|| "Session not found in the harness's session list".to_string())?;
+        let entries = crate::session_files::read_entries(&source).map_err(|error| error.to_string())?;
+        let id = if self.is_omp() { crate::session_files::uuidv7(crate::chats::now_ms()) } else { crate::session_files::uuid_v4() };
+        let body = crate::session_files::fork_session_text(&entries,through_turns,leaf_id,&id,crate::chats::now_ms(),&cwd.to_string_lossy(),native_id,!self.is_omp(),&source)?;
+        let dir = source.parent().ok_or_else(|| "The session has no folder".to_string())?;
+        crate::session_files::write_new_session(dir,&crate::session_files::session_file_timestamp(crate::chats::now_ms()),&id,&body).map_err(|error| error.to_string())?;
+        Ok(id)
+    }
+}
+
+fn push_extension(args: &mut Vec<String>, file: &str) { if let Some(path) = extension_file(file) { args.extend(["-e".to_string(),path.to_string_lossy().to_string()]); } }
+pub fn extension_file(name: &str) -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("AWUI_EXTENSIONS_DIR") {
+        let file = PathBuf::from(dir).join(name);
+        if file.is_file() { return Some(file) }
+    }
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).map(Path::to_path_buf)?;
+    for base in [Some(workspace.join("extensions")),option_env!("AWUI_BUNDLED_EXTENSION_DIR").map(PathBuf::from)] {
+        if let Some(file) = base.map(|dir| dir.join(name)).filter(|file| file.is_file()) { return Some(file) }
+    }
+    None
+}
+
+fn orchestration_instructions() -> String {
+    "You have awui orchestration tools. Use delegate_task for independent bounded work; use task_status, task_cancel, thread_send, thread_read and thread_wait to coordinate. Do not claim a delegated result before the tool supplies it.".to_string()
+}
+
+fn tool_credentials() -> (String,String) {
+    let token = crate::chats::uuid_v4().replace('-',"") + &crate::chats::uuid_v4().replace('-',"");
+    let url = std::env::var("AWUI_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:4783".to_string());
+    (format!("{url}/api/render"),token)
+}
+
+impl PiAdapter {
+    /// Only a missing isolated provider file is seeded, and only Pi's named proxy provider.
+    fn mirror_litellm(&self, agent: &Path) -> Result<(),String> {
+        let target = agent.join("models.json");
+        if target.exists() { return Ok(()) }
+        let Some(source) = std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".pi/agent/models.json")) else { return Ok(()) };
+        let providers = std::fs::read_to_string(source).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|value| value.get("providers").cloned()).unwrap_or_default();
+        let Some(litellm) = providers.get("litellm").filter(|provider| provider.get("baseUrl").and_then(Value::as_str).is_some()) else { return Ok(()) };
+        let tmp = target.with_extension("tmp");
+        std::fs::create_dir_all(agent).map_err(|error| error.to_string())?;
+        std::fs::write(&tmp,format!("{}\n",json!({"providers":{"litellm":litellm}}))).map_err(|error| error.to_string())?;
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp,std::fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?; }
+        std::fs::rename(&tmp,&target).map_err(|error| error.to_string())?;
+        Ok(())
     }
 }

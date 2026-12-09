@@ -234,7 +234,7 @@ impl Adapter for AcpAdapter {
     fn replays_on_open(&self) -> bool {
         true
     }
-    fn open(&self, resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, resume: Option<&str>, cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cwd_owned = cwd.to_string_lossy().to_string();
         let resume_owned = resume.map(str::to_string);

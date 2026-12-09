@@ -1,0 +1,55 @@
+//! Rendered-page tool names and their spoofing boundary (`harness/render-token.ts`).
+//! Only the actual render tool may carry a page reference: arbitrary command output that imitates
+//! either the details shape or the MCP marker must never publish a card.
+use serde_json::{Value, json};
+
+pub const RENDER_TOOL: &str = "render_html";
+pub const RENDER_MARKER: &str = "awui-html-render:";
+pub const MCP_TOOL: &str = "mcp__awui__render_html";
+
+pub fn is_html_render_call(name: &str, args: &Value) -> bool {
+    crate::tool_kind::is_render_call(name, Some(args)) || matches!(name, MCP_TOOL | "awui.render_html")
+}
+
+pub fn split_render_marker(output: &str) -> (String, Option<Value>) {
+    let start = output.strip_prefix(RENDER_MARKER).map(|rest| (rest, 0usize)).or_else(|| output.rsplit_once(&format!("\n{RENDER_MARKER}")).map(|(_, rest)| (rest, output.len() - rest.len() - 1)));
+    let Some((tail, at)) = start else { return (output.to_string(),None) };
+    let Some(line) = tail.lines().next() else { return (output.to_string(),None) };
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return (output.to_string(),None) };
+    let Some(page) = html_render_ref(&json!({"htmlRender":value})) else { return (output.to_string(),None) };
+    (if at == 0 { String::new() } else { output[..at].trim_end().to_string() },Some(page))
+}
+
+pub fn html_render_from_details(name: &str, args: &Value, details: &Value) -> Option<Value> {
+    is_html_render_call(name,args).then(|| html_render_ref(details)).flatten()
+}
+
+pub fn html_render_ref(details: &Value) -> Option<Value> {
+    let page = details.get("htmlRender")?;
+    let id = page.get("id")?.as_str()?;
+    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) { return None }
+    let height = page.get("height")?.as_f64()?;
+    if !height.is_finite() { return None }
+    let title = page.get("title").and_then(Value::as_str).unwrap_or("").trim().chars().take(200).collect::<String>();
+    Some(json!({"id":id,"title":title,"height":height.round().clamp(80.0,2000.0)}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_render_tool_publishes_a_reference() {
+        let page = json!({"htmlRender":{"id":"0123456789abcdef0123456789abcdef","title":"A chart","height":5000}});
+        assert_eq!(html_render_from_details("render_html",&json!({}),&page).unwrap()["height"],2000);
+        assert!(html_render_from_details("bash",&json!({"command":"echo htmlRender"}),&page).is_none());
+        assert!(html_render_from_details("render_html",&json!({}),&json!({"htmlRender":{"id":"../bad","height":40}})).is_none());
+    }
+
+    #[test]
+    fn an_mcp_marker_is_detached_from_its_output() {
+        let (output,page) = split_render_marker("Published\nawui-html-render:{\"id\":\"0123456789abcdef0123456789abcdef\",\"height\":90}");
+        assert_eq!(output,"Published");
+        assert_eq!(page.unwrap()["height"],90);
+        assert!(split_render_marker("awui-html-render:not-json").1.is_none());
+    }
+}

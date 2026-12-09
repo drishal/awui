@@ -3,6 +3,7 @@
 //! `awui-proto`'s wire types and `awui-core`'s state.
 #![recursion_limit = "512"]
 pub mod app;
+pub mod awui_settings;
 pub mod acp_registry;
 pub mod assets;
 pub mod attribution;

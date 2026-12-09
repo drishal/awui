@@ -158,7 +158,7 @@ impl Adapter for HermesAdapter {
     fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
         Vec::new()
     }
-    fn open(&self, _resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, _resume: Option<&str>, cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
         let cwd_owned = cwd.to_string_lossy().to_string();
         match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &crate::launch::child_env(&self.env.0)) {
@@ -408,7 +408,7 @@ mod tests {
         let mut adapter = HermesAdapter::with_launch(Some(&launch));
         // Hermes takes no launch env; this fixture's recorder is configured as it is elsewhere.
         adapter.env = launch.env.clone();
-        let (chat, mut events) = adapter.open(None, &scratch.path);
+        let (chat, mut events) = adapter.open(None,&scratch.path,Default::default());
         let deadline = std::time::Duration::from_secs(5);
         tokio::time::timeout(deadline, async {
             while let Some(event) = events.recv().await {

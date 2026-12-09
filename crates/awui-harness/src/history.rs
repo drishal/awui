@@ -276,8 +276,9 @@ impl History {
         if !display { return; }
         let text = text.trim();
         if text.is_empty() { return; }
-        let (title, summary, detail, format) = extension_message(kind, text);
-        self.push(Item::Notice { title: Some(title), text: summary, detail: Some(detail), format, at });
+        let Some((title, summary, detail, markdown)) = extension_message_text(kind,text) else { return };
+        let format = markdown.map(|format| format.to_string());
+        self.push(Item::Notice { title:Some(title),text:summary,detail:Some(detail),format,at });
     }
 
     fn finish(mut self) -> Vec<Value> {
@@ -339,6 +340,18 @@ impl History {
 fn stamp(row: &mut Value, at: Option<i64>) { if let Some(at) = at { row["at"] = json!(at); } }
 
 /// Streaming a session and projecting one whole string take the same branch and fold.
+/// A live `get_messages` answer shares the on-disk history fold. Each message gets a distinct
+/// append-only parent, retaining this live native list's order rather than inventing a file fork.
+pub(crate) fn messages_items(messages: &[Value]) -> Vec<Value> {
+    let mut entries = Entries::default();
+    for (at,message) in messages.iter().enumerate() {
+        let mut entry = json!({"type":"message","id":format!("live-{at}"),"parentId":if at == 0 { Value::Null } else { json!(format!("live-{}",at-1)) },"message":message});
+        if message.get("timestamp").is_none() { entry["message"]["timestamp"] = message.get("timestamp").cloned().unwrap_or(Value::Null); }
+        entries.line(&entry.to_string());
+    }
+    finish_pi(entries)
+}
+
 pub(crate) fn pi_items(text: &str) -> Vec<Value> {
     let mut entries = Entries::default();
     for line in text.lines() { if !line.trim().is_empty() { entries.line(line.trim()); } }
@@ -640,7 +653,8 @@ fn agent_status(raw: &str) -> &'static str {
     else { "done" }
 }
 
-fn extension_message(custom_type: Option<&str>, raw: &str) -> (String, String, String, Option<String>) {
+pub(crate) fn extension_message(custom_type: Option<&str>, content: Option<&Value>) -> Option<(String, String, String, bool)> { extension_message_text(custom_type,&text_of(content,false)).map(|(title,text,detail,format)| (title,text,detail,format.as_deref() == Some("markdown"))) }
+fn extension_message_text(custom_type: Option<&str>, raw: &str) -> Option<(String, String, String, Option<String>)> {
     let mut label = custom_type.unwrap_or("Extension").to_string();
     let mut inner = raw.trim();
     if let Some((head, tail)) = inner.strip_prefix('<').and_then(|text| text.split_once('>'))
@@ -653,9 +667,10 @@ fn extension_message(custom_type: Option<&str>, raw: &str) -> (String, String, S
     }
     let mut title = label.replace(['-', '_'], " ");
     if let Some(first) = title.get_mut(0..1) { first.make_ascii_uppercase(); }
-    let first = inner.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
     let markdown = label == "memory" && inner != raw.trim();
-    (title, cut_utf16(first.trim(), 160), if markdown { recall_markdown(inner) } else { inner.to_string() }, markdown.then(|| "markdown".to_string()))
+    let first = inner.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    if first.is_empty() { return None }
+    Some((title, cut_utf16(first.trim(), 160), if markdown { recall_markdown(inner) } else { inner.to_string() }, markdown.then(|| "markdown".to_string())))
 }
 
 fn recall_markdown(text: &str) -> String {

@@ -222,7 +222,7 @@ impl Adapter for OpenCodeAdapter {
         if !matches { return Vec::new(); }
         messages::transcript_of(&read_messages(&connection,native_id))
     }
-    fn open(&self, resume: Option<&str>, cwd: &std::path::Path) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, resume: Option<&str>, cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
         let Some(conn) = self.connect(cwd) else {
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "OpenCode could not start. Check the CLI and workspace, then reopen this chat.".to_string() });

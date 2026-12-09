@@ -74,6 +74,16 @@ fn fake_capabilities(id: &str) -> Capabilities {
     // Both stand-ins resume from their session file in the reference; Fake B is the one the
     // suite switches to for its missing features, this among them.
     caps.supports_resume_command = id != "fake-b";
+    if id == "awui" {
+        caps.read_only_harness = true;
+        caps.web_only = true;
+        caps.supports_project_folders = false;
+        caps.supports_permission_mode = false;
+        caps.supports_fork = false;
+        caps.supports_handoff = false;
+        caps.supports_rewind = false;
+        caps.supports_resume_command = false;
+    }
     if id == "fake-b" {
         caps.supports_steer = false;
         caps.supports_rewind = false;
@@ -385,6 +395,7 @@ impl Adapter for FakeAdapter {
         &self,
         resume: Option<&str>,
         cwd: &std::path::Path,
+        _options: crate::types::OpenChat,
     ) -> (Box<dyn LiveChat>, mpsc::UnboundedReceiver<HarnessEvent>) {
         let (mut chat, rx) = FakeAdapter::open(self, resume);
         chat.cwd = cwd.to_string_lossy().to_string();
