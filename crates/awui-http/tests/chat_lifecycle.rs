@@ -1,0 +1,94 @@
+//! Resume behavior over the real HTTP router and a fake harness.
+//! The fixture owns both its temporary root and its loopback server.
+use std::{io::{Read, Write}, net::TcpStream, path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use awui_core::{config::{Env, load_config}, workspaces::Workspaces};
+use awui_harness::{chats::{Chats, Status}, fake::FakeAdapter, types::Adapter};
+use awui_http::{app::{AppOptions, AppState, build_app}, boards::Board, invites::InviteStore};
+use axum::Router;
+use serde_json::{Value, json};
+
+struct Temporary(PathBuf);
+impl Temporary {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("awui-resume-http-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        Self(root)
+    }
+}
+impl Drop for Temporary { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+struct Server { base: String, handle: tokio::task::JoinHandle<()> }
+impl Drop for Server { fn drop(&mut self) { self.handle.abort(); } }
+async fn serve(router: Router) -> Server {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move { let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await; });
+    for _ in 0..100 {
+        if http(&base, "GET", "/api/health", None).await.0.starts_with("HTTP/1.1 200") { return Server { base, handle }; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("server did not start");
+}
+async fn http(base: &str, method: &str, route: &str, body: Option<Value>) -> (String, Value) {
+    let (base,method,route) = (base.to_string(),method.to_string(),route.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut tcp = TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let payload = body.map_or(String::new(), |value| value.to_string());
+        write!(tcp,"{method} {route} HTTP/1.1\r\nHost: {base}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",payload.len(),base=base.trim_start_matches("http://")).unwrap();
+        let mut raw=String::new();tcp.read_to_string(&mut raw).unwrap();
+        let status=raw.lines().next().unwrap_or("").to_string();
+        (status,serde_json::from_str(raw.split("\r\n\r\n").last().unwrap_or("")).unwrap_or_else(|_|json!({"transport":raw})))
+    }).await.unwrap()
+}
+async fn fixture(t: &Temporary) -> (Router, AppState) {
+    let env = Env::from_pairs(&[("HOST","127.0.0.1"),("HOME",t.0.join("project").to_str().unwrap()),("AWUI_CONFIG_DIR",""),("AWUI_STATE_DIR",t.0.join("state").to_str().unwrap()),("WORKSPACE_ROOTS",t.0.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0")]);
+    let config=load_config(&env,None).unwrap();
+    let chats=Arc::new(Chats::new());chats.set_self();
+    let adapter:Arc<dyn Adapter>=Arc::new(FakeAdapter::default());
+    let (workspaces,warnings)=Workspaces::create(&[t.0.clone()],t.0.join("project")).await;assert!(warnings.is_empty(),"{warnings:?}");
+    let runner=||awui_core::github::Runner::new("gh","git");
+    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![7;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(awui_http::terminal::Terminals::new()),workspaces:Arc::new(workspaces),chats,harnesses:vec![adapter.status()],adapters:vec![adapter],orchestration:None,trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("pr-stacks.json"))),github:runner(),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
+    build_app(options,InviteStore::open(None),Board::open(None),awui_core::saved_prompts::SavedPrompts::open(None))
+}
+async fn chat(server: &Server, t: &Temporary) -> Value {
+    let (_,workspace)=http(&server.base,"POST","/api/workspaces/open",Some(json!({"path":t.0.join("project")}))).await;
+    let (_,created)=http(&server.base,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":workspace["id"]}))).await;
+    assert!(created["chatId"].is_string(),"{created}");created
+}
+async fn send(server: &Server, state: &AppState, id: &str, text: &str) {
+    let answer=http(&server.base,"POST",&format!("/api/chats/{id}/messages"),Some(json!({"text":text}))).await;
+    assert!(answer.0.starts_with("HTTP/1.1 202"),"{answer:?}");
+    let deadline=Instant::now()+Duration::from_secs(5);
+    loop {
+        if state.chats().get(id).is_some_and(|chat|chat.status()==Status::Idle){return;}
+        assert!(Instant::now()<deadline,"chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn restart_and_dispose_resume_a_settled_session_without_staying_starting() {
+    for restart in [true,false] {
+        let t=Temporary::new();let (router,state)=fixture(&t).await;let server=serve(router).await;
+        let source=chat(&server,&t).await;let id=source["chatId"].as_str().unwrap();let session=source["sessionId"].as_str().unwrap();
+        send(&server,&state,id,"restart me").await;
+        let(response,resumed)=if restart {
+            http(&server.base,"POST",&format!("/api/chats/{id}/restart"),None).await
+        } else {
+            http(&server.base,"POST",&format!("/api/chats/{id}/dispose"),None).await;
+            http(&server.base,"POST","/api/chats/resume",Some(json!({"harnessId":"fake","workspaceId":source["workspace"]["id"],"sessionId":session}))).await
+        };
+        let new_id=resumed["chatId"].as_str().unwrap();
+        assert!(response.starts_with(if restart{"HTTP/1.1 200"}else{"HTTP/1.1 201"}),"{resumed}");
+        let deadline=Instant::now()+Duration::from_secs(3);
+        loop {
+            let(_,snapshot)=http(&server.base,"GET",&format!("/api/chats/{new_id}"),None).await;
+            if snapshot["status"]=="idle"{break;}
+            assert!(Instant::now()<deadline,"resume stayed Starting: {snapshot}");tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(resumed["sessionId"],session);
+        assert_ne!(new_id,id);
+        assert_eq!(resumed["items"].as_array().unwrap().iter().filter(|item|item["kind"]=="user").map(|item|item["text"].clone()).collect::<Vec<_>>(),vec![json!("restart me")]);
+        assert_eq!(state.chats().live_for("fake",session.trim_start_matches("fake:")).unwrap().chat_id,new_id);
+        send(&server,&state,new_id,"after the restart").await;
+    }
+}
