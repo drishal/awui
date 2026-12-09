@@ -895,7 +895,7 @@ pub fn scene_model_chat(s: &mut State) {
         "title": "Picker chat",
         "workspace": {"id": "fixture-project", "name": "awui", "path": "/projects/awui"},
         "status": "idle",
-        "items": [],
+        "items": [{"id": "u1", "kind": "user", "text": "Compare the picker with the web UI."}],
         "config": {
             "model": "anthropic/claude-opus-4.6",
             "thinkingLevel": "high",
