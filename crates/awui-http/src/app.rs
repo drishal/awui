@@ -1972,19 +1972,54 @@ async fn set_session_order(State(state): State<AppState>, req: Request) -> Respo
 /// Which git repository each project belongs to, its branch, and whether it is the repository's
 /// own working tree: the sidebar groups a repository's projects by it and the hide filter reads
 /// "on the default branch" from it. Two git calls per folder, cached 30 seconds as the reference's
-/// `checkoutOf` caches; a folder outside git has no entry.
+/// `checkoutOf` caches; a folder outside git has no entry. A bounded task queue overlaps independent
+/// folders, while a per-workspace load lock shares a cold read rather than serializing all git.
+const CHECKOUT_FANOUT: usize = 8;
+const CHECKOUT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 async fn checkouts_json(projects: &[WorkspaceInfo]) -> Value {
+    bounded_checkouts(projects, |path: std::path::PathBuf| async move { checkout_of(&path).await }).await
+}
+
+async fn bounded_checkouts<F, Fut>(projects: &[WorkspaceInfo], read: F) -> Value
+where
+    F: Fn(std::path::PathBuf) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Option<Value>> + Send,
+{
+    let read = std::sync::Arc::new(read);
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut rooms = projects.iter();
     let mut out = serde_json::Map::new();
-    for workspace in projects {
-        if let Some(checkout) = checkout_of(std::path::Path::new(&workspace.path)).await {
-            out.insert(workspace.id.clone(), checkout);
+    loop {
+        while jobs.len() < CHECKOUT_FANOUT
+            && let Some(workspace) = rooms.next()
+        {
+            let id = workspace.id.clone();
+            let folder = std::path::PathBuf::from(&workspace.path);
+            let read = read.clone();
+            jobs.spawn(async move { (id, read(folder).await) });
+        }
+        let Some(done) = jobs.join_next().await else { break };
+        let (id, value) = done.expect("checkout task must not panic");
+        if let Some(value) = value {
+            out.insert(id, value);
         }
     }
     Value::Object(out)
 }
 
-type CheckoutCache =
-    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Option<Value>)>>;
+struct CachedCheckout {
+    at: std::time::Instant,
+    value: Option<Value>,
+}
+
+struct CheckoutEntry {
+    root: std::path::PathBuf,
+    id: String,
+    entry: tokio::sync::Mutex<Option<CachedCheckout>>,
+    load: tokio::sync::Mutex<()>,
+}
+
+type CheckoutCache = std::sync::Mutex<std::collections::HashMap<String, (std::path::PathBuf, std::sync::Arc<CheckoutEntry>)>>;
 
 fn checkout_cache() -> &'static CheckoutCache {
     static CACHE: std::sync::OnceLock<CheckoutCache> = std::sync::OnceLock::new();
@@ -1992,18 +2027,58 @@ fn checkout_cache() -> &'static CheckoutCache {
 }
 
 async fn checkout_of(folder: &std::path::Path) -> Option<Value> {
-    let key = folder.to_string_lossy().to_string();
-    let now = std::time::Instant::now();
-    if let Ok(cache) = checkout_cache().lock()
-        && let Some((at, value)) = cache.get(&key)
-        && now.duration_since(*at) < std::time::Duration::from_secs(30)
+    let (root, id) = {
+        let folder = folder.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let root = std::fs::canonicalize(folder).ok()?;
+            Some((root.clone(), awui_core::workspaces::workspace_id(&root)))
+        })
+        .await
+        .ok()
+        .flatten()?
+    };
+    let entry = {
+        let mut cache = checkout_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.len() >= 512 && !cache.contains_key(&id) {
+            if let Some(oldest) = cache.keys().next().cloned() {
+                cache.remove(&oldest);
+            }
+        }
+        if cache.get(&id).is_some_and(|(old, _)| old != &root) {
+            cache.remove(&id);
+        }
+        cache.entry(id.clone()).or_insert_with(|| (root.clone(), std::sync::Arc::new(CheckoutEntry {
+            root,
+            id: id.clone(),
+            entry: tokio::sync::Mutex::new(None),
+            load: tokio::sync::Mutex::new(()),
+        }))).1.clone()
+    };
+    fresh_checkout(&entry, |path| async move { read_checkout(&path).await }).await
+}
+
+async fn fresh_checkout<F, Fut>(entry: &CheckoutEntry, read: F) -> Option<Value>
+where
+    F: FnOnce(std::path::PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Option<Value>>,
+{
+    let current = entry.entry.lock().await;
+    if let Some(cached) = current.as_ref()
+        && cached.at.elapsed() < CHECKOUT_TTL
+        && entry.id == awui_core::workspaces::workspace_id(&entry.root)
     {
-        return value.clone();
+        return cached.value.clone();
     }
-    let value = read_checkout(folder).await;
-    if let Ok(mut cache) = checkout_cache().lock() {
-        cache.insert(key, (now, value.clone()));
+    drop(current);
+    let _serial = entry.load.lock().await;
+    let mut cached = entry.entry.lock().await;
+    if let Some(cached) = cached.as_ref()
+        && cached.at.elapsed() < CHECKOUT_TTL
+    {
+        return cached.value.clone();
     }
+    let value = read(entry.root.clone()).await;
+    *cached = Some(CachedCheckout { at: std::time::Instant::now(), value: value.clone() });
     value
 }
 
@@ -2011,21 +2086,15 @@ async fn checkout_of(folder: &std::path::Path) -> Option<Value> {
 /// `symbolic-ref` says the branch, and exits 1 with no output on a detached HEAD.
 async fn read_checkout(folder: &std::path::Path) -> Option<Value> {
     async fn run(folder: &std::path::Path, args: &[&str]) -> Option<(bool, String)> {
-        let output = tokio::process::Command::new("git")
-            .arg("--no-optional-locks")
-            .args(args)
-            .current_dir(folder)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .await
-            .ok()?;
-        Some((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).to_string(),
-        ))
+        let args = args.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+        awui_core::git::run(std::path::Path::new("git"), folder, &args, awui_core::git::Options {
+            timeout: std::time::Duration::from_secs(5),
+            ok_exit: &[1],
+            ..Default::default()
+        })
+        .await
+        .map(|output| (output.code == Some(0), awui_core::git::text(&output)))
+        .ok()
     }
     let (ok, dirs) = run(folder, &["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]).await?;
     if !ok {
@@ -8870,6 +8939,69 @@ mod tests {
             "the last viewer's guard hangs the shell up"
         );
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn checkout_reads_are_bounded_and_keep_the_shape() {
+        let root = std::env::temp_dir().join(format!("awui-checkout-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let git = std::process::Command::new("git").args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "init", "-q", "-b", "main"]).current_dir(&root).output().unwrap();
+        assert!(git.status.success());
+        let first = read_checkout(&root).await.unwrap();
+        let second = read_checkout(&root).await.unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first["branch"], "main");
+        assert!(first["primary"].as_bool().unwrap());
+        let projects = (0..24).map(|index| WorkspaceInfo { id: format!("w{index}"), path: root.to_string_lossy().to_string(), name: index.to_string(), direnv: None }).collect::<Vec<_>>();
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let maximum = peak.clone();
+        let result = bounded_checkouts(&projects, move |_| {
+            let running = running.clone();
+            let maximum = maximum.clone();
+            async move {
+                let concurrent = running.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                maximum.fetch_max(concurrent, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                Some(json!({ "repo": "one", "branch": "main", "primary": true }))
+            }
+        }).await;
+        assert_eq!(result.as_object().unwrap().len(), projects.len());
+        assert!(peak.load(std::sync::atomic::Ordering::SeqCst) <= CHECKOUT_FANOUT);
+        assert!(peak.load(std::sync::atomic::Ordering::SeqCst) > 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn checkout_misses_share_one_cached_load() {
+        let root = std::env::temp_dir().join(format!("awui-checkout-one-{}-{}", std::process::id(), rand::random::<u64>()));
+        let id = awui_core::workspaces::workspace_id(&root);
+        let entry = std::sync::Arc::new(CheckoutEntry { root, id, entry: tokio::sync::Mutex::new(None), load: tokio::sync::Mutex::new(()) });
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let loading = entry.clone();
+        let counter = calls.clone();
+        let task = tokio::spawn(async move {
+            fresh_checkout(&loading, |_| async move {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Some(json!({ "repo": "one", "branch": "main", "primary": true }))
+            }).await.unwrap()
+        });
+        started_rx.await.unwrap();
+        let others = (0..4).map(|_| {
+            let entry = entry.clone();
+            tokio::spawn(async move { fresh_checkout(&entry, |_| async { panic!("a warm wait must not reread") }).await.unwrap() })
+        }).collect::<Vec<_>>();
+        release_tx.send(()).unwrap();
+        let expected = task.await.unwrap();
+        for result in others {
+            assert_eq!(result.await.unwrap(), expected);
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
 

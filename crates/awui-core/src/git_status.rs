@@ -11,8 +11,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Stdio;
-use tokio::process::Command;
 
 /// What one side of a file's status means, in the reference's own vocabulary.
 fn state_of(letter: char) -> Option<&'static str> {
@@ -143,19 +141,59 @@ pub fn parse_numstat(out: &str) -> HashMap<String, (u64, u64)> {
 }
 
 async fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("--no-optional-locks")
-        .args(args)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+    let args = args.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+    crate::git::run(Path::new("git"), root, &args, crate::git::Options::default())
         .await
-        .ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).to_string())
+        .ok()
+        .map(|output| crate::git::text(&output))
 }
 
+async fn status_reads(top: &Path, include_total: bool) -> [String; 5] {
+    let top = top.to_path_buf();
+    bounded_status_reads(include_total, move |args| {
+        let top = top.to_path_buf();
+        async move { git(&top, &args).await.unwrap_or_default() }
+    }).await
+}
+
+async fn bounded_status_reads<F, Fut>(include_total: bool, read: F) -> [String; 5]
+where
+    F: Fn(Vec<&'static str>) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = String> + Send + 'static,
+{
+    let commands = [
+        include_total.then_some(vec!["diff", "HEAD", "--numstat", "-z", "-M", "--no-ext-diff"]),
+        Some(vec!["diff", "--cached", "--numstat", "-z", "-M", "--no-ext-diff"]),
+        Some(vec!["diff", "--numstat", "-z", "-M", "--no-ext-diff"]),
+        Some(vec!["log", "-1", "--format=%h%x00%s%x00%an%x00%ct"]),
+        Some(vec!["rev-list", "--walk-reflogs", "--count", "refs/stash"]),
+    ];
+    let mut jobs: tokio::task::JoinSet<(usize, String)> = tokio::task::JoinSet::new();
+    let read = std::sync::Arc::new(read);
+    let mut next = commands.into_iter().enumerate();
+    let mut results: [String; 5] = std::array::from_fn(|_| String::new());
+    loop {
+        while jobs.len() < 4
+            && let Some((index, args)) = next.next()
+        {
+            let read = read.clone();
+            jobs.spawn(async move {
+                let output = match args {
+                    Some(args) => read(args).await,
+                    None => String::new(),
+                };
+                (index, output)
+            });
+        }
+        let Some(done) = jobs.join_next().await else { break };
+        if let Ok((index, output)) = done
+            && let Some(result) = results.get_mut(index)
+        {
+            *result = output;
+        }
+    }
+    results
+}
 /// The status of the repository holding `root`, or `None` outside one. The shape is the
 /// reference's: a client reads `counts` and each file's two sides.
 pub async fn status_of(root: &Path) -> Option<Value> {
@@ -166,18 +204,12 @@ pub async fn status_of(root: &Path) -> Option<Value> {
     }
     let top = Path::new(top).to_path_buf();
     let porcelain = parse_porcelain(&git(&top, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).await?);
-    let total = if porcelain.head.is_some() {
-        git(&top, &["diff", "HEAD", "--numstat", "-z", "-M", "--no-ext-diff"]).await.unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let cached = git(&top, &["diff", "--cached", "--numstat", "-z", "-M", "--no-ext-diff"]).await.unwrap_or_default();
-    let worktree = git(&top, &["diff", "--numstat", "-z", "-M", "--no-ext-diff"]).await.unwrap_or_default();
+    // HEAD and the working tree are read-only during these commands, so the
+    // numstat and metadata reads can overlap without changing their response.
+    let [total, cached, worktree, log, stashes] = status_reads(&top, porcelain.head.is_some()).await;
     let stats = parse_numstat(&total);
     let staged_stats = parse_numstat(&cached);
     let unstaged_stats = parse_numstat(&worktree);
-    let log = git(&top, &["log", "-1", "--format=%h%x00%s%x00%an%x00%ct"]).await.unwrap_or_default();
-    let stashes = git(&top, &["rev-list", "--walk-reflogs", "--count", "refs/stash"]).await.unwrap_or_default();
     let mut counts = json!({ "staged": 0, "changed": 0, "untracked": 0, "conflicts": 0 });
     let mut added = 0u64;
     let mut removed = 0u64;
@@ -317,5 +349,34 @@ mod tests {
         let renamed = parse_numstat("2\t2\t\0src/old.ts\0src/new.ts\0");
         assert_eq!(renamed.get("src/new.ts"), Some(&(2, 2)));
         assert_eq!(renamed.get("src/old.ts"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn status_reads_overlap_at_four_and_keep_their_named_slots() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = std::sync::Arc::new(AtomicUsize::new(0));
+        let maximum = std::sync::Arc::new(AtomicUsize::new(0));
+        let started = std::time::Instant::now();
+        let highest = maximum.clone();
+        let results = bounded_status_reads(true, move |args| {
+            let running = running.clone();
+            let maximum = highest.clone();
+            async move {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                maximum.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                running.fetch_sub(1, Ordering::SeqCst);
+                args[..2.min(args.len())].join(":")
+            }
+        }).await;
+        assert!(maximum.load(Ordering::SeqCst) <= 4);
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+        assert_eq!(results[0], "diff:HEAD");
+        assert_eq!(results[1], "diff:--cached");
+        assert_eq!(results[2], "diff:--numstat");
+        assert_eq!(results[3], "log:-1");
+        assert_eq!(results[4], "rev-list:--walk-reflogs");
+        let initial = bounded_status_reads(false, |_| async { unreachable!("an unborn HEAD has no total diff") }).await;
+        assert!(initial.iter().all(String::is_empty));
     }
 }
