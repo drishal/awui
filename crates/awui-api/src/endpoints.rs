@@ -86,6 +86,10 @@ pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks"
     pub fn rooms() -> Req { Req::get("/api/rooms") }
     pub fn room(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}", path_segment(room_id))) }
     pub fn room_message(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/messages", path_segment(room_id)), body) }
+    pub fn room_events(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}/events", path_segment(room_id))) }
+    pub fn room_stop(room_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/stop", path_segment(room_id)), &json!({})) }
+    pub fn room_answer(room_id: &str, request_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/requests/{}/answer", path_segment(room_id), path_segment(request_id)), body) }
+    pub fn room_cancel_queued(room_id: &str, turn_id: &str) -> Req { Req::delete(format!("/api/rooms/{}/queue/{}", path_segment(room_id), path_segment(turn_id))) }
 /// A parent's side chats, newest use first. Opening one is a separate, write-side operation.
 pub fn side_chats(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/side", path_segment(chat_id))) }
 

@@ -5,13 +5,52 @@
 use awui_view::dashboard::RoomSummary;
 use awui_view::session_groups::{BotProfile, ProjectSession, SessionsOverview};
 use awui_view::team::{BuildTeamInput, TeamModel, TeamRoutineInput, build_team};
-use rune::{Color, El, Transition, col, el, row, text};
-
+use rune::{Color, El, TextEdit, Transition, col, el, row, text};
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icon_button, icons};
 use crate::State;
 
 /// The Team sidebar replaces the inbox's session rows, not its project chrome.
+/// The room on screen. Its snapshot, event stream and sends share one id; a new room drops the old stream.
+#[derive(Default)]
+pub struct RoomUiState {
+    pub view: bool,
+    pub state: Option<awui_view::room_state::RoomState>,
+    pub draft: TextEdit,
+    pub open_consults: std::collections::HashSet<String>,
+    pub busy: Option<&'static str>,
+    pub error: Option<String>,
+    pub stream_failed: Option<String>,
+    pub members_open: bool,
+}
+
+/// A live room's responses. The generation belongs to State, so a late read cannot replace a newer room.
+pub enum RoomReply {
+    Snapshot { seq: u64, value: Result<serde_json::Value, String> },
+    Event { seq: u64, events: Vec<serde_json::Value> },
+    Failed { seq: u64, error: String },
+    Sent { seq: u64, value: Result<serde_json::Value, String> },
+    SentText { seq: u64 },
+}
+
+/// One SSE connection per open room, interrupted by dropping its client. The room fold is the only transcript.
+pub struct RoomStream {
+    pub stop: awui_client::Interrupter,
+    pub worker: Option<std::thread::JoinHandle<()>>,
+}
+
+
+impl Drop for RoomStream {
+    fn drop(&mut self) {
+        self.stop.clone().interrupt();
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
+/// The fixture follows the same `room_state` snapshot path as the live endpoint.
+pub fn room_snapshot(room: serde_json::Value) -> awui_view::room_state::RoomState {
+    awui_view::room_state::room_state_from_snapshot(&room, room["room"]["id"].as_str().unwrap_or_default())
+}
 #[derive(Default)]
 pub struct TeamState {
     pub sidebar: bool,
@@ -171,7 +210,7 @@ fn room_row(s: &State, room: &RoomSummary) -> El {
     let selected = s.team.active_room.as_deref() == Some(&room.id);
     let detail = format!("{} · {} bot{}", room.lead_name.as_deref().map(|name| format!("Lead: {name}")).unwrap_or_else(|| "No lead".into()), room.member_count, if room.member_count == 1.0 { "" } else { "s" });
     let mut line = col().key(format!("room-{}", room.id)).w_full().px(8.0).py(4.0).gap(2.0).radius(8.0).role("button").label(format!("Open room {}", room.name)).focusable(true).focus_fill(t.active()).no_focus_ring().hover(t.hover())
-        .on_press({ let id = room.id.clone(); move |s: &mut State| s.team.active_room = Some(id.clone()) });
+        .on_press({ let id = room.id.clone(); move |s: &mut State| crate::room_ui::open(s, &id) });
     if selected { line = line.fill(t.accent.alpha(0.12)); }
     let mut head = row().w_full().min_h(28.0).gap(8.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(ink)).child(text(room.name.clone()).font(theme::row_title()).color(if room.archived { t.muted } else { t.text }).truncate().grow(1.0).min_w(0.0));
     if room.pending_count > 0.0 { head = head.child(badge(t, room.pending_count as usize, t.warn)); }

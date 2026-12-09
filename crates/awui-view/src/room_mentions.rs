@@ -4,6 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+
+/// Rune's byte caret as the JavaScript UTF-16 index the mention matcher uses.
+pub fn caret_from_bytes(text: &str, caret: usize) -> usize { crate::strings::utf16_len(&text[..caret.min(text.len())]) }
 const HANDLE_CHARS: usize = 32;
 const MAX_MEMBERS: usize = 12;
 

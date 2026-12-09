@@ -59,7 +59,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         body = body.child(rail(s, &mut layer));
     }
     body = body.child(centre(s, &mut layer));
-    body = body.child(if s.file_open.is_some() {
+    body = body.child(if s.room_ui.view && s.room_ui.members_open { crate::room_ui::members_drawer(s) } else if s.file_open.is_some() {
         crate::code_ui::panel(s)
     } else if s.ctx_open {
         crate::context_ui::panel(s)
@@ -343,8 +343,8 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
         .min_w(0.0)
         .items_center()
         .child(tab_strip(s))
-        .child(chat_header(s))
-        .child(stage(s, layer))
+        .child(if s.room_ui.view { crate::room_ui::header(s) } else { chat_header(s) })
+        .child(if s.room_ui.view { crate::room_ui::body(s) } else { stage(s, layer) })
 }
 
 /// "Jump to latest" (`.jump`): a 32 px round button at the right, outside the chat column when there is room, floating 8 px
@@ -409,9 +409,24 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
     stage
 }
 
+/// A room names its own tab, with the rooms' mark instead of an unrelated session's tab.
+fn room_tabs(s: &State) -> El {
+    let t = &s.theme;
+    let name = s.room_ui.state.as_ref().map_or("Room", |room| room.room["name"].as_str().unwrap_or("Room"));
+    col().key("tab-strip-wrap").w_full().child(
+        row().key("tabs").h(TAB_H).child(
+            row().key("room-tab").w(220.0).h(TAB_H).pl(12.0).pr(10.0).gap(8.0).center_y().fill(t.bg)
+                .child(icon("room-tab-mark", icons::ROOMS, 13.0, t.accent))
+                .child(text(name.to_string()).font(theme::small()).color(t.text).truncate())
+                .child(el().grow(1.0))
+        )
+    ).child(el().w_full().h(1.0).fill(t.hairline()))
+}
+
 /// The open chats as tabs: the shown one takes the page's colour and an accent underline.
 fn tab_strip(s: &State) -> El {
     let t = &s.theme;
+    if s.room_ui.view { return room_tabs(s); }
     // The tabs are the open chats: a live screen names the server's sessions, the demo names
     // its own three. The first is the one on screen.
     let mut strip = row().key("tab-list").h(TAB_H).fill(t.surface);

@@ -114,7 +114,7 @@ pub struct Client {
 }
 
 /// Ends a client's calls in flight (`Client::interrupter`); the only way to stop a blocking call early.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Interrupter(ureq::Agent);
 
 impl Interrupter {
@@ -226,7 +226,60 @@ impl Client {
         let key = self.idempotency_key("POST", &format!("/api/rooms/{room_id}/messages"), &body)?;
         self.decode(self.execute_at_with_body(api::endpoints::room_message(room_id, &body)?, &self.inner.base, Some(&key), &body))
     }
+    /// Stop this room's turn and its queued work, on the person's explicit press.
+    pub fn room_stop(&self, room_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::room_stop(room_id)?, None)) }
+    pub fn room_cancel_queued(&self, room_id: &str, turn_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::room_cancel_queued(room_id, turn_id), None)) }
 
+    /// Answer a request a room's bot raised; no answer is inferred from a transcript.
+    pub fn room_answer(&self, room_id: &str, request_id: &str, answer: Value) -> Result<Value, ClientError> {
+        let body = serde_json::json!({"answer": answer});
+        self.decode(self.execute(api::endpoints::room_answer(room_id, request_id, &body)?, None))
+    }
+
+    /// One reconnecting stream of the room's portable events, never a harness's private wire.
+    pub fn room_events(&self, room_id: &str) -> Result<RoomEvents, ClientError> {
+        let config = self.stream_config();
+        let mut request = self.inner.agent.get(format!("{}/api/rooms/{}/events", config.base, api::path_segment(room_id))).header("Accept", "text/event-stream");
+        if let Some(header) = config.header { request = request.header(&header.name, &header.value); }
+        let response = request.call().map_err(|error| ClientError::Transport(error.to_string()))?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) { let bytes = awui_api::read_bounded(response.into_body().into_reader(), awui_api::MAX_BODY_BYTES)?; return Err(awui_api::server_error(status, &bytes)); }
+        Ok(RoomEvents { reader: response.into_body().into_reader(), parser: api::FrameParser::new(), done: false })
+    }
+}
+
+/// A bounded room SSE body. Every frame parses through the shared SSE parser; a JSON event stays protocol data.
+pub struct RoomEvents {
+    reader: ureq::BodyReader<'static>,
+    parser: api::FrameParser,
+    done: bool,
+}
+
+impl RoomEvents {
+    /// `Ok(None)` is a blocking-read timeout, not a closed room.
+    pub fn next_event(&mut self) -> Result<Option<Value>, ClientError> {
+        loop {
+            if let api::ParseOutcome::Frame(frame) = self.parser.next()? {
+                if frame.event == "heartbeat" { self.done = false; continue; }
+                let event: Value = serde_json::from_str(&frame.data).map_err(|error| ClientError::Decode(format!("room SSE JSON: {error}")))?;
+                if event.get("type").and_then(Value::as_str) == Some("disposed") { self.done = true; }
+                return Ok(Some(event));
+            }
+            if self.done { return Ok(None); }
+            let mut chunk = [0_u8; 64 * 1024];
+            match std::io::Read::read(&mut self.reader, &mut chunk) {
+                Ok(0) => return Err(ClientError::Transport("room stream ended".into())),
+                Ok(count) => self.parser.push(&chunk[..count])?,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(None),
+                Err(error) => return Err(ClientError::Transport(error.to_string())),
+            }
+        }
+    }
+}
+
+impl Client {
+    /// Read the parent's side-chat metadata without starting or resuming any child.
     /// Read the parent's side-chat metadata without starting or resuming any child.
     pub fn side_chats(&self, chat_id: &str) -> Result<Vec<SideChat>, ClientError> {
         let response: api::SideChats = self.decode(self.execute(api::endpoints::side_chats(chat_id), None))?;

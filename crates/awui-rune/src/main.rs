@@ -14,6 +14,7 @@ mod palette_ui;
 mod controls;
 mod find_ui;
 mod team_ui;
+mod room_ui;
 mod rename_ui;
 mod compare_ui;
 mod race_ui;
@@ -309,6 +310,7 @@ struct State {
     perm_options: Vec<(String, String, String)>,
     levels: Vec<String>,
     /// The frame overlay is visible.
+
     overlay: bool,
     /// Reduced motion, toggled with F11 (the system setting is ORed in).
     reduced: bool,
@@ -321,6 +323,10 @@ struct State {
     /// Team sidebar data and its single background refresh.
     team: team_ui::TeamState,
     team_rx: Option<std::sync::mpsc::Receiver<Result<team_ui::TeamRead, String>>>,
+    room_ui: team_ui::RoomUiState,
+    room_rx: Option<std::sync::mpsc::Receiver<team_ui::RoomReply>>,
+    room_stream: Option<team_ui::RoomStream>,
+    room_seq: u64,
 }
 
 /// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
@@ -474,6 +480,10 @@ impl State {
             scale_hint: 1.0,
             team: team_ui::TeamState::default(),
             team_rx: None,
+            room_ui: team_ui::RoomUiState::default(),
+            room_rx: None,
+            room_stream: None,
+            room_seq: 0,
         }
     }
 }
@@ -1644,11 +1654,83 @@ impl State {
     }
 }
 
+impl State {
+    fn room_id(&self) -> String { self.room_ui.state.as_ref().map(|room| room.room_id.clone()).or_else(|| self.team.active_room.clone()).unwrap_or_default() }
+
+    fn room_send(&mut self) {
+        if self.room_ui.busy.is_some() { return; }
+        let text = self.room_ui.draft.text.trim().to_string();
+        if text.is_empty() { return; }
+        let members = self.room_ui.state.as_ref().map(|room| room.room["members"].as_array().into_iter().flatten().filter_map(|m| serde_json::from_value(m.clone()).ok()).collect::<Vec<awui_view::room_mentions::RoomMember>>()).unwrap_or_default();
+        let resolved = awui_view::room_mentions::resolve_mentions(&text, &members);
+        if !resolved.unknown.is_empty() { self.room_ui.error = Some(format!("No member named @{}; that word will not address anyone.", resolved.unknown[0])); return; }
+        if self.room_ui.state.as_ref().is_some_and(|room| room.room["archived"].as_bool() == Some(true)) { self.room_ui.error = Some("This room is archived. Unarchive it to send messages.".into()); return; }
+        if resolved.ids.is_empty() && self.room_ui.state.as_ref().is_some_and(|room| room.room["leadMemberId"].is_null()) { self.room_ui.error = Some("This room has no lead. Pick one in Members before sending.".into()); return; }
+        if self.room_ui.state.as_ref().is_some_and(|room| room.room["budgets"]["maxDirectResponders"].as_u64().is_some_and(|limit| resolved.ids.len() as u64 > limit)) { self.room_ui.error = Some("Address fewer bots in one message.".into()); return; }
+        if self.base.is_none() { self.room_ui.draft.text.clear(); return; }
+        let id = self.room_id();
+        let Some(base) = self.base.clone() else { return };
+        self.room_ui.busy = Some("send");
+        let seq = self.room_seq;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.room_rx = Some(rx);
+        std::thread::spawn(move || {
+            let value = awui_client::Client::new(&base).and_then(|client| client.room_message(&id, &text, &resolved.ids)).map_err(|e| e.to_string());
+            let accepted = value.is_ok();
+            let _ = tx.send(team_ui::RoomReply::Sent { seq, value });
+            if accepted { let _ = tx.send(team_ui::RoomReply::SentText { seq }); }
+        });
+    }
+
+    fn room_mention(&mut self, handle: &str) {
+        let caret = crate::room_ui::caret_from_bytes_for(self);
+        let Some(range) = awui_view::room_mentions::mention_range(&self.room_ui.draft.text, caret) else { return };
+        let next = awui_view::room_mentions::insert_mention(&self.room_ui.draft.text, &range, handle);
+        // TextEdit's caret is a byte index; a UTF-16 caret would land mid-codepoint in non-ASCII drafts.
+        self.room_ui.draft.replace_text(next.text);
+    }
+
+    fn room_answer(&mut self, request: String, approved: serde_json::Value) {
+        let Some(base) = self.base.clone() else { return };
+        let approve = approved.as_str() == Some("approve");
+        let kind = self.room_ui.state.as_ref().and_then(|room| room.pending.iter().find(|pending| pending["id"].as_str() == Some(request.as_str()))).map(|pending| pending["request"]["kind"].as_str().unwrap_or("select"));
+        let answer = if kind == Some("confirm") { serde_json::json!({"kind":"confirm","confirmed":approve}) } else { serde_json::json!({"kind":"select","value":if approve { "Approve" } else { "Deny" } }) };
+        let id = self.room_id();
+        self.room_ui.busy = Some("answer");
+        let seq = self.room_seq;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.room_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = awui_client::Client::new(&base).and_then(|client| client.room_answer(&id, &request, answer)).map_err(|e| e.to_string());
+            let _ = tx.send(team_ui::RoomReply::Sent { seq, value: result });
+        });
+    }
+
+    fn room_stop(&mut self, _queue: Option<String>) {
+        let (Some(base), Some(_)) = (self.base.clone(), self.room_ui.state.clone()) else { return };
+        let id = self.room_id();
+        self.room_ui.busy = Some("stop");
+        let seq = self.room_seq;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.room_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = if let Some(turn) = _queue { awui_client::Client::new(&base).and_then(|client| client.room_cancel_queued(&id, &turn)).map_err(|e| e.to_string()) } else { awui_client::Client::new(&base).and_then(|client| client.room_stop(&id)).map_err(|e| e.to_string()) };
+            let _ = tx.send(team_ui::RoomReply::Sent { seq, value: result });
+        });
+    }
+}
+
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let dt = (t - s.now).max(0.0).min(0.25);
     s.now = t;
     s.scale_hint = tx.scale();
     let mut changed = false;
+    let mut room_replies = Vec::new();
+    if let Some(rx) = &s.room_rx {
+        while let Ok(reply) = rx.try_recv() { room_replies.push(reply); }
+        if s.room_ui.busy.is_some() || room_replies.is_empty() { tx.wake_after(Duration::from_millis(16)); }
+    }
+    for reply in room_replies { changed |= crate::room_ui::apply(s, reply); }
     if s.tray_acts.is_none() && DESKTOP.load(Ordering::Relaxed) {
         s.tray_acts = desktop::TRAY_ACTS.lock().ok().and_then(|mut slot| slot.take());
     }
@@ -2292,6 +2374,8 @@ fn main() {
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("team", |s| { crate::team_ui::open_sidebar(s); }),
             ("rooms", |s| { crate::team_ui::open_sidebar(s); s.team.rooms_open = true; }),
+            ("room", |s| { crate::room_ui::open(s, "release"); }),
+            ("room-mentions", |s| { crate::room_ui::open(s, "release"); s.room_ui.draft = rune::TextEdit::new("Ask @sc"); s.room_ui.draft.focused = true; }),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),
