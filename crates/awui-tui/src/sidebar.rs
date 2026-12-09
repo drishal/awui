@@ -71,25 +71,35 @@ mod navigation_tests {
 }
 
 /// One shared row per terminal line. Mouse targets use this same list.
-pub enum SessionLine { New, Row(usize) }
+/// Rows share this list with mouse targets. Header and footer chrome is excluded.
 
 const HEADER: u16 = 6;
 const FOOTER: u16 = 2;
+pub struct DrawnRow<'a> { pub index: Option<usize>, pub row: &'a SidebarRow, pub idle: bool }
 
-pub fn lines(app: &App) -> Vec<SessionLine> {
-    [SessionLine::New].into_iter().chain((0..app.rows.len()).map(SessionLine::Row)).collect()
+/// Group chrome is drawable but not a second selectable session. Model indices stay stable.
+pub fn drawn_rows(app: &App) -> Vec<DrawnRow<'_>> {
+    let mut entries = Vec::new();
+    for (index, row) in app.rows.iter().enumerate() {
+        if matches!(row, SidebarRow::Project { current: true, .. } if app.rows.iter().take(index).all(|previous| !matches!(previous, SidebarRow::Project { .. }))) { continue; }
+        if !entries.iter().any(|entry: &DrawnRow<'_>| entry.idle) && matches!(row, SidebarRow::Session { .. }) {
+            entries.push(DrawnRow { index: None, row, idle: true });
+        }
+        entries.push(DrawnRow { index: Some(index), row, idle: false });
+    }
+    entries
 }
 
-pub fn row_before(lines: &[SessionLine], selected: usize) -> usize {
-    lines.iter().take_while(|line| !matches!(line, SessionLine::Row(index) if *index == selected)).count()
+pub fn row_height_before(app: &App, selected: usize) -> usize {
+    drawn_rows(app).into_iter().take_while(|entry| entry.index.is_some_and(|index| index < selected) || entry.idle).map(|entry| if entry.row.session().is_some() && !entry.idle { 2 } else { 1 }).sum::<usize>()
 }
 
 pub fn mouse_row(app: &App, scroll: u16, row: u16) -> Option<usize> {
-    let row = row.saturating_sub(HEADER) as usize;
-    let mut target = scroll as usize + row;
-    for line in lines(app) {
-        let height = match line { SessionLine::Row(index) if matches!(app.rows.get(index), Some(SidebarRow::Session { .. })) => 2, _ => 1 };
-        if target < height { if let SessionLine::Row(index) = line { return Some(index); } else { return None; } }
+    if row < HEADER { return None; }
+    let mut target = scroll as usize + (row - HEADER) as usize;
+    for entry in drawn_rows(app) {
+        let height = if entry.row.session().is_some() && !entry.idle { 2 } else { 1 };
+        if target < height { return entry.index; }
         target -= height;
     }
     None
@@ -111,8 +121,23 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
     let list = Rect::new(inner.x, inner.y + HEADER, inner.width, inner.height.saturating_sub(HEADER + FOOTER));
     let mut y = list.y;
     let mut skipped = app.sidebar_scroll;
-    for (index, row) in app.rows.iter().enumerate() {
-        let selected = index == app.selected;
+    for entry in drawn_rows(app) {
+        let selected = entry.index == Some(app.selected);
+        let index = entry.index.unwrap_or(app.rows.len());
+        let row = entry.row;
+        if entry.idle {
+            if skipped > 0 { skipped = skipped.saturating_sub(1); continue; }
+            if y >= list.bottom() { break; }
+            let settled = app.rows.iter().filter(|row| matches!(row, SidebarRow::Session { s, .. } if s.status.as_ref().is_some_and(|status| status.is_settled()))).count();
+            if settled > 0 {
+                frame.render_widget(crate::view::line(&app.theme, &[span(&format!("✓ Done {settled} ›"), Role::Muted)]), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
+                y += 1;
+            }
+            let idle = app.overview.sessions.len().saturating_sub(settled);
+            frame.render_widget(crate::view::line(&app.theme, &[span(&format!("• Idle {idle} ⌄"), Role::Muted)]), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
+            y += 1;
+            continue;
+        }
         match row {
             SidebarRow::Section { id, label, count } => {
                 if selected && skipped == 0 { paint_row(frame, &app.theme, Rect::new(list.x, y, list.width, 1), false); }
@@ -124,13 +149,13 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
                 frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&text, role)])), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
                 y += 1;
             }
-            SidebarRow::Project { workspace, current, .. } => {
+            SidebarRow::Project { workspace, .. } => {
                 if skipped > 0 { skipped = skipped.saturating_sub(1); continue; }
                 if y >= list.bottom() { break; }
-                let open = crate::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, *current);
-                let label = format!("{} {} {}", if open { "⌄" } else { "›" }, workspace.name, app.rows.iter().filter(|row| row.session().is_some_and(|s| s.workspace_id == workspace.id)).count());
-                let mut line = crate::view::line(&app.theme, &[span(&clip(&label, list.width.saturating_sub(2) as usize), Role::Muted)]);
-                if selected { line = line.style(Style::default().add_modifier(Modifier::BOLD)); }
+                let open = crate::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, false);
+                let branch = app.overview.checkouts.get(&workspace.id).and_then(|checkout| checkout.get("branch")).and_then(serde_json::Value::as_str).unwrap_or("");
+                let label = format!("{} {}{}", if open { "⌄" } else { "›" }, workspace.name, if branch.is_empty() { "" } else { " · " });
+                let line = crate::view::line(&app.theme, &[span(&format!("{label}{branch}"), Role::Muted)]);
                 frame.render_widget(line, Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
                 y += 1;
             }
@@ -221,7 +246,7 @@ mod tests {
             "workspaces":[{"id":"p","path":"/p","name":"Project"}],
             "checkouts":{"p":{"repo":"/p","branch":"feature"}},
             "sessions":[
-                {"id":"open","harnessId":"fake","title":"Open chat","workspaceId":"p","updatedAt":"2026-12-05T00:00:00Z"},
+                {"id":"open","harnessId":"fake","title":"Open chat","workspaceId":"p","status":"idle","updatedAt":"2026-12-05T00:00:00Z"},
                 {"id":"ask","harnessId":"fake","title":"Waiting chat","workspaceId":"p","asking":true},
                 {"id":"run","harnessId":"fake","title":"Running chat","workspaceId":"p","status":"running"}
             ]
@@ -237,6 +262,7 @@ mod tests {
         assert!(screen.contains("Sessions 3"));
         assert!(screen.contains("P Project · feature"));
         assert!(screen.contains("Usage"));
+        assert!(screen.contains("Idle 1") || screen.contains("Done"), "{screen}");
         let buffer = terminal.backend().buffer();
         let open_y = (0..buffer.area.height).find(|y| (0..buffer.area.width).map(|x| buffer.cell((x, *y)).map(|cell| cell.symbol()).unwrap_or("")).collect::<String>().contains("Open chat")).expect("open row");
         assert_eq!(buffer.cell((5, open_y)).expect("cell").style().bg, app.theme.accent_wash);
@@ -247,6 +273,15 @@ mod tests {
         let running_y = (0..buffer.area.height).find(|y| (0..buffer.area.width).map(|x| buffer.cell((x, *y)).map(|cell| cell.symbol()).unwrap_or("")).collect::<String>().contains("Running chat")).expect("running row");
         assert_eq!(buffer.cell((1, running_y)).expect("spinner").symbol(), "⠋");
         assert_eq!(buffer.cell((1, running_y)).expect("spinner").style().fg, app.theme.accent);
-        assert!(mouse_row(&app, 0, 6).is_none());
+        assert!(mouse_row(&app, 0, 5).is_none());
+        let entries = drawn_rows(&app);
+        let first_session = entries.iter().find_map(|entry| entry.index.filter(|_| entry.row.session().is_some())).expect("session row");
+        let y = 6 + row_height_before(&app, first_session) as u16;
+        assert_eq!(mouse_row(&app, 0, 6), entries.first().and_then(|entry| entry.index));
+        assert_eq!(mouse_row(&app, 0, y), Some(first_session));
+        assert_eq!(mouse_row(&app, 0, y + 1), Some(first_session));
+        let next_session = entries.iter().filter_map(|entry| entry.index.filter(|_| entry.row.session().is_some())).nth(1);
+        assert_eq!(row_height_before(&app, first_session + 1), entries.iter().take_while(|entry| entry.index != Some(first_session + 1)).map(|entry| if entry.row.session().is_some() && !entry.idle { 2 } else { 1 }).sum::<usize>());
+        assert_eq!(mouse_row(&app, row_height_before(&app, first_session + usize::from(next_session.is_some())) as u16, y), next_session);
     }
 }

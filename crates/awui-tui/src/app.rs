@@ -408,7 +408,7 @@ impl App {
     }
 
     fn process_scroll(&mut self) {
-        let rendered_height = crate::view::row_before(&crate::view::session_lines(self), self.selected) as u16;
+        let rendered_height = crate::sidebar::row_height_before(self, self.selected) as u16;
         let (_, _, visible) = self.viewport;
         self.sidebar_scroll = rendered_height.saturating_add(1).saturating_sub(visible);
         if self.selected == 0 { self.sidebar_scroll = 0; }

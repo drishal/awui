@@ -67,8 +67,9 @@ pub fn draw(app: &crate::app::App, lines: &[Visible], area: ratatui::layout::Rec
 }
 
 /// Whether a mouse click is on the scrollbar column (one left of the border).
+/// Whether a click is on the borderless gutter's final column, and in its rows.
 pub fn hit(area: ratatui::layout::Rect, column: u16, row: u16) -> bool {
-    column == area.x + area.width.saturating_sub(2) && row >= area.y && row < area.bottom()
+    area.width > 0 && area.height > 0 && column == area.right() - 1 && row >= area.y && row < area.bottom()
 }
 
 /// A click jumps on the same scale as the visible gutter and stops following output.
@@ -78,6 +79,26 @@ pub fn jump(app: &mut crate::app::App, area: ratatui::layout::Rect, row: u16) {
     let content = app.transcript(width).len();
     app.follow = false;
     app.scroll = row_to_scroll(row.saturating_sub(area.y) as usize, height, content, height);
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    #[test]
+    fn gutter_hit_and_jump_share_the_borderless_content_rectangle() {
+        let area = crate::view::areas_for(160, 48, true, true).content();
+        assert!(crate::minimap::hit(area, area.right() - 1, area.y));
+        assert!(!crate::minimap::hit(area, area.right() - 2, area.y));
+        assert!(!crate::minimap::hit(area, area.right() - 1, area.y - 1));
+        assert!(!crate::minimap::hit(area, area.right() - 1, area.bottom()));
+        assert!(!crate::minimap::hit(ratatui::layout::Rect::new(0, 0, 0, 0), 0, 0));
+        assert!(!crate::minimap::hit(ratatui::layout::Rect::new(0, 0, 0, 1), 0, 0));
+        assert!(!crate::minimap::hit(ratatui::layout::Rect::new(0, 0, 1, 0), 0, 0));
+        assert!(!crate::minimap::hit(ratatui::layout::Rect::new(1, 1, 1, 1), 0, 0));
+        let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
+        crate::minimap::jump(&mut app, area, area.bottom());
+        assert!(!app.follow);
+        assert!(app.scroll <= app.transcript(area.width as usize - 2).len().saturating_sub(area.height as usize) as u16);
+    }
 }
 
 #[cfg(test)]

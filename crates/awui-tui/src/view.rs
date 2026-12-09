@@ -4,31 +4,40 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, Padding, Paragraph, Wrap};
 use crate::app::App;
-use crate::config::status;
+
 use crate::text::{Cell, bold, clip, span, style, width as text_width};
 use crate::theme::{Role, Theme};
 use crate::transcript::request_rows;
 
-pub use crate::sidebar::{lines as session_lines, mouse_row, row_before};
+pub use crate::sidebar::mouse_row;
 #[derive(Clone, Copy)]
 pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub composer: Rect }
+impl Areas {
+    pub fn content(self) -> Rect { crate::frame::content(Rect::new(self.chat.x, self.chat.y + 3, self.chat.width, self.chat.height.saturating_sub(3))) }
+    pub fn sidebar_overlay(self, width: u16) -> bool { width < crate::frame::CONTENT_WIDTH }
+}
 
 #[allow(dead_code)]
 pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, false) }
 
 pub fn areas_for(width: u16, height: u16, show_sidebar: bool, show_tabs: bool) -> Areas {
-    let sidebar_width = if show_sidebar && width >= 100 { width.clamp(28, 32) } else if show_sidebar { width.min(28) } else { 0 };
-    let columns = Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(1)]).split(Rect::new(0, 0, width, height));
+    let side = crate::frame::sidebar(Rect::new(0, 0, width, height), show_sidebar);
+    let chat_x = if width < crate::frame::CONTENT_WIDTH { 0 } else { side.width };
+    let chat_width = width.saturating_sub(chat_x);
     let chat_height = height.saturating_sub(if show_tabs { 10 } else { 9 });
-    let composer_height = height.saturating_sub(chat_height + 1).clamp(3, 7);
+    let composer_height = height.saturating_sub(chat_height + 1).clamp(3, 5);
     let rows = Layout::vertical([Constraint::Min(2), Constraint::Length(composer_height), Constraint::Length(1)]);
-    let chat_rows = rows.split(columns[1]);
-    Areas { sidebar: columns[0], chat: chat_rows[0], composer: chat_rows[1] }
+    let chat_rows = rows.split(Rect::new(chat_x, 0, chat_width, height));
+    Areas { sidebar: side, chat: chat_rows[0], composer: chat_rows[1] }
 }
+/// Reveal a narrow-screen navigator without changing the existing sidebar toggle keys.
+pub fn open_navigator(app: &mut App, areas: Areas) { if areas.chat.x == 0 && !app.sidebar_visible { app.sidebar_visible = true; } }
+
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    // Small screens start with content available; C-x b opens the navigator as an overlay.
     let areas = areas_for(frame.area().width, frame.area().height, app.sidebar_visible, !app.tabs.tabs.is_empty());
     if app.pane.is_some() {
         crate::panes::draw(frame, app, areas.chat);
@@ -39,9 +48,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         if !app.notice.is_empty() { frame.render_widget(Paragraph::new(clip(&app.notice, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, crate::theme::Role::Warn, false)), Rect::new(areas.chat.x + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1)); }
         return;
     }
-    if let Some(background) = app.theme.background { frame.render_widget(Block::default().style(Style::default().bg(background)), frame.area()); }
+    crate::frame::fill(frame, frame.area(), app.theme.background);
+    if app.sidebar_visible && frame.area().width < crate::frame::CONTENT_WIDTH { crate::frame::overlay(frame, areas.sidebar, app.theme.surface); }
     if app.sidebar_visible { crate::sidebar::draw(frame, app, areas.sidebar, crate::app::now_ms()); }
-    let inner = Rect::new(areas.chat.x, areas.chat.y + 3, areas.chat.width, areas.chat.height.saturating_sub(3));
+    let inner = areas.content();
     app.viewport = (inner.width.saturating_sub(2) as usize, inner.height, areas.sidebar.height.saturating_sub(8));
     app.ensure_process_visible();
     crate::header::draw(frame, app, Rect::new(areas.chat.x, areas.chat.y, areas.chat.width, 3));
@@ -73,8 +83,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     composer(frame, app, areas.composer);
     help(frame, app, areas);
-    let note = if app.notice.is_empty() { status(app.session.as_ref()) } else { app.notice.clone() };
-    frame.render_widget(Paragraph::new(Line::from(Span::styled(clip(&note, areas.chat.width.saturating_sub(2) as usize), style(&app.theme, Role::Muted, false)))), Rect::new(areas.sidebar.width + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1));
+    if !app.notice.is_empty() {
+        let note = clip(&app.notice, areas.chat.width.saturating_sub(2) as usize);
+        frame.render_widget(Paragraph::new(Line::from(Span::styled(note, style(&app.theme, Role::Warn, false)))), Rect::new(areas.chat.x + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1));
+    }
 }
 
 
@@ -83,14 +95,15 @@ fn request(frame: &mut Frame, app: &App, areas: Areas) {
     let rows = request_rows(request, areas.chat.width.saturating_sub(4) as usize);
     let height = (rows.len() as u16 + 2).min(areas.chat.height.saturating_sub(1)).max(3);
     let area = Rect::new(areas.chat.x + 1, areas.chat.y + areas.chat.height.saturating_sub(height + 1), areas.chat.width.saturating_sub(2), height);
-    frame.render_widget(Clear, area);
-    let mut block = pane("Request · answer", &app.theme, true);
+    frame.render_widget(Block::default().style(Style::default().bg(app.theme.surface.unwrap_or(ratatui::style::Color::Reset))), area);
+    let mut block = crate::header::surface(&app.theme, true).title("Request · answer");
     if let Some(color) = app.theme.warn { block = block.border_style(Style::default().fg(color)); }
-    if let Some(color) = app.theme.surface { block = block.style(Style::default().bg(color)); }
     frame.render_widget(Paragraph::new(rows.into_iter().map(|cells| line(&app.theme, &cells)).collect::<Vec<_>>()).block(block).wrap(Wrap { trim: false }), area);
 }
 
 fn composer(frame: &mut Frame, app: &App, area: Rect) {
+    let area = crate::frame::content(area);
+    crate::frame::card(frame, area, app.theme.surface, app.theme.hairline, app.focus == crate::input::Focus::Composer);
     crate::composer::draw(frame, app, area);
 }
 
@@ -104,7 +117,6 @@ fn picker(frame: &mut Frame, app: &App, areas: Areas) {
     let area = Rect { x: available.x + available.width.saturating_sub(width) / 2, y: available.y + available.height.saturating_sub(height) / 2, width, height };
     let block = pane(picker.kind.title(), &app.theme, true);
     let inner = block.inner(area);
-    frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     let (visible, start) = picker.page(inner.height.saturating_sub(1) as usize);
     let mut rows = Vec::new();
@@ -130,7 +142,6 @@ fn palette_popup(frame: &mut Frame, app: &App, areas: Areas) {
     let area = Rect { x: available.x + available.width.saturating_sub(width) / 2, y: available.y + 1, width, height };
     let inner = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
     let block = pane(&palette.title, &app.theme, true);
-    frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     let mut lines = vec![Line::from(vec![Span::styled("> ", style(&app.theme, Role::Accent, true)), Span::styled(palette.query.clone(), style(&app.theme, Role::Text, false))])];
     let (visible, _) = palette.page(inner.height.saturating_sub(3) as usize);
@@ -156,7 +167,6 @@ fn find_popup(frame: &mut Frame, app: &App, areas: Areas) {
     let height = (find.matches.len().min(8) as u16 + 5).min(available.height);
     let area = Rect { x: available.x + available.width.saturating_sub(width) / 2, y: available.y + 1, width, height };
     let inner = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
-    frame.render_widget(Clear, area);
     frame.render_widget(pane("Find in chat", &app.theme, true), area);
     let mut lines = vec![line(&app.theme, &[span(&format!("⌕ {}", find.query), Role::Accent)]), line(&app.theme, &[span(&format!("{} matches", find.matches.len()), Role::Muted)])];
     let (range, _) = find.page(inner.height.saturating_sub(3) as usize);
@@ -180,7 +190,6 @@ fn leader_popup(frame: &mut Frame, app: &App, areas: Areas) {
     let height = (rows + 4).min(areas.chat.height);
     let area = Rect { x: areas.chat.x + areas.chat.width.saturating_sub(width) / 2, y: areas.chat.y + areas.chat.height.saturating_sub(height) / 2, width, height };
     let inner = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
-    frame.render_widget(Clear, area);
     frame.render_widget(pane("C-x · which key · Esc cancel", &app.theme, true), area);
     let columns = 3usize;
     let cell = inner.width as usize / columns;
@@ -204,7 +213,6 @@ fn help(frame: &mut Frame, app: &App, areas: Areas) {
     let area = Rect { x: areas.chat.x + areas.chat.width.saturating_sub(width) / 2, y: areas.chat.y + areas.chat.height.saturating_sub(height) / 2, width, height };
     let block = pane("Help · every key · ? or Esc to close", &app.theme, true);
     let inner = block.inner(area);
-    frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     let longest = rows.iter().map(|binding| text_width(crate::input::display_key(binding.key))).max().unwrap_or(0);
     let lines = rows.into_iter().skip((app.help_scroll.min((crate::input::bindings().len().saturating_sub(inner.height as usize)) as u16)) as usize).map(|binding| {
@@ -216,9 +224,7 @@ fn help(frame: &mut Frame, app: &App, areas: Areas) {
     frame.render_widget(Paragraph::new("? / Esc close"), Rect { y: area.y + area.height.saturating_sub(1), ..inner });
 }
 fn pane<'a>(title: &'a str, theme: &Theme, focused: bool) -> Block<'a> {
-    let mut block = Block::bordered().title(title).border_style(style(theme, if focused { Role::Accent } else { Role::Muted }, false));
-    if let Some(surface) = theme.background { block = block.style(Style::default().bg(surface)); }
-    block
+    crate::header::surface(theme, focused).title(title)
 }
 
 pub fn line(theme: &Theme, cells: &[Cell]) -> Line<'static> {

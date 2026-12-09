@@ -24,6 +24,13 @@ fn label(tab: &awui_view::tabs::Tab) -> String {
 use ratatui::layout::Rect;
 pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::layout::Rect) {
     crate::header::fill(frame, area, app.theme.background);
+    if area.x > 0 && frame.area().width < crate::frame::CONTENT_WIDTH {
+        if let Some(tab) = app.tabs.tabs.get(app.tabs.active.max(0) as usize) {
+            let title = format!("‹ {} ›", if tab.title.is_empty() { "New chat" } else { &tab.title });
+            frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&title, area.width.saturating_sub(2) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Accent, false)), Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1));
+        }
+        return;
+    }
     for (index, tab) in app.tabs.tabs.iter().enumerate() {
         let (start, end) = span_at(&app.tabs, index);
         let available = end.saturating_sub(start);
@@ -39,8 +46,15 @@ pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::la
         let role = if matches!(status, "running" | "starting" | "stopping" | "compacting") { crate::theme::Role::Accent } else { crate::theme::Role::Ok };
         if width >= 2 { frame.render_widget(ratatui::widgets::Paragraph::new("●").style(crate::text::style(&app.theme, role, false)), Rect::new(x + 1, area.y, 1, 1)); }
         if width >= 6 { frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&label(tab), width.saturating_sub(4) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Text, false)), Rect::new(x + 3, area.y, width.saturating_sub(4), 1)); }
-        // A bottom rule occupies this cell row in a terminal; it never moves the transcript another row.
-        if active { frame.render_widget(ratatui::widgets::Paragraph::new("▁").style(crate::text::style(&app.theme, crate::theme::Role::Accent, false)), Rect::new(face.right().saturating_sub(1), face.y, 1, 1)); }
+        if active && width >= 6 {
+            // Keep labels and close glyphs: only an owning blank cell becomes the underline.
+            for column in 0..width {
+                let cell_x = x + column;
+                if frame.buffer_mut().cell((cell_x, area.y)).is_some_and(|cell| cell.symbol() == " ") {
+                    if let Some(cell) = frame.buffer_mut().cell_mut((cell_x, area.y)) { cell.set_symbol("▁").set_style(crate::text::style(&app.theme, crate::theme::Role::Accent, false)); }
+                }
+            }
+        }
     }
     let end = span_at(&app.tabs, app.tabs.tabs.len()).0;
     if end + 3 < area.width { frame.render_widget(ratatui::widgets::Paragraph::new("+").style(crate::text::style(&app.theme, crate::theme::Role::Muted, false)), Rect::new(area.x + end + 3, area.y, 1, 1)); }

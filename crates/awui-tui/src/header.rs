@@ -19,21 +19,20 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
     let project = value.and_then(|value| value.pointer("/workspace/name")).and_then(serde_json::Value::as_str).map(str::to_owned).or_else(|| app.overview.workspaces.iter().find(|workspace| workspace.id == workspace_id).map(|workspace| workspace.name.clone())).unwrap_or_default();
     let harness = value.and_then(|value| value.get("harnessId")).and_then(serde_json::Value::as_str).unwrap_or("");
     let status = value.and_then(|value| value.get("status")).and_then(serde_json::Value::as_str).unwrap_or("idle");
-    let (mark, word, role) = match status {
+    let asking = value.and_then(|value| value.get("pending")).and_then(serde_json::Value::as_array).is_some_and(|pending| !pending.is_empty());
+    let (mark, word, _role) = if asking { ("●", "Asking", Role::Warn) } else { match status {
         "running" | "starting" | "stopping" | "compacting" => ("⠿", "Working", Role::Accent),
         "error" => ("●", "Failed", Role::Danger),
-        _ if app.folded.as_ref().is_some_and(|folded| !folded.requests.is_empty()) => ("●", "Asking", Role::Warn),
         _ => ("●", "Idle", Role::Ok),
-    };
+    } };
     let tools = "▤ >_ ⎇ ⌕ ◫";
     let tools_width = width(tools) as u16;
     let detail_width = area.width.saturating_sub(tools_width + 3);
     let left = format!("{} / {}  {} {}  {}", project, title, mark, word, harness);
-    let role_color = app.theme.colour(role);
-    let details = Paragraph::new(clip(&left, detail_width.saturating_sub(1) as usize)).style(Style::default().fg(role_color.unwrap_or(Color::Reset)));
+    let details = Paragraph::new(clip(&left, detail_width.saturating_sub(1) as usize)).style(Style::default().fg(app.theme.text.unwrap_or(Color::Reset)));
     frame.render_widget(details, Rect::new(area.x + 1, area.y + 1, detail_width, 1));
     frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(tools, Role::Muted)])), Rect::new(area.right().saturating_sub(tools_width + 1), area.y + 1, tools_width, 1));
-    frame.render_widget(Paragraph::new("─".repeat(area.width as usize)).style(Style::default().fg(app.theme.hairline.unwrap_or(Color::Reset))), Rect::new(area.x, area.y + 2, area.width, 1));
+    crate::frame::hairline(frame, Rect::new(area.x, area.y + 2, area.width, 1), app.theme.hairline);
 }
 
 /// Popup and full-pane surfaces share the same client-owned face treatment.
@@ -58,7 +57,7 @@ mod tests {
         let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
         app.set_session_in_tab(crate::app::fixture_session_id("other"), true);
         app.set_session_in_tab(crate::app::fixture_session_id("third"), true);
-        let mut terminal = Terminal::new(TestBackend::new(100, 3)).expect("terminal");
+        let mut terminal = Terminal::new(TestBackend::new(120, 3)).expect("terminal");
         terminal.draw(|frame| draw(frame, &app, frame.area())).expect("header");
         let buffer = terminal.backend().buffer();
         let text = (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x, y)).expect("cell").symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");
@@ -67,6 +66,7 @@ mod tests {
         assert!(text.contains("▤ >_ ⎇ ⌕ ◫"), "{text}");
         assert_eq!(buffer.cell((1, 0)).expect("tab status").symbol(), "●");
         assert_eq!(buffer.cell((1, 0)).expect("tab status").style().fg, app.theme.ok);
+        assert!(text.contains("Recorded showcase") || text.contains("showcase"));
         assert!(text.contains('▁') && text.contains('×'), "{text}");
         assert_eq!(buffer.cell((4, 2)).expect("divider").symbol(), "─");
     }

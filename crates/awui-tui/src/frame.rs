@@ -1,0 +1,89 @@
+//! Pure desktop frame geometry and cell-level card helpers.
+//! Keeping these measurements here leaves the transcript and composer renderers untouched.
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+
+pub const CONTENT_WIDTH: u16 = 100;
+
+/// A full-area chat and an inset sidebar are independent below 100 columns.
+pub fn sidebar(screen: Rect, visible: bool) -> Rect {
+    if !visible { return Rect::new(screen.x, screen.y, 0, screen.height); }
+    if screen.width < CONTENT_WIDTH { Rect::new(screen.x, screen.y, 30.min(screen.width), screen.height) }
+    else { Rect::new(screen.x, screen.y, screen.width.clamp(28, 32), screen.height) }
+}
+
+pub fn content(area: Rect) -> Rect {
+    let width = area.width.min(CONTENT_WIDTH);
+    Rect::new(area.x + (area.width - width) / 2, area.y, width, area.height)
+}
+
+/// Cards have exact terminal corners, not an approximation with square-glyph substitutions.
+pub fn card(frame: &mut Frame, area: Rect, color: Option<Color>, edge: Option<Color>, focused: bool) {
+    let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(edge.unwrap_or(Color::Reset)).add_modifier(if focused { ratatui::style::Modifier::BOLD } else { ratatui::style::Modifier::empty() }))
+        .style(Style::default().bg(color.unwrap_or(Color::Reset)));
+    frame.render_widget(block, area);
+}
+
+/// Borderless text still needs a real page background instead of Reset.
+pub fn fill(frame: &mut Frame, area: Rect, color: Option<Color>) {
+    if let Some(color) = color { frame.render_widget(Block::default().style(Style::default().bg(color)), area); }
+}
+
+pub fn hairline(frame: &mut Frame, area: Rect, color: Option<Color>) {
+    frame.render_widget(Paragraph::new("─".repeat(area.width as usize)).style(Style::default().fg(color.unwrap_or(Color::Reset))), area);
+}
+
+pub fn overlay(frame: &mut Frame, area: Rect, color: Option<Color>) {
+    // The page is already themed; Clear only resets cells owned by the overlay.
+    frame.render_widget(Clear, area);
+    fill(frame, area, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn narrow_sidebar_overlays_instead_of_taking_chat_columns() {
+        let screen = Rect::new(0, 0, 90, 40);
+        assert_eq!(sidebar(screen, true).width, 30);
+        assert_eq!(content(screen).width, 90);
+        assert_eq!(sidebar(Rect::new(0, 0, 160, 48), true).width, 32);
+        assert_eq!(content(Rect::new(32, 3, 128, 32)), Rect::new(46, 3, 100, 32));
+    }
+
+    #[test]
+    fn cards_use_round_corners_and_hairline_edges() {
+        let mut terminal = Terminal::new(TestBackend::new(10, 3)).expect("terminal");
+        terminal.draw(|frame| card(frame, frame.area(), Some(Color::Rgb(1, 2, 3)), Some(Color::Rgb(4, 5, 6)), false)).expect("card");
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer.cell((0, 0)).expect("corner").symbol(), "╭");
+        assert_eq!(buffer.cell((9, 0)).expect("corner").symbol(), "╮");
+        assert_eq!(buffer.cell((0, 2)).expect("corner").symbol(), "╰");
+        assert_eq!(buffer.cell((9, 2)).expect("corner").symbol(), "╯");
+        assert_eq!(buffer.cell((5, 0)).expect("edge").symbol(), "─");
+        assert_eq!(buffer.cell((5, 0)).expect("edge").style().bg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(buffer.cell((5, 0)).expect("edge").style().fg, Some(Color::Rgb(4, 5, 6)));
+    }
+
+    #[test]
+    fn full_frame_centres_the_reading_column_and_paints_the_page() {
+        let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
+        let mut terminal = Terminal::new(TestBackend::new(160, 48)).expect("terminal");
+        terminal.draw(|frame| crate::view::draw(frame, &mut app)).expect("frame");
+        let areas = crate::view::areas_for(160, 48, true, true);
+        assert_eq!(areas.content(), Rect::new(46, 3, 100, 39));
+        assert!(!areas.sidebar_overlay(160));
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer.cell((159, 30)).expect("page").style().bg, app.theme.background);
+        assert_eq!(buffer.cell((46, 46)).expect("composer corner").symbol(), "╰");
+        assert_eq!(buffer.cell((145, 46)).expect("composer corner").symbol(), "╯");
+        assert_eq!(buffer.cell((46, 42)).expect("composer face").style().bg, app.theme.surface);
+        assert!(areas.sidebar_overlay(90));
+        assert_eq!(crate::view::areas_for(90, 40, true, true).chat.x, 0);
+    }
+}

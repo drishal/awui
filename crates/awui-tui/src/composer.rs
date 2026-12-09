@@ -179,21 +179,21 @@ impl Composer {
 }
 /// The prompt box, its completion card, and its one-line instrument strip. No state changes happen here.
 pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
-    use crate::{text::{span, style, wrap}, view::line};
+    use crate::{text::{span, wrap}, view::line};
     use ratatui::widgets::{Block, Padding, Paragraph};
+    use ratatui::style::Style;
     let typing = app.focus == crate::input::Focus::Composer && !app.vim.normal();
     let mode = app.vim.style == crate::vim::KeybindStyle::Vim;
-    let title = if app.focus == crate::input::Focus::Composer {
-        if app.vim.normal() { "Composer · NORMAL · i to type" } else { "Composer" }
-    } else { "Composer · Tab to type" };
-    let block = if typing { Block::bordered().title(title).border_style(style(&app.theme, Role::Accent, false)) } else { Block::bordered().title(title).border_style(style(&app.theme, Role::Muted, false)) };
+    let title = if mode { if app.vim.normal() { " NORMAL " } else { " INSERT " } } else { "" };
+    let edge = if typing { app.theme.accent } else { app.theme.hairline };
+    let block = Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).title(title).border_style(Style::default().fg(edge.unwrap_or(ratatui::style::Color::Reset))).style(Style::default().bg(app.theme.surface.unwrap_or(ratatui::style::Color::Reset)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let before = &app.composer.draft.text[..app.composer.draft.cursor.min(app.composer.draft.text.len())];
     let after = &app.composer.draft.text[app.composer.draft.cursor.min(app.composer.draft.text.len())..];
     let ghost = app.composer.ghost();
     let mut cells = Vec::new();
-    if app.composer.draft.text.is_empty() { cells.push(span("Type a prompt …", Role::Muted)); }
+    if app.composer.draft.text.is_empty() { cells.push(span("Message the agent…", Role::Muted)); }
     cells.push(span(before, Role::Text));
     if typing { cells.push(span(&ghost, Role::Muted)); }
     cells.push(span(after, Role::Text));
@@ -213,7 +213,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) 
     let sizing = app.composer.size(context.as_ref()).map(|size| size.label).unwrap_or_default();
     let hint = if mode && app.vim.normal() { crate::vim::VIM_HELP.into() } else { sizing };
     let words = clip_to_width(&format!("{meter}{hint}"), inner.width.saturating_sub(2) as usize);
-    frame.render_widget(Paragraph::new(line(&app.theme, &[crate::text::bold(&words, app.composer.size_role(context.as_ref()))])), ratatui::layout::Rect { y: area.y + area.height.saturating_sub(1), height: 1, ..inner });
+    frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, app.composer.size_role(context.as_ref()))])), ratatui::layout::Rect { y: area.y + area.height.saturating_sub(1), height: 1, ..inner });
     completion(frame, app, area);
 }
 
@@ -224,7 +224,7 @@ fn completion(frame: &mut ratatui::Frame, app: &App, composer_area: ratatui::lay
     let files = app.composer.file_menu();
     let slash = app.composer.slash_menu(false).unwrap_or_default();
     if files.is_empty() && slash.is_empty() { return; }
-    let block = Block::bordered().title(if files.is_empty() { "Commands · Tab complete · Esc close" } else { "Project files · ↑/↓ choose · Tab or Enter insert" }).border_style(style(&app.theme, Role::Muted, false));
+    let block = Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).title(if files.is_empty() { "Commands · Tab complete · Esc close" } else { "Project files · ↑/↓ choose · Tab or Enter insert" }).border_style(style(&app.theme, Role::Muted, false));
     let height = (files.len().max(slash.len()) as u16 + 3).min(app.viewport.1.saturating_sub(1)).max(3);
     let area = Rect { x: composer_area.x, y: composer_area.y.saturating_sub(height), width: composer_area.width, height };
     let inner = block.inner(area);
