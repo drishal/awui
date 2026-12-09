@@ -19,6 +19,19 @@ pub enum GitDiffSide { Staged, Unstaged, Untracked }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangeLines { pub added: Option<f64>, pub removed: Option<f64> }
 
+/// The repository's status as the server returns it; presentation helpers stay in this module.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GitStatus {
+    pub root: String, pub branch: Option<String>, pub head: Option<String>, pub upstream: Option<String>,
+    pub ahead: f64, pub behind: f64, pub operation: Option<String>, pub last_commit: Option<GitCommit>, pub stashes: f64,
+    pub files: Vec<GitFile>, pub counts: GitCounts, pub added: f64, pub removed: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GitCommit { pub hash: String, pub subject: String, pub author: String, pub at: f64 }
+
 /// One file as git status reports it, with fields added by newer servers preserved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +50,6 @@ pub struct GitFile {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
-
 /// The letter a file's state shows.
 pub fn state_letter(state: GitFileState) -> &'static str {
     match state { GitFileState::Modified => "M", GitFileState::Added => "A", GitFileState::Deleted => "D", GitFileState::Renamed => "R", GitFileState::Copied => "C", GitFileState::Typechange => "T", GitFileState::Untracked => "U", GitFileState::Conflict => "!" }
@@ -86,7 +98,7 @@ pub fn sync_words_of(upstream: Option<&str>, ahead: f64, behind: f64) -> String 
 }
 
 /// Counts of files in each of the four groups.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitCounts { pub staged: f64, pub changed: f64, pub untracked: f64, pub conflicts: f64 }
 
 /// One line of what changed, with conflicts and staged files first.

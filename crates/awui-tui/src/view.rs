@@ -81,6 +81,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.work_pane.is_some() {
         let view = match &app.work_pane {
             Some(crate::app::WorkPane::Review(_)) => crate::review::view(app),
+            Some(crate::app::WorkPane::Git(_)) => crate::git_pane::view(app),
             None => return,
         };
         let block = pane(&view.title, &app.theme, true);

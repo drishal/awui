@@ -127,6 +127,14 @@ or **c** comments, **r** resolves or reopens the selected thread, **x** deletes,
 the confined project-file route. Threads and reanchoring remain in the server's review
 store. **Esc** cancels the comment form first; another **Esc** or **q** closes the pane.
 
+**Git** (**C-x u**, or the palette) reads this chat's repository: branch, upstream, last
+commit, and files in Conflicts, Staged, Changed and Untracked groups. **↑/↓** or **j/k**
+move a file and **{/**}** moves a group. **Enter** or **Space** stages/unstages; **a**
+stages all and **u** unstages all. **c** opens the commit-message form and Enter commits
+staged work. **d** opens the selected file's staged, unstaged, or untracked diff. **r**
+refreshes and **Esc/q** closes. Repository mutations go through the server; no local
+credentials or direct git commands run in the terminal process.
+
 **--vim** selects NORMAL-first vim keys and **--no-vim** leaves them off. The choice is
 also read from `ATUI_KEYBINDS=vim`, `ATUI_VIM=1`, or the keybind setting in atui's
 `atui.json`; a switch here updates that preference. NORMAL draws the mode under the

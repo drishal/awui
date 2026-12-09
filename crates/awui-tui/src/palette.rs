@@ -85,7 +85,8 @@ pub fn leader_action(key: char) -> PaletteAction {
         'c' => PaletteAction::Compact,
         'z' => PaletteAction::PutBack, 'j' => PaletteAction::Delegated, 'k' => PaletteAction::Board, 'T' => PaletteAction::Team,
         'd' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Review),
-        'p' | 'u' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
+        'u' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Git),
+        'p' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
         'e' => PaletteAction::ToggleWork,
         'v' => PaletteAction::ToggleStyle, 'g' | 'l' => PaletteAction::Unavailable(UNAVAILABLE),
         'N' => PaletteAction::StepTab(1), 'P' => PaletteAction::StepTab(-1),
@@ -153,7 +154,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "team", "Team: bots and their threads", "C-x T", PaletteAction::Team, None);
     command(&mut items, "delegated", "Delegated work: workers, runs and jobs", "C-x j cancel", PaletteAction::Delegated, (!has_chat).then(|| "Open a chat first".into()));
     unsupported(&mut items, "active-work", "Active work", "C-x p", has_chat);
-    unsupported(&mut items, "git", "Git", "C-x u", has_chat);
+    if has_chat { command(&mut items, "git", "Git", "C-x u", PaletteAction::WorkPane(crate::app::WorkPaneKind::Git), None); }
     unsupported(&mut items, "github", "GitHub", "pull request, checks, stack", true);
     unsupported(&mut items, "run", "Run a command from the answer…", "C-x x", has_chat);
     unsupported(&mut items, "quote", "Quote the selection into the message", "M-q", has_chat);

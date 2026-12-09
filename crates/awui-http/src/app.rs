@@ -6305,17 +6305,57 @@ async fn chat_git_diff(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    if let Err(response) = chat_or_404(&state, &id) {
-        return response;
+    let chat = match chat_or_404(&state, &id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let file = query_param(&req, "path").unwrap_or_default();
+    if file.is_empty() || file.chars().count() > 4096 || file.starts_with('/') || file.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return error_response(StatusCode::BAD_REQUEST, "bad_path", "path: a changed file is required", None);
     }
-    error_response(
-        StatusCode::BAD_REQUEST,
-        "bad_path",
-        "path: a changed file is required",
-        None,
-    )
+    let side = query_param(&req, "side").unwrap_or_else(|| "unstaged".to_string());
+    if !matches!(side.as_str(), "staged" | "unstaged" | "untracked") {
+        return error_response(StatusCode::BAD_REQUEST, "bad_path", "side: staged, unstaged or untracked", None);
+    }
+    let Some(status) = awui_core::git_status::status_of(std::path::Path::new(&chat.workspace.path)).await else {
+        return error_response(StatusCode::NOT_FOUND, "not_changed", "That file has no changes now", None);
+    };
+    let Some(entry) = status.get("files").and_then(|files| files.as_array()).and_then(|files| files.iter().find(|entry| entry.get("path").and_then(|path| path.as_str()) == Some(file.as_str()))).cloned() else {
+        return error_response(StatusCode::NOT_FOUND, "not_changed", "That file has no changes now", None);
+    };
+    let untracked = side == "untracked" && entry.get("unstaged").and_then(|kind| kind.as_str()) == Some("untracked");
+    if side == "untracked" && !untracked {
+        return error_response(StatusCode::NOT_FOUND, "not_changed", "That file has no changes now", None);
+    }
+    let root = std::path::PathBuf::from(status.get("root").and_then(|root| root.as_str()).unwrap_or(&chat.workspace.path));
+    let mut paths = Vec::from_iter(entry.get("from").and_then(|from| from.as_str()).map(str::to_string));
+    paths.push(file.clone());
+    let args = if untracked {
+        // This reads one listed untracked file against /dev/null, never a client-named arbitrary path.
+        vec!["--no-optional-locks".to_string(), "diff".to_string(), "--no-index".to_string(), "--no-color".to_string(), "--no-ext-diff".to_string(), "--".to_string(), "/dev/null".to_string(), file.clone()]
+    } else {
+        let mut args = vec!["--no-optional-locks".to_string(), "diff".to_string(), "--no-color".to_string(), "--no-ext-diff".to_string(), "-M".to_string()];
+        if side == "staged" { args.push("--cached".to_string()); }
+        args.push("--".to_string());
+        args.extend(paths);
+        args
+    };
+    if untracked {
+        match tokio::fs::metadata(root.join(&file)).await {
+            Ok(meta) if meta.is_file() && meta.len() <= 512 * 1024 => true,
+            Ok(meta) if meta.is_file() => return Json(json!({"diff":null,"note":"Too large to show"})).into_response(),
+            _ => return Json(json!({"diff":null,"note":"Not a regular file"})).into_response(),
+        };
+    }
+    let sliced_args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match state.github().git(&root, &sliced_args, awui_core::git::Options { ok_exit: &[1], timeout: std::time::Duration::from_secs(15), ..Default::default() }).await {
+        Ok(text) => {
+            if let Some(diff) = awui_core::unified_diff::parse_unified(&text) { Json(json!({"diff":diff})).into_response() }
+            else { Json(json!({"diff":null,"note":if text.lines().any(|line| line.starts_with("Binary files ")) { "Binary file" } else { "No line changes (mode or rename only)" } })).into_response() }
+        }
+        Err(error) => error_response(StatusCode::UNPROCESSABLE_ENTITY, "git_failed", &error.message, None),
+    }
 }
-
 /// `POST /api/chats/{id}/review-threads/send { target, mode, stale }`: every open thread of
 /// this chat as one prompt. A chat that is busy takes it as a follow-up only while it is
 /// running; otherwise the send waits for an idle one, as the reference does.

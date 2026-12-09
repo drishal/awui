@@ -18,12 +18,12 @@ use crate::transcript::{Visible, flat};
 use crate::vim::Vim;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkPaneKind { Review }
+pub enum WorkPaneKind { Review, Git }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneKey { Close, Move(i32), NextFile(i32), NextPage(i32), Activate, Character(char), Space, Backspace, Delete, Left, Right }
 /// A full work pane: the renderer owns its chrome, the feature owns its contents and local keys.
 pub struct WorkView { pub title: String, pub rows: Vec<ratatui::text::Line<'static>>, pub footer: String }
-pub enum WorkPane { Review(crate::review::State) }
+pub enum WorkPane { Review(crate::review::State), Git(crate::git_pane::State) }
 pub struct TabLive {
     pub session: Session,
     pub open: HashSet<String>,
@@ -128,6 +128,7 @@ impl App {
         self.find = None;
         self.work_pane = Some(match kind {
             WorkPaneKind::Review => WorkPane::Review(crate::review::State::open(self)),
+            WorkPaneKind::Git => WorkPane::Git(crate::git_pane::State::open(self)),
         });
     }
     pub fn close_work_pane(&mut self) { self.work_pane = None; }
@@ -170,6 +171,7 @@ impl App {
                 }
                 self.work_pane = Some(WorkPane::Review(state));
             }
+            Some(WorkPane::Git(state)) => self.work_pane = Some(WorkPane::Git(state)),
             None => {}
         }
         if self.last_list.elapsed() >= Duration::from_secs(4) {
@@ -267,6 +269,7 @@ impl App {
             Action::None => {}
             Action::Pane(key) => match &mut self.work_pane {
                 Some(WorkPane::Review(_)) => crate::review::handle(self, key),
+                Some(WorkPane::Git(_)) => crate::git_pane::handle(self, key),
                 None => {}
             },
             Action::LeaderStart => { self.picker = None; self.palette = None; self.leader = true; }

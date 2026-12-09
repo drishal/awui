@@ -10,6 +10,7 @@ mod endpoint;
 mod find;
 mod input;
 mod diff_words;
+mod git_pane;
 mod review;
 mod palette;
 mod sidebar_nav;
