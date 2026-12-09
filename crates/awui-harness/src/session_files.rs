@@ -56,6 +56,8 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 pub fn read_entries(file: &Path) -> std::io::Result<Vec<Value>> {
+    let metadata = std::fs::symlink_metadata(file)?;
+    if !metadata.file_type().is_file() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"a session file must be a regular file, never a symlink or directory")) }
     let mut whole = String::new();
     std::fs::File::open(file)?.read_to_string(&mut whole)?;
     Ok(whole.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect())
@@ -160,7 +162,8 @@ pub fn write_new_session(dir: &Path, prefix: &str, id: &str, body: &str) -> std:
         file.write_all(body.as_bytes())?;
         file.sync_all()?;
     }
-    // Rename replaces only our own provisional name; a source session is never this target.
+    if target.exists() { let _ = std::fs::remove_file(&tmp); return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists,"refusing to replace an existing session file")) }
+    // The target path did not exist. Session writers never rename over a live source.
     std::fs::rename(&tmp, &target)?;
     Ok(target)
 }

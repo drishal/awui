@@ -91,8 +91,13 @@ impl PiFold {
                         vec![HarnessEvent::UserMessage { text: text_of(message.get("content")), image_count: Some(count), images: Vec::new(), source: None }]
                     }
                     "custom" => {
-                        let message = crate::history::extension_message(message.get("customType").and_then(Value::as_str).or_else(|| event.get("customType").and_then(Value::as_str)),message.get("content"));
-                        message.map(|(title,text,detail,markdown)| vec![HarnessEvent::ExtensionMessage { level:NoticeLevel::Info,title,text,detail,markdown }]).unwrap_or_default()
+                        let mut reports = (message.get("customType").and_then(Value::as_str) == Some("async-result")).then(|| crate::pi_jobs::task_reports(message)).unwrap_or_default();
+                        reports.extend(crate::pi_jobs::notify_reports(message));
+                        let mut out = Vec::new();
+                        if !reports.is_empty() { out.push(HarnessEvent::JobReports { jobs: reports }); }
+                        let notice = crate::history::extension_message(message.get("customType").and_then(Value::as_str),message.get("content"));
+                        if let Some((title,text,detail,markdown)) = notice { out.push(HarnessEvent::ExtensionMessage { level:NoticeLevel::Info,title,text,detail,markdown }); }
+                        out
                     }
                     _ => Vec::new(),
                 }
@@ -148,7 +153,7 @@ impl PiFold {
                 }
                 if let Some(render) = crate::render_token::html_render_from_details(name, event.get("args").unwrap_or(&Value::Null), details.as_ref().unwrap_or(&Value::Null)) {
                     let reference = render.clone();
-                    details = Some(json!({"htmlRender":reference}));
+                    if let Some(details) = details.as_mut() { details["htmlRender"] = reference; }
                 }
                 let images = inline_images(result.get("content"));
                 let mut out = vec![HarnessEvent::ToolEnd { tool_call_id: id.clone(), output, is_error, details }];

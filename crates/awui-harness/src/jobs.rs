@@ -43,6 +43,7 @@ pub struct BackgroundJob {
 
 impl BackgroundJob {
     /// The row as a client reads it: absent fields are absent, never empty strings.
+    pub fn from_json(value: &Value) -> BackgroundJob { job_from_json(value) }
     pub fn to_json(&self) -> Value {
         let mut out = serde_json::Map::new();
         out.insert("id".into(), Value::String(self.id.clone()));
@@ -173,6 +174,19 @@ fn surface_of(name: &str, args: &Value) -> Option<&'static str> {
 ///
 /// `details` is the call's structured result, which is where every harness puts the
 /// machine-readable part; `output` is the text, which is all some of them give.
+pub fn job_from_json(row: &Value) -> BackgroundJob {
+    BackgroundJob {
+        id: row.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+        kind: if row.get("type").or_else(|| row.get("kind")).and_then(Value::as_str) == Some("task") { "task" } else { "shell" },
+        status: status_of(row.get("status").and_then(Value::as_str).unwrap_or("")),
+        label: row.get("label").or_else(|| row.get("id")).and_then(Value::as_str).unwrap_or("").to_string(),
+        title: row.get("title").and_then(Value::as_str).map(str::to_string), output: row.get("output").and_then(Value::as_str).map(str::to_string),
+        started_at: row.get("startedAt").and_then(Value::as_i64), ended_at: row.get("endedAt").and_then(Value::as_i64),
+        exit_code: row.get("exitCode").and_then(Value::as_i64), widget: row.get("widget").cloned(), duration_ms: row.get("durationMs").and_then(Value::as_i64),
+    }
+}
+
+/// Reconstruct a job row on the reducer's own merge path.
 pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output: &str) -> Option<Vec<BackgroundJob>> {
     let empty = Value::Null;
     let details = details.unwrap_or(&empty);

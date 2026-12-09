@@ -230,6 +230,9 @@ pub enum HarnessEvent {
     },
     /// Pictures a call's result carried (a read of a screenshot): the chat keeps them and
     /// puts only their ids on the row, so a snapshot never carries the bytes.
+    JobReports {
+        jobs: Vec<serde_json::Value>,
+    },
     ToolImages {
         tool_call_id: String,
         images: Vec<InlineImage>,

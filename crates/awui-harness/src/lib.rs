@@ -10,6 +10,7 @@ pub mod fake;
 pub mod hermes;
 pub mod http;
 pub mod jobs;
+pub mod pi_jobs;
 pub mod opencode;
 pub mod opencode_messages;
 pub mod opencode_updates;

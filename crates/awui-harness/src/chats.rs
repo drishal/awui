@@ -1805,6 +1805,38 @@ impl Chat {
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
+            HarnessEvent::JobReports { jobs } => {
+                for report in jobs {
+                    let Some(id) = report.get("id").and_then(Value::as_str) else { continue };
+                    if let Ok(mut state) = self.state.lock() {
+                        let mut changed = Vec::new();
+                        for item in &mut state.items {
+                            if item.get("kind").and_then(Value::as_str) != Some("tool") { continue }
+                            let mut updated = false;
+                            if let Some(tool_jobs) = item.get_mut("jobs").and_then(Value::as_array_mut) {
+                                if tool_jobs.iter().any(|job| job.get("id").and_then(Value::as_str) == Some(id)) {
+                                    let existing = tool_jobs.iter().map(crate::jobs::job_from_json).collect::<Vec<_>>();
+                                    let next = crate::jobs::merge_call_jobs(Some(&existing), &[crate::jobs::job_from_json(&report)]);
+                                    tool_jobs.clone_from(&next.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>());
+                                    updated = true;
+                                }
+                            }
+                            if let Some(runs) = item.get_mut("subagents").and_then(|info| info.get_mut("runs")).and_then(Value::as_array_mut) {
+                                for run in runs {
+                                    if run.get("id").and_then(Value::as_str) == Some(id) || run.get("ref").and_then(Value::as_str) == Some(id) {
+                                        run["status"] = report.get("status").cloned().unwrap_or(json!("done"));
+                                        for field in ["model","output","durationMs"] { if let Some(value) = report.get(field) { run[field] = value.clone(); } }
+                                        updated = true;
+                                    }
+                                }
+                            }
+                            if updated { changed.push(item.clone()); }
+                        }
+                        drop(state);
+                        for item in changed { self.publish(json!({"type":"item","item":item})); }
+                    }
+                }
+            }
             HarnessEvent::ToolImages { tool_call_id, images } => {
                 // The bytes stay here: the row keeps ids, and the browser fetches them.
                 let refs: Vec<Value> = images
