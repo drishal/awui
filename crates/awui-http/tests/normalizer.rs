@@ -83,7 +83,7 @@ impl TestServer {
         let runner = || awui_core::github::Runner::new("gh", "git");
         let options = AppOptions {
             config: config.clone(), web: Default::default(), secret: vec![7; 32], password: None, user_config: None, env, version: "test".into(),
-            terminals: Arc::new(awui_http::terminal::Terminals::new()), workspaces: Arc::new(workspaces), chats,
+            terminals: Arc::new(awui_http::terminal::Terminals::new()), workspaces: Arc::new(workspaces), chats: chats.clone(),
             harnesses: vec![adapter.status()], adapters: vec![adapter], github: runner(),
 orchestration: None,
             trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),
@@ -92,6 +92,7 @@ orchestration: None,
             log: Arc::new(|_| {}),
         };
         let (app, _) = build_app(options, InviteStore::open(Some(invites_file_of(&config.state_dir))), Board::open(None), awui_core::saved_prompts::SavedPrompts::open(None));
+        assert!(chats.normalizer.get().is_some(), "the app must install the shared normalizer before chats are created");
         let handle = tokio::spawn(async move { let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await; });
         Self { root, base: format!("http://{address}"), handle }
     }

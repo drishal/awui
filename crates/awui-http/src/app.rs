@@ -227,6 +227,7 @@ impl AppState {
                 Arc::new(awui_harness::normalizer::cache::DecisionCache::system_time),
             ))
         };
+        chats.set_normalizer(normalizer.clone());
         let orchestration = options.orchestration.clone();
         let chats = options.chats.clone();
         let state = Self {
