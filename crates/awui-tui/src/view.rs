@@ -13,24 +13,25 @@ use crate::transcript::request_rows;
 
 pub use crate::sidebar::mouse_row;
 #[derive(Clone, Copy)]
-pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub composer: Rect }
+pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub dock: Rect, pub composer: Rect }
 impl Areas {
     pub fn content(self) -> Rect { crate::frame::content(Rect::new(self.chat.x, self.chat.y + 3, self.chat.width, self.chat.height.saturating_sub(3))) }
     pub fn sidebar_overlay(self, width: u16) -> bool { width < crate::frame::CONTENT_WIDTH }
 }
 
 #[allow(dead_code)]
-pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, false) }
+pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, false, 0) }
 
-pub fn areas_for(width: u16, height: u16, show_sidebar: bool, show_tabs: bool) -> Areas {
+pub fn areas_for(width: u16, height: u16, show_sidebar: bool, _show_tabs: bool, dock_height: u16) -> Areas {
     let side = crate::frame::sidebar(Rect::new(0, 0, width, height), show_sidebar);
     let chat_x = if width < crate::frame::CONTENT_WIDTH { 0 } else { side.width };
     let chat_width = width.saturating_sub(chat_x);
-    let chat_height = height.saturating_sub(if show_tabs { 10 } else { 9 });
-    let composer_height = height.saturating_sub(chat_height + 1).clamp(3, 5);
-    let rows = Layout::vertical([Constraint::Min(2), Constraint::Length(composer_height), Constraint::Length(1)]);
+    // The chat, dock, and composer share the actual screen, with no invented footer stretch.
+    let composer_height = 4u16.min(height);
+    let chat_height = height.saturating_sub(composer_height + dock_height);
+    let rows = Layout::vertical([Constraint::Length(chat_height), Constraint::Length(dock_height), Constraint::Length(composer_height)]);
     let chat_rows = rows.split(Rect::new(chat_x, 0, chat_width, height));
-    Areas { sidebar: side, chat: chat_rows[0], composer: chat_rows[1] }
+    Areas { sidebar: side, chat: chat_rows[0], dock: chat_rows[1], composer: chat_rows[2] }
 }
 /// Reveal a narrow-screen navigator without changing the existing sidebar toggle keys.
 pub fn open_navigator(app: &mut App, areas: Areas) { if areas.chat.x == 0 && !app.sidebar_visible { app.sidebar_visible = true; } }
@@ -38,14 +39,15 @@ pub fn open_navigator(app: &mut App, areas: Areas) { if areas.chat.x == 0 && !ap
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     // Small screens start with content available; C-x b opens the navigator as an overlay.
-    let areas = areas_for(frame.area().width, frame.area().height, app.sidebar_visible, !app.tabs.tabs.is_empty());
+    let dock_cards = crate::dock::cards(app, crate::app::now_ms().max(0) as f64);
+    let areas = areas_for(frame.area().width, frame.area().height, app.sidebar_visible, !app.tabs.tabs.is_empty(), crate::dock::height_for(&dock_cards, app.dock_git().is_some(), frame.area().height));
     if app.pane.is_some() {
         crate::panes::draw(frame, app, areas.chat);
         palette_popup(frame, app, areas);
         picker(frame, app, areas);
         leader_popup(frame, app, areas);
         help(frame, app, areas);
-        if !app.notice.is_empty() { frame.render_widget(Paragraph::new(clip(&app.notice, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, crate::theme::Role::Warn, false)), Rect::new(areas.chat.x + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1)); }
+        if !app.notice.is_empty() { frame.render_widget(Paragraph::new(clip(&app.notice, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, crate::theme::Role::Warn, false)), Rect::new(areas.chat.x + 1, areas.composer.y.saturating_sub(1), areas.chat.width.saturating_sub(2), 1)); }
         return;
     }
     crate::frame::fill(frame, frame.area(), app.theme.background);
@@ -81,11 +83,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         help(frame, app, areas);
         return;
     }
+    crate::dock::draw(frame, app, &dock_cards, crate::frame::content(areas.dock));
     composer(frame, app, areas.composer);
     help(frame, app, areas);
     if !app.notice.is_empty() {
         let note = clip(&app.notice, areas.chat.width.saturating_sub(2) as usize);
-        frame.render_widget(Paragraph::new(Line::from(Span::styled(note, style(&app.theme, Role::Warn, false)))), Rect::new(areas.chat.x + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1));
+        frame.render_widget(Paragraph::new(Line::from(Span::styled(note, style(&app.theme, Role::Warn, false)))), Rect::new(areas.chat.x + 1, areas.composer.y.saturating_sub(1), areas.chat.width.saturating_sub(2), 1));
     }
 }
 
@@ -168,7 +171,7 @@ fn find_popup(frame: &mut Frame, app: &App, areas: Areas) {
     let area = Rect { x: available.x + available.width.saturating_sub(width) / 2, y: available.y + 1, width, height };
     let inner = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
     frame.render_widget(pane("Find in chat", &app.theme, true), area);
-    let mut lines = vec![line(&app.theme, &[span(&format!("⌕ {}", find.query), Role::Accent)]), line(&app.theme, &[span(&format!("{} matches", find.matches.len()), Role::Muted)])];
+    let mut lines = vec![line(&app.theme, &[span(&format!("{} {}", crate::icons::SEARCH.of(app.icons), find.query), Role::Accent)]), line(&app.theme, &[span(&format!("{} matches", find.matches.len()), Role::Muted)])];
     let (range, _) = find.page(inner.height.saturating_sub(3) as usize);
     for index in range {
         let Some(found) = find.matches.get(index) else { continue };
@@ -234,7 +237,8 @@ pub fn line(theme: &Theme, cells: &[Cell]) -> Line<'static> {
         let mut style = style(theme, cell.role, cell.bold);
         if card {
             if theme.background_for(cell.role).is_some() || cell.text.chars().all(char::is_whitespace) { style = style.bg(theme.surface.unwrap_or(ratatui::style::Color::Reset)); }
-            style = style.bg(theme.surface.unwrap_or(ratatui::style::Color::Reset));
+            // A bubble can start after ordinary page cells; only its Surface-owned cells inherit the face.
+            if !(matches!(cell.role, Role::Text | Role::Muted) && cell.text.chars().all(char::is_whitespace)) { style = style.bg(theme.surface.unwrap_or(ratatui::style::Color::Reset)); }
         } else if code(cell.role) {
             if let Some(surface) = theme.surface.filter(|_| cell.role != Role::CodePlain || !cell.text.chars().all(char::is_whitespace)) { style = style.bg(surface); }
         }
@@ -301,9 +305,9 @@ mod tests {
         assert_eq!(buffer.cell((gutter_x - 2, prompt_y as u16)).expect("prompt edge").symbol(), "│");
         let process_y = rows.iter().position(|row| row.contains("Worked for 1s")).expect("process");
         let answer_x = rows.iter().position(|row| row.contains("● Echo: showcase")).and_then(|y| rows[y].find("● Echo")).expect("answer marker");
-        assert!(rows[process_y].contains("╭E") && rows[process_y].contains("╮"));
+        assert!(rows[process_y].contains('╭') && rows[process_y].contains("╮"));
         let metadata_y = rows.iter().position(|row| row.contains("first token")).expect("answer metadata");
-        assert_eq!(rows[metadata_y].find("c  §").expect("answer metadata"), answer_x);
+        assert_eq!(crate::text::width(rows[metadata_y].split("copy").next().expect("answer metadata")), answer_x);
         let tally_y = rows.iter().position(|row| row.contains("+3 −2")).expect("changed file");
         let tally_x = text_width(rows[tally_y].split("+3").next().expect("additions prefix"));
         let cell = buffer.cell((tally_x as u16, tally_y as u16)).expect("tally cell");

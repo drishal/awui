@@ -53,10 +53,11 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
     let base = "http://127.0.0.1:9";
     let mut record = scene.value()?;
     let root = record.as_object_mut().ok_or_else(|| format!("fixture {} is not a chat object", scene.source().display()))?;
+    root.insert("context".into(), json!({"tokens":33000,"window":100000,"percent":33}));
     for (key, value) in [
         ("chatId", json!("recorded")), ("harnessId", json!("fake")), ("sessionId", json!("fake:recorded")),
         ("workspace", json!({"id":"fixture","name":"Fixture project","path":"/tmp/awui-tui-fixture"})),
-        ("config", json!({"model":"fake/echo","models":[{"key":"fake/echo","id":"echo","provider":"fake","name":"Echo"}]})),
+        ("config", json!({"model":"fake/echo","thinkingLevel":"high","permissionMode":"build","models":[{"key":"fake/echo","id":"echo","provider":"fake","name":"Echo"}],"thinkingLevels":["low","high"],"permissionModes":[{"id":"build","label":"Build","description":"Build mode"}]})),
     ] { root.insert(key.into(), value); }
     let overview: SessionsOverview = serde_json::from_value(json!({
         "workspaces":[{"id":"fixture","name":"Fixture project","path":"/tmp/awui-tui-fixture"}],
@@ -229,7 +230,7 @@ mod tests {
         let rows = document["cells"].as_array().expect("rows");
         assert_eq!(rows.len(), 48);
         assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 160)));
-        let tab_dot = rows.first().and_then(|row| row.as_array()).into_iter().flatten().find(|cell| cell["symbol"] == "●").expect("active tab dot");
+        let tab_dot = rows.first().and_then(|row| row.as_array()).into_iter().flatten().find(|cell| cell["symbol"] == crate::icons::STATUS.of(app.icons).to_string()).expect("active tab dot");
         assert_eq!(tab_dot["style"]["fg"], json!("#4ed17e"));
         assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#171a20"));
         assert!(text(&document).contains("Echo: hello there"));

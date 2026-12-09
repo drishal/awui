@@ -75,15 +75,15 @@ mod tests {
         let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
         let mut terminal = Terminal::new(TestBackend::new(160, 48)).expect("terminal");
         terminal.draw(|frame| crate::view::draw(frame, &mut app)).expect("frame");
-        let areas = crate::view::areas_for(160, 48, true, true);
-        assert_eq!(areas.content(), Rect::new(46, 3, 100, 39));
+        let areas = crate::view::areas_for(160, 48, true, true, 0);
+        assert_eq!(areas.content(), Rect::new(46, 3, 100, 41));
         assert!(!areas.sidebar_overlay(160));
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer.cell((159, 30)).expect("page").style().bg, app.theme.background);
-        assert_eq!(buffer.cell((46, 46)).expect("composer corner").symbol(), "╰");
-        assert_eq!(buffer.cell((145, 46)).expect("composer corner").symbol(), "╯");
-        assert_eq!(buffer.cell((46, 42)).expect("composer face").style().bg, app.theme.surface);
+        assert_eq!(buffer.cell((46, 47)).expect("composer corner").symbol(), "╰");
+        assert_eq!(buffer.cell((145, 47)).expect("composer corner").symbol(), "╯");
+        assert_eq!(buffer.cell((46, 44)).expect("composer face").style().bg, app.theme.surface);
         assert!(areas.sidebar_overlay(90));
-        assert_eq!(crate::view::areas_for(90, 40, true, true).chat.x, 0);
+        assert_eq!(crate::view::areas_for(90, 40, true, true, 0).chat.x, 0);
     }
 }

@@ -177,23 +177,71 @@ impl Composer {
         if self.size(context).is_some_and(|size| size.near) { Role::Warn } else { Role::Muted }
     }
 }
-/// The prompt box, its completion card, and its one-line instrument strip. No state changes happen here.
+/// The desktop's quiet filled pills are one terminal row, with the send cell at its own right edge.
+fn chip_row(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
+    use ratatui::{style::Style, widgets::Paragraph};
+    let Some(session) = &app.session else { return };
+    let value = &session.value;
+    let config = value.get("config");
+    let field = |name: &str| config.and_then(|config| config.get(name)).and_then(serde_json::Value::as_str).unwrap_or("");
+    let model = config.and_then(|config| config.get("models")).and_then(serde_json::Value::as_array).into_iter().flatten().find(|model| model.get("key").and_then(serde_json::Value::as_str) == Some(field("model"))).and_then(|model| model.get("name")).and_then(serde_json::Value::as_str).unwrap_or(field("model"));
+    let model = if model.is_empty() { "model" } else { model };
+    let mode = config.and_then(|config| config.get("permissionModes")).and_then(serde_json::Value::as_array).into_iter().flatten().find(|mode| mode.get("id").and_then(serde_json::Value::as_str) == Some(field("permissionMode"))).and_then(|mode| mode.get("label")).and_then(serde_json::Value::as_str).unwrap_or(field("permissionMode"));
+    let mode = if mode.is_empty() { "mode" } else { mode };
+    let levels = config.and_then(|config| config.get("thinkingLevels")).and_then(serde_json::Value::as_array).is_some_and(|levels| !levels.is_empty());
+    let level = if levels && !field("thinkingLevel").is_empty() { field("thinkingLevel") } else { "level" };
+    let down = crate::icons::CHEVRON_DOWN.of(app.icons);
+    let mut chips = vec![format!("{} attach", crate::icons::ATTACH.of(app.icons)), format!(" {} {down}", value.get("harnessId").and_then(serde_json::Value::as_str).unwrap_or("harness")), format!(" {} {model} {down}", crate::icons::MODEL.of(app.icons)), format!(" {level} {down}"), format!(" {mode} {down}")];
+    if app.vim.style == crate::vim::KeybindStyle::Vim { chips.push(if app.vim.normal() { " NORMAL ".into() } else { " INSERT ".into() }); }
+    let context: Option<ContextUsage> = value.get("context").cloned().and_then(|value| serde_json::from_value(value).ok());
+    let context = context_mark(context.as_ref(), app.icons);
+    let working = app.status().working;
+    let send = if working { " Stop ".to_string() } else { format!(" {} ", crate::icons::SEND.of(app.icons)) };
+    let send_width = crate::text::width(&send) as u16;
+    let send_x = area.right().saturating_sub(send_width + 1);
+    let context = context.trim().to_owned();
+    let context_x = send_x.saturating_sub(crate::text::width(&context) as u16 + 2);
+    let text = app.theme.text.unwrap_or(ratatui::style::Color::Reset);
+    let fill = app.theme.surface_2.unwrap_or(ratatui::style::Color::Reset);
+    let mut x = area.x;
+    for (index, chip) in chips.into_iter().enumerate() {
+        let mut width = crate::text::width(&chip) as u16 + 3;
+        if x + width > context_x {
+            if index != 5 { continue; }
+            width = crate::text::width(chip.trim()) as u16 + 2;
+            if x + width > context_x { x = area.x; }
+            let chip = chip.trim().to_owned();
+            frame.render_widget(Paragraph::new(chip).style(Style::default().fg(text).bg(fill)), ratatui::layout::Rect::new(x, area.y, width, 1));
+            continue;
+        }
+        frame.render_widget(Paragraph::new(format!(" {chip} ")).style(Style::default().fg(text).bg(fill)), ratatui::layout::Rect::new(x, area.y, width - 1, 1));
+        x += width;
+    }
+    frame.render_widget(Paragraph::new(context).style(Style::default().fg(app.theme.muted.or(app.theme.text).unwrap_or(ratatui::style::Color::Reset))), ratatui::layout::Rect::new(context_x, area.y, send_x.saturating_sub(context_x), 1));
+    let send_bg = if working { app.theme.danger } else { app.theme.accent }.unwrap_or(fill);
+    let send_fg = if working || matches!(app.theme.accent, Some(ratatui::style::Color::Rgb(red,green,blue)) if u16::from(red) + u16::from(green) + u16::from(blue) > 380) { app.theme.background } else { app.theme.text }.unwrap_or(ratatui::style::Color::Reset);
+    frame.render_widget(Paragraph::new(send).style(Style::default().fg(send_fg).bg(send_bg).add_modifier(ratatui::style::Modifier::BOLD)), ratatui::layout::Rect::new(send_x, area.y, send_width, 1));
+}
+fn context_mark(context: Option<&ContextUsage>, set: crate::icons::Set) -> String { context.and_then(|context| context.percent.map(|percent| format!("{} {}%  ", crate::icons::CONTEXT.of(set), awui_view::words::js_round(percent)))).unwrap_or_default() }
+
+/// The prompt box, its completion card, and its chip row. No state changes happen here.
 pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) {
     use crate::{text::{span, wrap}, view::line};
     use ratatui::widgets::{Block, Padding, Paragraph};
     use ratatui::style::Style;
     let typing = app.focus == crate::input::Focus::Composer && !app.vim.normal();
     let mode = app.vim.style == crate::vim::KeybindStyle::Vim;
-    let title = if mode { if app.vim.normal() { " NORMAL " } else { " INSERT " } } else { "" };
+    let block_height = 4u16.min(area.height);
+    let area = ratatui::layout::Rect { y: area.bottom().saturating_sub(block_height), height: block_height, ..area };
     let edge = if typing { app.theme.accent } else { app.theme.hairline };
-    let block = Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).title(title).border_style(Style::default().fg(edge.unwrap_or(ratatui::style::Color::Reset))).style(Style::default().bg(app.theme.surface.unwrap_or(ratatui::style::Color::Reset)));
+    let block = Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(Style::default().fg(edge.unwrap_or(ratatui::style::Color::Reset))).style(Style::default().bg(app.theme.surface.unwrap_or(ratatui::style::Color::Reset)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let before = &app.composer.draft.text[..app.composer.draft.cursor.min(app.composer.draft.text.len())];
     let after = &app.composer.draft.text[app.composer.draft.cursor.min(app.composer.draft.text.len())..];
     let ghost = app.composer.ghost();
     let mut cells = Vec::new();
-    if app.composer.draft.text.is_empty() { cells.push(span("Message the agent…", Role::Muted)); }
+    if app.composer.draft.text.is_empty() { cells.push(span("Message the agent...", Role::Muted)); }
     cells.push(span(before, Role::Text));
     if typing { cells.push(span(&ghost, Role::Muted)); }
     cells.push(span(after, Role::Text));
@@ -206,14 +254,14 @@ pub fn draw(frame: &mut ratatui::Frame, app: &App, area: ratatui::layout::Rect) 
         let x = last.min(inner.width.saturating_sub(3) as usize) as u16;
         frame.set_cursor_position((inner.x + 1 + x, inner.y + cursor_row));
     }
-    let meter = if mode {
-        format!("-- {} --  ", if app.vim.normal() { "NORMAL" } else { "INSERT" })
-    } else { String::new() };
     let context: Option<ContextUsage> = app.session.as_ref().and_then(|session| session.value.get("context").cloned()).and_then(|value| serde_json::from_value(value).ok());
     let sizing = app.composer.size(context.as_ref()).map(|size| size.label).unwrap_or_default();
     let hint = if mode && app.vim.normal() { crate::vim::VIM_HELP.into() } else { sizing };
-    let words = clip_to_width(&format!("{meter}{hint}"), inner.width.saturating_sub(2) as usize);
-    frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, app.composer.size_role(context.as_ref()))])), ratatui::layout::Rect { y: area.y + area.height.saturating_sub(1), height: 1, ..inner });
+    let words = clip_to_width(&hint, inner.width.saturating_sub(2) as usize);
+    let chips = ratatui::layout::Rect { x: area.x + 1, width: area.width.saturating_sub(2), y: area.y + area.height.saturating_sub(2), height: 1, ..area };
+    chip_row(frame, app, chips);
+    // Draft estimates and navigation hints belong beside the input, not on the border-mounted mode.
+    if !words.is_empty() { frame.render_widget(Paragraph::new(line(&app.theme, &[span(&words, app.composer.size_role(context.as_ref()))])), ratatui::layout::Rect { y: chips.y.saturating_sub(1), height: 1, ..inner }); }
     completion(frame, app, area);
 }
 
@@ -324,9 +372,10 @@ mod tests {
         for c in "rev".chars() { press(&mut app, &KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)); }
         draw(&mut terminal, &mut app);
         let text = screen(&terminal);
+        assert!(text.contains("INSERT"), "{text}");
         assert_eq!(app.composer.ghost(), "iew", "commands loaded: {:?}; slash: {:?}", app.composer.commands, app.composer.slash_menu(false));
         assert!(text.contains("/review"), "{text}");
-        assert!(text.contains("INSERT"), "{text}");
+        assert!(!text.contains("-- INSERT --"), "{text}");
         press(&mut app, &KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(app.draft().text, "/review ");
         press(&mut app, &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -381,6 +430,34 @@ mod tests {
         assert_eq!(composer.choose_file().as_deref(), Some("src/lib.rs"));
         assert_eq!(composer.draft.text, "Read @src/lib.rs ");
         assert!(composer.files.files.is_empty());
+    }
+
+    #[test]
+    fn desktop_composer_draws_chips_context_and_send_inside_a_compact_card() {
+        let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
+        crate::shot::prepare(&mut app, 160, 48).expect("prepare");
+        let terminal = crate::shot::draw(&mut app, 160, 48).expect("draw");
+        let text = screen(&terminal);
+        let chips = text.lines().find(|row| row.contains("attach")).expect("chip row");
+        assert!(chips.contains("fake") && chips.contains("Echo") && chips.contains("high") && chips.contains("Build"), "{chips}");
+        let down = crate::icons::CHEVRON_DOWN.of(app.icons);
+        assert!(chips.contains(down), "chevron {down} in {chips}");
+        let ring = crate::icons::CONTEXT.of(app.icons);
+        let arrow = crate::icons::SEND.of(app.icons);
+        assert!(chips.contains(ring) && chips.contains("33%"), "{chips}");
+        let composer_y = text.lines().position(|row| row.contains("attach")).expect("chips row") as u16;
+        let row = chips;
+        assert!(row.contains(ring) && row.contains("33%") && row.contains("Build"), "{text}");
+        let (x, y) = (composer_y..terminal.backend().buffer().area.height).flat_map(|y| (0..terminal.backend().buffer().area.width).map(move |x| (x, y))).find(|&(x, y)| terminal.backend().buffer().cell((x, y)).is_some_and(|cell| cell.symbol() == arrow.to_string())).expect("send arrow cell");
+        let cell = terminal.backend().buffer().cell((x, y)).expect("send cell");
+        assert_eq!(cell.style().bg, app.theme.accent);
+        assert_eq!(cell.symbol(), crate::icons::SEND.of(app.icons).to_string());
+        assert!(!text.contains("Message the agent…"), "the browser placeholder uses three dots");
+        app.session.as_mut().expect("session").value["status"] = serde_json::json!("running");
+        app.session.as_mut().expect("session").value["items"] = serde_json::json!([{"kind":"user","id":"u","text":"working"}]);
+        app.recompute(true);
+        let terminal = crate::shot::draw(&mut app, 160, 48).expect("running frame");
+        assert!(screen(&terminal).contains("Stop"), "{}", screen(&terminal));
     }
 
     #[test]
