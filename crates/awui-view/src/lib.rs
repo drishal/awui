@@ -98,6 +98,7 @@ pub mod draft_history;
 pub mod draft_chips;
 pub mod image_tags;
 pub mod images;
+pub mod view_slide;
 pub mod stash;
 pub mod file_drop;
 pub mod prompt_link;
