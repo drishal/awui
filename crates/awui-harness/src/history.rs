@@ -1,114 +1,678 @@
-//! Pi-family history reconstruction, shared by Pi and omp.
+//! Read-only Pi-family session reconstruction.
 //!
-//! A session's last entry is the leaf of its active branch. Walking its parents back to the root
-//! discards abandoned attempts; the latest compaction keeps only its own tail and the entry it names.
+//! A JSONL line is reduced to a compact projection while it is in hand; the file itself and a tree of
+//! generic JSON Values are never retained. The final entry is the active branch's leaf. Compaction
+//! cuts the branch exactly as session-files.ts does. Pi and omp therefore resume the same conversation
+//! the harness would offer through get_messages, not a prefix of all attempts written to disk.
+
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-/// Messages on one file's active branch, as `branchMessagesOfEntries` returns them.
-pub(crate) fn branch_messages(text: &str) -> Vec<Value> {
-    let mut entries = Vec::new();
-    let mut header_seen = false;
-    for line in text.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        let Some(kind) = entry.get("type").and_then(Value::as_str) else { continue };
-        if !header_seen && (kind == "title" || kind == "session") {
-            header_seen |= kind == "session";
-            continue;
-        }
-        entries.push(entry);
-    }
-    branch_messages_of_entries(entries)
+// Reference history keeps every item on the active branch; tool payloads have their own bounds.
+const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
+const MAX_TOOL_ARGS_CHARS: usize = 4_000;
+const NO_RESULT: &str = "No result: the run ended before this call answered.";
+const HANDOFF_MARK: &str = "[Handed off from another harness] ";
+
+#[derive(Debug)]
+enum Item {
+    User { text: String, at: Option<i64>, image_count: usize, images: Vec<Value> },
+    Assistant { text: String, thinking: String, at: Option<i64>, model: Option<String>, error: Option<String> },
+    Tool(Tool),
+    Notice { title: Option<String>, text: String, detail: Option<String>, format: Option<String>, at: Option<i64> },
 }
 
-pub(crate) fn branch_messages_of_entries(entries: Vec<Value>) -> Vec<Value> {
-    let mut by_id = HashMap::new();
-    for (index, entry) in entries.iter().enumerate() {
-        if let Some(id) = entry.get("id").and_then(Value::as_str) { by_id.insert(id, index); }
+#[derive(Debug)]
+struct Tool {
+    id: String,
+    name: String,
+    args: String,
+    raw_args: Value,
+    status: &'static str,
+    output: String,
+    truncated: bool,
+    category: &'static str,
+    summary: String,
+    paths: Vec<String>,
+    at: Option<i64>,
+    ended_at: Option<i64>,
+    diff: Option<crate::tool_diff::ToolDiff>,
+    diff_stat: Option<(usize, usize)>,
+    plan: Option<String>,
+    subagents: Option<Value>,
+    jobs: Vec<crate::jobs::BackgroundJob>,
+    images: Vec<Value>,
+    render: Option<Value>,
+    script: Option<Value>,
+    exit_code: Option<i64>,
+}
+
+impl Tool {
+    fn new(call: &Value, at: Option<i64>) -> Self {
+        let id = js_string(call.get("id"));
+        let name = call.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
+        let raw_args = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let meaningful = tool_summary(&raw_args, call.get("name").and_then(Value::as_str).unwrap_or("tool"));
+        let summary = if meaningful.is_empty() { summary_from_raw(call) } else { meaningful };
+        let category = crate::tool_kind::tool_category(&name).as_str();
+        let edit = (category == "edit" && !crate::chats::tool_paths(&raw_args).is_empty()) || crate::tool_kind::is_render_call(&name, Some(&raw_args));
+        let paths = crate::chats::tool_paths(&raw_args);
+        let diff = if edit && !paths.is_empty() { crate::tool_diff::args_diff(&raw_args) } else { None };
+        Self {
+            id, name: name.clone(), args: stringify_args(&raw_args, edit, name == "codemode"), summary, paths,
+            subagents: (category == "agent").then(|| crate::subagents::runs_from_args(&raw_args)).flatten(),
+            plan: crate::tool_kind::plan_from_args(&name, Some(&raw_args)), raw_args, status: "running", output: String::new(), truncated: false,
+            category, at, ended_at: None, diff, diff_stat: None, jobs: Vec::new(), images: Vec::new(), render: None,
+            script: (name == "codemode").then(|| json!({"calls":[]})), exit_code: None,
+        }
     }
+
+    fn set_diff(&mut self) {
+        self.diff_stat = self.diff.as_ref().map(|diff| (diff.added, diff.removed));
+        if self.status == "error" { self.diff_stat = None; }
+    }
+}
+
+#[derive(Debug)]
+struct ToolResult {
+    call_id: String,
+    output: String,
+    is_error: bool,
+    at: Option<i64>,
+    details: Option<Value>,
+    nested: Option<Value>,
+    images: Vec<Value>,
+}
+
+#[derive(Debug)]
+enum Projection {
+    Empty,
+    Items(Vec<Item>),
+    Result(ToolResult),
+    Compaction { at: Option<i64>, kept: Option<String> },
+    BranchSummary,
+    Custom { kind: Option<String>, text: String, details: Option<Value>, display: bool, at: Option<i64> },
+}
+
+type Record = Projection;
+
+#[derive(Default)]
+struct Entries {
+    records: Vec<Record>,
+    parents: Vec<Option<usize>>,
+    latest: HashMap<String, usize>,
+    saw_header: bool,
+}
+
+impl Entries {
+    fn line(&mut self, line: &str) {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { return };
+        let Some(entry) = entry.as_object() else { return };
+        let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        if !self.saw_header && matches!(kind, "title" | "session") {
+            self.saw_header |= kind == "session";
+            return;
+        }
+        let index = self.records.len();
+        let parent = entry.get("parentId").and_then(Value::as_str).and_then(|id| self.latest.get(id).copied());
+        if let Some(id) = entry.get("id").and_then(Value::as_str) { self.latest.insert(id.to_string(), index); }
+        self.parents.push(parent);
+        self.records.push(project_line(entry, kind));
+    }
+}
+
+fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projection {
+    match kind {
+        "message" => {
+            let Some(message) = entry.get("message") else { return Projection::Empty };
+            let at = message.get("timestamp").and_then(timestamp).or_else(|| entry.get("timestamp").and_then(timestamp)).filter(|at| *at != 0);
+            match message.get("role").and_then(Value::as_str).unwrap_or("") {
+                "user" => Projection::Items(vec![Item::User { text: text_of(message.get("content"), false), at, image_count: image_count(message.get("content")), images: image_refs(message.get("content"), 8) }]),
+                "assistant" => {
+                    let (text, thinking) = assistant_parts(message);
+                    let mut items = Vec::new();
+                    if message.get("model").and_then(Value::as_str) == Some("handoff") && thinking.is_empty() {
+                        if let Some(item) = handoff_record(&text, at) { items.push(item); }
+                    } else {
+                        let error = match message.get("stopReason").and_then(Value::as_str) {
+                            Some("error") => Some(message.get("errorMessage").and_then(Value::as_str).filter(|text| !text.is_empty()).unwrap_or("Request failed").to_string()),
+                            Some("aborted") => Some("Stopped".to_string()),
+                            _ => None,
+                        };
+                        if !text.is_empty() || !thinking.is_empty() || error.is_some() {
+                            items.push(Item::Assistant { text, thinking, at, model: message.get("model").and_then(Value::as_str).map(str::to_string), error });
+                        }
+                    }
+                    for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
+                        if block.get("type").and_then(Value::as_str) == Some("toolCall") { items.push(Item::Tool(Tool::new(block, at))); }
+                    }
+                    Projection::Items(items)
+                }
+                "toolResult" => {
+                    let output = text_of(message.get("content"), true);
+                    let details = message.get("details").cloned();
+                    Projection::Result(ToolResult {
+                        call_id: js_string(message.get("toolCallId")), is_error: message.get("isError").and_then(Value::as_bool) == Some(true), at,
+                        output: if message.get("details").and_then(|details| details.get("nestedCalls")).is_some() { script_output(&output) } else { output },
+                        details, nested: message.get("nestedCalls").cloned(), images: image_refs(message.get("content"), 8),
+                    })
+                }
+                _ => Projection::Empty,
+            }
+        }
+        "compaction" => Projection::Compaction { at: entry.get("timestamp").and_then(timestamp).filter(|at| *at != 0), kept: entry.get("firstKeptEntryId").and_then(Value::as_str).map(str::to_string) },
+        "branch_summary" => Projection::BranchSummary,
+        "custom_message" => Projection::Custom {
+            kind: entry.get("customType").and_then(Value::as_str).map(str::to_string),
+            text: text_of(entry.get("content"), false), details: entry.get("details").cloned(),
+            display: entry.get("display").and_then(Value::as_bool) == Some(true), at: None,
+        },
+        _ => Projection::Empty,
+    }
+}
+
+#[derive(Default)]
+struct History {
+    items: Vec<Option<Item>>,
+    tools: HashMap<String, usize>,
+    next: usize,
+}
+
+impl History {
+    fn push(&mut self, item: Item) {
+        if let Item::Tool(tool) = &item { self.tools.insert(tool.id.clone(), self.items.len()); }
+        self.next += 1;
+        self.items.push(Some(item));
+    }
+
+    fn append(&mut self, items: Vec<Item>) { for item in items { self.push(item); } }
+
+    fn id(&self, prefix: &str) -> String { format!("h{prefix}{}", self.next) }
+
+    fn result(&mut self, result: ToolResult) {
+        let Some(index) = self.tools.get(&result.call_id).copied() else { return };
+        let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
+        let (output, truncated) = bound_text(result.output, MAX_TOOL_OUTPUT_CHARS);
+        tool.output = if tool.name == "codemode" { bound_text(script_output(&output), MAX_TOOL_OUTPUT_CHARS).0 } else { output };
+        tool.truncated = truncated;
+        tool.status = if result.is_error { "error" } else { "done" };
+        tool.ended_at = result.at;
+        tool.images = result.images;
+        if crate::tool_kind::is_render_call(&tool.name, Some(&tool.raw_args)) {
+            tool.render = result.details.as_ref().and_then(render_reference).or_else(|| render_marker(&tool.output));
+            if tool.render.is_some() { tool.output = strip_render_marker(&tool.output); }
+        }
+        let Some(details) = result.details else { tool.set_diff(); return };
+        if tool.category == "command" { tool.exit_code = details.get("exit").and_then(Value::as_i64); }
+        if matches!(tool.category, "edit" | "write") {
+            if let Some(diff) = crate::tool_diff::details_diff(&details) { tool.diff = Some(diff); }
+            if tool.diff.is_none() {
+                if let Some((added, removed)) = output_diff_stat(&tool.output) { tool.diff_stat = Some((added, removed)); }
+            }
+        }
+        tool.set_diff();
+        if tool.category == "agent" || has_agent_cells(&details) {
+            if let Some(info) = crate::subagents::runs_from_details(&result.call_id, &details, tool.subagents.as_ref()) { tool.subagents = Some(info); }
+        }
+        if let Some(info) = tool.subagents.take() { tool.subagents = Some(crate::subagents::settle_runs(&info, &tool.output, result.is_error)); }
+        if let Some(jobs) = crate::jobs::jobs_from_call(&tool.name, &tool.raw_args, Some(&details), &tool.output) {
+            let started = jobs.into_iter().map(|mut job| {
+                if job.status == "running" && job.started_at.is_none() { job.started_at = tool.at; }
+                job
+            }).collect::<Vec<_>>();
+            let prior = std::mem::take(&mut tool.jobs);
+            tool.jobs = crate::jobs::merge_call_jobs(Some(&prior), &started);
+            self.report_jobs(&started.iter().filter(|job| job.status != "running").cloned().collect::<Vec<_>>());
+        } else if let Some(reports) = job_reports(&details) {
+            self.report_jobs(&reports);
+        }
+        let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
+        if tool.name == "codemode" {
+            let calls = result.nested.as_ref().and_then(|nested| nested.get("calls")).or_else(|| details.get("calls"));
+            if let Some(calls) = calls {
+                tool.script = Some(script_info(calls));
+                if let Some(script) = &mut tool.script { settle_script(script); }
+            }
+        }
+    }
+
+    fn report_jobs(&mut self, reports: &[crate::jobs::BackgroundJob]) {
+        for item in self.items.iter_mut().flatten() {
+            let Item::Tool(tool) = item else { continue };
+            if !tool.jobs.is_empty() {
+                let prior = std::mem::take(&mut tool.jobs);
+                tool.jobs = crate::jobs::merge_call_jobs(Some(&prior), reports);
+            }
+            let Some(info) = tool.subagents.as_mut() else { continue };
+            let Some(runs) = info.get_mut("runs").and_then(Value::as_array_mut) else { continue };
+            for run in runs {
+                let id = run.get("id").and_then(Value::as_str).unwrap_or_default();
+                let Some(report) = reports.iter().find(|report| report.kind == "task" && (report.id == id || run.get("ref").and_then(Value::as_str) == Some(report.id.as_str()))) else { continue };
+                if report.status != "running" { run["status"] = json!(report.status); }
+                if let Some(output) = &report.output { run["output"] = json!(output); }
+            }
+        }
+    }
+
+    fn custom(&mut self, kind: Option<&str>, text: &str, details: Option<&Value>, display: bool, at: Option<i64>) {
+        if let Some(reports) = details.and_then(job_reports) { self.report_jobs(&reports); }
+        if kind == Some("async-result") {
+            for report in async_reports(text) {
+                for item in self.items.iter_mut().flatten() {
+                    let Item::Tool(tool) = item else { continue };
+                    let Some(info) = tool.subagents.as_mut() else { continue };
+                    if let Some(runs) = info.get_mut("runs").and_then(Value::as_array_mut) {
+                        for run in runs {
+                            if run.get("id").and_then(Value::as_str) == Some(report.id.as_str()) || run.get("ref").and_then(Value::as_str) == Some(report.id.as_str()) {
+                                run["status"] = json!(report.status);
+                                if let Some(output) = &report.output { run["output"] = json!(output); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !display { return; }
+        let text = text.trim();
+        if text.is_empty() { return; }
+        let (title, summary, detail, format) = extension_message(kind, text);
+        self.push(Item::Notice { title: Some(title), text: summary, detail: Some(detail), format, at });
+    }
+
+    fn finish(mut self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for item in std::mem::take(&mut self.items).into_iter().flatten() {
+            out.push(match item {
+                Item::User { text, at, image_count, images } => {
+                    let mut row = json!({"kind":"user","id":self.id("u"),"text":text});
+                    stamp(&mut row, at);
+                    if image_count > 0 { row["imageCount"] = json!(image_count); }
+                    if !images.is_empty() { row["images"] = json!(images); }
+                    row
+                }
+                Item::Assistant { text, thinking, at, model, error } => {
+                    let mut row = json!({"kind":"assistant","id":self.id("a"),"text":text,"thinking":thinking,"streaming":false});
+                    stamp(&mut row, at);
+                    if let Some(model) = model { row["model"] = json!(model); }
+                    if let Some(error) = error { row["error"] = json!(error); }
+                    row
+                }
+                Item::Notice { title, text, detail, format, at } => {
+                    let mut row = json!({"kind":"notice","id":self.id("n"),"level":"info","text":text});
+                    stamp(&mut row, at);
+                    if let Some(title) = title { row["title"] = json!(title); }
+                    if let Some(detail) = detail { row["detail"] = json!(detail); }
+                    if let Some(format) = format { row["detailFormat"] = json!(format); }
+                    row
+                }
+                Item::Tool(mut tool) => {
+                    let completed = tool.status != "running";
+                    let mut row = json!({
+                        "kind":"tool","id":format!("t:{}",tool.id),"name":tool.name,"args":tool.args,"status":tool.status,
+                        "output":tool.output,"truncated":tool.truncated,"category":tool.category,"summary":tool.summary,"paths":tool.paths,
+                    });
+                    stamp(&mut row, tool.at);
+                    if let Some(at) = tool.ended_at { row["endedAt"] = json!(at); }
+                    if let Some(diff) = tool.diff.take() { row["diff"] = diff.to_json(); }
+                    if let Some((added, removed)) = tool.diff_stat { row["diffStat"] = json!({"added":added,"removed":removed}); }
+                    if let Some(plan) = tool.plan { row["plan"] = json!(plan); }
+                    if let Some(info) = tool.subagents { row["subagents"] = info; }
+                    if !tool.jobs.is_empty() { row["jobs"] = json!(tool.jobs.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>()); }
+                    if !tool.images.is_empty() { row["images"] = json!(tool.images); }
+                    if let Some(render) = tool.render { row["htmlRender"] = render; }
+                    if let Some(script) = tool.script { row["script"] = script; }
+                    if let Some(code) = tool.exit_code { row["exitCode"] = json!(code); }
+                    if !completed {
+                        row["status"] = json!("done");
+                        row["unfinished"] = json!(true);
+                        if tool.output.is_empty() { row["output"] = json!(NO_RESULT); }
+                    }
+                    row
+                }
+            });
+        }
+        out
+    }
+}
+
+fn stamp(row: &mut Value, at: Option<i64>) { if let Some(at) = at { row["at"] = json!(at); } }
+
+/// Streaming a session and projecting one whole string take the same branch and fold.
+pub(crate) fn pi_items(text: &str) -> Vec<Value> {
+    let mut entries = Entries::default();
+    for line in text.lines() { if !line.trim().is_empty() { entries.line(line.trim()); } }
+    finish_pi(entries)
+}
+
+pub(crate) fn pi_items_file(file: &std::path::Path) -> std::io::Result<Vec<Value>> {
+    let mut entries = Entries::default();
+    crate::jsonl::stream_lines(file, |line| entries.line(line))?;
+    Ok(finish_pi(entries))
+}
+
+fn finish_pi(mut entries: Entries) -> Vec<Value> {
     let mut branch = Vec::new();
     let mut seen = HashSet::new();
-    let mut current = entries.last();
-    while let Some(entry) = current {
-        let Some(id) = entry.get("id").and_then(Value::as_str) else { break };
-        if !seen.insert(id.to_string()) { break; }
-        branch.push(entry);
-        current = entry.get("parentId").and_then(Value::as_str).and_then(|parent| by_id.get(parent)).map(|index| &entries[*index]);
+    let mut current = entries.records.len().checked_sub(1);
+    while let Some(index) = current {
+        if !seen.insert(index) { break; }
+        branch.push(index);
+        current = entries.parents.get(index).copied().flatten();
     }
     branch.reverse();
-    let compaction = branch.iter().rposition(|entry| entry.get("type").and_then(Value::as_str) == Some("compaction"));
-    let mut out = Vec::new();
+    let compaction = branch.iter().rposition(|index| matches!(entries.records[*index], Projection::Compaction { .. }));
     let mut range = branch.as_slice();
-    // Owned entries let the compaction range join two slices without cloning an entire transcript.
     let mut compacted = Vec::new();
+    let mut history = History::default();
     if let Some(at) = compaction {
-        let entry = branch[at];
-        let mut stamp = json!({ "role": "compactionSummary" });
-        if let Some(at) = entry.get("timestamp").and_then(timestamp) {
-            stamp["timestamp"] = json!(at);
-        }
-        out.push(stamp);
-        let kept = entry.get("firstKeptEntryId").and_then(Value::as_str).and_then(|id| branch.iter().position(|entry| entry.get("id").and_then(Value::as_str) == Some(id)));
+        let Projection::Compaction { at: timestamp, kept } = &entries.records[branch[at]] else { unreachable!() };
+        history.push(Item::Notice { title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at: *timestamp });
+        let kept = kept.as_ref().and_then(|id| entries.latest.get(id)).and_then(|index| branch.iter().position(|at| at == index));
         if let Some(kept) = kept.filter(|kept| *kept < at) { compacted.extend_from_slice(&branch[kept..at]); }
         compacted.extend_from_slice(&branch[at + 1..]);
         range = &compacted;
     }
-    for entry in range {
-        match entry.get("type").and_then(Value::as_str).unwrap_or("") {
-            "message" => {
-                if let Some(message) = entry.get("message").filter(|message| message.is_object()) {
-                    // The file's own message carries the model's clock, as get_messages reports it.
-                    // A fixture or older record without one falls back to the entry's timestamp.
-                    let mut message = message.clone();
-                    if message.get("timestamp").and_then(Value::as_i64).is_none()
-                        && let Some(at) = entry.get("timestamp").and_then(timestamp)
-                    { message["timestamp"] = json!(at); }
-                    out.push(message);
-                }
-            }
-            "branch_summary" => out.push(json!({ "role": "branchSummary", "summary": entry.get("summary").cloned().unwrap_or(Value::Null) })),
-            "custom_message" => out.push(json!({
-                "role": "custom",
-                "customType": entry.get("customType").cloned().unwrap_or(Value::Null),
-                "content": entry.get("content").cloned().unwrap_or(Value::Null),
-                "display": entry.get("display").and_then(Value::as_bool) == Some(true),
-                "details": entry.get("details").cloned().unwrap_or(Value::Null),
-            })),
+    for index in range {
+        match std::mem::replace(&mut entries.records[*index], Projection::Empty) {
+            Projection::Items(items) => history.append(items),
+            Projection::Result(result) => history.result(result),
+            Projection::Compaction { .. } => {},
+            Projection::BranchSummary => history.push(Item::Notice { title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
+            Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
+            Projection::Empty => {}
+        }
+    }
+    history.finish()
+}
+
+fn text_of(content: Option<&Value>, images_placeholder: bool) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => {
+            let text = blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("text")).filter_map(|block| block.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+            let count = image_count(content);
+            if images_placeholder && text.is_empty() && count > 0 { format!("[{count} image{}]", if count == 1 { "" } else { "s" }) } else { text }
+        }
+        _ => String::new(),
+    }
+}
+
+fn js_string(value: Option<&Value>) -> String {
+    match value { Some(Value::String(text)) => text.clone(), Some(Value::Null) | None => "undefined".to_string(), Some(other) => other.to_string() }
+}
+
+fn assistant_parts(message: &Value) -> (String, String) {
+    let blocks = message.get("content").and_then(Value::as_array).into_iter().flatten();
+    let mut text = Vec::new();
+    let mut thinking = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => { if let Some(part) = block.get("text").and_then(Value::as_str) { text.push(part); } }
+            Some("thinking") if block.get("redacted").and_then(Value::as_bool) != Some(true) => { if let Some(part) = block.get("thinking").and_then(Value::as_str) { thinking.push(part); } }
             _ => {}
         }
     }
+    (text.join("\n"), thinking.join("\n"))
+}
+
+fn timestamp(value: &Value) -> Option<i64> { crate::pi_sessions::timestamp(value) }
+fn image_count(content: Option<&Value>) -> usize { content.and_then(Value::as_array).map_or(0, |blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count()) }
+fn image_refs(content: Option<&Value>, max: usize) -> Vec<Value> { awui_core::image_store::image_refs(content).into_iter().take(max).collect() }
+fn has_agent_cells(details: &Value) -> bool { details.get("cells").and_then(Value::as_array).is_some_and(|cells| cells.iter().any(|cell| cell.get("statusEvents").and_then(Value::as_array).is_some_and(|events| events.iter().any(|event| event.get("agent").is_some())))) }
+
+fn handoff_record(text: &str, at: Option<i64>) -> Option<Item> {
+    let rest = text.strip_prefix(HANDOFF_MARK)?;
+    let (head, output) = rest.split_once('\n').unwrap_or((rest, ""));
+    let (name, summary) = head.split_once(": ").unwrap_or((head, head));
+    if name.is_empty() { return None; }
+    Some(Item::Tool(Tool {
+        id: format!("handoff:{name}"), name: name.to_string(), args: "{}".to_string(), raw_args: json!({}), status: "done", output: output.to_string(), truncated: false,
+        category: crate::tool_kind::tool_category(name).as_str(), summary: summary.to_string(), paths: Vec::new(), at, ended_at: None,
+        diff: None, diff_stat: None, plan: None, subagents: None, jobs: Vec::new(), images: Vec::new(), render: None, script: None, exit_code: None,
+    }))
+}
+
+fn bound_text(text: String, max: usize) -> (String, bool) {
+    let length = text.encode_utf16().count();
+    if length <= max { return (text, false); }
+    let half = (max - 40) / 2;
+    let head = cut_utf16(&text, half);
+    let mut units = 0;
+    let mut tail = String::new();
+    for ch in text.chars().rev() {
+        if units + ch.len_utf16() > half { break; }
+        units += ch.len_utf16();
+        tail.insert(0, ch);
+    }
+    (format!("{head}\n…[{} chars omitted]…\n{tail}",length - head.encode_utf16().count() - tail.encode_utf16().count()), true)
+}
+
+fn cut_utf16(text: &str, max: usize) -> String {
+    let mut units = 0;
+    let mut cut = text.len();
+    for (at, ch) in text.char_indices() {
+        if units + ch.len_utf16() > max { cut = at; break; }
+        units += ch.len_utf16();
+    }
+    text[..cut].to_string()
+}
+
+/// One-line description matching agent-events.ts: meaningful arguments first, never raw JSON alone.
+fn tool_summary(args: &Value, _name: &str) -> String {
+    if let Value::String(text) = args { return one_line(text); }
+    if _name.to_ascii_lowercase().contains("todo")
+        && let Some(action) = args.get("action").and_then(Value::as_str)
+        && matches!(action, "create" | "update" | "list" | "get" | "delete" | "clear")
+    {
+        let id = args.get("id").and_then(Value::as_i64).map_or_else(|| "a todo".to_string(), |id| format!("#{id}"));
+        return match action {
+            "list" => "Listed the todos".to_string(),
+            "clear" => "Cleared the todos".to_string(),
+            "create" => {
+                let count = args.get("tasks").and_then(Value::as_array).map_or(0, Vec::len);
+                if count > 0 { format!("Added {count} todos") }
+                else { args.get("subject").and_then(Value::as_str).map_or_else(|| "Added a todo".to_string(), |subject| format!("Added a todo: {}", one_line(subject))) }
+            }
+            "update" => {
+                let suffix = args.get("status").and_then(Value::as_str).map_or(String::new(), |status| format!(" to {}", status.replace('_', " ")));
+                format!("Updated {id}{suffix}")
+            }
+            "delete" => format!("Deleted {id}"),
+            _ => format!("Read {id}"),
+        };
+    }
+    if let Some(todos) = args.get("todos").and_then(Value::as_array).filter(|todos| todos.iter().all(Value::is_object)) {
+        let done = todos.iter().filter(|todo| todo.get("status").and_then(Value::as_str).unwrap_or("").contains("done") || todo.get("status").and_then(Value::as_str).unwrap_or("").contains("complete")).count();
+        let current = todos.iter().find(|todo| todo.get("status").and_then(Value::as_str).unwrap_or("").contains("progress") || todo.get("status").and_then(Value::as_str).unwrap_or("").contains("active"));
+        let label = current.and_then(|todo| todo.get("activeForm").or_else(|| todo.get("content")).or_else(|| todo.get("text"))).and_then(Value::as_str).unwrap_or("");
+        return one_line(&format!("{done}/{} todos done{}", todos.len(), if label.is_empty() { String::new() } else { format!(" · {label}") }));
+    }
+    let ops = if let Some(ops) = args.get("ops").and_then(Value::as_array) { Some(ops.clone()) }
+        else if args.get("op").and_then(Value::as_str).is_some() || args.get("list").and_then(Value::as_array).is_some() || args.get("items").and_then(Value::as_array).is_some() { Some(vec![args.clone()]) }
+        else { None };
+    if let Some(ops) = ops {
+        let mut merged: Vec<String> = Vec::new();
+        for op in ops {
+            let kind = op.get("op").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| if op.get("list").and_then(Value::as_array).is_some() { "init".to_string() } else if op.get("items").and_then(Value::as_array).is_some() { if op.get("phase").and_then(Value::as_str).is_some() { "append".to_string() } else { "init".to_string() } } else { String::new() });
+            let what = op.get("task").or_else(|| op.get("text")).and_then(Value::as_str).unwrap_or("");
+            let count = op.get("list").and_then(Value::as_array).map(|phases| phases.iter().map(|phase| phase.get("items").and_then(Value::as_array).map_or(0, Vec::len)).sum()).unwrap_or_else(|| op.get("items").and_then(Value::as_array).map_or(0, Vec::len));
+            let text = match kind.as_str() {
+                "init" | "replace" => format!("Planned {count} tasks"),
+                "done" | "complete" => format!("Done: {what}"),
+                "start" | "progress" => format!("Started: {what}"),
+                "add" | "append" => format!("Added {}", if what.is_empty() { format!("{count} tasks") } else { what.to_string() }),
+                _ => if what.is_empty() { kind } else { format!("{kind}: {what}") },
+            };
+            if merged.last().is_some_and(|prior| prior.starts_with("Done: ") && text.starts_with("Done: ") || prior.starts_with("Started: ") && text.starts_with("Started: ")) {
+                let lead = if text.starts_with("Done: ") { "Done: " } else { "Started: " };
+                let tail = text[lead.len()..].to_string();
+                if let Some(last) = merged.last_mut() { *last = format!("{last}, {tail}"); }
+            } else { merged.push(text); }
+        }
+        return one_line(&merged.join(" · "));
+    }
+    let paths = crate::chats::tool_paths(args);
+    for key in ["command", "cmd", "script", "code"] { if let Some(text) = args.get(key).and_then(Value::as_str) { return one_line(text); } }
+    for key in ["pattern", "query", "glob", "regex", "q"] {
+        let Some(text) = args.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()) else { continue };
+        let place = paths.iter().find(|path| !matches!(path.as_str(), "." | "./"));
+        return one_line(&place.map_or_else(|| text.to_string(), |place| format!("{text} in {place}")));
+    }
+    if !paths.is_empty() { return if paths.len() == 1 { paths[0].clone() } else { format!("{} +{}", paths[0], paths.len() - 1) }; }
+    for key in ["url", "prompt", "description", "title"] { if let Some(text) = args.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(text); } }
+    summary_fields(args)
+}
+fn one_line(text: &str) -> String { cut_utf16(&text.split_whitespace().collect::<Vec<_>>().join(" "), 160) }
+
+fn summary_from_raw(call: &Value) -> String {
+    call.get("arguments").map(summary_fields).unwrap_or_default()
+}
+
+fn summary_fields(args: &Value) -> String {
+    let fields = args.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null() && value.as_str() != Some("")).filter_map(|(key, value)| {
+        let text = match value {
+            Value::String(text) => one_line(text),
+            Value::Array(list) => format!("[{}]", list.iter().map(|entry| entry.as_str().map(str::to_string).unwrap_or_else(|| entry.to_string())).collect::<Vec<_>>().join(", ")),
+            Value::Object(object) => format!("{{{}}}", object.iter().map(|(key, value)| format!("{key}: {}", value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()))).collect::<Vec<_>>().join(", ")),
+            _ => value.to_string(),
+        };
+        (!text.is_empty()).then(|| format!("{key}: {text}"))
+    }).collect::<Vec<_>>();
+    cut_utf16(&fields.join(", "), 160)
+}
+fn stringify_args(args: &Value, edit: bool, code: bool) -> String {
+    let text = if edit && args.get("input").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) { args["input"].as_str().unwrap_or_default().to_string() }
+        else if code && args.get("code").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) { args["code"].as_str().unwrap_or_default().to_string() }
+        else { match args { Value::String(text) => text.clone(), _ => serde_json::to_string_pretty(args).unwrap_or_default() } };
+    bound_text(text, MAX_TOOL_ARGS_CHARS).0
+}
+
+fn output_diff_stat(output: &str) -> Option<(usize, usize)> {
+    let start = output.find("(+")? + 2;
+    let text = &output[start..];
+    let end = text.find(|ch: char| !ch.is_ascii_digit())?;
+    let added = text[..end].parse::<usize>().ok()?;
+    let rest = text[end..].trim_start().strip_prefix(['-', '−'])?;
+    let end = rest.find(|ch: char| !ch.is_ascii_digit())?;
+    let removed = rest[..end].parse::<usize>().ok()?;
+    rest[end..].starts_with(')').then_some((added, removed))
+}
+
+fn script_output(text: &str) -> String {
+    let Some(rest) = text.strip_prefix("Script completed").or_else(|| text.strip_prefix("Script failed")) else { return text.to_string() };
+    let Some(rest) = rest.trim_start_matches([' ', '\t', '\r']).strip_prefix('\n') else { return text.to_string() };
+    let rest = rest.strip_prefix("Wall time ").and_then(|rest| rest.split_once('\n').map(|(_, rest)| rest)).unwrap_or(rest);
+    rest.strip_prefix("Output:").unwrap_or(rest).trim_start_matches([' ', '\t']).trim_start_matches('\n').to_string()
+}
+
+fn settle_script(info: &mut Value) {
+    if let Some(calls) = info.get_mut("calls").and_then(Value::as_array_mut) {
+        for call in calls { if call.get("status").and_then(Value::as_str) == Some("running") { call["status"] = json!("stopped"); } }
+    }
+}
+
+fn script_info(calls: &Value) -> Value {
+    let mut out = Vec::new();
+    for row in calls.as_array().into_iter().flatten().take(64) {
+        let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
+        let Some(name) = row.get("name").and_then(Value::as_str) else { continue };
+        let args = row.get("arguments").or_else(|| row.get("args").filter(|_| row.get("arguments").is_none())).cloned().unwrap_or(json!({}));
+        let args = match args { Value::String(text) => serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)), other => other };
+        let mut call = json!({"id":id,"name":name,"args":cut_utf16(&args.to_string(),1000),"category":crate::tool_kind::tool_category(name).as_str(),"summary":crate::chats::tool_summary(&args),"paths":crate::chats::tool_paths(&args),
+            "status":match row.get("status").and_then(Value::as_str).unwrap_or("") { "ok" | "done" => "done", "running" => "running", "error" => "error", _ => "stopped" }});
+        if let Some(duration) = row.get("durationMs").and_then(Value::as_f64) { call["durationMs"] = json!(duration.round()); }
+        if let Some(error) = row.get("error").and_then(Value::as_str) { call["error"] = json!(cut_utf16(error,500)); }
+        out.push(call);
+    }
+    json!({"calls":out,"dropped":calls.as_array().map_or(0, |calls| calls.len().saturating_sub(64))})
+}
+
+fn render_reference(details: &Value) -> Option<Value> {
+    let page = details.get("htmlRender")?;
+    let id = page.get("id").and_then(Value::as_str)?;
+    if id.len() != 32 || !id.chars().all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch)) { return None; }
+    Some(json!({"id":id,"title":page.get("title").and_then(Value::as_str).unwrap_or(""),"height":page.get("height").and_then(Value::as_f64)?.round().clamp(80.0,2000.0)}))
+}
+fn render_marker(output: &str) -> Option<Value> {
+    let marker = output.strip_prefix("awui-html-render:").or_else(|| output.rsplit_once("\nawui-html-render:").map(|(_, tail)| tail))?;
+    render_reference(&json!({"htmlRender":serde_json::from_str::<Value>(marker.lines().next()?).ok()?}))
+}
+fn strip_render_marker(output: &str) -> String { output.rfind("\nawui-html-render:").map(|at| output[..at].trim_end().to_string()).unwrap_or_else(|| output.to_string()) }
+
+fn job_reports(details: &Value) -> Option<Vec<crate::jobs::BackgroundJob>> {
+    let mut all = details.get("jobs").and_then(Value::as_array).cloned().unwrap_or_default();
+    all.extend(details.get("proc").and_then(|proc| proc.get("jobs")).and_then(Value::as_array).cloned().unwrap_or_default());
+    let jobs = all.iter().filter_map(|row| {
+        let id = row.get("id").or_else(|| row.get("jobId")).and_then(Value::as_str)?;
+        let ended = row.get("endedAt").and_then(Value::as_i64);
+        Some(crate::jobs::BackgroundJob {
+            id: id.to_string(), kind: if row.get("type").and_then(Value::as_str) == Some("task") { "task" } else { "shell" },
+            status: crate::jobs::status_of(row.get("status").or_else(|| row.get("state")).and_then(Value::as_str).unwrap_or("")),
+            label: row.get("label").and_then(Value::as_str).unwrap_or("").to_string(), title: row.get("title").and_then(Value::as_str).map(str::to_string), output: None,
+            started_at: row.get("startedAt").and_then(Value::as_i64), ended_at: ended,
+            exit_code: row.get("exitCode").and_then(Value::as_i64), widget: None, duration_ms: None,
+        })
+    }).collect::<Vec<_>>();
+    (!jobs.is_empty()).then_some(jobs)
+}
+
+struct AgentReport { id: String, status: &'static str, output: Option<String> }
+fn async_reports(text: &str) -> Vec<AgentReport> {
+    let mut out = Vec::new();
+    for part in text.split("<task-result ").skip(1) {
+        let Some((attrs, body)) = part.split_once('>') else { continue };
+        let Some(id) = attr(attrs, "id") else { continue };
+        let status = attr(attrs, "status").unwrap_or("completed");
+        let body = body.split("</task-result>").next().unwrap_or(body);
+        let output = body.split_once("<output>").map(|(_, tail)| tail.split_once("</output>").map(|(text, _)| text).unwrap_or(tail))
+            .or_else(|| body.split_once("<preview").and_then(|(_, tail)| tail.split_once('>').map(|(_, text)| text.split_once("</preview>").map(|(text, _)| text).unwrap_or(text))));
+        out.push(AgentReport { id: id.to_string(), status: agent_status(status), output: output.map(str::trim).filter(|text| !text.is_empty()).map(|text| cut_utf16(text, 12000)) });
+    }
     out
 }
-
-fn timestamp(value: &Value) -> Option<i64> {
-    crate::pi_sessions::timestamp(value)
+fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> { let start = attrs.find(&format!("{name}=\""))? + name.len() + 2; Some(&attrs[start..start + attrs[start..].find('"')?]) }
+fn agent_status(raw: &str) -> &'static str {
+    let raw = raw.to_ascii_lowercase();
+    if raw.contains("fail") || raw.contains("error") { "failed" }
+    else if raw.contains("stop") || raw.contains("cancel") || raw.contains("abort") { "stopped" }
+    else if raw.contains("run") || raw.contains("active") || raw.contains("start") { "running" }
+    else { "done" }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_latest_leaf_selects_ancestors_not_append_order() {
-        let file = [
-            r#"{"type":"session","version":3,"id":"s1"}"#,
-            r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"root"}}"#,
-            r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":"old attempt"}}"#,
-            r#"{"type":"message","id":"d","parentId":"b","message":{"role":"user","content":"abandoned"}}"#,
-            r#"{"type":"message","id":"c","parentId":"a","message":{"role":"assistant","content":"current attempt"}}"#,
-        ].join("\n");
-        let messages = branch_messages(&file);
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1]["content"], "current attempt");
+fn extension_message(custom_type: Option<&str>, raw: &str) -> (String, String, String, Option<String>) {
+    let mut label = custom_type.unwrap_or("Extension").to_string();
+    let mut inner = raw.trim();
+    if let Some((head, tail)) = inner.strip_prefix('<').and_then(|text| text.split_once('>'))
+        && let Some(tag) = head.split_whitespace().next()
+        && tag.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic()) && tag.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        && inner.ends_with(&format!("</{tag}>"))
+    {
+        label = tag.to_string();
+        inner = tail[..tail.len() - tag.len() - 3].trim();
     }
+    let mut title = label.replace(['-', '_'], " ");
+    if let Some(first) = title.get_mut(0..1) { first.make_ascii_uppercase(); }
+    let first = inner.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    let markdown = label == "memory" && inner != raw.trim();
+    (title, cut_utf16(first.trim(), 160), if markdown { recall_markdown(inner) } else { inner.to_string() }, markdown.then(|| "markdown".to_string()))
+}
 
-    #[test]
-    fn a_cycle_stops_instead_of_hanging() {
-        let entries = vec![
-            json!({"type":"message","id":"a","parentId":"b","message":{"role":"user","content":"a"}}),
-            json!({"type":"message","id":"b","parentId":"a","message":{"role":"user","content":"b"}}),
-        ];
-        assert_eq!(branch_messages_of_entries(entries).len(), 2);
+fn recall_markdown(text: &str) -> String {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.starts_with('[') && line.ends_with(']') {
+            if out.last().is_some_and(|last: &String| !last.is_empty()) { out.push(String::new()); }
+            out.push(format!("**{}**", line[1..line.len() - 1].replace('*', "\\*")));
+            out.push(String::new());
+        } else if let Some(rest) = line.strip_prefix("- ") {
+            let mut words = rest.split_whitespace();
+            if let Some(path) = words.next().filter(|path| path.contains('/') && path.chars().all(|ch| ch.is_ascii_alphanumeric() || "/._-".contains(ch))) {
+                out.push(format!("- `{path}` {}", words.collect::<Vec<_>>().join(" ")));
+            } else { out.push(line.to_string()); }
+        } else { out.push(line.to_string()); }
     }
+    let mut text = out.join("\n");
+    while text.contains("\n\n\n") { text = text.replace("\n\n\n", "\n\n"); }
+    text
 }

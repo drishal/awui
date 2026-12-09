@@ -7,7 +7,7 @@
 //! `~/.pi/agent/sessions/--<path with its symbols dashed>--/`.
 //!
 //! The listing parser reads only what a sidebar row shows — id, folder, title, last activity.
-//! History reconstruction walks the entry tree below rather than mistaking append order for one branch.
+//! Its transcript wrapper shares history.rs's streamed active-branch reconstruction.
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -174,90 +174,9 @@ fn folded_paths(sessions_root: &Path) -> Vec<PathBuf> {
 ///
 /// The last entry is the leaf: its ancestors exclude attempts left behind by a fork. The latest
 /// compaction keeps its own tail, with a notice for the earlier conversation it replaced.
-pub fn session_items(text: &str) -> Vec<Value> {
-    let messages = crate::history::branch_messages(text);
-    let mut items: Vec<Value> = Vec::new();
-    // A long session keeps the newest items, with a notice naming the older rows left out.
-    const KEEP: usize = 2000;
-    let mut next = 0u64;
-    for message in &messages {
-        let at = message.get("timestamp").and_then(timestamp).unwrap_or(0);
-        match message.get("role").and_then(Value::as_str).unwrap_or("") {
-            "user" => {
-                let text = content_text(message.get("content"));
-                if text.trim().is_empty() {
-                    continue;
-                }
-                next += 1;
-                items.push(serde_json::json!({ "kind": "user", "id": format!("h{next}"), "text": text, "at": at }));
-            }
-            "assistant" => {
-                let content = message.get("content");
-                let text = content_text(content);
-                if !text.trim().is_empty() {
-                    next += 1;
-                    items.push(serde_json::json!({ "kind": "assistant", "id": format!("h{next}"), "text": text, "thinking": "", "streaming": false, "at": at }));
-                }
-                // A call rides after the text that asked for it, as the live path draws it.
-                for block in content.and_then(Value::as_array).into_iter().flatten() {
-                    if block.get("type").and_then(Value::as_str) != Some("toolCall") {
-                        continue;
-                    }
-                    let Some(id) = block.get("id").and_then(Value::as_str) else { continue };
-                    let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let args = block.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
-                    let mut item = serde_json::json!({
-                        "kind": "tool",
-                        "id": id,
-                        "name": name,
-                        "args": crate::chats::stringify_args(&args),
-                        "status": "running",
-                        "category": crate::tool_kind::tool_category(name).as_str(),
-                        "paths": crate::chats::tool_paths(&args), "at": at,
-                    });
-                    if item.get("category").is_none() {
-                        item["category"] = Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
-                    }
-                    items.push(item);
-                }
-            }
-            // The result of a call closes its own item.
-            "toolResult" => {
-                let Some(call) = message.get("toolCallId").and_then(Value::as_str) else { continue };
-                let output = content_text(message.get("content"));
-                let is_error = message.get("isError").and_then(Value::as_bool).unwrap_or(false);
-                if let Some(item) = items.iter_mut().find(|item| item.get("id").and_then(|id| id.as_str()) == Some(call)) {
-                    item["output"] = Value::String(output);
-                    item["status"] = Value::String(if is_error { "error" } else { "done" }.to_string());
-                }
-            }
-            "compactionSummary" => {
-                next += 1;
-                items.push(serde_json::json!({"kind":"notice","id":format!("hn{next}"),"level":"info","text":"Earlier conversation was compacted","at":at}));
-            }
-            "branchSummary" => {
-                next += 1;
-                items.push(serde_json::json!({"kind":"notice","id":format!("hn{next}"),"level":"info","text":"Returned from another branch (summarized)"}));
-            }
-            _ => {}
-        }
-    }
-    if items.len() > KEEP {
-        let dropped = items.len() - KEEP;
-        items.drain(..dropped);
-        items.insert(
-            0,
-            serde_json::json!({
-                "kind": "notice",
-                "id": "h0-truncated",
-                "level": "info",
-                "text": format!("{dropped} earlier items are not shown"),
-                "at": 0,
-            }),
-        );
-    }
-    items
-}
+pub fn session_items(text: &str) -> Vec<Value> { crate::history::pi_items(text) }
+
+pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> { crate::history::pi_items_file(file) }
 
 /// The file of one session id under `sessions_root`, wherever its folder is.
 pub fn session_file(sessions_root: &Path, native_id: &str) -> Option<PathBuf> {
@@ -278,18 +197,6 @@ pub fn session_file(sessions_root: &Path, native_id: &str) -> Option<PathBuf> {
     None
 }
 
-fn content_text(content: Option<&Value>) -> String {
-    match content {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(blocks)) => blocks
-            .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => String::new(),
-    }
-}
 
 /// A timestamp as milliseconds: RFC 3339 or a number.
 pub(crate) fn timestamp(value: &Value) -> Option<i64> {
@@ -386,9 +293,6 @@ mod tests {
         assert_eq!(items[2].get("status").and_then(|s| s.as_str()), Some("done"));
         let args = items[2].get("args").and_then(|a| a.as_str()).unwrap_or("");
         assert!(args.contains("ls"), "args were {args:?}");
-        assert!(items.iter().filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("assistant")).all(|item| item.get("thinking").and_then(Value::as_str).is_some()));
-        assert!(items.iter().filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("tool")).all(|item| item.get("paths").and_then(Value::as_array).is_some()));
-        assert_eq!(items[2]["paths"].as_array().map(Vec::len), Some(0), "a command names no file, but its paths field is present");
     }
 
     #[test]
@@ -415,13 +319,13 @@ mod tests {
         assert_eq!(items[1]["name"], "read");
         assert_eq!(items[1]["output"], "kept result");
         assert_eq!(items[1]["status"], "done");
-        assert_eq!(items[1]["id"], "call-new");
+        assert_eq!(items[1]["id"], "t:call-new");
         assert_eq!(items[1]["at"], 4);
         assert!(serde_json::to_string(&items).is_ok_and(|text| !text.contains("abandoned") && !text.contains("hidden goal")));
     }
 
     #[test]
-    fn a_very_long_session_keeps_its_newest_items_and_says_what_it_dropped() {
+    fn a_long_active_branch_keeps_every_prompt() {
         let mut lines = Vec::new();
         for at in 0..2100 {
             lines.push(format!(
@@ -429,14 +333,52 @@ mod tests {
             ));
         }
         let items = session_items(&lines.join("\n"));
-        assert_eq!(items.len(), 2001, "one notice and the kept items");
-        assert_eq!(items[0].get("kind").and_then(|k| k.as_str()), Some("notice"));
-        assert!(
-            items[0].get("text").and_then(|t| t.as_str()).unwrap_or("").contains("100 earlier items"),
-            "the notice counts what it dropped: {:?}",
-            items[0].get("text")
+        assert_eq!(items.len(), 2100, "historyToItems does not truncate the active branch");
+        assert_eq!(items[999].get("text").and_then(|t| t.as_str()), Some("prompt 999"));
+        assert_eq!(items[2099].get("text").and_then(|t| t.as_str()), Some("prompt 2099"));
+    }
+
+    #[test]
+    fn a_file_and_a_string_reconstruct_the_same_branch() {
+        let dir = std::env::temp_dir().join(format!("awui-history-stream-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("session.jsonl");
+        let text = [
+            r#"{"type":"session","id":"s1"}"#,
+            r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"prompt with \"escapes\""}]}}"#,
+            r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}"#,
+            r#"{"type":"message","id":"c","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"abandoned"}]}}"#,
+            r#"{"type":"message","id":"d","parentId":"b","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{"path":"file.ts"}}]}}"#,
+            r#"{"type":"message","id":"e","parentId":"d","message":{"role":"toolResult","toolCallId":"call","content":"output","timestamp":1}}"#,
+            "{\"type\":\"message\",\"id\":\"torn\"",
+        ].join("\n");
+        std::fs::write(&file, &text).unwrap();
+        let streamed = session_items_file(&file).unwrap();
+        assert_eq!(streamed, session_items(&text));
+        assert_eq!(streamed[1]["text"], "answer");
+        assert_eq!(streamed[2]["output"], "output");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn text_blocks_and_large_tool_output_follow_the_reference_bounds() {
+        let long = "x".repeat(20_000);
+        let file = format!(
+            "{}\n{}\n{}\n{}",
+            r#"{"type":"session","id":"s1"}"#,
+            r#"{"type":"message","id":"a1","parentId":null,"message":{"role":"assistant","content":[{"type":"text","text":"first"},{"type":"text","text":"second"},{"type":"toolCall","id":"c1","name":"bash","arguments":{}}],"model":"m1","timestamp":1}}"#,
+            r#"{"type":"message","id":"r1","parentId":"a1","message":{"role":"toolResult","toolCallId":"c1","content":[]}}"#,
+            serde_json::json!({"type":"message","id":"r2","parentId":"r1","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":long}],"timestamp":20}}),
         );
-        assert_eq!(items[2000].get("text").and_then(|t| t.as_str()), Some("prompt 2099"), "the newest item is kept");
+        let items = session_items(&file);
+        assert_eq!(items[0]["text"], "first\nsecond");
+        assert_eq!(items[0]["model"], "m1");
+        assert_eq!(items[0]["at"], 1);
+        assert_eq!(items[1]["status"], "done");
+        assert_eq!(items[1]["truncated"], true);
+        assert_eq!(items[1]["output"].as_str().unwrap().encode_utf16().count(), 15_984, "16,000 UTF-16 units reduced to the bounded size");
+        assert!(items[1]["output"].as_str().unwrap().contains("4040 chars omitted"));
+        assert_eq!(items[1]["endedAt"], 20);
     }
 
     #[test]

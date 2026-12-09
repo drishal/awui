@@ -131,6 +131,20 @@ where S: Serialize + Clone + Send + Sync, F: Fn() -> S + Copy + Sync + Send {
     }
     work.into_iter().map(|(_, _, _, state)| state).collect()
 }
+/// Read a session in 1 MiB chunks, handing whole UTF-8 lines to its projection.
+/// No transcript is retained here: a complete unterminated final object counts too; a torn one is
+/// left to the consumer's JSON parser. One reusable line string bounds file read memory to the record.
+pub fn stream_lines(file: &Path, mut entry: impl FnMut(&str)) -> std::io::Result<()> {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::with_capacity(CHUNK_BYTES, open_session(file)?);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 { return Ok(()); }
+        if !line.trim().is_empty() { entry(line.trim()); }
+    }
+}
+
 /// Fold the whole file on a first or changed-head read; otherwise fold only its suffix.
 /// A complete final object without a newline counts in the result but not in saved progress.
 pub fn fold_lines<S, F>(store: &mut FoldStore<S>, file: &Path, init: F, mut entry: impl FnMut(&mut S, &str)) -> Option<S>

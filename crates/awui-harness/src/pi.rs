@@ -94,6 +94,8 @@ pub struct PiAdapter {
     pub args: Vec<String>,
     env: awui_core::user_config::EnvMap,
     meta_cache: Mutex<crate::jsonl::FoldStore<crate::pi_sessions::PiMetaFold>>,
+    // A resume's history lookup and its subsequent open name the same existing file once.
+    resume_paths: Mutex<std::collections::HashMap<(std::path::PathBuf, String), std::path::PathBuf>>,
 }
 
 impl PiAdapter {
@@ -107,6 +109,7 @@ impl PiAdapter {
             args: vec!["--mode".to_string(), "rpc".to_string()],
             env: Default::default(),
             meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
+            resume_paths: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -222,13 +225,11 @@ impl Adapter for PiAdapter {
         }
     }
     /// One session's own file, folded into items, so opening it shows its conversation.
-    fn history(&self, _cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
+    fn history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
         let Some(root) = self.session_root() else { return Vec::new() };
         let Some(file) = crate::pi_sessions::session_file(&root, native_id) else { return Vec::new() };
-        match std::fs::read_to_string(&file) {
-            Ok(text) => crate::pi_sessions::session_items(&text),
-            Err(_) => Vec::new(),
-        }
+        if let Ok(mut paths) = self.resume_paths.lock() { paths.insert((cwd.to_path_buf(), native_id.to_string()), file.clone()); }
+        crate::pi_sessions::session_items_file(&file).unwrap_or_default()
     }
     fn bind_state_dir(&self, dir: &std::path::Path) {
         if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); }
@@ -254,7 +255,7 @@ impl Adapter for PiAdapter {
         let mut args = self.spawn_args(cwd);
         if let Some(id) = resume {
             let root = self.session_root().unwrap_or_default();
-            let file = crate::pi_sessions::session_file(&root, id);
+            let file = self.resume_paths.lock().ok().and_then(|mut paths| paths.remove(&(cwd.to_path_buf(), id.to_string()))).or_else(|| crate::pi_sessions::session_file(&root, id));
             args.push("--session".to_string());
             args.push(match file {
                 Some(path) => path.to_string_lossy().to_string(),
@@ -593,7 +594,7 @@ mod tests {
             id: "pi".to_string(),
             display_name: "Pi".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string(), "--mode".to_string(), "rpc".to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
+            args: vec![fixture.to_string_lossy().to_string(), "--mode".to_string(), "rpc".to_string()], resume_paths: Mutex::new(std::collections::HashMap::new()), env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {
@@ -633,7 +634,7 @@ mod tests {
             id: "pi".to_string(),
             display_name: "Pi".to_string(),
             program: "node".to_string(),
-            args: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
+            args: vec![fixture.to_string_lossy().to_string()], resume_paths: Mutex::new(std::collections::HashMap::new()), env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("pi-meta", crate::pi_sessions::META_FOLD_SHAPE)),
         };
         let chats = Chats::new();
         let chat = chats.create(&adapter, awui_core::workspaces::WorkspaceInfo {

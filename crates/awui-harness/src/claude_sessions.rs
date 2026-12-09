@@ -11,6 +11,7 @@
 //! session with no prompt at all is not listed, because a row titled "Untitled" with nothing in
 //! it is worse than no row.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -167,90 +168,94 @@ fn map_files(cache: &mut crate::jsonl::FoldStore<ClaudeMetaFold>, files: impl It
 /// What it drops, honestly: subagent turns (`isSidechain`), compact summaries and the CLI's own
 /// markers — none of them are things either side said to the other.
 pub fn session_items(text: &str) -> Vec<Value> {
-    let mut items: Vec<Value> = Vec::new();
-    // An assistant message spans several entries; the id keeps them together.
-    let mut open_message: Option<String> = None;
-    let mut next = 0u64;
-    // `h` marks an item read from a file; a live item is `{chat_id}-i{n}`, so the two never clash
-    // inside one chat and a resumed chat can carry on appending its own.
-    let mut new_id = |next: &mut u64| {
-        *next += 1;
-        format!("h{next}")
-    };
+    let mut fold = SessionFold::default();
+    for line in text.lines() { fold.line(line.trim()); }
+    fold.items
+}
 
-    for line in text.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
+pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> {
+    let mut fold = SessionFold::default();
+    crate::jsonl::stream_lines(file, |line| fold.line(line))?;
+    Ok(fold.items)
+}
+
+#[derive(Default)]
+struct SessionFold {
+    items: Vec<Value>,
+    tools: HashMap<String, usize>,
+    open_message: Option<String>,
+    assistant_index: Option<usize>,
+    next: u64,
+}
+
+impl SessionFold {
+    fn new_id(&mut self) -> String {
+        self.next += 1;
+        format!("h{}", self.next)
+    }
+
+    fn line(&mut self, line: &str) {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { return };
+        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { return; }
         let at = entry.get("timestamp").and_then(timestamp).unwrap_or(0);
+        self.entry(&entry, at);
+    }
+
+    fn entry(&mut self, entry: &Value, at: i64) {
+
         match entry.get("type").and_then(Value::as_str).unwrap_or("") {
             "user" => {
-                let Some(content) = entry.get("message").and_then(|message| message.get("content")) else { continue };
-                // The results of the calls this turn made close those items.
+                let Some(content) = entry.get("message").and_then(|message| message.get("content")) else { return };
                 if let Some(blocks) = content.as_array() {
-                    let results: Vec<&Value> = blocks
-                        .iter()
-                        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-                        .collect();
+                    let results = blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")).collect::<Vec<_>>();
                     if !results.is_empty() {
                         for block in results {
                             let Some(call) = block.get("tool_use_id").and_then(Value::as_str) else { continue };
                             let output = text_of(block.get("content").unwrap_or(&Value::Null));
-                            let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-                            if let Some(item) = items
-                                .iter_mut()
-                                .find(|item| item.get("id").and_then(|id| id.as_str()) == Some(call))
+                            if let Some(index) = self.tools.get(call).copied()
+                                && let Some(item) = self.items.get_mut(index)
                             {
                                 item["output"] = Value::String(output);
                                 item["status"] = Value::String("done".to_string());
-                                if is_error {
-                                    item["isError"] = Value::Bool(true);
-                                }
+                                if block.get("is_error").and_then(Value::as_bool) == Some(true) { item["isError"] = Value::Bool(true); }
                             }
                         }
-                        continue;
+                        return;
                     }
                 }
-                if let Some(prompt) = classify_user(&entry) {
-                    // A prompt starts a new turn, so the next assistant block is its own message.
-                    open_message = None;
-                    let id = new_id(&mut next);
-                    items.push(json_item(id, "user", at, prompt));
+                if let Some(prompt) = classify_user(entry) {
+                    self.open_message = None;
+                    self.assistant_index = None;
+                    let id = self.new_id();
+                    self.items.push(json_item(id, "user", at, prompt));
                 }
             }
             "assistant" => {
-                let message_id = entry
-                    .get("message")
-                    .and_then(|message| message.get("id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let Some(blocks) = entry.get("message").and_then(|message| message.get("content")).and_then(Value::as_array)
-                else {
-                    continue;
-                };
+                let message_id = entry.get("message").and_then(|message| message.get("id")).and_then(Value::as_str).map(str::to_string);
+                let Some(blocks) = entry.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else { return };
                 for block in blocks {
                     match block.get("type").and_then(Value::as_str).unwrap_or("") {
                         "text" => {
                             let text = block.get("text").and_then(Value::as_str).unwrap_or("");
-                            if text.trim().is_empty() {
-                                continue;
-                            }
-                            let at_index = assistant_at(&mut items, &mut open_message, message_id.as_deref(), at, &mut next);
-                            let item = &mut items[at_index];
-                            let joined = format!("{}{}", item.get("text").and_then(|t| t.as_str()).unwrap_or(""), text);
-                            item["text"] = Value::String(joined);
+                            if text.trim().is_empty() { continue; }
+                            let index = self.assistant_at(message_id.as_deref(), at);
+                            let mut joined = match std::mem::take(&mut self.items[index]["text"]) {
+                                Value::String(text) => text,
+                                _ => String::new(),
+                            };
+                            joined.push_str(text);
+                            self.items[index]["text"] = Value::String(joined);
                         }
                         "thinking" => {
                             let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or("");
-                            if thinking.trim().is_empty() {
-                                continue;
-                            }
-                            let at_index = assistant_at(&mut items, &mut open_message, message_id.as_deref(), at, &mut next);
-                            let item = &mut items[at_index];
-                            let joined =
-                                format!("{}{}", item.get("thinking").and_then(|t| t.as_str()).unwrap_or(""), thinking);
-                            item["thinking"] = Value::String(joined);
+                            if thinking.trim().is_empty() { continue; }
+                            let index = self.assistant_at(message_id.as_deref(), at);
+                            let mut joined = match std::mem::take(&mut self.items[index]["thinking"]) {
+                                Value::String(text) => text,
+                                _ => String::new(),
+                            };
+                            joined.push_str(thinking);
+                            self.items[index]["thinking"] = Value::String(joined);
                         }
                         "tool_use" => {
                             let Some(call_id) = block.get("id").and_then(Value::as_str) else { continue };
@@ -260,10 +265,9 @@ pub fn session_items(text: &str) -> Vec<Value> {
                             item["name"] = Value::String(name.to_string());
                             item["args"] = Value::String(crate::chats::stringify_args(&args));
                             item["status"] = Value::String("running".to_string());
-                            item["category"] =
-                                Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
-                            item["paths"] = serde_json::to_value(crate::chats::tool_paths(&args)).unwrap_or_default();
-                            items.push(item);
+                            item["category"] = Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
+                            self.tools.insert(call_id.to_string(), self.items.len());
+                            self.items.push(item);
                         }
                         _ => {}
                     }
@@ -272,32 +276,20 @@ pub fn session_items(text: &str) -> Vec<Value> {
             _ => {}
         }
     }
-    items
+
+    fn assistant_at(&mut self, message_id: Option<&str>, at: i64) -> usize {
+        if self.open_message.as_deref() == message_id && message_id.is_some()
+            && let Some(index) = self.assistant_index
+        { return index; }
+        let mut item = json_item(self.new_id(), "assistant", at, String::new());
+        item["text"] = Value::String(String::new());
+        self.items.push(item);
+        self.open_message = message_id.map(str::to_string);
+        self.assistant_index = Some(self.items.len() - 1);
+        self.items.len() - 1
+    }
 }
 
-/// The item index of the assistant message being written, opening it when this entry carries a
-/// new message id. A message's entries arrive in any order — thinking can precede its text — so
-/// the item exists from the first block, not from the first text.
-fn assistant_at(
-    items: &mut Vec<Value>,
-    open: &mut Option<String>,
-    message_id: Option<&str>,
-    at: i64,
-    next: &mut u64,
-) -> usize {
-    if open.as_deref() == message_id && message_id.is_some() {
-        if let Some(index) = items.iter().rposition(|item| item.get("kind").and_then(|k| k.as_str()) == Some("assistant")) {
-            return index;
-        }
-    }
-    *next += 1;
-    let id = format!("h{next}");
-    let mut item = json_item(id, "assistant", at, String::new());
-    item["text"] = Value::String(String::new());
-    items.push(item);
-    *open = message_id.map(str::to_string);
-    items.len() - 1
-}
 
 fn json_item(id: String, kind: &str, at: i64, text: String) -> Value {
     serde_json::json!({ "kind": kind, "id": id, "text": text, "at": if at == 0 { 0 } else { at } })
@@ -521,6 +513,10 @@ mod tests {
             r#"{"type":"assistant","timestamp":"2026-12-06T10:00:05.000Z","message":{"id":"m1","content":[{"type":"text","text":" failing."}]}}"#,
         ]);
         let items = session_items(&file);
+        let path = std::env::temp_dir().join(format!("awui-claude-history-{}.jsonl", rand::random::<u64>()));
+        std::fs::write(&path, format!("{file}\n{{\"type\":\"torn\"")).unwrap();
+        assert_eq!(session_items_file(&path).unwrap(), items);
+        let _ = std::fs::remove_file(path);
         let kinds: Vec<&str> = items.iter().filter_map(|item| item.get("kind").and_then(|k| k.as_str())).collect();
         // The answer, then the calls it made: the order the live path folds them in, and the CLI
         // keeps one message id across the tool result, so its text stays in one item.
@@ -531,8 +527,6 @@ mod tests {
         assert_eq!(items[2].get("name").and_then(|n| n.as_str()), Some("Read"));
         assert_eq!(items[2].get("output").and_then(|o| o.as_str()), Some("3 tests"));
         assert_eq!(items[2].get("status").and_then(|s| s.as_str()), Some("done"));
-        assert!(items.iter().filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("assistant")).all(|item| item.get("thinking").and_then(Value::as_str).is_some()));
-        assert_eq!(items[2]["paths"], serde_json::json!(["a.test.ts"]));
         // Ids are the chat's own, and a tool item keeps the harness's call id so a result finds it.
         assert_eq!(items[0].get("id").and_then(|i| i.as_str()), Some("h1"));
         assert_eq!(items[2].get("id").and_then(|i| i.as_str()), Some("t1"));

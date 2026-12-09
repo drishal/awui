@@ -143,10 +143,7 @@ impl Adapter for ClaudeAdapter {
         let file = root
             .join(crate::claude_sessions::project_dir_name(&cwd.to_string_lossy()))
             .join(format!("{native_id}.jsonl"));
-        match std::fs::read_to_string(&file) {
-            Ok(text) => crate::claude_sessions::session_items(&text),
-            Err(_) => Vec::new(),
-        }
+        crate::claude_sessions::session_items_file(&file).unwrap_or_default()
     }
     fn open(
         &self,
