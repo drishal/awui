@@ -168,6 +168,8 @@ pub struct SettingsValues {
     pub tool_style: Option<ToolStyle>,
     pub status_place: Option<StatusPlace>,
     pub font: Option<UiFont>,
+    #[serde(default = "default_tui_icons")]
+    pub tui_icons: String,
     pub autocollapse_sidebar: bool,
     pub show_status_bar: bool,
     pub herdr: bool,
@@ -214,6 +216,7 @@ pub struct SettingsValues {
 }
 
 fn default_true() -> bool { true }
+fn default_tui_icons() -> String { "nerd".into() }
 
 /// `GET /api/settings` and a successful `PUT` share this complete document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -270,6 +273,7 @@ mod tests {
         assert_eq!(settings.values.port, 4800);
         assert_eq!(settings.values.host, ListenHost::Everywhere);
         assert_eq!(settings.values.normalizer_backend, NormalizerBackend::WorkersAiClefFlash);
+        assert_eq!(settings.values.tui_icons, "nerd");
         assert_eq!(settings.restart_pending[1], RestartSetting::Other("futureRestart".into()));
         assert_eq!(settings.extra["futureServer"], json!({"kept":true}));
         assert_eq!(settings.values.extra["futureValue"], json!([1,2]));

@@ -46,7 +46,8 @@ auth:
 # todos, jobs — sit in the context panel's sheet on a phone and above the
 # composer elsewhere), panel (in the context panel on every screen), or composer;
 # font is bundled (Inter and JetBrains Mono, shipped with awui, the same on every
-# device) or system (each device's own fonts).
+# device) or system (each device's own fonts). tui_icons is nerd (Nerd Font Mono)
+# or unicode; the native terminal reads it at startup, with AWUI_TUI_ICONS as override.
 theme: system
 # theme_scheme: gruvbox-dark
 # text_scale: 1.1
@@ -56,6 +57,7 @@ theme: system
 # tool_style: lines
 # status_place: panel
 # font: system
+tui_icons: nerd
 
 # Fold the sidebar away in narrow windows (below 1200 px; phones use the
 # drawer anyway). A sidebar you collapsed yourself stays collapsed.

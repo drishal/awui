@@ -376,7 +376,7 @@ fn restart_label(setting: &RestartSetting) -> &str {
 /// so a generic diff must never turn those redacted names into a command or credential write.
 const SCALAR_PATCH_FIELDS: &[&str] = &[
     "port", "host", "username", "workspaceRoots", "allowedHosts", "allowedTailscaleUsers",
-    "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "font",
+    "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "font", "tuiIcons",
     "autocollapseSidebar", "showStatusBar", "herdr", "desktopBackground",
     "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels",
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",

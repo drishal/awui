@@ -240,6 +240,9 @@ pub struct UserConfig {
     pub desktop_background: Option<bool>,
     pub text_scale: Option<f64>,
     pub chat_width: Option<String>,
+    /// Nerd Font Mono glyphs or conservative Unicode for the native terminal client.
+    /// `nerd` or `unicode`; it stays in this local config rather than the server settings.
+    pub tui_icons: Option<String>,
     pub density: Option<String>,
     pub sidebar_style: Option<String>,
     pub tool_style: Option<String>,
@@ -422,6 +425,8 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.desktop_background = optional_bool(file, doc, "desktop_background")?;
     config.text_scale = optional_number(file, doc, "text_scale")?;
     config.chat_width = optional_string(file, doc, "chat_width")?;
+    config.tui_icons = optional_string(file, doc, "tui_icons")?;
+    if config.tui_icons.as_deref().is_some_and(|value| !matches!(value, "nerd" | "unicode")) { return Err(type_error(file, "tui_icons", "Expected 'nerd' or 'unicode'")); }
     config.density = optional_string(file, doc, "density")?;
     config.sidebar_style = optional_string(file, doc, "sidebar_style")?;
     config.tool_style = optional_string(file, doc, "tool_style")?;
@@ -1159,6 +1164,16 @@ mod tests {
         assert_eq!(config.theme_scheme.as_deref(), Some("dracula"));
         let env = config_env_of(&config);
         assert!(env.contains(&("PORT".to_string(), "4800".to_string())));
+    }
+
+    #[test]
+    fn terminal_icons_default_to_nerd_and_validate_the_choice() {
+        let empty = check_user_config(&serde_norway::from_str("{}").unwrap(), &file()).unwrap();
+        assert_eq!(empty.tui_icons, None);
+        let config = check_user_config(&serde_norway::from_str("tui_icons: unicode").unwrap(), &file()).unwrap();
+        assert_eq!(config.tui_icons.as_deref(), Some("unicode"));
+        let invalid = check_user_config(&serde_norway::from_str("tui_icons: patched").unwrap(), &file());
+        assert!(invalid.unwrap_err().0.contains("nerd"));
     }
 
     #[test]

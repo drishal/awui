@@ -18,6 +18,7 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "toolStyle" => "tool_style",
         "statusPlace" => "status_place",
         "font" => "font",
+        "tuiIcons" => "tui_icons",
         "autocollapseSidebar" => "autocollapse_sidebar",
         "showStatusBar" => "show_status_bar",
         "desktopBackground" => "desktop_background",
@@ -1053,6 +1054,19 @@ mod tests {
         assert!(text.contains("command: custom"));
         let error = write_patch(&file, serde_json::json!({"harnessLaunch":[{"id":"claude-ghost","command":"ghost"}]}).as_object().unwrap()).unwrap_err();
         assert!(error.message.contains("not a harness that takes a launch"));
+    }
+
+    #[test]
+    fn terminal_icon_choice_writes_and_clears_the_native_setting() {
+        let file = scratch("tui-icons");
+        std::fs::write(&file, "# keep\n").unwrap();
+        let saved = write_patch(&file, serde_json::json!({"tuiIcons":"unicode"}).as_object().unwrap()).unwrap();
+        assert_eq!(saved.tui_icons.as_deref(), Some("unicode"));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("tui_icons: \"unicode\""));
+        let saved = write_patch(&file, serde_json::json!({"tuiIcons":null}).as_object().unwrap()).unwrap();
+        assert_eq!(saved.tui_icons, None);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("tui_icons"));
+        assert!(write_patch(&file, serde_json::json!({"tuiIcons":"elsewhere"}).as_object().unwrap()).is_err());
     }
 
     #[test]
