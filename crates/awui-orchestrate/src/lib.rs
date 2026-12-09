@@ -7,6 +7,7 @@ pub mod limits;
 pub mod lifecycle;
 pub mod model_policy;
 pub mod plans;
+pub mod residents;
 pub mod results;
 pub mod roles;
 pub mod scope;
