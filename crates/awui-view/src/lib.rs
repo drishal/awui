@@ -166,3 +166,4 @@ pub mod worker_plan;
 pub mod orchestration_card;
 pub mod interaction_form;
 pub mod routine_schedule;
+pub mod acp_command;

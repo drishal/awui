@@ -4,13 +4,10 @@
 //! that draws them.
 
 use crate::acp_agent_rows::AcpAgentRow;
+pub use crate::acp_command::{is_acp_agent_id, slug_for, BUILT_IN_HARNESS_IDS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-/// Harness ids awui ships (`src/shared/acp-command.ts`'s `BUILT_IN_HARNESS_IDS`), and therefore cannot give
-/// to an ACP agent.
-pub const BUILT_IN_HARNESS_IDS: [&str; 11] = ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui", "fake", "fake-b"];
 
 /// One environment line the dialog edits (`AcpEnvRow`). A preset's own words stay with it as `label`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -99,22 +96,8 @@ pub struct AcpRegistryLaunch {
     pub env: BTreeMap<String, String>,
 }
 
-/// `^[a-z0-9][a-z0-9-]{0,31}$` (`ACP_AGENT_ID`), as the config reader spells it.
-pub fn is_acp_agent_id(id: &str) -> bool {
-    let units: Vec<u16> = id.encode_utf16().collect();
-    if units.is_empty() || units.len() > 32 {
-        return false;
-    }
-    let bytes = id.as_bytes();
-    let first_ok = bytes.first().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    first_ok && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-}
-
 /// A blank draft, for "Enter manually" and "Local ACP command" (`emptyDraft`).
-pub fn empty_draft() -> AcpDraft {
-    AcpDraft::default()
-}
-
+pub fn empty_draft() -> AcpDraft { AcpDraft::default() }
 /// The environment string as rows, a blank string as no rows (`envRowsOf`).
 pub fn env_rows_of(env: &str) -> Vec<AcpEnvRow> {
     if env.is_empty() {
@@ -139,35 +122,6 @@ pub fn preset_env_rows(preset: &AcpPreset) -> Vec<AcpEnvRow> {
     }).collect()).unwrap_or_default()
 }
 
-/// A unique config.yml id from the executable (`src/shared/acp-command.ts`'s `slugFor`): the display name
-/// does not change its command. Suffixes run "-2" through "-1000".
-pub fn slug_for(command: &str, name: &str, taken: &BTreeMap<String, bool>) -> Option<String> {
-    let raw = command.split(['\\', '/']).last().unwrap_or(name);
-    let folded: String = raw
-        .to_lowercase()
-        .chars()
-        .map(|ch| if ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' { ch } else { '-' })
-        .collect();
-    let trimmed = folded.trim_matches('-');
-    let cut: String = trimmed.chars().take(32).collect();
-    let base_cut = cut.trim_end_matches('-').to_string();
-    let base = if base_cut.is_empty() { "agent".to_string() } else { base_cut };
-    let available = |id: &str| is_acp_agent_id(id) && !BUILT_IN_HARNESS_IDS.contains(&id) && !taken.contains_key(id);
-    if available(&base) {
-        return Some(base);
-    }
-    for suffix in 2..=1000u32 {
-        let ending = format!("-{suffix}");
-        let keep = 32usize.saturating_sub(ending.len());
-        let head: String = base.chars().take(keep).collect();
-        let head = head.trim_end_matches('-');
-        let id = format!("{head}{ending}");
-        if available(&id) {
-            return Some(id);
-        }
-    }
-    None
-}
 
 /// The reviewed id when it is free and valid, else a unique slug of it: never the program's bare name (`preferredId`).
 fn preferred_id(preferred: &str, name: &str, taken: &BTreeMap<String, bool>) -> Option<String> {
