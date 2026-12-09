@@ -35,7 +35,15 @@ of a rework.
    the neighbour from step 1, in dark, `--light`, and `--phone`, and once
    under a base16 scheme (section 4). Open the PNGs and read them. Heights,
    radii, padding and font size must equal the neighbour's numbers unless
-   step 2 gave a reason. Fix and shoot again until they do.
+   step 2 gave a reason. Fix and shoot again until they do. Then crop the
+   changed region at 2x and walk its edges: nothing touches a card's border
+   (every child, nested card and right-aligned word keeps the card's own
+   inset, 12 px by default), bullets and dots share their text's left edge,
+   rows in one list share their columns, nothing is clipped that has room.
+   Two real failures to learn from: a consultation card in Rune whose nested
+   answer ran edge to edge while its header kept a 10 px inset, and the web's
+   Settings list of added agents, which looked unfinished while the form that
+   added them looked right. In both the code was fine and the picture was not.
 6. **Test what a person does.** An e2e test drives the new control by role
    and name and asserts what is visible afterwards (section 6). Not a class
    name, not a token.

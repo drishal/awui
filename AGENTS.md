@@ -463,6 +463,22 @@ if every test passes.
   bug, even when it works. The steps are docs/ui.md section 0, with its
   table of what to reuse; `tests/unit/ui-guards.test.ts` fails on a token or
   keyframe nothing defines and on any new raw colour or duration.
+- **Nothing sits on a container's edge.** A card, panel, menu, dialog, bubble or any element with a border, a fill or
+  rounded corners insets *everything* inside it (text, dots, glyphs, nested cards, right-aligned status words) by the
+  same padding token as its own header row: 12 px by default, never 0 and never a different number for a nested
+  child. A nested block (a run inside a consultation, a row inside a card, a list inside a dialog) goes in a wrapper
+  that carries that inset (`px`/`padding` in web CSS and Rune alike), it is not laid out edge to edge because its parent
+  "already has padding". Full-bleed children (diff lines, selected-row washes, dividers) are the only exception and
+  they say so in a comment. A dot, bullet or icon shares its text's left edge with the lines above and below it.
+  Rune and the web must agree: the same card has the same insets on both.
+- **Look before you claim it works (every harness, every model).** A UI change is not finished until you have rendered
+  it, opened the picture and checked the edges yourself: text or glyphs touching a border, columns that do not line up
+  between rows, a right-aligned label crowding the edge, a bullet outside its card, uneven gaps, clipped or ellipsised
+  text that has room, controls of different heights in one row, a second copy of a component that already exists.
+  Compare against the neighbouring screen, zoomed in (crop to the changed region at 2x), in dark and light. Say what
+  you checked in the hand-off. Models without a built-in design prompt (Pi, OpenCode, ACP agents) get no help from the
+  harness here: this paragraph is the help. Code that compiles and passes tests can still be ugly; the picture is the test.
+  The Rune alignment guard (`scripts/rune-align-check.py`) runs over every scene and must stay clean.
 - **atui:** the theme comes from the server's tokens (`theme.ts`); mouse and
   keyboard both work; new keys go into the palette and the help strings.
 
