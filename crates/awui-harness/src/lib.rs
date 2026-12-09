@@ -13,6 +13,7 @@ pub mod opencode;
 pub mod opencode_messages;
 pub mod opencode_updates;
 pub mod output_facts;
+pub mod history;
 pub mod subagents;
 pub mod pi;
 pub mod pi_sessions;

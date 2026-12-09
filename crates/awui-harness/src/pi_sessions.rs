@@ -1,15 +1,13 @@
 //! Pi's session files (`src/server/harness/session-files.ts` + `pi.ts`'s listing), as far as a
-//! session list needs them.
+//! session listings and resumed histories need them.
 //!
 //! The format is documented by the installed package (`docs/session-format.md`): one JSON object
 //! per line, a `session` header carrying `id` and `cwd`, `message` entries carrying a role and
 //! content, and a `session_info` entry that may name the session. The folder is
 //! `~/.pi/agent/sessions/--<path with its symbols dashed>--/`.
 //!
-//! Like the Claude listing, this reads only what a sidebar row shows — id, folder, title, last
-//! activity — and nothing else. The tree (`id`/`parentId` branching) is not walked: a listing is
-//! not a transcript, and the active branch needs the transcript port.
-
+//! The listing parser reads only what a sidebar row shows — id, folder, title, last activity.
+//! History reconstruction walks the entry tree below rather than mistaking append order for one branch.
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -172,26 +170,18 @@ fn folded_paths(sessions_root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// One session file's conversation as awui's items, in the order it was written.
+/// One session file's active-branch conversation as awui's items.
 ///
-/// The file is append-ordered; the tree (`id`/`parentId`) is not walked, because a resumed
-/// session's own file is already the branch it ended on. Kept: the person's prompts, the
-/// assistant's text (one item per message, the file writes one entry per message), and each
-/// `toolCall` with the `toolResult` that answered it.
+/// The last entry is the leaf: its ancestors exclude attempts left behind by a fork. The latest
+/// compaction keeps its own tail, with a notice for the earlier conversation it replaced.
 pub fn session_items(text: &str) -> Vec<Value> {
-    // A long session folds to thousands of items (this machine's own port session: 5 308). A chat
-    // draws the newest; the older ones are dropped together with a notice that says so, never
-    // silently.
-    const KEEP: usize = 2000;
+    let messages = crate::history::branch_messages(text);
     let mut items: Vec<Value> = Vec::new();
+    // A long session keeps the newest items, with a notice naming the older rows left out.
+    const KEEP: usize = 2000;
     let mut next = 0u64;
-    for line in text.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        if entry.get("type").and_then(Value::as_str) != Some("message") {
-            continue;
-        }
-        let Some(message) = entry.get("message") else { continue };
-        let at = entry.get("timestamp").and_then(timestamp).unwrap_or(0);
+    for message in &messages {
+        let at = message.get("timestamp").and_then(timestamp).unwrap_or(0);
         match message.get("role").and_then(Value::as_str).unwrap_or("") {
             "user" => {
                 let text = content_text(message.get("content"));
@@ -240,6 +230,14 @@ pub fn session_items(text: &str) -> Vec<Value> {
                     item["output"] = Value::String(output);
                     item["status"] = Value::String(if is_error { "error" } else { "done" }.to_string());
                 }
+            }
+            "compactionSummary" => {
+                next += 1;
+                items.push(serde_json::json!({"kind":"notice","id":format!("hn{next}"),"level":"info","text":"Earlier conversation was compacted","at":at}));
+            }
+            "branchSummary" => {
+                next += 1;
+                items.push(serde_json::json!({"kind":"notice","id":format!("hn{next}"),"level":"info","text":"Returned from another branch (summarized)"}));
             }
             _ => {}
         }
@@ -294,7 +292,7 @@ fn content_text(content: Option<&Value>) -> String {
 }
 
 /// A timestamp as milliseconds: RFC 3339 or a number.
-fn timestamp(value: &Value) -> Option<i64> {
+pub(crate) fn timestamp(value: &Value) -> Option<i64> {
     match value {
         Value::Number(number) => number.as_i64(),
         Value::String(text) => rfc3339_ms(text),
@@ -373,10 +371,10 @@ mod tests {
     #[test]
     fn a_session_file_reads_back_as_items_with_its_calls_and_their_results() {
         let file = [
-            r#"{"type":"message","timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":"Fix the tests"}}"#,
-            r#"{"type":"message","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Looking."},{"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"ls"}}]}}"#,
-            r#"{"type":"message","timestamp":"2026-12-06T10:00:03.000Z","message":{"role":"toolResult","toolCallId":"call_1","toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":false}}"#,
-            r#"{"type":"message","timestamp":"2026-12-06T10:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"One test fails."}]}}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":"Fix the tests"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Looking."},{"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"ls"}}]}}"#,
+            r#"{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-12-06T10:00:03.000Z","message":{"role":"toolResult","toolCallId":"call_1","toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":false}}"#,
+            r#"{"type":"message","id":"a2","parentId":"r1","timestamp":"2026-12-06T10:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"One test fails."}]}}"#
         ]
         .join("\n");
         let items = session_items(&file);
@@ -391,11 +389,40 @@ mod tests {
     }
 
     #[test]
+    fn the_leafs_ancestors_and_latest_compaction_are_the_transcript() {
+        // Pi records a fork's attempts in append order, not as one linear conversation.
+        // A recorded v3 shape: title, header, an attempt, its tool result, and another attempt.
+        let file = [
+            r#"{"type":"title","title":"A fork"}"#,
+            r#"{"type":"session","version":3,"id":"s1","cwd":"/p"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"first","timestamp":1}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call-old","name":"read","arguments":{"path":"old.ts"}}],"timestamp":2}}"#,
+            r#"{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"toolResult","toolCallId":"call-old","content":[{"type":"text","text":"abandoned result"}],"timestamp":3}}"#,
+            r#"{"type":"message","id":"a2","parentId":"u1","timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call-new","name":"read","arguments":{"path":"new.ts"}}],"timestamp":4}}"#,
+            r#"{"type":"message","id":"r2","parentId":"a2","timestamp":"2026-01-01T00:00:05.000Z","message":{"role":"toolResult","toolCallId":"call-new","content":[{"type":"text","text":"kept result"}],"timestamp":5}}"#,
+            r#"{"type":"compaction","id":"c1","parentId":"r2","timestamp":"2026-01-01T00:00:06.000Z","firstKeptEntryId":"a2","summary":"old goes away"}"#,
+            r#"{"type":"branch_summary","id":"b1","parentId":"c1","summary":"returned"}"#,
+            r#"{"type":"custom_message","id":"x1","parentId":"b1","customType":"goal","content":"hidden goal","display":false}"#,
+            r#"{"type":"message","id":"u2","parentId":"x1","timestamp":"2026-01-01T00:00:07.000Z","message":{"role":"user","content":[{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==","mimeType":"image/png"},{"type":"text","text":"after compaction"}],"timestamp":7}}"#,
+        ].join("\n");
+        let items = session_items(&file);
+        let kinds: Vec<&str> = items.iter().filter_map(|item| item.get("kind").and_then(|kind| kind.as_str())).collect();
+        assert_eq!(kinds, vec!["notice", "tool", "notice", "user"], "items were {items:?}");
+        assert_eq!(items[0]["text"], "Earlier conversation was compacted");
+        assert_eq!(items[1]["name"], "read");
+        assert_eq!(items[1]["output"], "kept result");
+        assert_eq!(items[1]["status"], "done");
+        assert_eq!(items[1]["id"], "call-new");
+        assert_eq!(items[1]["at"], 4);
+        assert!(serde_json::to_string(&items).is_ok_and(|text| !text.contains("abandoned") && !text.contains("hidden goal")));
+    }
+
+    #[test]
     fn a_very_long_session_keeps_its_newest_items_and_says_what_it_dropped() {
         let mut lines = Vec::new();
         for at in 0..2100 {
             lines.push(format!(
-                r#"{{"type":"message","timestamp":"2026-12-06T10:00:00.000Z","message":{{"role":"user","content":"prompt {at}"}}}}"#
+                r#"{{"type":"message","id":"m{at}","parentId":{},"timestamp":"2026-12-06T10:00:00.000Z","message":{{"role":"user","content":"prompt {at}"}}}}"#, if at == 0 { "null".to_string() } else { format!("\"m{}\"", at - 1) }
             ));
         }
         let items = session_items(&lines.join("\n"));
