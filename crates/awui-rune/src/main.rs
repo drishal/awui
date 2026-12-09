@@ -7,7 +7,11 @@ pub use awui_view::{fold, model, session};
 mod chat_ui;
 mod composer_ui;
 mod picker_ui;
+mod queue_ui;
 mod context_ui;
+#[cfg(test)]
+mod tests;
+mod context_details;
 mod effort;
 mod fixture;
 mod menus_ui;
@@ -139,6 +143,8 @@ struct Approval {
 struct Queued {
     id: String,
     text: String,
+    /// Steering reaches the running harness first; follow-ups wait their turn after it.
+    steering: bool,
 }
 
 /// A source read finishes on its worker and keeps its request identity, so rapid file switches
@@ -191,6 +197,15 @@ struct State {
     open: std::collections::HashSet<String>,
     /// Prompts waiting for the run to settle, in the order they will be sent.
     queued: Vec<Queued>,
+    /// The live queue's two fields, for exact index operations and reversals back to the same server state.
+    queue: awui_api::QueueState,
+    /// The one queue edit being made; all other queued controls stay read-only until the server confirms it.
+    queue_busy: bool,
+    /// The single queue request in flight; another press never races its whole-list replace.
+    queue_rx: Option<std::sync::mpsc::Receiver<(u64, Result<awui_api::QueueState, String>)>>,
+    queue_serial: u64,
+    /// A not-yet-run message's draft and kind. It is never a transcript turn.
+    queue_edit: Option<queue_ui::QueueEdit>,
     /// The agent's checklist, drawn as the stack's Todos row.
     todos: Vec<Todo>,
     /// A run is going: the composer offers Steer, Follow-up and Stop.
@@ -306,6 +321,10 @@ struct State {
     /// The context ring's share, retargeted every couple of seconds.
     context: f32,
     context_at: f64,
+    /// The chat's own context record; None on an ordinary demo, not a replacement report.
+    context_data: Option<context_details::ContextData>,
+    /// Whether the context/usage/timing modal is open.
+    context_details_open: bool,
     /// The effort slider's liquid engine.
     effort: effort::LiquidState,
     effort_dragging: bool,
@@ -425,6 +444,11 @@ impl State {
             requests: Vec::new(),
             open: std::collections::HashSet::new(),
             queued: Vec::new(),
+            queue: Default::default(),
+            queue_busy: false,
+            queue_rx: None,
+            queue_serial: 0,
+            queue_edit: None,
             todos: Vec::new(),
             working: false,
             toasts: toasts::Stack::default(),
@@ -492,8 +516,10 @@ impl State {
             progress: 0.12,
             progress_up: true,
             progress_at: 0.0,
-            context: 0.61,
+            context: 0.0,
             context_at: 0.0,
+            context_data: None,
+            context_details_open: false,
             effort,
             effort_dragging: false,
             effort_last_stop: 2,
@@ -1041,27 +1067,92 @@ impl State {
         (!files.is_empty() || !tests.is_empty()).then(|| ComposeRecap { turn_id: turn.id.clone(), recap: WorkRecap { files, tests, issues: Vec::new(), pending: Vec::new() } })
     }
 
-    /// A queued prompt starts now: its row leaves the stack and its turn arrives under the same id, so the
-    /// bubble flies out of the row (matched geometry).
-    fn promote_queued(&mut self, id: &str) {
-        if let Some(at) = self.queued.iter().position(|q| q.id == id) {
-            let q = self.queued.remove(at);
-            self.turns.push(Turn {
-                id: q.id,
-                prompt: q.text,
-                time: "now".to_string(),
-                process: None,
-                answer: String::new(),
-                files: Vec::new(),
-                plan: None,
-                running: true,
+    /// The server owns the queue. A refusal preserves both the old rows and the edit's draft for a retry.
+    fn change_queue(&mut self, next: awui_api::QueueState, action: queue_ui::QueueAction) {
+        if self.queue_busy { return; }
+        let Some(session) = &self.session else {
+            if matches!(action, queue_ui::QueueAction::Promote(_)) { self.promote_demo_queue(&next); }
+            self.queue = next;
+            self.queued = queue_ui::rows(&self.queue);
+            self.queue_edit.take();
+            return;
+        };
+        if !session.supports_queue_edit() {
+            self.toasts.push("queue-failed", "Could not change the queue: This harness cannot change its queue", toasts::Kind::Danger, self.now);
+            return;
+        }
+        let (client, chat) = session.action_client();
+        self.queue_serial = self.queue_serial.checked_add(1).unwrap_or(1);
+        let serial = self.queue_serial;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.queue_rx = Some(rx);
+        self.queue_busy = true;
+        std::thread::spawn(move || {
+
+            let result = client.replace_queue(&chat, &next).and_then(|()| {
+                match action {
+                    queue_ui::QueueAction::Replace => Ok(next),
+                    queue_ui::QueueAction::Promote(text) => {
+                        client.send_message_mode(&chat, &text, "stopAndSend")?;
+                        Ok(next)
+                    }
+                }
             });
+            let _ = tx.send((serial, result.map_err(|error| error.to_string())));
+        });
+    }
+
+    fn receive_queue(&mut self) -> bool {
+        let Some(rx) = &self.queue_rx else { return false };
+        match rx.try_recv() {
+            Ok((serial, result)) if serial == self.queue_serial => {
+                self.queue_rx = None;
+                self.queue_busy = false;
+                match result {
+                    Ok(queue) => {
+                        if let Some(session) = &mut self.session { session.value["queue"] = serde_json::to_value(&queue).unwrap_or_default(); }
+                        self.queue = queue;
+                        self.queued = queue_ui::rows(&self.queue);
+                        self.queue_edit.take();
+                    }
+                    Err(error) => self.toasts.push("queue-failed", &format!("Could not change the queue: {error}"), toasts::Kind::Danger, self.now),
+                }
+                true
+            }
+            Ok(_) => { self.queue_rx = None; false }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.queue_rx = None; self.queue_busy = false; false }
         }
     }
 
-    /// A queued prompt is dropped: its row folds away.
-    fn drop_queued(&mut self, id: &str) {
-        self.queued.retain(|q| q.id != id);
+    fn message_waits_for_edit(&self, edit: &queue_ui::QueueEdit) -> bool {
+        (if edit.steering { &self.queue.steering } else { &self.queue.follow_up }).iter().any(|text| text == &edit.original)
+    }
+
+    fn index_for_edit(&self, edit: &queue_ui::QueueEdit) -> Option<usize> {
+        (if edit.steering { self.queue.steering.len() } else { self.queue.follow_up.len() }).checked_sub(1).and_then(|last| (if edit.steering { &self.queue.steering } else { &self.queue.follow_up }).iter().position(|text| text == &edit.original).or(Some(edit.index.min(last)))).map(|at| at + if edit.steering { 0 } else { self.queue.steering.len() })
+    }
+
+    fn edit_queued(&mut self, text: &str, steering: bool) {
+        let at = (if steering { &self.queue.steering } else { &self.queue.follow_up }).iter().position(|queued| queued == text).unwrap_or(0);
+        let index = at + if steering { 0 } else { self.queue.steering.len() };
+        if !self.queue_busy { self.queue_edit = queue_ui::edit(index, &self.queue); }
+    }
+
+    /// The web returns an edited message that ran elsewhere to the composer instead of silently losing it.
+    fn move_lost_queue_draft_to_composer(&mut self) {
+        let Some(edit) = self.queue_edit.take() else { return };
+        if edit.draft.text.trim().is_empty() || edit.draft.text == edit.original { return; }
+        let join = if self.draft.text.trim().is_empty() { "" } else { "\n\n" };
+        let draft = format!("{}{join}{}", self.draft.text.trim_end(), edit.draft.text.trim());
+        self.draft = rune::TextEdit::new(&draft);
+        self.toasts.push("queue-ran", "That message ran before the edit was saved; the edit is in the composer.", toasts::Kind::Warn, self.now);
+    }
+
+    /// A demo alone uses the old local animation; no server transcript is fabricated in a live chat.
+    fn promote_demo_queue(&mut self, next: &awui_api::QueueState) {
+        let Some(removed) = self.queued.iter().find(|q| !next.steering.contains(&q.text) && !next.follow_up.contains(&q.text)).cloned() else { return };
+        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: true });
     }
 
     /// The inbox row whose chat is on screen: the first live row, or the demo's own first.
@@ -1403,6 +1494,8 @@ impl State {
 
     /// Draw the open chat from its record: the turns, what waits on the person, the checklist, whether it runs.
     fn apply_session(&mut self) {
+        if self.context_data.as_ref().is_some_and(|_| self.context_data.is_none()) { self.queue_serial = self.queue_serial.checked_add(1).unwrap_or(1); }
+        if self.queue_edit.as_ref().is_some_and(|edit| !self.message_waits_for_edit(edit)) { self.move_lost_queue_draft_to_composer(); }
         let Some(session) = &self.session else { return };
         let folded = fold::fold(&session.value);
         self.turns = folded.turns;
@@ -1415,6 +1508,10 @@ impl State {
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
+        // The queue changes on its own event too, so the redraw must not wait for a snapshot.
+        self.queue = folded.queue;
+        self.queued = queue_ui::rows(&self.queue);
+        self.context_data = Some(context_details::ContextData::from_value(&session.value, &self.draft.text, self.wall_now()));
         self.read_config();
     }
 
@@ -1934,6 +2031,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         streaming = true;
     }
+    changed |= s.receive_queue();
+    if s.queue_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if changed && s.session.is_some() {
         s.apply_session();
         // Refresh a source once per live-chat content revision, not on every token delta.
@@ -2262,15 +2361,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if streaming {
         tx.wake_after(Duration::from_millis(16));
     }
-    // The context ring drifts between 52 % and 78 %.
-    if t - s.context_at > 1.8 {
+    // The ring is measured state, never a clock-driven approximation. Context events update it through the fold.
+    if let Some(context) = crate::context_details::data(s) {
+        let share = context.share().unwrap_or(0.0);
+        if share != s.context { s.context = share; changed = true; }
         s.context_at = t;
-        let phase = (t * 0.21).sin() as f32;
-        s.context = 0.65 + 0.13 * phase;
-        changed = true;
-        if s.player.no_stream {
-            tx.wake_after(Duration::from_millis(900));
-        }
     }
 
     // Notices: a card whose time is up leaves; the loop wakes at the next deadline.
@@ -2693,9 +2788,37 @@ fn main() {
                 s.load_fixture("running");
                 s.working = true;
                 s.queued = vec![
-                    Queued { id: "u2".into(), text: "then update the docs too".into() },
-                    Queued { id: "u3".into(), text: "and run the full test suite afterwards".into() },
+                    Queued { id: "u2".into(), text: "then update the docs too".into(), steering: false },
+                    Queued { id: "u3".into(), text: "and run the full test suite afterwards".into(), steering: false },
                 ];
+            }),
+            ("composer-queue", |s| {
+                s.load_fixture("running");
+                s.working = true;
+                s.queue = awui_api::QueueState { steering: vec!["Correct the event order first".into()], follow_up: vec!["Then verify the live queue against the server".into(),"Run the focused queue tests after that".into()] };
+                s.queued = queue_ui::rows(&s.queue);
+                s.queue_edit = queue_ui::edit(1, &s.queue);
+            }),
+            ("context-empty", |s| context_details::scene(s, None, false, false, true)),
+            ("context-live", |s| context_details::scene(s, Some(42.0), false, false, false)),
+            ("context-full", |s| context_details::scene(s, Some(93.0), false, false, true)),
+            ("context-draft", |s| context_details::scene(s, Some(89.5), true, false, true)),
+            ("context-compacting", |s| context_details::scene(s, Some(76.0), false, true, true)),
+            ("context-base16", |s| {
+                context_details::scene(s, Some(76.0), true, false, true);
+                s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {
+                    source:"library".into(),name:Some("Base16 Ocean".into()),polarity:Some("dark".into()),
+                    vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect(),
+                });
+                s.kit = kit_for(&s.theme);
+            }),
+            ("composer-queue-base16", |s| {
+                s.load_fixture("running"); s.working = true;
+                s.queue = awui_api::QueueState { steering: vec!["Correct the event order first".into()], follow_up: vec!["Then verify the live queue against the server".into()] };
+                s.queued = queue_ui::rows(&s.queue);
+                s.queue_edit = queue_ui::edit(1, &s.queue);
+                s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme { source:"library".into(),name:Some("Base16 Ocean".into()),polarity:Some("dark".into()),vars:[("bg","#2b303b"),("text","#eff1f5"),("accent","#8fa1b3"),("muted-text","#a7adba")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect() });
+                s.kit = kit_for(&s.theme);
             }),
             ("races", |s| {
                 s.load_fixture("showcase");
@@ -2722,7 +2845,7 @@ fn main() {
                 s.load_fixture("running");
                 s.working = true;
                 s.todos = fixture::todos();
-                s.queued = vec![Queued { id: "u2".into(), text: "then update the docs too".into() }];
+                s.queued = vec![Queued { id: "u2".into(), text: "then update the docs too".into(), steering: false }];
                 s.status_place = awui_api::StatusPlace::Panel;
                 s.ctx_open = true;
             }),
@@ -2730,7 +2853,7 @@ fn main() {
                 s.load_fixture("running");
                 s.working = true;
                 s.todos = fixture::todos();
-                s.queued = vec![Queued { id: "u2".into(), text: "then update the docs too".into() }];
+                s.queued = vec![Queued { id: "u2".into(), text: "then update the docs too".into(), steering: false }];
                 s.status_place = awui_api::StatusPlace::Panel;
             }),
             ("toasts", |s| {

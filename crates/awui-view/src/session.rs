@@ -165,6 +165,12 @@ impl Session {
         let (rx, _stop) = spawn_chat_stream("http://127.0.0.1:9", chat_id, None);
         Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop, value, note: String::new() }
     }
+
+    /// A bounded action client without copying the stream or its receiver onto another thread.
+    #[doc(hidden)]
+    pub fn action_client(&self) -> (Client, String) {
+        (self.client.clone(), self.chat_id.clone())
+    }
 }
 
 

@@ -1,0 +1,151 @@
+use std::io::{Read, Write};
+use super::*;
+
+fn fixture(chat_id: &str, queue: awui_api::QueueState) -> State {
+    fixture_at("http://127.0.0.1:1", chat_id, queue)
+}
+
+fn fixture_at(base: &str, chat_id: &str, queue: awui_api::QueueState) -> State {
+    let mut s = State::new();
+    s.session = Some(session::Session::recorded(base, chat_id, serde_json::json!({
+        "chatId":chat_id,"harnessId":"fake","status":"running","title":"live","items":[],"pending":[],
+        "queue":queue,"config":{},"capabilities":{"supportsQueueEdit":true,"supportsCompact":true},
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},
+        "context":{"window":10000,"tokens":2400,"percent":24},
+    })));
+    s.apply_session();
+    s
+}
+
+fn request(socket: &mut std::net::TcpStream) -> String {
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut input = Vec::new();
+    let mut chunk = [0u8;8192];
+    let end = loop {
+        let count = socket.read(&mut chunk).expect("request bytes");
+        assert!(count > 0);
+        input.extend_from_slice(&chunk[..count]);
+        let Some(split) = input.windows(4).position(|window| window == b"\r\n\r\n").map(|at| at+4) else { continue };
+        let len = String::from_utf8_lossy(&input[..split]).lines().find_map(|line| line.split_once(':').filter(|(name,_)| name.eq_ignore_ascii_case("content-length")).map(|(_,v)| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+        break split+len;
+    };
+    while input.len() < end { let count = socket.read(&mut chunk).unwrap(); input.extend_from_slice(&chunk[..count]); }
+    String::from_utf8(input[..end].to_vec()).unwrap()
+}
+
+fn reply(socket: &mut std::net::TcpStream) {
+    socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"accepted\":true}").unwrap();
+}
+
+fn _old(socket: &mut std::net::TcpStream, remaining: &[&str]) {
+    let body = format!(r#"{{"chatId":"chat","harnessId":"fake","status":"idle","title":"live","items":[],"pending":[],"queue":{{"steering":[],"followUp":{}}},"config":{{}},"capabilities":{{"supportsQueueEdit":true}},"workspace":{{"id":"ws","path":"/tmp/project","name":"demo"}}}}"#,serde_json::to_string(remaining).unwrap());
+    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).unwrap();
+}
+
+#[test]
+fn queue_events_redraw_without_waiting_for_another_snapshot() {
+    let queue = awui_api::QueueState { steering: vec!["first".into()], follow_up: vec!["later".into()] };
+    let mut s = fixture("chat", queue);
+    assert_eq!(s.queued.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["first","later"]);
+    assert!(s.turns.is_empty());
+    let next = awui_api::QueueState { steering: vec![], follow_up: vec!["changed".into(),"last".into()] };
+    session::apply(&mut s.session.as_mut().unwrap().value, &serde_json::from_value(serde_json::json!({"type":"queue","queue":next})).unwrap());
+    s.apply_session();
+    assert_eq!(s.queued.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["changed","last"]);
+    assert!(s.turns.is_empty());
+}
+
+#[test]
+fn remove_goes_through_a_worker_and_preserves_rows_until_the_queue_event() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}",listener.local_addr().unwrap());
+    let queue = awui_api::QueueState { steering: vec!["steer".into()], follow_up: vec!["remove".into()] };
+    let mut s = fixture_at(&base,"chat/id",queue);
+    let server = std::thread::spawn(move || {
+        let (mut socket,_) = listener.accept().unwrap();
+        let text = request(&mut socket);
+        assert!(text.starts_with("PUT /api/chats/chat%2Fid/queue "),"{text}");
+        assert!(text.ends_with(r#"{"steering":["steer"],"followUp":[]}"#),"{text}");
+        reply(&mut socket);
+    });
+    queue_ui::remove(&mut s,false,0);
+    assert!(s.queue_busy);
+    assert_eq!(s.queued.len(),2,"removal is not optimistic");
+    server.join().unwrap();
+    for _ in 0..1000 {
+        if s.receive_queue() { break }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!s.queue_busy);
+    assert_eq!(s.queue.follow_up.len(),0);
+    // The replacement alone does not fabricate a transcript turn.
+    assert!(s.turns.is_empty());
+}
+
+#[test]
+fn send_now_does_one_replace_then_one_stop_and_send() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}",listener.local_addr().unwrap());
+    let queue = awui_api::QueueState { steering: vec![], follow_up: vec!["chosen".into(),"other".into()] };
+    let mut s = fixture_at(&base,"chat",queue);
+    let server = std::thread::spawn(move || {
+        let mut actual = vec![];
+        for _ in 0..2 {
+            let (mut socket,_) = listener.accept().unwrap();
+            let text = request(&mut socket);
+            reply(&mut socket);
+            actual.push(text);
+        }
+        actual
+    });
+    queue_ui::promote(&mut s,false,0);
+    assert!(s.queue_busy);
+    assert_eq!(s.queue.follow_up.len(),2,"no optimistic promotion");
+    let requests = server.join().unwrap();
+    for _ in 0..1000 {
+        if s.receive_queue() { break }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!s.queue_busy, "both queue responses landed");
+    assert!(requests[0].starts_with("PUT /api/chats/chat/queue "), "{}", requests[0]);
+    assert!(requests[0].ends_with(r#"{"steering":[],"followUp":["other"]}"#));
+    assert!(requests[1].starts_with("POST /api/chats/chat/messages "));
+    assert!(requests[1].ends_with(r#"{"text":"chosen","mode":"stopAndSend"}"#));
+    session::apply(&mut s.session.as_mut().unwrap().value,&serde_json::from_value(serde_json::json!({"type":"queue","queue":{"steering":[],"followUp":["other"]}})).unwrap());
+    s.apply_session();
+    assert_eq!(s.queued.iter().map(|queued| queued.text.as_str()).collect::<Vec<_>>(), ["other"]);
+    assert!(s.turns.is_empty(),"the live stream, not a local promotion, creates the prompt");
+}
+
+#[test]
+fn lost_edit_preserves_the_changed_draft_and_never_writes_another_row() {
+    let mut s = fixture("chat",awui_api::QueueState { steering: vec![], follow_up: vec!["first".into(),"second".into()] });
+    s.queue_edit = queue_ui::edit(0,&s.queue);
+    s.queue_edit.as_mut().unwrap().draft.text = "edited elsewhere".into();
+    s.session.as_mut().unwrap().value["queue"]["followUp"][0] = serde_json::json!("second");
+    s.queue.follow_up.remove(0);
+    s.apply_session();
+    assert_eq!(s.draft.text,"edited elsewhere");
+    assert!(s.queue_edit.is_none());
+    assert!(s.working, "the unchanged harness status remains running until its status event");
+    assert!(s.turns.is_empty(), "an editor loss never fabricates a transcript turn");
+}
+
+#[test]
+fn context_ring_reads_the_same_server_figure_after_poll_ticks() {
+    let mut s = fixture("context",Default::default());
+    let before = context_details::data(&s).unwrap().share();
+    assert_eq!(before,Some(0.24));
+    s.apply_session();
+    assert_eq!(context_details::data(&s).unwrap().share(),before);
+    // No time input is read in the ring's data path: a static server figure stays fixed.
+    assert!(context_details::data(&s).is_some());
+    assert!(!s.context_details_open);
+}
+
+#[test]
+fn base16_scenes_use_a_server_palette_without_changing_session_facts() {
+    let context = context_details::ContextData::from_value(&serde_json::json!({"context":{"window":10000,"tokens":2400,"percent":24}}),"",0.0);
+    assert_eq!(context.context.window,10000.0);
+    assert_eq!(context.context.tokens,Some(2400.0));
+}

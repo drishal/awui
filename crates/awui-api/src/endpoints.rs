@@ -4,7 +4,7 @@ use crate::http::{ApiError, Method, Req, path_segment};
 use crate::work::{CompareRequest, RaceCleanupRequest, RaceWinnerRequest};
 use crate::pr::{PrDraftRequest, PrRepairRequest, PrWatchRequest};
 use crate::stack::{PrStackCreateRequest, PrStackMergeRequest};
-use crate::types::{InteractionAnswer, PrCreateRequest, ResumeOptions};
+use crate::types::{InteractionAnswer, PrCreateRequest, QueueState, ResumeOptions};
 use serde_json::{Value, json};
 
 pub fn health() -> Req { Req::get("/api/health") }
@@ -47,6 +47,14 @@ pub fn send_message(chat_id: &str, text: &str) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/messages", path_segment(chat_id)), &json!({ "text": text }))
 }
 pub fn stop(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/abort", path_segment(chat_id)), &json!({})) }
+/// An explicit run mode reaches the same send route: ordinary prompts stay default normal sends.
+pub fn send_message_mode(chat_id: &str, text: &str, mode: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/messages", path_segment(chat_id)), &json!({ "text": text, "mode": mode }))
+}
+/// Replace the harness's whole queue, preserving the protocol's two ordered groups.
+pub fn replace_queue(chat_id: &str, queue: &QueueState) -> Result<Req, ApiError> {
+    Req::json(Method::Put, format!("/api/chats/{}/queue", path_segment(chat_id)), &serde_json::to_value(queue).map_err(|error| ApiError::Decode(format!("queue request could not be encoded: {error}")))?)
+}
 pub fn answer_request(chat_id: &str, request_id: &str, answer: &InteractionAnswer) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/requests/{}", path_segment(chat_id), path_segment(request_id)), &json!({ "answer": answer }))
 }

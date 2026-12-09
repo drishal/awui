@@ -9,7 +9,7 @@
 //! the transcript (matched geometry), so the person sees which prompt was taken.
 
 use crate::icons::Glyph;
-use rune::{Color, Drag, El, GrowthSpec, LineCap, Path, Phase, Shape, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, GrowthSpec, TextStyle, Transition, col, el, row, text};
 use rune_kit::TextInput;
 
 use crate::theme::{self, Theme};
@@ -306,7 +306,8 @@ fn status_stack(s: &State) -> Option<El> {
                 .child(text("Sent in order as each run settles").font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink()),
         );
         for (i, q) in s.queued.iter().enumerate() {
-            card = card.child(ui::hairline(t)).child(queue_row(s, i, &q.id, &q.text));
+            let body = if s.queue_edit.is_some() && matches!(&s.queue_edit,Some(edit) if edit.steering==q.steering && s.index_for_edit(edit)==Some(i)) { crate::queue_ui::editor(s) } else { queue_row(s, q, i) };
+            card = card.child(ui::hairline(t)).child(body);
         }
         stack = stack.child(card);
     }
@@ -490,24 +491,30 @@ fn todos_card(s: &State) -> El {
 
 /// One queued prompt: a clock mark, the text, and (on hover) send-now and remove. The matched key is the
 /// one its bubble takes in the transcript, so the prompt that starts flies out of this row.
-fn queue_row(s: &State, i: usize, id: &str, body: &str) -> El {
+fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let t = &s.theme;
-    let (send_id, drop_id) = (id.to_string(), id.to_string());
+    let kind = if q.steering { "steering" } else { "follow-up" };
+    let steering = q.steering;
+    let edit_text = q.text.clone();
+    let body = text(q.text.clone()).font(theme::small()).color(t.text).truncate().grow(1.0);
+    let label = format!("Edit the queued {kind}");
+    let textarea = body.role("button").label(label).focusable(true).on_press(move |s: &mut State| s.edit_queued(&edit_text, steering));
     row()
-        .key(format!("queued-{id}"))
-        .matched(format!("prompt-{id}"))
+        .key(format!("queued-{}-{index}",q.id))
+        .matched(format!("prompt-{}",q.id))
         .matched_motion(theme::SPRING_ANIM)
         .w_full()
-        .h(36.0)
+        .min_h(36.0)
         .px(12.0)
         .gap(10.0)
         .center_y()
         .hover(t.hover())
         .child(icon("lead", icons::CLOCK, 14.0, t.muted))
-        .child(text(format!("{}", i + 1)).font(theme::label()).color(t.faint()))
-        .child(text(body).font(theme::small()).color(t.text).truncate().grow(1.0))
-        .child(small_icon(format!("send-{id}"), icons::ARROW_UP, "Send now", t, move |st: &mut State| st.promote_queued(&send_id)))
-        .child(small_icon(format!("drop-{id}"), icons::X, "Remove from the queue", t, move |st: &mut State| st.drop_queued(&drop_id)))
+        .child(text(if q.steering { "Steering" } else { "Follow-up" }).font(theme::label()).color(t.faint()))
+        .child(textarea)
+        .child(small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)))
+        .child(small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)))
+        .child(if s.queue_busy { icon("queue-pending", icons::CLOCK, 12.0, t.muted) } else { el() })
 }
 
 fn small_icon(key: String, path: Glyph, label: &str, t: &Theme, on_press: impl Fn(&mut State) + 'static) -> El {
@@ -563,7 +570,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     }
     bar = bar.child(el().grow(1.0).min_w(0.0));
     if tier <= 1 {
-        bar = bar.child(context_figure(s));
+        if let Some(context) = context_figure(s) { bar = bar.child(context); }
     }
     if s.working {
         bar = bar
@@ -594,6 +601,10 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .border(1.0, t.hairline())
         .shadow(10.0, 30.0, t.bg.alpha(0.5))
         .child(field)
+        .child(if crate::context_details::data(s).is_none() {
+            // The web keeps a large draft's estimate when no harness can supply a percentage.
+            s.context_data.as_ref().and_then(|data| data.draft.as_ref()).map_or_else(|| el(), |draft| text(draft.label.clone()).font(theme::label()).color(if draft.near { t.warn } else { t.muted }))
+        } else { el() })
         .child(bar)
         .child(menu_anchor)
         .matched("start-card")
@@ -730,26 +741,23 @@ fn segment(t: &Theme, key: &str, label: &str) -> El {
 }
 
 /// The context figure: a small ring that fills, and its share beside it.
-fn context_figure(s: &State) -> El {
-    let t = &s.theme;
-    let share = s.context.clamp(0.0, 1.0);
-    let (c, r) = (9.0f32, 6.5f32);
-    let a = share * std::f32::consts::TAU;
-    let (sx, sy) = (c + r * (a - std::f32::consts::FRAC_PI_2).cos(), c + r * (a - std::f32::consts::FRAC_PI_2).sin());
-    let large = if share > 0.5 { 1 } else { 0 };
-    let track = Path::from_svg(&format!("M{c} {}a{r} {r} 0 1 1 0 {}a{r} {r} 0 1 1 0 -{}Z", c - r, 2.0 * r, 2.0 * r));
-    let arc = Path::from_svg(&format!("M{c} {}A{r} {r} 0 {large} 1 {sx:.2} {sy:.2}", c - r));
-    row()
+fn context_figure(s: &State) -> Option<El> {
+    let data = crate::context_details::data(s)?;
+    Some(row()
         .key("context-figure")
+        .role("button")
+        .label(data.label())
+        .expanded(s.context_details_open)
+        .focusable(true)
         .gap(7.0)
         .center_y()
-        .child(
-            el()
-                .size(18.0, 18.0)
-                .child(el().shape(Shape::new().stroke_path(&track, 2.5, LineCap::Round, t.surface_2)))
-                .child(el().shape(Shape::new().stroke_path(&arc, 2.5, LineCap::Round, t.info))),
-        )
-        .child(text(format!("{:.0}%", share * 100.0)).font(theme::label()).color(t.muted))
+        .h(36.0)
+        .radius(8.0)
+        .hover(s.theme.active())
+        .motion(theme::PRESS)
+        .on_press(|s: &mut State| s.context_details_open = true)
+        .child(crate::context_details::pie(data, &s.theme, 18.0))
+        .child(text(format!("{:.0}%", data.percent().round())).font(theme::label()).color(data.ink(&s.theme))))
 }
 
 /// Send, or Stop while a run is going: a 40 px round button, the accent with an up arrow, or the danger

@@ -9,7 +9,7 @@
 //! and remembered for the window's life, like the web's `context.folds`.
 
 use awui_view::chapters::{Chapter, ChapterMark};
-use rune::{Color, El, GrowthSpec, LineCap, Path, ScrollSpec, Shape, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Transition, col, el, row, text};
 
 use crate::icons::Glyph;
 use crate::model::Step;
@@ -458,41 +458,19 @@ fn idle_card(t: &Theme) -> El {
         .child(text("No agents, jobs or comments.").font(TextStyle::new(12.0, 400.0).lh(16.8)).color(t.muted).wrap())
 }
 
-/// The context pie: a faint disc, and an arc that fills with the share, in one hue (`ContextRing.tsx`).
-fn pie(share: f32, size: f32, ink: Color, raise: f32) -> El {
-    let share = share.clamp(0.0, 1.0);
-    let (c, r) = (9.0f32, 6.5f32);
-    let a = share * std::f32::consts::TAU;
-    let (sx, sy) = (c + r * (a - std::f32::consts::FRAC_PI_2).cos(), c + r * (a - std::f32::consts::FRAC_PI_2).sin());
-    let large = if share > 0.5 { 1 } else { 0 };
-    let track = Path::from_svg(&format!("M{c} {}a{r} {r} 0 1 1 0 {}a{r} {r} 0 1 1 0 -{}Z", c - r, 2.0 * r, 2.0 * r));
-    let arc = Path::from_svg(&format!("M{c} {}A{r} {r} 0 {large} 1 {sx:.2} {sy:.2}", c - r));
-    // The disc needs more of itself on a dark scheme (`--raise-mix`), or a small share reads as a spinner.
-    let disc = Path::from_svg(&format!("M{c} {}a{r} {r} 0 1 1 0 {}a{r} {r} 0 1 1 0 -{}Z", c - r, 2.0 * r, 2.0 * r));
-    el().key("pie").size(size, size).shape(
-        Shape::new()
-            .view_box(18.0, 18.0)
-            .fill_path(&disc, ink.alpha(0.22 + raise * 0.6))
-            .stroke_path(&track, 1.0, LineCap::Round, ink.alpha(0.30))
-            .stroke_path(&arc, 2.5, LineCap::Round, ink),
-    )
-}
-
 fn usage_card(s: &State) -> El {
     let t = &s.theme;
-    let share = s.context.clamp(0.0, 1.0);
-    let window = 200_000.0f32;
-    let ink = if share >= 0.9 { t.danger } else if share >= 0.8 { t.warn } else { t.accent };
-    let used = (share * window) as u32;
-    let figure = |n: u32| if n >= 1000 { format!("{:.1}k", n as f32 / 1000.0).replace(".0k", "k") } else { n.to_string() };
-    let meta = format!("{} of {} tokens", figure(used), figure(window as u32));
+    let Some(data) = crate::context_details::data(s) else {
+        return card(s, "usage", "Context and usage", None, None, list().child(context_row("usage-unreported".into(), el().w(24.0), "Context unreported", None, None, false, t)));
+    };
     let rows = list().child(
-        context_row("usage".into(), pie(share, 24.0, ink, t.raise_mix), "Context used", Some(&meta), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t)
+        context_row("usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t)
             .role("button")
             .label("Open context and timings")
-            .focusable(true),
+            .focusable(true)
+            .on_press(|s: &mut State| s.context_details_open = true),
     );
-    card(s, "usage", "Context and usage", None, (share >= 0.8).then_some(t.warn), rows)
+    card(s, "usage", "Context and usage", None, (data.percent() >= awui_view::context_tone::CONTEXT_WARN_PERCENT).then_some(t.warn), rows)
 }
 
 /// The folded panel: a 40 px rail with the fold control, a jump to the chapters, one to the work, one to the
