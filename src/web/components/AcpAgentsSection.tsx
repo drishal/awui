@@ -181,13 +181,15 @@ export function AcpAgentsSection({ values, harnesses, editable, savedIds, icons,
             const hasMark = (icons[row.id.trim()] ?? harnesses.find((h) => h.id === row.id.trim())?.icon) !== undefined;
             return (
             <li key={`${row.id}:${i}`} className="acp-record">
-              <div className="acp-record-head"><HarnessMark harness={icons[row.id.trim()] !== undefined ? { id: asHarnessId(row.id.trim()), icon: icons[row.id.trim()] } : harnesses.find((h) => h.id === row.id.trim())} size={18} /><span className="acp-record-name">{row.name || row.id}</span><span className="acp-record-command">{joinCommandLine(row.command, row.args.split("\n"))}</span></div>
-              <div className="acp-record-actions"><button type="button" className="btn btn-small" disabled={!editable || !saved.has(row.id.trim()) || !hasCommand(row) || attempt[row.id]?.busy} onClick={() => void test(i)}>Test</button><button type="button" className="ghost-icon" aria-label={`Remove ${row.name || row.id || "agent"}`} title="Remove agent" disabled={!editable} onClick={() => remove(i)}><IconX size={14} /></button></div>
+              <div className="acp-record-head">
+                <HarnessMark harness={icons[row.id.trim()] !== undefined ? { id: asHarnessId(row.id.trim()), icon: icons[row.id.trim()] } : harnesses.find((h) => h.id === row.id.trim())} size={18} />
+                <span className="acp-record-text"><span className="acp-record-name">{row.name || row.id}</span><span className="acp-record-command">{joinCommandLine(row.command, row.args.split("\n"))}</span></span>
+                <div className="acp-record-actions"><button type="button" className="btn btn-small" disabled={!editable || !saved.has(row.id.trim()) || !hasCommand(row) || attempt[row.id]?.busy} onClick={() => void test(i)}>Test</button><button type="button" className="btn btn-small btn-ghost" aria-expanded={advanced.has(i)} aria-controls={`${id}-advanced-${i}`} onClick={() => setAdvanced((state) => { const next = new Set(state); if (next.has(i)) next.delete(i); else next.add(i); return next; })}>Advanced<IconChevronDown className="fold-chevron" size={13} /></button><button type="button" className="ghost-icon" aria-label={`Remove ${row.name || row.id || "agent"}`} title="Remove agent" disabled={!editable} onClick={() => remove(i)}><IconX size={14} /></button></div>
+              </div>
               {attempt[row.id]?.busy ? <span className="form-desc">Testing…</span> : null}
               {attempt[row.id]?.error ? <span className="notice notice-error" role="alert">{attempt[row.id]?.error}</span> : null}
               {attempt[row.id]?.result?.needsSignIn ? <span className="form-desc">Needs sign-in: {attempt[row.id]?.result?.signInMethods?.map((method) => method.name).join(", ")}.</span> : attempt[row.id]?.result?.ready ? <span className="form-desc">Ready.</span> : null}
               {uploadErrors[row.id] ? <span className="notice notice-error" role="alert">{uploadErrors[row.id]}</span> : null}
-              <div className="acp-advanced-toggle"><button type="button" className="btn btn-small btn-ghost" aria-expanded={advanced.has(i)} aria-controls={`${id}-advanced-${i}`} onClick={() => setAdvanced((state) => { const next = new Set(state); if (next.has(i)) next.delete(i); else next.add(i); return next; })}>Advanced<IconChevronDown className="fold-chevron" size={13} /></button></div>
               <Collapse open={advanced.has(i)} unfurl><div id={`${id}-advanced-${i}`} className="acp-advanced">
                 <div className="acp-group">
                   <span className="form-label acp-group-title">Identity</span>

@@ -583,21 +583,24 @@
 }
 
 /* "Add a …" under a list: a compact button at the start, not a bar across the card. */
-/* The ACP records: one compact card each, like the shared agent profiles — mark and name on a head row,
-   its command line in the row's mono style, Test/Remove on the actions row, and Advanced's fields under it. */
+/* The ACP records: one card each, drawn like a harness row above it (inset well, hairline, --r-sm, 12 px inset):
+   mark, the name over its mono command line, and Test / Advanced / Remove at the right of that one row.
+   Advanced's fields unfurl under it. */
 .acp-record {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-xs);
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--inset-well);
 }
 
 .acp-record-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px 10px;
+  min-height: 38px;
   min-width: 0;
 }
 
@@ -605,9 +608,15 @@
   flex: none;
 }
 
+/* A phone's width cannot hold the line and three controls: the actions drop under the words, still at the right. */
+.acp-record-text {
+  display: flex;
+  flex: 1 1 150px;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .acp-record-name {
-  flex: none;
-  max-width: 40%;
   overflow: hidden;
   font-weight: 500;
   text-overflow: ellipsis;
@@ -615,8 +624,6 @@
 }
 
 .acp-record-command {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -627,8 +634,26 @@
 
 .acp-record-actions {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* The stack row centres its children, so a list sized to its widest unbroken command ran out of the card on a phone. */
+.form-row.is-stack > .instance-rows {
+  align-self: stretch;
+  min-width: 0;
+  contain: inline-size;
+}
+
+.acp-record > .form-desc,
+.acp-record > .notice {
+  margin: 0 0 6px;
+}
+
+.acp-record > .acp-advanced {
+  margin-bottom: 6px;
 }
 
 .acp-advanced {

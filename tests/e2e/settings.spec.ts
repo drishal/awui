@@ -775,6 +775,16 @@ test.describe("shared look in config.yml", () => {
     await picker.getByRole("button", { name: "Add agent" }).click();
     await expect(picker).not.toBeVisible();
     const agent = settings.locator(".acp-record").last();
+    // An added agent reads like the harness rows above it: its Test / Advanced / Remove sit on the head row at the
+    // right, inset from the card's edge, and nothing runs out of the card (the long command ellipsises instead).
+    const box = await agent.boundingBox();
+    const testBtn = await agent.getByRole("button", { name: "Test", exact: true }).boundingBox();
+    const remove = await agent.getByRole("button", { name: "Remove custom" }).boundingBox();
+    const head = await agent.locator(".acp-record-head").boundingBox();
+    expect(box && testBtn && remove && head).toBeTruthy();
+    expect(Math.abs(testBtn!.y + testBtn!.height / 2 - (head!.y + head!.height / 2))).toBeLessThan(24);
+    expect(box!.x + box!.width - (remove!.x + remove!.width)).toBeGreaterThanOrEqual(10);
+    expect(await agent.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await agent.getByRole("button", { name: "Advanced" }).click();
     await expect(agent.getByLabel("ACP agent id")).toHaveValue("custom");
     await expect(agent.getByLabel("ACP agent command")).toHaveValue(command);
