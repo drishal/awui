@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Paragraph};
 pub enum PaneKind { Delegated, Board, Team, Undo }
 
 pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: usize) -> bool {
-    if app.palette.is_some() || app.show_help || app.picker.is_some() || app.leader { return false; }
+    if app.work_pane.is_some() || app.palette.is_some() || app.show_help || app.picker.is_some() || app.leader { return false; }
     use crossterm::event::KeyCode;
     if event.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) && matches!(event.code, KeyCode::Char('x' | 'k' | 'p' | 's' | 'v')) { return false; }
     if app.pane.is_none() { return false; }
@@ -475,6 +475,15 @@ mod tests {
         assert_eq!(reason.as_deref(), Some("Awui chats open in the web UI"));
     }
 
+    #[test]
+    fn a_work_pane_keeps_its_keys_when_another_pane_is_open_under_it() {
+        let mut app = App::recorded(serde_json::json!({}));
+        app.work_pane = Some(crate::app::WorkPane::Git(crate::git_pane::State { status: Some(awui_view::git_words::GitStatus::default()), ..Default::default() }));
+        app.pane = Some(PaneKind::Undo);
+        app.undo = Some(crate::undo::Undo::default());
+        assert!(!handle_key(&mut app, &crossterm::event::KeyEvent::new(crossterm::event::KeyCode::Esc, crossterm::event::KeyModifiers::NONE), 20));
+        assert!(app.undo.is_some());
+    }
     #[test]
     fn room_transcript_and_mentions_draw_and_confirm_before_sending() {
         let mut app = App::recorded(serde_json::json!({}));

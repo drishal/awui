@@ -100,7 +100,7 @@ pub fn rows(lines: &[DiffRow], width: usize) -> Vec<Vec<Cell>> {
     out
 }
 
-fn paired(lines: &[DiffRow]) -> Vec<Vec<Segment>> {
+pub fn paired(lines: &[DiffRow]) -> Vec<Vec<Segment>> {
     let mut out = lines.iter().map(|row| vec![Segment { text: row.text.clone(), changed: !matches!(row.kind, DiffKind::Context | DiffKind::Hunk) }]).collect::<Vec<_>>();
     let mut at = 0;
     while at < lines.len() {

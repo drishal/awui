@@ -15,6 +15,7 @@ pub enum PaletteAction {
     Stop, Compact, Picker(PickerKind), PickModel(String), PickThinking(String), PickHarness(String),
     Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, Quit,
     OpenSession(String), Delegated, Board, Team, Undo, PutBack,
+    WorkPane(crate::app::WorkPaneKind),
     Unavailable(&'static str),
 }
 
@@ -83,7 +84,8 @@ pub fn leader_action(key: char) -> PaletteAction {
         'h' => PaletteAction::Unavailable("Choose a harness with Ctrl+K, then Harness"),
         'c' => PaletteAction::Compact,
         'z' => PaletteAction::PutBack, 'j' => PaletteAction::Delegated, 'k' => PaletteAction::Board, 'T' => PaletteAction::Team,
-        'd' | 'p' | 'u' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
+        'd' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Review),
+        'p' | 'u' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
         'e' => PaletteAction::ToggleWork,
         'v' => PaletteAction::ToggleStyle, 'g' | 'l' => PaletteAction::Unavailable(UNAVAILABLE),
         'N' => PaletteAction::StepTab(1), 'P' => PaletteAction::StepTab(-1),
@@ -145,7 +147,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "undo", "Undo file changes from the last message…", "checkpoint restore selected files", PaletteAction::Undo, (!chat.is_some_and(|chat| chat.get("checkpoints").and_then(serde_json::Value::as_array).is_some_and(|checkpoint| !checkpoint.is_empty()))).then(|| "No checkpoint is available in this chat".into()));
     unsupported(&mut items, "branches", "Branches: continue a path an edit left behind…", "tree branch fork edit retry rewind history paths", last && caps("supportsBranches"));
     unsupported(&mut items, "fork", "Fork this chat into a new tab", "", last && caps("supportsFork"));
-    unsupported(&mut items, "review", "Review changes", "C-x d", has_chat);
+    if has_chat { command(&mut items, "review", "Review changes", "C-x d", PaletteAction::WorkPane(crate::app::WorkPaneKind::Review), None); }
     command(&mut items, "board", "Agents board and Board rooms", "C-x k", PaletteAction::Board, None);
     command(&mut items, "rooms", "Board rooms", "agents room mentions transcript", PaletteAction::Board, None);
     command(&mut items, "team", "Team: bots and their threads", "C-x T", PaletteAction::Team, None);
@@ -240,8 +242,9 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::Team => crate::team::refresh(app, true),
         PaletteAction::Undo => crate::undo::open_latest(app),
         PaletteAction::PutBack => crate::undo::put_back(app),
-        PaletteAction::OpenSession(id) => app.open_session_by_id(&id, false),
         PaletteAction::New => app.make_chat(false, None),
+        PaletteAction::OpenSession(id) => app.open_session_by_id(&id, false),
+        PaletteAction::WorkPane(kind) => app.open_work_pane(kind),
         PaletteAction::NewTab => app.make_chat(true, None),
         PaletteAction::SwitchTab(index) => app.switch_tab(index),
         PaletteAction::StepTab(step) => app.step_tab(step),
@@ -284,6 +287,23 @@ mod tests {
         assert_eq!(leader_bindings().len(), LEADER_KEYS.len());
         assert_eq!(leader_action('e'), PaletteAction::ToggleWork);
     assert_eq!(leader_action('q'), PaletteAction::Quit);
+    }
+
+
+    #[test]
+    fn review_opens_through_the_palette_and_its_leader_key() {
+        let mut app = crate::app::App::recorded(serde_json::json!({"status":"idle","items":[]}));
+        app.session = Some(crate::app::fixture_session());
+        app.action(crate::input::Action::OpenPalette, 30);
+        for ch in "Review changes".chars() { app.action(crate::input::Action::PaletteInsert(ch), 30); }
+        crate::palette::accept(&mut app);
+        assert!(app.work_pane.is_some(), "the command really opens a review pane");
+        app.close_work_pane();
+        crate::palette::execute(&mut app, crate::palette::leader_action('d'));
+        assert!(app.work_pane.is_some(), "C-x d invokes Review only after the leader");
+        assert_eq!(leader_bindings().len(), LEADER_KEYS.len());
+        use crate::input::{Focus, KeyState, decide};
+        assert_eq!(decide(KeyState { focus: Focus::Composer, ..Default::default() }, "d", Some('d'), false, false).action, crate::input::Action::Character('d'));
     }
 
     #[test]

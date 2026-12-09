@@ -10,6 +10,7 @@ mod endpoint;
 mod find;
 mod input;
 mod diff_words;
+mod review;
 mod palette;
 mod sidebar_nav;
 mod tabs;
@@ -31,7 +32,7 @@ mod shot;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
-use app::App;
+use app::{App, PaneKey};
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
@@ -89,8 +90,12 @@ fn terminal(app: &mut App, home: &Path) -> Result<(), String> {
 }
 
 fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App, home: &Path) -> Result<(), String> {
+    let mut pending_paste: std::collections::VecDeque<char> = std::collections::VecDeque::new();
     while !app.quit {
         let areas = view::areas_for(terminal.size().map_err(|error| error.to_string())?.width, terminal.size().map_err(|error| error.to_string())?.height, app.sidebar_visible, !app.tabs.tabs.is_empty());
+        if app.work_pane.is_some() && !pending_paste.is_empty() {
+            while let Some(character) = pending_paste.pop_front() { app.action(crate::input::Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
+        }
         terminal.draw(|frame| view::draw(frame, app)).map_err(|error| error.to_string())?;
         while crossterm::event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
@@ -138,6 +143,7 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
                     if let Some(rooms) = &mut app.rooms { rooms.draft.push_str(if rooms.draft.is_empty() { text.trim_start() } else { &text }); rooms.submit_ready = false; }
                 }
                 Event::Paste(text) => {
+                    if app.work_pane.is_some() { pending_paste.extend(text.chars()); continue; }
                     if app.folded.as_ref().is_some_and(|folded| !folded.requests.is_empty()) { continue; }
                     let action = if app.palette.is_some() { Action::PalettePaste(text) } else if app.find.as_ref().is_some_and(|find| find.editing) { Action::FindPaste(text) } else { Action::Paste(text) };
                     app.action(action, areas.chat.height as usize);
@@ -154,6 +160,30 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
 }
 /// Composer keys are mode-sensitive. They return `false` when the legacy global table still owns the press.
 fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: usize) -> bool {
+    if app.work_pane.is_some() {
+        // Work panes own their keys. A form's text is never the hidden chat composer.
+        let key = crate::vim::event_key(event);
+        let mapped = match event.code {
+            KeyCode::Esc => PaneKey::Close,
+            KeyCode::Up => PaneKey::Move(-1),
+            KeyCode::Down => PaneKey::Move(1),
+            KeyCode::Left => PaneKey::Left,
+            KeyCode::Right => PaneKey::Right,
+            KeyCode::Backspace => PaneKey::Backspace,
+            KeyCode::Delete => PaneKey::Delete,
+            KeyCode::PageUp => PaneKey::NextPage(-1),
+            KeyCode::PageDown => PaneKey::NextPage(1),
+            KeyCode::Enter => PaneKey::Activate,
+            KeyCode::Char(' ') => PaneKey::Space,
+            KeyCode::Char(character) if !key.ctrl => PaneKey::Character(character),
+            KeyCode::Char('[') => PaneKey::NextFile(-1),
+            KeyCode::Char(']') => PaneKey::NextFile(1),
+            KeyCode::Char(character) => PaneKey::Character(character),
+            _ => return true,
+        };
+        app.action(crate::input::Action::Pane(mapped), viewport);
+        return true;
+    }
     if (app.overlay() || app.pane.is_some()) && !app.leader { return false; }
     let key = vim::event_key(event);
     if key.ctrl && matches!(key.name.as_str(), "x" | "k" | "p" | "s") {

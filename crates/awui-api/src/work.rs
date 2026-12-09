@@ -451,6 +451,16 @@ pub struct ReviewThreads {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Acceptance, destination and count of open threads the server queued for review.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReviewSendResult { pub accepted: bool, pub target_chat_id: String, pub sent: u64 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GitFileDiff { pub diff: Option<crate::ToolDiff>, pub note: Option<String> }
+
+pub type GitStatusResponse = Value;
 #[cfg(test)]
 mod tests {
     use super::*;

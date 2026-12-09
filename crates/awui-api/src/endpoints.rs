@@ -118,9 +118,25 @@ pub fn race_member_diff(id: &str, chat_id: &str, path: &str) -> Req {
 /// A chat's second opinions, each with a bounded report when the other agent replied.
 pub fn second_opinions(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/second-opinion", path_segment(chat_id))) }
 
-/// A chat's pinned review comments. Sending, resolving or deleting them is not part of this read.
+/// A chat's pinned review comments.
 pub fn review_threads(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/review-threads", path_segment(chat_id))) }
-
+/// Pin a comment at a changed line detected by the shared review rules.
+pub fn review_create(chat_id: &str, anchor: &crate::ReviewAnchor, text: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/review-threads", path_segment(chat_id)), &json!({"anchor":anchor,"text":text})) }
+pub fn review_reply(chat_id: &str, thread_id: &str, text: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/review-threads/{}/notes", path_segment(chat_id), path_segment(thread_id)), &json!({"text":text})) }
+/// Set the server's `open` or `resolved` status.
+pub fn review_status(chat_id: &str, thread_id: &str, status: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/review-threads/{}/status", path_segment(chat_id), path_segment(thread_id)), &json!({"status":status})) }
+pub fn review_delete(chat_id: &str, thread_id: &str) -> Req { Req::delete(format!("/api/chats/{}/review-threads/{}", path_segment(chat_id), path_segment(thread_id))) }
+pub fn review_reanchor(chat_id: &str, moves: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/review-threads/reanchor", path_segment(chat_id)), &json!({"moves":moves})) }
+/// Send this chat's open threads to the same chat, retaining server ownership of them.
+pub fn review_send(chat_id: &str, stale: &[String]) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/review-threads/send", path_segment(chat_id)), &json!({"target":{"kind":"chat","chatId":chat_id},"stale":stale})) }
+pub fn chat_attribution(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/attribution", path_segment(chat_id))) }
+pub fn git_status(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/git", path_segment(chat_id))) }
+pub fn git_diff(chat_id: &str, path: &str, side: &str) -> Req { Req::get(format!("/api/chats/{}/git/diff", path_segment(chat_id))).with_query("path", path).with_query("side", side) }
+/// Only the repository actions this native client exposes; credentials stay server-side.
+pub fn git_write(chat_id: &str, operation: &str, body: &Value) -> Result<Req, ApiError> {
+    if !matches!(operation, "stage" | "unstage" | "commit") { return Err(ApiError::Decode("unknown git write".into())); }
+    Req::json(Method::Post, format!("/api/chats/{}/git/{}", path_segment(chat_id), operation), body)
+}
 /// Branch and `gh` availability. Git commands and credentials stay on the server.
 pub fn github_status(workspace_id: &str) -> Req { Req::get(format!("/api/workspaces/{}/github", path_segment(workspace_id))) }
 

@@ -11,11 +11,13 @@ pub struct Status { pub working: bool, pub choices: usize, pub approval: bool }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    WorkPane(crate::app::WorkPaneKind),
     None, Quit, New, Open(usize), Previous(usize), Next(usize), FocusNext, FocusBack,
     LeaderStart, Leader(char), OpenPalette, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     SidebarOpenTab,
     FindOpen, FindNext, FindPrevious, StepMatch(i32), FindChar(char), FindBackspace, FindPaste(String), FindLand,
     PaletteInsert(char), PaletteBackspace, PalettePaste(String), ToggleWork,
+    Pane(crate::app::PaneKey),
     Enter, Space, Character(char), Backspace, Delete, Left, Right, Home, Paste(String),
     Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), ProcessPrevious, ProcessNext,
     OpenPicker(crate::picker::PickerKind), PickerPrevious, PickerNext, PickerAccept, CloseOverlay, Help, HelpScroll(i32),

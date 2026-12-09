@@ -157,6 +157,7 @@ version = "0.1.0"
 dependencies = [
  "awui-core",
  "awui-harness",
+ "awui-view",
  "axum",
  "base64 0.22.1",
  "brotli",

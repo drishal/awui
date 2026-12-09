@@ -86,6 +86,7 @@ pub mod pr;
 pub mod project_config;
 pub mod race;
 pub mod review;
+pub mod atui_review;
 pub mod token_estimate;
 pub mod limit_words;
 pub mod usage;

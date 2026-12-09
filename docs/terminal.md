@@ -119,6 +119,14 @@ Ctrl+S searches the current chat. Enter lands on a matching turn and opens its w
 session project, **Right** selects its parent, **Left** folds it, **t** opens in a new tab,
 and **Home/End** select its ends.
 
+**Review changes** (**C-x d**, or the palette) opens a work pane over the conversation.
+It groups every edit by changed file and highlights paired changed words. **↑/↓** or
+**j/k** move among commentable diff lines; **]**/**[** move between files. **Enter**
+or **c** comments, **r** resolves or reopens the selected thread, **x** deletes, and
+**S** sends open comments to this chat. **e** expands hidden lines read-only through
+the confined project-file route. Threads and reanchoring remain in the server's review
+store. **Esc** cancels the comment form first; another **Esc** or **q** closes the pane.
+
 **--vim** selects NORMAL-first vim keys and **--no-vim** leaves them off. The choice is
 also read from `ATUI_KEYBINDS=vim`, `ATUI_VIM=1`, or the keybind setting in atui's
 `atui.json`; a switch here updates that preference. NORMAL draws the mode under the

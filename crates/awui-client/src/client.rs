@@ -274,11 +274,22 @@ impl Client {
         Ok(response.opinions)
     }
 
-    /// Read pinned comments only. Resolving, deleting, or sending them requires a separate write feature.
+    /// Read pinned comments. The following methods keep mutations in the server's review store.
     pub fn review_threads(&self, chat_id: &str) -> Result<Vec<ReviewThread>, ClientError> {
         let response: api::ReviewThreads = self.decode(self.execute(api::endpoints::review_threads(chat_id), None))?;
         Ok(response.threads)
     }
+
+    pub fn review_create(&self, chat_id: &str, anchor: &api::ReviewAnchor, text: &str) -> Result<ReviewThread, ClientError> { self.decode(self.execute(api::endpoints::review_create(chat_id, anchor, text)?, None)) }
+    pub fn review_reply(&self, chat_id: &str, thread_id: &str, text: &str) -> Result<ReviewThread, ClientError> { self.decode(self.execute(api::endpoints::review_reply(chat_id, thread_id, text)?, None)) }
+    pub fn review_status(&self, chat_id: &str, thread_id: &str, status: &str) -> Result<ReviewThread, ClientError> { self.decode(self.execute(api::endpoints::review_status(chat_id, thread_id, status)?, None)) }
+    pub fn review_delete(&self, chat_id: &str, thread_id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::review_delete(chat_id, thread_id), None)) }
+    pub fn review_reanchor(&self, chat_id: &str, moves: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::review_reanchor(chat_id, moves)?, None)) }
+    pub fn review_send(&self, chat_id: &str, stale: &[String]) -> Result<awui_api::ReviewSendResult, ClientError> { self.decode(self.execute(api::endpoints::review_send(chat_id, stale)?, None)) }
+    pub fn chat_attribution(&self, chat_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::chat_attribution(chat_id), None)) }
+    pub fn git_status(&self, chat_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::git_status(chat_id), None)) }
+    pub fn git_diff(&self, chat_id: &str, path: &str, side: &str) -> Result<api::GitFileDiff, ClientError> { self.decode(self.execute(api::endpoints::git_diff(chat_id, path, side), None)) }
+    pub fn git_write(&self, chat_id: &str, operation: &str, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::git_write(chat_id, operation, body)?, None)) }
 
 
     /// Read branch and upstream facts without attempting to push or contact a harness.

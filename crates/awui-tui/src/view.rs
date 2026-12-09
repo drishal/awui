@@ -78,6 +78,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     picker(frame, app, areas);
     find_popup(frame, app, areas);
     leader_popup(frame, app, areas);
+    if app.work_pane.is_some() {
+        let view = match &app.work_pane {
+            Some(crate::app::WorkPane::Review(_)) => crate::review::view(app),
+            None => return,
+        };
+        let block = pane(&view.title, &app.theme, true);
+        let inner = block.inner(areas.chat);
+        frame.render_widget(block, areas.chat);
+        frame.render_widget(Paragraph::new(view.rows).wrap(Wrap { trim: true }), Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) });
+        frame.render_widget(Paragraph::new(clip(&view.footer, inner.width.saturating_sub(1) as usize)).style(style(&app.theme, Role::Muted, false)), Rect { x: inner.x, y: inner.bottom().saturating_sub(1), width: inner.width, height: 1 });
+        help(frame, app, areas);
+        return;
+    }
     if !app.tabs.tabs.is_empty() {
         let label = crate::tabs::strip(&app.tabs, areas.chat.width.saturating_sub(2));
         frame.render_widget(Paragraph::new(clip(&label, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, Role::Accent, false)), Rect { x: areas.chat.x + 1, y: 0, width: areas.chat.width.saturating_sub(2), height: 1 });

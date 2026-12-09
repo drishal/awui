@@ -29,3 +29,4 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+awui-view.workspace = true

@@ -17,6 +17,13 @@ use crate::theme::Theme;
 use crate::transcript::{Visible, flat};
 use crate::vim::Vim;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkPaneKind { Review }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneKey { Close, Move(i32), NextFile(i32), NextPage(i32), Activate, Character(char), Space, Backspace, Delete, Left, Right }
+/// A full work pane: the renderer owns its chrome, the feature owns its contents and local keys.
+pub struct WorkView { pub title: String, pub rows: Vec<ratatui::text::Line<'static>>, pub footer: String }
+pub enum WorkPane { Review(crate::review::State) }
 pub struct TabLive {
     pub session: Session,
     pub open: HashSet<String>,
@@ -33,6 +40,7 @@ pub struct App {
     pub tab_id: String,
     pub palette: Option<crate::palette::Palette>,
     pub find: Option<crate::find::Find>,
+    pub work_pane: Option<WorkPane>,
     pub sidebar_visible: bool,
     pub work_expanded: bool,
     /// The active leader surface. Vim's `C-x v` / `SPC v` and the shared C-x table share this flag.
@@ -110,8 +118,22 @@ impl App {
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None }
     }
+
+    pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
+        self.palette = None;
+        self.picker = None;
+        self.show_help = false;
+        self.find = None;
+        self.work_pane = Some(match kind {
+            WorkPaneKind::Review => WorkPane::Review(crate::review::State::open(self)),
+        });
+    }
+    pub fn close_work_pane(&mut self) { self.work_pane = None; }
+
+    pub fn work_items(&self) -> Vec<awui_view::turns::ChatItem> { self.session.as_ref().and_then(|session| session.value.get("items")).and_then(|items| serde_json::from_value(items.clone()).ok()).unwrap_or_default() }
+    pub fn work_workspace(&self) -> Option<String> { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/id").and_then(serde_json::Value::as_str).map(str::to_string)).or_else(|| self.workspace_id.clone()) }
 
     #[cfg(test)]
     pub fn recorded(value: Value) -> App {
@@ -140,6 +162,16 @@ impl App {
 
     pub fn tick(&mut self) {
         self.recompute(false);
+        match self.work_pane.take() {
+            Some(WorkPane::Review(mut state)) => {
+                if state.last_read.is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1)) {
+                    state.files = awui_view::review::collect_changes(&self.work_items(), &state.path);
+                    state.refresh(self);
+                }
+                self.work_pane = Some(WorkPane::Review(state));
+            }
+            None => {}
+        }
         if self.last_list.elapsed() >= Duration::from_secs(4) {
             self.last_list = Instant::now();
             if let Err(error) = self.refresh_rows() { self.notice = error; }
@@ -231,7 +263,12 @@ impl App {
         let scrolling = matches!(&action, Action::Scroll(_));
         let bottom = matches!(&action, Action::Scroll(_)).then(|| self.visible_scroll(self.viewport.1 as usize, self.viewport.0));
         match action {
+            Action::WorkPane(kind) => self.open_work_pane(kind),
             Action::None => {}
+            Action::Pane(key) => match &mut self.work_pane {
+                Some(WorkPane::Review(_)) => crate::review::handle(self, key),
+                None => {}
+            },
             Action::LeaderStart => { self.picker = None; self.palette = None; self.leader = true; }
             Action::Leader(key) => crate::palette::execute(self, crate::palette::leader_action(key)),
             Action::OpenPalette => crate::palette::open(self),
@@ -318,7 +355,7 @@ impl App {
             Err(error) => self.notice = format!("Could not change that: {error}"),
         }
     }
-    pub fn overlay(&self) -> bool { self.picker.is_some() || self.show_help || self.palette.is_some() || self.leader || self.find.as_ref().is_some_and(|find| find.editing) }
+    pub fn overlay(&self) -> bool { self.picker.is_some() || self.show_help || self.palette.is_some() || self.leader || self.work_pane.is_some() || self.find.as_ref().is_some_and(|find| find.editing) }
     pub fn key_state(&self) -> KeyState {
         KeyState { focus: self.focus, leader: self.leader, finding: self.find.as_ref().is_some_and(|find| find.editing), insert_mode: self.vim.style == crate::vim::KeybindStyle::Vim && self.vim.mode == crate::vim::Mode::Insert, has_chat: self.session.is_some(), draft_empty: self.draft().text.is_empty(), overlay: if self.palette.is_some() { crate::input::Overlay::Palette } else if self.picker.is_some() { crate::input::Overlay::Picker } else if self.show_help { crate::input::Overlay::Help } else { crate::input::Overlay::None },
         has_models: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/models").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
@@ -443,6 +480,7 @@ impl App {
     fn restore_tab(&mut self) {
         let Some(tab) = (self.tabs.active >= 0).then(|| self.tabs.tabs.get(self.tabs.active as usize)).flatten().cloned() else { self.session = None; self.folded = None; self.tab_id.clear(); self.find = None; self.focus = Focus::Composer; return; };
         self.tab_id = tab.key.clone();
+        self.work_pane = None;
         let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; return };
         self.folded = Some(fold(&live.session.value));
         self.session = Some(live.session);
