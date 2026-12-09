@@ -84,7 +84,7 @@ pub fn run(s: &mut State, index: usize) {
     let found = matches(&s.palette.text);
     if let Some(&i) = found.get(index.min(found.len().saturating_sub(1))) {
         match ITEMS[i].act {
-            Act::NewChat => s.new_chat(),
+            Act::NewChat => s.show_start(),
             Act::ToggleContext => s.ctx_open = !s.ctx_open,
             Act::Stop => s.stop_run(),
             Act::Review => s.open_review(),

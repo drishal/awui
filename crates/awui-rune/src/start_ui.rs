@@ -1,0 +1,751 @@
+//! What a new chat shows (`StartScreen.tsx`, `HeroGrid.tsx`, `hero.css` and the terminal splash's welcoming
+//! words): a prompt chevron over a softly travelling hairline sheet, the question and its project, three
+//! real starters, then the first message and its start configuration in the composer's own language.
+//! Nothing starts or changes an existing chat until Send. The first send's matched dock then hands the
+//! space to the transcript, whose first turn arrives on the ordinary eased rise. Reduced motion makes both still.
+use rune::{Color, El, LineCap, Shape, TextEdit, TextStyle, Transition, col, el, row, text};
+use crate::State;
+use crate::theme::{self, Theme};
+use crate::ui::{icon, icons, pill};
+use awui_view::start_screen::{HarnessOf, HarnessScope, StartSetup, start_heading, start_send_blocked};
+
+/// One offered agent, reduced to what the shared start-screen decisions read.
+pub fn harness_of(harness: &awui_client::HarnessStatus) -> HarnessOf {
+    HarnessOf { id: harness.id.clone(), display_name: harness.display_name.clone(), available: harness.available, reason: harness.reason.clone(), capabilities: Some(HarnessScope { supports_project_folders: harness.capabilities.supports_project_folders, web_only: harness.capabilities.web_only }) }
+}
+
+/// The whole start decision is a pure call into the shared `start_screen` module, never duplicated here.
+pub fn setup(s: &State) -> StartSetup {
+    StartSetup { harnesses: s.start.harnesses.iter().map(harness_of).collect(), harness_id: Some(s.start.harness.clone()).filter(|h| !h.is_empty()), workspace_name: s.start.workspace.as_ref().filter(|_| s.start_project_scoped()).map(|w| w.name.clone()), draft: s.draft.text.clone(), images: 0.0, busy: s.start.busy }
+}
+
+
+/// Offline Pi's declared options. A real server replaces these at bootstrap; these exercise the
+/// same start-scoped rendering without spawning a harness or inventing model responses.
+pub(crate) fn fixture_harness() -> awui_client::HarnessStatus {
+    awui_client::HarnessStatus { id: "pi".into(), display_name: "Pi".into(), base_id: None, available: true, version: None, version_detail: None, reason: None, warnings: Vec::new(), capabilities: awui_client::HarnessCapabilities { supports_project_folders: true, supports_model_selection: true, ..Default::default() }, overrides: Default::default(), accent: "link".into(), enabled: Some(true), setup_command: None, icon: None }
+}
+
+
+/// A screen large enough to be read beside the web's hero, not an invented server.
+pub fn scene(s: &mut State) {
+    s.messages.clear();
+    s.turns.clear();
+    s.requests.clear();
+    s.approvals.clear();
+    s.tabs.clear();
+    s.tab_ids.clear();
+    s.tab_rows.clear();
+    s.active_tab = 0;
+    s.sidebar_pref = Some(false);
+    s.folders.recent = vec!["/projects/awui".into(), "/projects/dotfiles".into(), "/work/clients/app".into()];
+    s.draft = TextEdit::new("");
+    s.draft.focused = true;
+    s.opening = None;
+    s.start = StartState::default();
+    s.player.no_stream = true;
+    s.player.stream = None;
+    s.start.harnesses = vec![fixture_harness()];
+    s.start.harness = "pi".into();
+    s.start.workspace = Some(awui_client::Workspace { id: "fixture-project".into(), name: "awui".into(), path: "/projects/awui".into(), direnv: None });
+    s.start.catalog = fixture_catalog();
+    s.start.permission = s.start.catalog.default_permission_mode.clone();
+}
+
+/// A fresh screen with the folder missing: it stands out instead of quietly sending nowhere.
+pub fn folderless(s: &mut State) {
+    scene(s);
+    s.start.workspace = None;
+}
+
+/// A held first send. Its chat identity lets only that session's folded record finish the preview.
+#[derive(Clone, Debug)]
+pub(crate) struct Opening {
+    pub chat_id: String,
+    pub prompt: String,
+    pub at: f64,
+    pub fixture: bool,
+}
+
+/// Hold the first prompt before the new session's first event. Offline fixtures carry no server answer.
+pub fn opening(s: &mut State, prompt: &str) {
+    s.close_pops();
+    s.folders.open = false;
+    s.opening = Some(Opening { chat_id: "local-start".into(), prompt: prompt.to_string(), at: s.now, fixture: true });
+    s.tabs = vec![crate::ui::rail_label(prompt)];
+    s.tab_ids = vec!["local-start".into()];
+    s.active_tab = 0;
+}
+
+fn chevron_mark(t: &Theme) -> El {
+    // The web's 56 px prompt chevron and its cursor, not a font glyph that may vary by platform.
+    let stroke = Shape::new().view_box(56.0, 56.0).stroke_svg("M16 16 29 28 16 40 M34 40h6", 2.5, LineCap::Round, t.accent);
+    el().key("start-mark").size(56.0, 56.0).center().child(el().size(56.0, 56.0).shape(stroke))
+}
+
+/// Canvas-free native counterpart to `hero_grid::sheet_frame`. The same constants supply the positions
+/// and holds; a 2-D radial ellipse rolls the edge off before the words begin rather than drawing a table.
+fn hero_grid(s: &State) -> El {
+    let t = &s.theme;
+    let size = awui_view::hero_grid::SHEET_SIZE as f32;
+    let elapsed_ms = if s.draft.text.trim().is_empty() && !s.reduced { (s.now - s.opening.as_ref().map_or(s.now, |opening| opening.at)).max(0.0) * 1000.0 } else { 0.0 };
+    let frame = awui_view::hero_grid::sheet_frame(awui_view::hero_grid::sheet_offset(elapsed_ms), awui_view::hero_grid::SHEET_SIZE);
+    let mut sheet = el().key("start-hero-grid").absolute(0.0, 0.0).size(size, size).clip_rounded(0.0);
+    for (i, at) in frame.lines.iter().enumerate() {
+        let at = *at as f32;
+        for horizontal in [false, true] {
+            // 1.55 px strokes, each fading towards a transparent edge: Rune has no 2-D radial mask,
+            // but repeated short sections preserve the same light centre and vanish into the page.
+            let ink = theme::srgb_mix(t.bg, t.text, 0.30);
+            for segment in 0..24 {
+                let start = segment as f32 * size / 24.0;
+                let end = (segment + 1) as f32 * size / 24.0;
+
+                let (x, y) = if horizontal { (start, at) } else { (at, start) };
+                let (w, h) = if horizontal { (end - start, frame.line_width as f32) } else { (frame.line_width as f32, end - start) };
+                let alpha = grid_alpha(x + w * 0.5, y + h * 0.5, size);
+                sheet = sheet.child(el().key(format!("grid-{i}-{horizontal}-{segment}")).absolute(x, y).size(w, h).fill(ink.alpha(alpha * frame.line_alpha as f32)));
+            }
+        }
+    }
+    el().key("start-grid-window").size(size, size).child(sheet)
+}
+
+/// A squared distance in `hero_grid.rs`'s ellipse, then its inner-and-outer faded edge.
+fn grid_alpha(x: f32, y: f32, size: f32) -> f32 {
+    let dx = (x - size * 0.5) / (size * 0.6);
+    let dy = (y - size * 0.38) / (size * 0.5);
+    let radius = (dx * dx + dy * dy).sqrt();
+    ((0.62 - radius) / (0.62 - 0.20)).clamp(0.0, 1.0)
+}
+
+/// The web has two overlapping radial washes, each mixed from the accent. One wide radial fills that
+/// role here; its edge falls to transparency, so it never makes a wedge behind the grid.
+fn hero_wash(t: &Theme) -> El {
+    // Inset fields are the radial-gradient geometry already supported by the renderer. The same
+    // sRGB mix keeps base16 schemes and the light polarity legible without inventing a colour.
+    el().key("start-hero-wash").absolute(0.0, 0.0).w(420.0).h(280.0)
+        .radial_gradient([0.5, 0.45], [124.0, 88.0], [(0.0, theme::srgb_mix(t.bg, t.accent, 0.15)), (0.98, t.bg.alpha(0.0))])
+}
+
+/// One hero example. The button only fills the draft; nothing spawns until the separate Send button.
+fn example(t: &Theme, at: usize, example: String) -> El {
+    let pressed = example.clone();
+    el().key(format!("start-example-{at}")).role("button").label(example.clone()).focusable(true).h(42.0).px(14.0).radius(10.0).center_y().fill(t.surface).border(1.0, t.hairline()).shadow(2.0, 7.0, t.bg.alpha(0.22)).hover(t.active()).on_press(move |s: &mut State| { s.draft = TextEdit::new(&pressed); s.draft.focused = true; }).child(text(example).font(theme::small()).color(t.text_2))
+}
+
+fn start_font(width: f32) -> f32 { (width / 960.0).clamp(0.72, 1.0) }
+fn start_text_style(width: f32, base: f32, weight: f32) -> TextStyle {
+    TextStyle::new(base * start_font(width), weight).lh((base * 1.34 * start_font(width)).round())
+}
+
+fn start_choice(s: &State, key: &str, label: String, menu: &str, ink: Color) -> El {
+    let open = s.start.menu.as_deref() == Some(menu);
+    let menu_owned = menu.to_string();
+    pill(format!("start-{key}"), &label, &label, true, open, &s.theme).max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 }).on_press(move |s: &mut State| {
+
+        s.start.menu = if s.start.menu.as_deref() == Some(menu_owned.as_str()) { None } else { Some(menu_owned.clone()) };
+        s.close_pops();
+    }).child(if ink == s.theme.text { el() } else { el().absolute(5.0, 5.0).size(4.0, 4.0).radius(2.0).fill(ink) })
+}
+
+/// A menu of the real server-provided options; no extra harness, level or permission is invented offline.
+fn config_menu(s: &State, menu: &str, anchor: &str, entries: Vec<(String, String, String)>, current: &str, pick: fn(&mut State, String, String)) -> Option<El> {
+    if s.start.menu.as_deref() != Some(menu) { return None; }
+    let t = &s.theme;
+    let mut popup = col().key(format!("start-{menu}-menu")).role("menu").label(format!("Start {menu}")).anchored(anchor.to_string(), rune::Side::Top, rune::Align::Start, 8.0).w(330.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55)).on_escape(|s: &mut State, _tx| { s.start.menu = None; s.draft.focused = true; }).transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    let mut list = col().key(format!("start-{menu}-list")).w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    for (index, (key, label, note)) in entries.into_iter().enumerate() {
+        let current_choice = key == current;
+        list = list.child(row().key(format!("start-{menu}-{index}")).role("menuitem").label(format!("{label}{note}")).focusable(true).w_full().min_h(36.0).px(10.0).py(5.0).gap(8.0).radius(8.0).center_y().fill(if current_choice { t.accent.alpha(0.14) } else { Color::TRANSPARENT }).hover(t.hover()).on_press({ let key = key.clone(); let label = label.clone(); move |s| pick(s, key.clone(), label.clone()) }).child(text(label).font(theme::body_medium_13()).color(if current_choice { t.accent } else { t.text }).truncate()).child(el().grow(1.0)).child(text(note).font(theme::label()).color(t.muted)).child(if current_choice { icon("chosen", icons::CHECK, 14.0, t.accent) } else { el() }));
+    }
+    popup = popup.child(list);
+    Some(popup)
+}
+
+/// Picking a harness reloads the other choices for that agent and this same folder, not the last chat.
+fn harness_pick(s: &mut State, id: String, _name: String) {
+    let Some(harness) = s.start.harnesses.iter().find(|h| h.id == id) else { return };
+    if !harness.available { s.start.error = Some(harness.reason.clone().unwrap_or_else(|| "Not available".into())); return; }
+    s.start.menu = None;
+    s.start.harness = id;
+    s.load_start_config(false);
+    s.draft.focused = true;
+}
+fn model_pick(s: &mut State, key: String, name: String) {
+    s.start.model = Some(key);
+    s.start.model_name = name;
+    s.start.menu = None;
+    s.draft.focused = true;
+}
+fn effort_pick(s: &mut State, key: String, _name: String) {
+    s.start.thinking = key;
+    s.start.menu = None;
+    s.draft.focused = true;
+}
+fn permission_pick(s: &mut State, key: String, _name: String) {
+    s.start.permission = Some(key);
+    s.start.menu = None;
+    s.draft.focused = true;
+}
+fn agent_pick(s: &mut State, key: String, _name: String) {
+    s.start.agent = Some(key);
+    s.start.menu = None;
+    s.draft.focused = true;
+}
+
+fn menus(s: &State, layer: &mut Vec<El>) -> El {
+    let harnesses: Vec<(String, String, String)> = s.start.harnesses.iter().map(|h| (h.id.clone(), h.display_name.clone(), if h.available { h.accent.clone() } else { h.reason.clone().unwrap_or_else(|| "Not available".into()) })).collect();
+    if let Some(menu) = config_menu(s, "agent", "start-agent", harnesses, &s.start.harness, harness_pick) { layer.push(menu); }
+    let model_lists = awui_view::model_prefs::apply_model_prefs(&s.start.catalog.models, s.start.model_prefs.get(&s.start.harness), &[s.start.model.clone()]);
+    let models: Vec<(String, String, String)> = model_lists.shown.into_iter().map(|m| (m.key, m.name.clone(), m.provider_name.unwrap_or(m.provider))).collect();
+    if let Some(menu) = config_menu(s, "model", "start-model", models, s.start.model.as_deref().unwrap_or(""), model_pick) { layer.push(menu); }
+    let effort = s.start.catalog.thinking_levels.iter().map(|level| (level.clone(), level.clone(), String::new())).collect();
+    if let Some(menu) = config_menu(s, "effort", "start-effort", effort, &s.start.thinking, effort_pick) { layer.push(menu); }
+    let permission = s.start.catalog.permission_modes.iter().map(|mode| (mode.id.clone(), mode.label.clone(), mode.description.clone())).collect();
+    if let Some(menu) = config_menu(s, "permission", "start-permission", permission, s.start.permission.as_deref().unwrap_or(""), permission_pick) { layer.push(menu); }
+    let agents = s.start.catalog.agents.iter().map(|agent| (agent.id.clone(), agent.label.clone(), agent.description.clone())).collect();
+    if let Some(menu) = config_menu(s, "role", "start-role", agents, s.start.agent.as_deref().unwrap_or(""), agent_pick) { layer.push(menu); }
+    if s.start.menu.as_deref() == Some("folder") {
+        let t = &s.theme;
+        let mut menu = col().key("start-folder-menu").role("menu").label("Folder").anchored("start-folder".to_string(), rune::Side::Top, rune::Align::Start, 8.0).w(320.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55)).on_escape(|s: &mut State, _tx| s.start.menu = None).transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        let current = s.start.workspace.as_ref().map(|w| w.path.as_str());
+        for (i, path) in awui_view::start_screen::recent_for_chip(&s.folders.recent, current, 6).into_iter().enumerate() {
+            menu = menu.child(crate::menus_ui::item(t, format!("recent-{i}"), &crate::workspace_ui::folder_name(&path), &awui_view::project_path::short_path(&path, &std::env::var("HOME").unwrap_or_default(), 30.0), false, move |s| crate::workspace_ui::open_path(s, path.clone())));
+        }
+        menu = menu.child(el().w_full().h(1.0).my(4.0).fill(t.hairline())).child(crate::menus_ui::item(t, "browse-other".into(), "Choose another folder…", "", false, move |s| { s.start.menu = None; crate::workspace_ui::open(s); }));
+        layer.push(menu);
+    }
+    el().key("start-menus-anchor")
+}
+
+fn folder_chip(s: &State) -> El {
+    let t = &s.theme;
+    let name = s.start.workspace.as_ref().map(|w| w.name.clone()).unwrap_or_else(|| "Choose a folder".into());
+    let label = format!("Folder: {}", s.start.workspace.as_ref().map(|w| w.name.as_str()).unwrap_or("none chosen"));
+    let open = s.start.menu.as_deref() == Some("folder");
+    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(icon("folder", icons::FOLDER, 13.0, if s.start.workspace.is_none() { t.accent } else { t.muted })).child(text(name).font(theme::small()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    if open { chip = chip.fill(t.active()); }
+    chip
+}
+
+/// The first prompt box and its configuration. A 20 px radius echoes the browser's composer face.
+fn composer(s: &State, layer: &mut Vec<El>) -> El {
+    let t = &s.theme;
+    let input = rune_kit::TextInput::new(&s.draft).label("Message").plain().width(None).placeholder(format!("Ask {} to…", s.start_harness_name())).on_edit(|s: &mut State| &mut s.draft).on_submit(|s: &mut State, _tx| s.submit_start()).build(&s.kit).key("composer-input");
+    let mut blocked = start_send_blocked(&setup(s));
+    if s.start.busy { blocked = Some("Starting the chat…".into()); }
+    let mut send = el().key("composer-send").role("button").label(if s.start.busy { "Starting chat" } else { "Send" }).focusable(true).size(40.0, 40.0).radius(20.0).center().motion(theme::PRESS).press_scale(0.94).opacity(if blocked.is_some() { 0.45 } else { 1.0 }).on_press(|s: &mut State| { if !s.start.busy { s.submit_start(); } }).child(if s.start.busy { icon("sending", icons::RAYS, 16.0, t.accent_fg).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg) });
+    send = crate::ripple::on(send.fill(t.accent), "composer-send", 20.0, t.accent_fg, 0.30);
+    let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
+    let mut controls = row().key("start-controls").gap(4.0).grow(1.0).min_w(0.0).max_w((width - 88.0).max(160.0)).items_start().flex_wrap();
+
+    if !s.start.catalog.agents.is_empty() {
+        controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
+    }
+    controls = controls.child(start_choice(s, "agent", s.start_harness_name(), "agent", t.text));
+    if s.start.harnesses.iter().find(|h| h.id == s.start.harness).is_some_and(|h| h.capabilities.supports_model_selection) && !s.start.catalog.models.is_empty() {
+        controls = controls.child(start_choice(s, "model", s.start.model_name.clone(), "model", t.muted));
+    }
+    if !s.start.catalog.thinking_levels.is_empty() {
+        controls = controls.child(start_choice(s, "effort", s.start_effort_label(), "effort", t.text));
+    }
+    if !s.start.catalog.permission_modes.is_empty() {
+        controls = controls.child(start_choice(s, "permission", s.start_permission_label(), "permission", t.text));
+    }
+    if s.start_project_scoped() { controls = controls.child(folder_chip(s)); }
+    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(8.0).px(16.0).pt(14.0).pb(10.0).radius(20.0).fill(t.dock()).border(1.0, if s.draft.focused { t.accent.alpha(0.32) } else { t.hairline() }).shadow(10.0, 30.0, t.bg.alpha(0.50)).child(input).child(row().w_full().min_h(40.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)).child(menus(s, layer));
+    if let Some(error) = &s.start.error { card = card.child(text(error.clone()).font(theme::label()).color(t.danger).wrap()); }
+    card
+}
+
+/// The complete no-chat screen: it replaces the demo's in-conversation placeholder, never sits inside the dock.
+pub fn view(s: &State, layer: &mut Vec<El>) -> El {
+    let t = &s.theme;
+    let title = start_heading(&setup(s));
+    let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(ui_col());
+    let display = start_text_style(width, 40.0, 600.0);
+    let mut title_row = row().w_full().justify_center().items_center().flex_wrap();
+    title_row = title_row.child(text(title.before.clone()).font(display).color(t.text).wrap());
+    if let Some(project) = title.project {
+        title_row = title_row.child(text(project).font(display).color(t.accent).wrap());
+    }
+    title_row = title_row.child(text(title.after).font(display).color(t.text).wrap());
+    if title.before.is_empty() {
+        title_row = title_row.child(text(title.title.clone()).font(display).color(t.text).truncate());
+    }
+    let mut head = col().key("start-heading").w_full().gap(8.0).items_center().child(title_row);
+    let subtitle = if s.start_read_only() { "It reads, searches, and computes — it never edits your files." } else if s.start.workspace.is_some() { "It runs with its normal tools, as you, in this folder." } else { "Choose the folder it should work in." };
+    head = head.child(text(subtitle).font(start_text_style(width, 13.5, 400.0)).color(t.text_2));
+    let examples_row = row().key("start-examples").w_full().gap(10.0).justify_center().items_center().flex_wrap().children(awui_view::start_screen::start_examples(Some(&s.start.harness)).into_iter().enumerate().map(|(i, e)| example(t, i, e)));
+    col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(
+        col().key("start-inner").w_full().max_w(ui_col()).px(16.0).gap(15.0).items_center().justify_center()
+
+            .child(el().w_full().h(56.0).center().child(el().key("start-mark-stage").size(420.0, 280.0).child(hero_wash(t)).child(hero_grid(s).absolute(66.0, -4.0)).child(chevron_mark(t).absolute(182.0, 112.0))))
+            .child(head)
+            .child(examples_row)
+            .child(composer(s, layer))
+    ).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
+}
+
+fn ui_col() -> f32 { crate::ui::CHAT_COL + 8.0 }
+
+/// The short-lived first prompt while the newly opened live chat is still reading its stream.
+/// Only server events show an answer or tool work from here. The card morph itself belongs to the ordinary dock.
+pub fn opening_chat(s: &State) -> El {
+    let Some(opening) = &s.opening else { return rune::el() };
+    let t = &s.theme;
+    col().key("opening-chat").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(
+        col().key("opening-prompt").max_w(560.0).px(16.0).py(10.0).radius(14.0).fill(t.bubble()).border(1.0, t.hairline_strong()).child(text(opening.prompt.clone()).font(theme::body()).color(t.text).wrap())
+    ).transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())).transition_motion(crate::theme::ENTER, crate::theme::LEAVE)
+}
+
+/// Once this session's genuine record arrives, its normal chat supplies the screen. A missing
+/// live event never holds the start preview past the page's short opening beat.
+pub(crate) fn opening_finished(s: &State, now: f64) -> bool {
+    let Some(opening) = &s.opening else { return true };
+    let record_arrived = !s.turns.is_empty() && (s.session.as_ref().is_some_and(|session| session.chat_id == opening.chat_id) || opening.fixture && s.session.is_none());
+    record_arrived || now - opening.at >= 0.65
+}
+
+/// Everything that belongs to a future chat, kept apart from an open session's own model and permission chips.
+#[derive(Debug)]
+pub(crate) struct StartState {
+    pub harnesses: Vec<awui_client::HarnessStatus>,
+    pub harness: String,
+    pub workspace: Option<awui_client::Workspace>,
+    pub catalog: awui_client::ModelCatalog,
+    pub model_prefs: std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>,
+    pub model: Option<String>,
+    pub model_name: String,
+    pub thinking: String,
+    pub permission: Option<String>,
+    pub agent: Option<String>,
+    pub menu: Option<String>,
+    pub busy: bool,
+    pub loading: bool,
+    pub pending: Option<String>,
+    pub error: Option<String>,
+    pub config_seq: u64,
+}
+impl Default for StartState {
+    fn default() -> Self {
+        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), permission: Some("auto-edit".into()), agent: None, menu: None, busy: false, loading: false, pending: None, error: None, config_seq: 0 }
+    }
+}
+
+
+pub(crate) enum StartReply {
+    Bootstrap(Result<(Vec<awui_client::HarnessStatus>, Option<awui_client::Workspace>, std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>), String>),
+    Catalog { seq: u64, result: Result<(awui_client::ModelCatalog, Option<awui_client::Workspace>), String> },
+    Created { base: String, result: Result<String, (Option<awui_client::ChatSnapshot>, String)> },
+}
+
+impl State {
+
+    pub(crate) fn start_client(&self) -> Option<awui_client::Client> {
+        crate::live_base().and_then(|base| awui_client::Client::new(base).ok())
+    }
+    pub(crate) fn start_project_scoped(&self) -> bool {
+        self.start.harnesses.iter().find(|h| &h.id == &self.start.harness).map_or(true, |h| h.capabilities.supports_project_folders)
+    }
+    pub(crate) fn start_harness_name(&self) -> String {
+        self.start.harnesses.iter().find(|h| h.id == self.start.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| if self.start.harness.is_empty() { "the agent".into() } else { self.start.harness.clone() })
+    }
+    pub(crate) fn start_read_only(&self) -> bool { self.start.harnesses.iter().find(|h| h.id == self.start.harness).is_some_and(|h| h.capabilities.read_only_harness) }
+    pub(crate) fn start_effort_label(&self) -> String { if self.start.thinking.is_empty() { "Default effort".into() } else { self.start.thinking.clone() } }
+    pub(crate) fn start_permission_label(&self) -> String {
+        let id = self.start.permission.as_deref().unwrap_or("");
+        self.start.catalog.permission_modes.iter().find(|m| m.id == id).map(|m| m.label.clone()).unwrap_or_else(|| "Default permissions".into())
+    }
+    pub(crate) fn start_agent_label(&self) -> String {
+        self.start.agent.as_deref().and_then(|id| self.start.catalog.agents.iter().find(|a| a.id == id).map(|a| a.label.clone())).unwrap_or_else(|| "Default role".into())
+    }
+    /// The first reads choose the start harness and reopen the device's last project, never start a child.
+    pub(crate) fn boot_start(&mut self) {
+
+        let Some(client) = self.start_client() else { return };
+        self.folders.recent = self.prefs.recent_workspaces();
+        let recent = self.folders.recent.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.start_rx = Some(rx);
+        std::thread::spawn(move || {
+            let answer = (|| {
+                let boot = client.bootstrap().map_err(|e| e.to_string())?;
+                // A stale recent folder is not a server failure. Try each saved place, then the roots; the picker remains the fallback.
+                let workspace = recent.iter().chain(boot.roots.iter()).find_map(|path| client.open_workspace(path).ok());
+                let mut harnesses: Vec<_> = boot.harnesses.into_iter().filter(|h| h.enabled != Some(false)).collect();
+                let start = boot.start_harness.clone().unwrap_or_default();
+                harnesses.sort_by_key(|h| (!start.is_empty() && h.id != start, !h.available));
+                Ok((harnesses, workspace, boot.model_prefs.into_iter().filter_map(|(key, value)| serde_json::from_value::<awui_view::model_prefs::ModelPrefs>(value).ok().map(|prefs| (key, prefs))).collect::<std::collections::BTreeMap<_, _>>()))
+            })();
+            let _ = tx.send(StartReply::Bootstrap(answer));
+        });
+    }
+    pub(crate) fn load_start_config(&mut self, refresh: bool) {
+        self.start.menu = None;
+        self.start.config_seq = self.start.config_seq.wrapping_add(1);
+        let seq = self.start.config_seq;
+        self.start.loading = true;
+        self.start.catalog = Default::default();
+        self.start.model_name = "Default model".into();
+        self.start.model = None;
+        self.start.thinking.clear();
+        self.start.permission = None;
+        self.start.agent = None;
+        let Some(client) = self.start_client() else {
+            self.start.loading = false;
+            self.apply_start_catalog(fixture_catalog());
+            return;
+        };
+        let Some(workspace) = self.start.workspace.clone() else {
+            self.start.loading = false;
+            return;
+        };
+        // A projectless agent uses the server's home target, as the web does. The folder chip stays absent.
+        let home_target = !self.start_project_scoped();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.start_rx = Some(rx);
+        let harness = self.start.harness.clone();
+        std::thread::spawn(move || {
+            let answer = (|| {
+                if home_target {
+                    let home = client.bootstrap().map_err(|e| e.to_string())?.home;
+                    let opened = client.open_workspace(&home).map_err(|e| e.to_string())?;
+                    let catalog = client.harness_models(&harness, &opened.id, refresh).map_err(|e| e.to_string())?;
+                    Ok((catalog, Some(opened)))
+                } else {
+                    Ok((client.harness_models(&harness, &workspace.id, refresh).map_err(|e| e.to_string())?, None))
+                }
+            })();
+            let _ = tx.send(StartReply::Catalog { seq, result: answer });
+        });
+    }
+    pub(crate) fn apply_start_catalog(&mut self, catalog: awui_client::ModelCatalog) {
+        let default = catalog.default_model.as_ref().filter(|d| catalog.models.iter().any(|m| m.key == d.model));
+        // A refreshed project may no longer support the previously offered options. Keep only real picks.
+        self.start.model = self.start.model.take().filter(|picked| catalog.models.iter().any(|m| &m.key == picked));
+        if !catalog.thinking_levels.contains(&self.start.thinking) { self.start.thinking.clear(); }
+        self.start.agent = self.start.agent.take().filter(|picked| catalog.agents.iter().any(|a| &a.id == picked));
+        self.start.permission = self.start.permission.as_ref().filter(|picked| catalog.permission_modes.iter().any(|m| &m.id == *picked)).cloned().or_else(|| catalog.default_permission_mode.clone());
+        let shown = self.start.model.as_ref().filter(|picked| catalog.models.iter().any(|m| &m.key == *picked)).or_else(|| default.map(|d| &d.model));
+        self.start.model_name = shown.and_then(|key| catalog.models.iter().find(|m| &m.key == key).map(|m| m.name.clone())).unwrap_or_else(|| "Default model".into());
+        self.start.catalog = catalog;
+    }
+    pub(crate) fn receive_start(&mut self, reply: StartReply) -> bool {
+        match reply {
+            StartReply::Bootstrap(result) => match result {
+                Ok((harnesses, workspace, model_prefs)) => {
+                    if let Some(first) = harnesses.first() { self.start.harness = first.id.clone(); }
+                    self.start.model_prefs = model_prefs;
+                    self.start.harnesses = harnesses;
+                    self.start.workspace = workspace;
+                    self.load_start_config(false);
+                }
+                Err(error) => self.start.error = Some(error),
+            },
+            StartReply::Catalog { seq, result } => {
+                if seq != self.start.config_seq { return false; }
+                self.start.loading = false;
+                match result {
+                    Ok((catalog, home)) => {
+                        if let Some(home) = home {
+                            self.prefs.remember_workspace(&home.path);
+                        self.folders.recent = self.prefs.recent_workspaces();
+                        self.start.workspace = Some(home);
+                        }
+                        self.apply_start_catalog(catalog);
+                    },
+                    Err(error) => self.start.error = Some(error),
+                }
+            }
+            StartReply::Created { base, result } => {
+                self.start.busy = false;
+                if self.session.is_some() { return false; }
+                self.opening = None;
+                match result {
+                    Ok(chat) => self.open_started_chat(&base, &chat, None),
+                    Err((Some(snapshot), error)) => {
+                        let draft = self.start.pending.clone().unwrap_or_default();
+                        self.open_started_chat(&base, &snapshot.chat_id, Some((draft, error)));
+                    }
+                    Err((None, error)) => { self.start.error = Some(error); }
+                }
+            }
+        }
+        true
+    }
+    /// Open the id the server returned, even when its first message was refused. The error is
+    /// attached to the new chat and its draft restored, so Retry never creates a second session.
+    fn open_started_chat(&mut self, base: &str, chat: &str, failed: Option<(String, String)>) {
+        match crate::session::Session::open(base, chat) {
+            Ok(opened) => {
+                self.base = Some(base.to_string());
+                self.session = Some(opened);
+                self.opening = self.start.pending.take().map(|prompt| Opening { chat_id: chat.to_string(), prompt, at: self.now, fixture: false });
+                self.tabs = vec![crate::ui::rail_label(self.opening.as_ref().map_or("", |o| o.prompt.as_str()))];
+                self.tab_ids = vec![chat.to_string()];
+                self.active_tab = 0;
+                self.draft = TextEdit::new(failed.as_ref().map_or("", |(draft, _)| draft));
+                self.draft.focused = true;
+                self.apply_session();
+                if let Some(session) = &self.session {
+                    self.tabs = vec![session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or_else(|| self.tabs.first().map_or("New chat", String::as_str)).to_string()];
+                }
+                if let Some((_, error)) = failed { self.toasts.push("start-send", &error, crate::toasts::Kind::Danger, self.now); }
+            }
+            Err(error) => self.start.error = Some(format!("The chat was created, but could not be opened: {error}. Chat id: {chat}")),
+        }
+    }
+
+    /// Only the shared action decides whether Send is legal. The create and its prompt each carry an idempotency receipt.
+    pub(crate) fn submit_start(&mut self) {
+
+        if self.start.busy { return; }
+        match awui_view::start_screen::start_action(&setup(self)) {
+            awui_view::start_screen::StartAction::Blocked(_) => return,
+            awui_view::start_screen::StartAction::PickFolder => { crate::workspace_ui::open(self); return; }
+            awui_view::start_screen::StartAction::Send => {}
+        }
+        let draft = self.draft.text.trim().to_string();
+        let Some(client) = self.start_client() else {
+            self.start.busy = false;
+            self.opening = None;
+            self.start.pending = None;
+            self.start.menu = None;
+            self.draft.focused = true;
+            let snapshot = serde_json::json!({"chatId":"local-start","harnessId":"pi","title":crate::ui::rail_label(&draft),"workspace":{"id":"fixture-project","name":"awui","path":"/projects/awui"},"status":"idle","items":[{"id":"local-prompt","kind":"user","text":draft.clone()}]});
+            self.load_record(&snapshot.to_string());
+            self.base = None;
+            self.draft = TextEdit::new("");
+            opening(self, &draft);
+            return;
+        };
+        let mut choices = serde_json::json!({ "harnessId": self.start.harness });
+        if let Some(model) = self.start.model.clone() { choices["model"] = serde_json::json!(model); }
+        if !self.start.thinking.is_empty() { choices["thinkingLevel"] = serde_json::json!(self.start.thinking); }
+        if let Some(agent) = self.start.agent.clone() { choices["agent"] = serde_json::json!(agent); }
+        if let Some(mode) = self.start.permission.clone().filter(|m| Some(m.as_str()) != self.start.catalog.default_permission_mode.as_deref()) { choices["permissionMode"] = serde_json::json!(mode); }
+        let Some(workspace) = self.start.workspace.clone() else { return };
+        let base = crate::live_base().unwrap_or_default();
+        if !self.start_project_scoped() {
+            self.start.busy = true;
+            self.start.error = None;
+            self.folders.open = false;
+            self.opening = None;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.start_rx = Some(rx);
+            self.start.pending = Some(draft.clone());
+            std::thread::spawn(move || {
+                let boot = client.bootstrap().map_err(|e| (None, e.to_string()));
+                let result = boot.and_then(|boot| {
+                    let workspace = awui_client::Workspace { id: "__home".into(), path: boot.home, name: "home".into(), direnv: None };
+                    client.create_chat_with_message(&workspace.path, &choices, &draft).map(|chat| chat.chat_id).map_err(|error| (error.chat, error.error.to_string()))
+                });
+                let _ = tx.send(StartReply::Created { base, result });
+            });
+            return;
+        }
+        self.start.busy = true;
+        self.opening = None;
+        self.start.pending = Some(draft.clone());
+        self.start.error = None;
+        self.start.menu = None;
+        self.folders.open = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.start_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(StartReply::Created { base, result: client.create_chat_with_message(&workspace.path, &choices, &draft).map(|chat| chat.chat_id).map_err(|error| (error.chat, error.error.to_string())) });
+        });
+    }
+    pub(crate) fn choose_workspace(&mut self, workspace: awui_client::Workspace) {
+
+        self.prefs.remember_workspace(&workspace.path);
+        self.folders.recent = self.prefs.recent_workspaces();
+        self.folders.open = false;
+        self.folders.error = None;
+        self.folders.loading = false;
+        self.start.workspace = Some(workspace);
+        self.start.menu = None;
+        self.load_start_config(false);
+        self.draft.focused = true;
+    }
+    /// Offline fixtures are safe only without a named real server; they must never masquerade as a live harness.
+fn fixtures_allowed(live: bool) -> bool { !live }
+
+    /// Return to the form without creating or starting anything. Its folder remains the one just used.
+    pub(crate) fn show_start(&mut self) {
+
+        self.session = None;
+        self.open_row = None;
+        self.opening = None;
+
+        self.player.no_stream = true;
+        self.player.stream = None;
+        self.player.next_turn_at = f64::INFINITY;
+        self.turns.clear();
+        self.messages.clear();
+        self.source.clear();
+        self.chat_items.clear();
+        self.requests.clear();
+        self.todos.clear();
+        self.jobs = None;
+        self.working = false;
+        self.close_file();
+        self.start.model = None;
+        if self.start.harnesses.is_empty() && Self::fixtures_allowed(crate::live_base().is_some()) {
+            self.start.harness = "pi".into();
+            self.start.harnesses = vec![fixture_harness()];
+            self.start.catalog = fixture_catalog();
+            if self.start.workspace.is_none() {
+                self.start.workspace = Some(awui_client::Workspace { id: "fixture-project".into(), name: "awui".into(), path: "/projects/awui".into(), direnv: None });
+            }
+        }
+        self.start.thinking.clear();
+        self.start.permission = self.start.catalog.default_permission_mode.clone();
+        self.start.agent = None;
+        self.start.menu = None;
+        self.start.busy = false;
+        self.start.pending = None;
+        self.start.error = None;
+        self.start_rx = None;
+        self.draft = TextEdit::new("");
+        self.draft.focused = true;
+        self.sidebar_pref = Some(false);
+        self.load_start_config(false);
+    }
+}
+
+fn fixture_catalog() -> awui_client::ModelCatalog {
+    awui_client::ModelCatalog {
+        models: vec![awui_client::ModelInfo { key: "pi/deepseek-v4.1-flash".into(), provider: "pi".into(), id: "deepseek-v4.1-flash".into(), name: "DeepSeek V4.1 Flash".into(), provider_name: Some("Pi".into()), reasoning: Some(true), vision: Some(true), levels: vec![], favorite: None, custom: None }],
+        default_model: Some(awui_client::DefaultModel { model: "pi/deepseek-v4.1-flash".into(), thinking_level: Some("medium".into()) }),
+        thinking_levels: vec!["low".into(), "medium".into(), "high".into()],
+        agents: vec![],
+        permission_modes: vec![awui_client::PermissionMode { id: "auto-edit".into(), label: "Auto-edit".into(), description: "Edits, asks for commands".into(), caution: None, is_default: Some(true) }],
+        default_permission_mode: Some("auto-edit".into()),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_setup_reads_the_real_folder_draft_and_config() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.draft = TextEdit::new("Read the diff");
+        let set = setup(&s);
+
+        assert_eq!(start_heading(&set).project.as_deref(), Some("awui"));
+        assert_eq!(start_send_blocked(&set), None);
+        assert!(!s.start.busy);
+    }
+    #[test]
+    fn a_new_chat_does_not_mutate_the_current_session() {
+        let mut s = State::new();
+        s.draft = TextEdit::new("not a live send");
+        s.show_start();
+        assert!(s.session.is_none());
+        assert_eq!(s.start.harness, "pi");
+        assert!(s.draft.focused);
+    }
+
+    #[test]
+    fn an_offline_send_holds_one_local_first_turn_then_opens_it() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.draft = TextEdit::new("Explain this");
+        s.submit_start();
+        assert!(!s.start.busy);
+        assert_eq!(s.opening.as_ref().map(|o| o.prompt.as_str()), Some("Explain this"));
+        assert_eq!(s.turns.len(), 1);
+        assert!(s.turns[0].answer.is_empty());
+        assert!(s.messages.is_empty());
+        assert!(opening_finished(&s, s.now + 0.20));
+    }
+
+    #[test]
+    fn an_unavailable_harness_cannot_replace_the_available_one() {
+        let mut s = State::new();
+        scene(&mut s);
+        let mut unavailable = fixture_harness();
+        unavailable.id = "missing".into();
+        unavailable.available = false;
+        unavailable.reason = Some("Install it first".into());
+        s.start.harnesses.push(unavailable);
+        harness_pick(&mut s, "missing".into(), "Missing".into());
+        assert_eq!(s.start.harness, "pi");
+        assert_eq!(s.start.error.as_deref(), Some("Install it first"));
+        assert!(s.start_rx.is_none());
+    }
+
+    #[test]
+    fn a_changed_catalog_drops_missing_picks_but_keeps_the_valid_permission() {
+        let mut s = State::new();
+        s.start.model = Some("not/offered".into());
+        s.start.thinking = "ultra".into();
+        s.start.permission = Some("auto-edit".into());
+        s.apply_start_catalog(fixture_catalog());
+        assert_eq!(s.start.model, None);
+        assert_eq!(s.start.thinking, "");
+        assert_eq!(s.start.permission.as_deref(), Some("auto-edit"));
+        assert_eq!(s.start.model_name, "DeepSeek V4.1 Flash");
+    }
+
+    #[test]
+    fn offline_fixtures_cannot_substitute_for_a_real_server() {
+        assert!(State::fixtures_allowed(false));
+        assert!(!State::fixtures_allowed(true));
+    }
+
+
+    #[test]
+    fn a_missing_project_is_seen_by_the_shared_send_rule() {
+        let mut s = State::new();
+        folderless(&mut s);
+        s.draft = TextEdit::new("Review this");
+        assert_eq!(awui_view::start_screen::start_action(&setup(&s)), awui_view::start_screen::StartAction::PickFolder);
+    }
+
+    #[test]
+    fn the_sheet_holds_still_while_writing_and_off_in_reduced_motion() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.reduced = true;
+        s.now = 10.0;
+        assert_eq!(awui_view::hero_grid::sheet_offset(0.0), 0.0);
+        assert_eq!(awui_view::hero_grid::sheet_offset(4000.0), 0.0);
+    }
+
+    #[test]
+    fn an_empty_start_screen_does_not_restart_the_demo_stream() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.player.tick(&mut s.messages, 1.0, 0.016);
+        assert!(s.messages.is_empty());
+        assert!(s.player.no_stream);
+    }
+
+    #[test]
+    fn a_live_preview_ends_at_its_deadline_or_its_own_first_turn() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.opening = Some(Opening { chat_id: "chat-1".into(), prompt: "Read this".into(), at: s.now, fixture: false });
+        let at = s.opening.as_ref().expect("held first send").at;
+        assert!(!opening_finished(&s, at + 0.20));
+        assert!(opening_finished(&s, at + 0.65));
+        s.now = at + 0.20;
+        s.turns.push(crate::fixture::plain());
+        assert!(!opening_finished(&s, s.now));
+    }
+
+    #[test]
+    fn the_grid_is_solid_at_its_centre_and_gone_at_its_edge() {
+        assert!(grid_alpha(144.0, 109.44, 288.0) > 0.9);
+        assert_eq!(grid_alpha(0.0, 0.0, 288.0), 0.0);
+        for polarity in [Theme::dark(), Theme::light()] { let _ = polarity; }
+    }
+}

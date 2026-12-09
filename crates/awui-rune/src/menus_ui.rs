@@ -32,7 +32,7 @@ fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
 }
 
 /// One menu row: the label, a quiet note after it, and a check on the current choice.
-fn item(t: &Theme, key: String, label: &str, note: &str, current: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: bool, on_press: impl Fn(&mut State) + 'static) -> El {
     let mut r = row()
         .key(key)
         .role("menuitem")

@@ -19,6 +19,16 @@ pub fn settings_save(patch: &Value) -> Result<Req, ApiError> { Req::json(Method:
 pub fn normalizer_test() -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/normalizer/test", &json!({})) }
 pub fn theme() -> Req { Req::get("/api/theme") }
 pub fn open_workspace(path: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/workspaces/open", &json!({ "path": path })) }
+/// Folder names and allowed roots, through the server's confinement, never a local directory walk.
+pub fn browse_workspaces(path: Option<&str>) -> Req {
+    let req = Req::get("/api/workspaces/browse");
+    match path { Some(path) => req.with_query("path", path), None => req }
+}
+/// The choices a new chat takes: only the harness and workspace read them.
+pub fn harness_models(harness_id: &str, workspace_id: &str, refresh: bool) -> Req {
+    let req = Req::get(format!("/api/harnesses/{}/models", path_segment(harness_id))).with_query("workspaceId", workspace_id);
+    if refresh { req.with_query("refresh", "1") } else { req }
+}
 pub fn create_chat(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/chats", body) }
 pub fn resume_chat(harness_id: &str, workspace_id: &str, session_id: &str, options: &ResumeOptions) -> Result<Req, ApiError> {
     let mut body = json!({ "harnessId": harness_id, "workspaceId": workspace_id, "sessionId": session_id });
@@ -85,7 +95,7 @@ pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks"
     pub fn bots() -> Req { Req::get("/api/bots") }
     pub fn create_bot(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/bots", body) }
     pub fn patch_bot(bot_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/bots/{}", path_segment(bot_id)), body) }
-    pub fn harness_models(harness_id: &str, workspace_id: &str) -> Req { Req::get(format!("/api/harnesses/{}/models", path_segment(harness_id))).with_query("workspaceId", workspace_id) }
+    pub fn harness_models_raw(harness_id: &str, workspace_id: &str) -> Req { Req::get(format!("/api/harnesses/{}/models", path_segment(harness_id))).with_query("workspaceId", workspace_id) }
     pub fn rooms() -> Req { Req::get("/api/rooms") }
     pub fn room(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}", path_segment(room_id))) }
     pub fn room_message(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/messages", path_segment(room_id)), body) }

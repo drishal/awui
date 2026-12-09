@@ -215,7 +215,7 @@ impl Client {
     pub fn bots(&self) -> Result<Vec<Value>, ClientError> { self.decode(self.execute(api::endpoints::bots(), None)) }
     pub fn create_bot(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::create_bot(&body)?, None)) }
     pub fn patch_bot(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_bot(bot_id, &body)?, None)) }
-    pub fn harness_models(&self, harness_id: &str, workspace_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::harness_models(harness_id, workspace_id), None)) }
+    pub fn harness_models_raw(&self, harness_id: &str, workspace_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::harness_models_raw(harness_id, workspace_id), None)) }
 
     pub fn routines(&self) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::routines(), None)) }
     pub fn routine_runs(&self, limit: u32) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::routine_runs(limit), None)) }
@@ -481,6 +481,40 @@ impl Client {
         self.decode(self.execute(api::endpoints::theme(), None))
     }
 
+    /// The project's folder choices. The server confines every path; this client never walks a root.
+    pub fn browse_workspaces(&self, path: Option<&str>) -> Result<api::BrowseResult, ClientError> {
+        self.decode(self.execute(api::endpoints::browse_workspaces(path), None))
+    }
+    /// A fresh chat's model, thinking and permission choices for this exact harness and folder.
+    pub fn harness_models(&self, harness_id: &str, workspace_id: &str, refresh: bool) -> Result<api::ModelCatalog, ClientError> {
+        self.decode(self.execute(api::endpoints::harness_models(harness_id, workspace_id, refresh), None))
+    }
+    /// Register a chosen project, create exactly one chat with the start choices, then accept its first prompt.
+    ///
+    /// The receipt keys come from the create body and the message route/body, so uncertain retries reuse
+    /// them against this one client rather than making a second chat on a double press.
+    pub fn create_chat_with_message(&self, workspace_path: &str, choices: &Value, text: &str) -> Result<ChatSnapshot, StartChatError> {
+        let workspace = self.open_workspace(workspace_path)?;
+        let mut body = choices.as_object().cloned().unwrap_or_default();
+        body.insert("workspaceId".to_string(), Value::String(workspace.id));
+        // The create schema does not take this setting: patch the created, still-unsent chat as the web does.
+        let permission = body.remove("permissionMode").and_then(|value| value.as_str().map(str::to_string));
+        let body = Value::Object(body);
+        let create = self.idempotency_key("POST", "/api/chats", &body)?;
+        let chat = self.create_chat_with_key(&body, Some(&create))?;
+        if let Some(mode) = permission {
+            // The harness's own mode remains in force if it declines an offered pre-chat override.
+            let _ = self.patch_config(&chat.chat_id, &serde_json::json!({"permissionMode": mode}));
+        }
+        self.send_message_receipt(&chat.chat_id, text).map_err(|error| StartChatError { chat: Some(chat.clone()), error })?;
+        Ok(chat)
+    }
+    /// Accept a normal message with the same receipt for a lost-answer retry, never a repeated prompt.
+    pub fn send_message_receipt(&self, chat_id: &str, text: &str) -> Result<(), ClientError> {
+        let body = serde_json::json!({"text": text});
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/messages"), &body)?;
+        self.send_message_with_key(chat_id, text, Some(&key))
+    }
     /// Open a project under the server's own roots; this starts no harness.
     pub fn open_workspace(&self, path: &str) -> Result<Workspace, ClientError> {
         self.open_workspace_with_key(path, None)
@@ -734,6 +768,19 @@ impl Client {
         Ok(key)
     }
 }
+/// First-send setup succeeded but the prompt was not accepted: the live chat and its workspace must
+/// not be discarded or duplicated on retry. The error keeps the original transport error as its text.
+#[derive(Debug)]
+pub struct StartChatError {
+    pub chat: Option<ChatSnapshot>,
+    pub error: ClientError,
+}
+impl fmt::Display for StartChatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.error.fmt(f) }
+}
+impl From<ClientError> for StartChatError {
+    fn from(error: ClientError) -> Self { Self { chat: None, error } }
+}
 
 /// Randomness is provided only by this native adapter; the core receipt identity stays data-only.
 fn receipt_id(bytes: [u8; 16]) -> String {
@@ -809,6 +856,60 @@ mod tests {
         let error = builder.with_header("Cookie", "bad\nsecret-value").build().unwrap_err();
         assert!(!error.to_string().contains("secret-value"));
     }
+    #[test]
+    fn start_reads_and_first_send_keep_the_servers_ids_and_stable_retry_receipts() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let replay = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut socket, _) = server.accept().expect("request");
+                let mut input = Vec::new();
+                let mut chunk = [0; 8192];
+                loop {
+                    let n = socket.read(&mut chunk).expect("request bytes");
+                    if n == 0 { break input.len(); }
+                    input.extend_from_slice(&chunk[..n]);
+                    let Some(end) = input.windows(4).position(|x| x == b"\r\n\r\n").map(|x| x + 4) else { continue };
+                    let length = String::from_utf8_lossy(&input[..end]).lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap_or(0))
+                    }).unwrap_or(0);
+                    if input.len() >= end + length { break end + length; }
+                };
+                let request = String::from_utf8_lossy(&input);
+                let (status, body) = if request.starts_with("GET /api/workspaces/browse ") {
+                    (200, r#"{"path":null,"parent":null,"entries":[{"name":"/projects/awui","path":"/projects/awui","hidden":false}]}"#)
+                } else if request.starts_with("GET /api/harnesses/pi/models?workspaceId=ws&refresh=1 ") {
+                    (200, r#"{"models":[{"key":"pi/fake","provider":"pi","id":"fake","name":"Fake"}],"thinkingLevels":["high"],"permissionModes":[]}"#)
+                } else if request.starts_with("POST /api/workspaces/open ") {
+                    assert!(request.contains(r#""path":"/projects/awui"#));
+                    (200, r#"{"id":"ws","path":"/projects/awui","name":"awui"}"#)
+                } else if request.starts_with("POST /api/chats ") {
+                    (200, r#"{"chatId":"c1","harnessId":"pi","sessionId":null,"workspace":{"id":"ws","path":"/projects/awui","name":"awui"},"title":"New chat","status":"idle","items":[],"config":{"model":"pi/fake","thinkingLevel":"high","models":[]},"capabilities":{"supportsProjectFolders":true},"queue":{},"pending":[]}"#)
+                } else {
+                    (404, r#"{"code":"case_error","error":"unexpected route"}"#)
+                };
+                if request.starts_with("POST /api/chats/c1/messages ") {
+                    assert!(request.contains(r#""text":"first prompt"#));
+                    assert!(request.contains("idempotency-key:") || request.contains("Idempotency-Key:"));
+                    socket.write_all(format!("HTTP/1.1 500 Boom\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).expect("failure reply");
+                } else {
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("reply");
+                }
+            }
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        let browse = client.browse_workspaces(None).expect("browse");
+        assert_eq!(browse.entries[0].path, "/projects/awui");
+        let catalog = client.harness_models("pi", "ws", true).expect("catalog");
+        assert_eq!(catalog.models[0].key, "pi/fake");
+        let error = client.create_chat_with_message("/projects/awui", &serde_json::json!({"harnessId":"pi", "agent":null}), "first prompt").expect_err("send refused");
+        let snapshot = error.chat.expect("created snapshot remains recoverable");
+        assert_eq!(snapshot.chat_id, "c1");
+        replay.join().expect("start reads checked");
+    }
+
 
     #[test]
     fn file_reads_stay_in_the_projects_routes_and_decode_source() {

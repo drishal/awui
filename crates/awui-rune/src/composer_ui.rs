@@ -596,6 +596,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .child(field)
         .child(bar)
         .child(menu_anchor)
+        .matched("start-card")
+        .matched_motion(theme::SPRING_ANIM)
 }
 
 /// How much of the composer's bar fits at a chat-column width, from the measured sizes of its parts (the chip group is about

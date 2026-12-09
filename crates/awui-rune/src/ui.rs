@@ -82,6 +82,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.usage.open {
         frame = frame.child(crate::usage_ui::dialog(s, cx.window_size()));
     }
+    if s.folders.open {
+        frame = frame.child(crate::workspace_ui::dialog(s, cx.window_size()));
+    }
     if s.compare.open {
         frame = frame.child(crate::compare_ui::dialog(s, cx.window_size()));
     }
@@ -102,6 +105,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     }
     crate::toasts::stack(s, &mut layer);
     // Under every open popover, a clear sheet the size of the window: a press anywhere outside the popover closes it.
+    if s.start.menu.is_some() {
+        layer.insert(0, el().key("start-pop-dismiss").absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut State| { s.start.menu = None; s.draft.focused = true; }));
+    }
     if s.any_pop() {
         layer.insert(
             0,
@@ -199,7 +205,7 @@ fn rail(s: &State, layer: &mut Vec<El>) -> El {
                 .gap(4.0)
                 .items_center()
                 .child(button("rail-expand", icons::SIDEBAR, "Expand sidebar", t.muted).on_press(|s: &mut State| s.toggle_sidebar()))
-                .child(button("rail-new", icons::PLUS, "New chat", t.muted).on_press(|s: &mut State| s.new_chat()))
+                .child(button("rail-new", icons::PLUS, "New chat", t.muted).on_press(|s: &mut State| s.show_start()))
                 .child(button("rail-search", icons::SEARCH, "Search", t.muted).on_press(|s: &mut State| crate::palette_ui::open(s)))
                 .child(counts)
                 .child(el().grow(1.0))
@@ -313,7 +319,7 @@ pub fn icon_button(key: impl Into<String>, path: Glyph, label: &str, color: Colo
 }
 
 /// A composer pill (`--pill-h` 32, `--r-control`, `--hover` face, 13 at the medium weight).
-fn pill(key: impl Into<String>, label: &str, value: &str, chevron: bool, open: bool, t: &Theme) -> El {
+pub(crate) fn pill(key: impl Into<String>, label: &str, value: &str, chevron: bool, open: bool, t: &Theme) -> El {
     let mut chip = row()
         .key(key)
         .role("button")
@@ -339,6 +345,9 @@ fn pill(key: impl Into<String>, label: &str, value: &str, chevron: bool, open: b
 // ------------------------------------------------------------- centre column
 
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
+    if s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty() {
+        return col().key("centre").grow(1.0).h_full().min_w(0.0).items_center().child(chat_header(s)).child(crate::start_ui::view(s, layer));
+    }
     col()
         .key("centre")
         .grow(1.0)
@@ -402,6 +411,10 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
         .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.stage_hover = inside)
         .child(transcript(s, dock_h))
         .child(dock.absolute(0.0, top));
+
+    if s.opening.is_some() {
+        stage = stage.child(crate::start_ui::opening_chat(s));
+    }
     if let Some(find) = crate::find_ui::bar(s) {
         stage = stage.child(find);
     }
@@ -432,6 +445,7 @@ fn tab_strip(s: &State) -> El {
     if s.room_ui.view { return room_tabs(s); }
     // The tabs are the open chats: a live screen names the server's sessions, the demo names
     // its own three. The first is the one on screen.
+    if s.session.is_none() && s.opening.is_none() { return el().key("no-tabs"); }
     let mut strip = row().key("tab-list").h(TAB_H).fill(t.surface);
     for (i, title) in s.tabs.iter().enumerate() {
         if i > 0 {
@@ -453,7 +467,7 @@ fn tab_strip(s: &State) -> El {
                         .h(TAB_H)
                         .px(8.0)
                         .center_y()
-                        .child(icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t).on_press(|s: &mut State| s.new_chat())),
+                        .child(icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t).on_press(|s: &mut State| s.show_start())),
                 ),
         )
         .child(el().w_full().h(1.0).fill(t.hairline()))
@@ -500,13 +514,23 @@ fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
 fn harness_label(s: &State) -> &str {
     match (s.base.is_some(), s.open_row.and_then(|i| s.rows.get(i))) {
         (true, Some(row)) => crate::inbox::harness_name(&row.harness),
+        (_, Some(session)) => crate::inbox::harness_name(&session.harness),
         _ => "Pi",
     }
+}
+
+/// A just-created chat uses its returned project's name before the next session listing finds its row.
+fn breadcrumb_project(s: &State, t: &Theme) -> El {
+    let name = s.session.as_ref().and_then(|session| session.value.get("workspace")?.get("name")?.as_str()).unwrap_or("awui");
+    text(name).font(theme::small()).color(t.muted)
 }
 
 /// The breadcrumb header: the project, the session's name, its state and the toolbar.
 fn chat_header(s: &State) -> El {
     let t = &s.theme;
+    if s.session.is_none() && s.opening.is_none() && s.turns.is_empty() {
+        return row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y().child(icon_button("sidebar-toggle", icons::SIDEBAR, "Sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar())).child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
+    }
     // The header names the chat on screen: the active tab, which is the newest session when a
     // server is read. Its state is that session's, so the dot and the word agree with its row.
     let title = s.tabs.get(s.active_tab).map(String::as_str).unwrap_or("");
@@ -527,7 +551,7 @@ fn chat_header(s: &State) -> El {
         .gap(7.0)
         .center_y()
         .min_w(0.0)
-        .child(text("awui").font(theme::small()).color(t.muted))
+        .child(breadcrumb_project(s, t))
         .child(text("/").font(theme::small()).color(t.faint()))
         .child(text(title).font(theme::row_title()).color(t.text).truncate())
         .child(

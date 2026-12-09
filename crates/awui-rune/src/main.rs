@@ -39,6 +39,8 @@ mod theme;
 mod toasts;
 mod ui;
 mod term;
+mod start_ui;
+mod workspace_ui;
 
 use awui_view::settings::SettingsDraft;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -331,6 +333,11 @@ struct State {
     bot_rx: Option<std::sync::mpsc::Receiver<team_ui::BotReply>>,
     routines: routines_ui::RoutinesState,
     routine_rx: Option<std::sync::mpsc::Receiver<routines_ui::Reply>>,
+    start: start_ui::StartState,
+    opening: Option<start_ui::Opening>,
+    start_rx: Option<std::sync::mpsc::Receiver<start_ui::StartReply>>,
+    folders: workspace_ui::FolderState,
+    folder_rx: Option<std::sync::mpsc::Receiver<workspace_ui::FolderReply>>,
 }
 
 /// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
@@ -491,6 +498,12 @@ impl State {
             bot_rx: None,
             routines: routines_ui::RoutinesState::default(),
             routine_rx: None,
+            start: start_ui::StartState::default(),
+            opening: None,
+            start_rx: None,
+
+            folders: workspace_ui::FolderState::default(),
+            folder_rx: None,
         }
     }
 }
@@ -1486,18 +1499,8 @@ impl State {
         self.tab_ids.remove(i);
         self.tabs.remove(i);
         if self.tab_rows.is_empty() {
-            self.session = None;
-            self.close_file();
-            self.open_row = None;
-            self.active_tab = 0;
-            self.turns.clear();
-            self.source.clear();
-            self.jobs = None;
-            self.cold = None;
-            self.chat_items.clear();
-            self.requests.clear();
-            self.todos.clear();
-            self.working = false;
+            self.show_start();
+            return;
         } else if was_active {
             let next = i.saturating_sub(1).min(self.tab_rows.len() - 1);
             let row = self.tab_rows[next];
@@ -1510,22 +1513,6 @@ impl State {
         }
     }
 
-    /// Start a chat in the project the open row belongs to (the first project when none is open).
-    fn new_chat(&mut self) {
-        let Some(base) = self.base.clone() else { return };
-        let Some(workspace) = self.rows.get(self.open_row.unwrap_or(0)).map(|r| r.workspace.clone()).filter(|w| !w.is_empty()) else { return };
-        match session::Session::create(&base, &workspace) {
-            Ok(opened) => {
-                self.session = Some(opened);
-                self.open_row = None;
-                self.apply_session();
-            }
-            Err(error) => {
-                let now = self.now;
-                self.toasts.push("new-failed", &format!("Could not start a chat: {error}"), toasts::Kind::Danger, now);
-            }
-        }
-    }
 
     /// Open the chat behind a sidebar row, when the server has one live for it.
     fn open_row(&mut self, index: usize) {
@@ -1755,6 +1742,21 @@ impl State {
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if s.opening.is_some() && start_ui::opening_finished(s, t) {
+        s.opening = None;
+        changed = true;
+    } else if s.opening.is_some() { tx.wake_after(Duration::from_millis(50)); }
+    let starts: Vec<start_ui::StartReply> = s.start_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    if !starts.is_empty() {
+        s.start_rx = None;
+        for reply in starts { changed |= s.receive_start(reply); }
+    } else if s.start_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    let folders: Vec<workspace_ui::FolderReply> = s.folder_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    if !folders.is_empty() {
+        s.folder_rx = None;
+        for reply in folders { changed |= workspace_ui::receive(s, reply); }
+    } else if s.folder_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     let dt = (t - s.now).max(0.0).min(0.25);
     s.now = t;
     s.scale_hint = tx.scale();
@@ -1832,7 +1834,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
         if new_chat {
-            s.new_chat();
+            s.show_start();
             changed = true;
         }
     }
@@ -2301,7 +2303,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             if key.is_command('n') {
-                s.new_chat();
+                s.show_start();
                 return true;
             }
             if key.is_command('b') {
@@ -2415,6 +2417,12 @@ fn main() {
         fonts: FONTS,
         families: ("Inter", "JetBrains Mono"),
         scenes: &[
+            ("r1-start", start_ui::scene),
+            ("r1-start-folderless", start_ui::folderless),
+            ("r1-start-picker", |s| { start_ui::scene(s); workspace_ui::open(s); }),
+            ("r1-start-picker-hidden", |s| { start_ui::scene(s); workspace_ui::open(s); s.folders.show_hidden = true; }),
+            ("r1-start-menu", |s| { start_ui::scene(s); s.start.menu = Some("model".into()); }),
+            ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("team", |s| { crate::team_ui::open_sidebar(s); }),
             ("rooms", |s| { crate::team_ui::open_sidebar(s); s.team.rooms_open = true; }),
@@ -2828,10 +2836,7 @@ fn main() {
                 s.reduced = true;
                 s.card_open = true;
             }),
-            ("empty", |s| {
-                s.approvals.clear();
-                s.flown = true;
-            }),
+            ("empty", |s| start_ui::scene(s)),
             ("spike", |s| {
                 s.spike_open = true;
                 s.card_open = true;
@@ -2883,6 +2888,8 @@ static DESKTOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// The server a `--live <url>` run reads, if one was named.
 static LIVE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+/// The explicit server URL, never a harness's guessed address.
+pub(crate) fn live_base() -> Option<String> { LIVE.get().cloned().flatten() }
 
 /// This machine's offset from UTC now, for the clock a prompt wears: `date +%z` once (`+0530`), because this crate
 /// forbids `unsafe` and std has no time zone; zero where `date` is missing.
@@ -2936,14 +2943,17 @@ fn start_state() -> State {
                     }
                 });
                 s.rows_rx = Some(rx);
-                // The newest live chat opens first, folded exactly as a streamed one is.
-                if let Some(at) = s.rows.iter().position(|r| r.live_chat.is_some()) {
-                    s.open_row(at);
-                }
+                // Existing sessions remain in their rows until a person chooses one. The empty
+                // start screen configures a new chat instead of opening an unrelated live stream.
                 s.player.no_stream = true;
             }
             Err(error) => eprintln!("awui: --live {base}: {error}"),
         }
+        // A new real chat begins with its own start configuration; it does not auto-open the newest session.
+        s.show_start();
+        s.boot_start();
+    } else {
+        start_ui::scene(&mut s);
     }
     s
 }

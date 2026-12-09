@@ -394,7 +394,7 @@ fn load_bot_models(s: &mut State) {
     let harness=s.team.editor.harness_id.clone();let seq=s.team.editor.seq;
     let workspace=s.room_ui.state.as_ref().map(|room|room.room["workspaceId"].as_str().unwrap_or("").into()).or_else(||s.rows.first().map(|row|row.workspace.clone())).unwrap_or_default();
     std::thread::spawn(move||{
-        let value=awui_client::Client::new(&base).and_then(|client|client.harness_models(&harness,&workspace)).map_err(|e|e.to_string()).map(|value|value["models"].as_array().into_iter().flatten().map(|model|(model["key"].as_str().unwrap_or("").into(),model["name"].as_str().unwrap_or("").into())).filter(|model:&(String,String)|!model.0.is_empty()).collect());
+        let value=awui_client::Client::new(&base).and_then(|client|client.harness_models_raw(&harness,&workspace)).map_err(|e|e.to_string()).map(|value|value["models"].as_array().into_iter().flatten().map(|model|(model["key"].as_str().unwrap_or("").into(),model["name"].as_str().unwrap_or("").into())).filter(|model:&(String,String)|!model.0.is_empty()).collect());
         let _=tx.send(BotReply::Models {seq,value});
     });
 }

@@ -89,6 +89,7 @@ pub fn harness_name(id: &str) -> &str {
         "grok" => "Grok Build",
         "dsh" => "DeepSeek Harness",
         "awui" => "Awui",
+        "fake" | "fake-b" => "Fake",
         other => other,
     }
 }

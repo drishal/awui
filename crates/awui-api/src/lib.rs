@@ -7,6 +7,7 @@ pub mod endpoints;
 mod http;
 mod pr;
 mod sse;
+mod start;
 mod settings;
 mod stack;
 mod stream;
@@ -14,6 +15,7 @@ mod types;
 mod work;
 
 pub use pr::*;
+pub use start::{BrowseResult, DefaultModel, DirEntry, ModelCatalog};
 pub use stack::*;
 pub use work::*;
 

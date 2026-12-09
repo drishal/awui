@@ -53,6 +53,20 @@ impl Prefs {
         };
         let _ = self.save();
     }
+    /// This device's recent project paths: newest first, bounded like the web's eight saved places.
+    pub fn recent_workspaces(&self) -> Vec<String> {
+        self.values.get("recentWorkspaces").and_then(Value::as_array).map(|rows| rows.iter().filter_map(|row| row.as_str().filter(|path| !path.is_empty()).map(str::to_string)).take(8).collect()).unwrap_or_default()
+    }
+    /// Opening a project moves it to the front rather than adding a second entry.
+    pub fn remember_workspace(&mut self, path: &str) {
+        if path.is_empty() { return; }
+        let mut recent = self.recent_workspaces();
+        recent.retain(|other| other != path);
+        recent.insert(0, path.to_string());
+        recent.truncate(8);
+        self.values.insert("recentWorkspaces".to_string(), Value::Array(recent.into_iter().map(Value::String).collect()));
+        let _ = self.save();
+    }
 
     fn save(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
