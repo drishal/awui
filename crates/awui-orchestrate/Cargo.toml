@@ -1,0 +1,12 @@
+# Pure delegation domain logic: no transport, runtime, or harness dependencies.
+[package]
+name = "awui-orchestrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
