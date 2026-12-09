@@ -15,8 +15,8 @@ pub use crate::sidebar::mouse_row;
 #[derive(Clone, Copy)]
 pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub dock: Rect, pub composer: Rect }
 impl Areas {
-    pub fn content(self) -> Rect { crate::frame::content(Rect::new(self.chat.x, self.chat.y + 3, self.chat.width, self.chat.height.saturating_sub(3))) }
-    pub fn sidebar_overlay(self, width: u16) -> bool { width < crate::frame::CONTENT_WIDTH }
+    pub fn content(self, chat_width: awui_view::chat_width::ChatWidth) -> Rect { crate::frame::content_wide(Rect::new(self.chat.x, self.chat.y + 3, self.chat.width, self.chat.height.saturating_sub(3)), chat_width) }
+    pub fn sidebar_overlay(self, width: u16) -> bool { width < 110 }
 }
 
 #[allow(dead_code)]
@@ -24,7 +24,7 @@ pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, 
 
 pub fn areas_for(width: u16, height: u16, show_sidebar: bool, _show_tabs: bool, dock_height: u16) -> Areas {
     let side = crate::frame::sidebar(Rect::new(0, 0, width, height), show_sidebar);
-    let chat_x = if width < crate::frame::CONTENT_WIDTH { 0 } else { side.width };
+    let chat_x = if width < 110 { 0 } else { side.width };
     let chat_width = width.saturating_sub(chat_x);
     // The chat, dock, and composer share the actual screen, with no invented footer stretch.
     let composer_height = 4u16.min(height);
@@ -51,9 +51,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     crate::frame::fill(frame, frame.area(), app.theme.background);
-    if app.sidebar_visible && frame.area().width < crate::frame::CONTENT_WIDTH { crate::frame::overlay(frame, areas.sidebar, app.theme.surface); }
+    if app.sidebar_visible && frame.area().width < 110 { crate::frame::overlay(frame, areas.sidebar, app.theme.surface); }
     if app.sidebar_visible { crate::sidebar::draw(frame, app, areas.sidebar, crate::app::now_ms()); }
-    let inner = areas.content();
+    let inner = areas.content(app.chat_width.unwrap_or(awui_view::chat_width::ChatWidth::Comfortable));
     app.viewport = (inner.width.saturating_sub(2) as usize, inner.height, areas.sidebar.height.saturating_sub(8));
     app.ensure_process_visible();
     crate::header::draw(frame, app, Rect::new(areas.chat.x, areas.chat.y, areas.chat.width, 3));
@@ -101,7 +101,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         help(frame, app, areas);
         return;
     }
-    crate::dock::draw(frame, app, &dock_cards, crate::frame::content(areas.dock));
+    crate::dock::draw(frame, app, &dock_cards, crate::frame::content_wide(areas.dock, app.chat_width.unwrap_or(awui_view::chat_width::ChatWidth::Comfortable)));
     composer(frame, app, areas.composer);
     help(frame, app, areas);
     if !app.notice.is_empty() {
@@ -123,7 +123,7 @@ fn request(frame: &mut Frame, app: &App, areas: Areas) {
 }
 
 fn composer(frame: &mut Frame, app: &App, area: Rect) {
-    let area = crate::frame::content(area);
+    let area = crate::frame::content_wide(area, app.chat_width.unwrap_or(awui_view::chat_width::ChatWidth::Comfortable));
     crate::frame::card(frame, area, app.theme.surface, app.theme.hairline, app.focus == crate::input::Focus::Composer);
     crate::composer::draw(frame, app, area);
 }
@@ -254,6 +254,8 @@ pub fn line(theme: &Theme, cells: &[Cell]) -> Line<'static> {
     Line::from(cells.iter().map(|cell| {
         let mut style = style(theme, cell.role, cell.bold);
         if cell.link.is_some() { style = style.add_modifier(ratatui::style::Modifier::UNDERLINED); }
+        // atui marks failures by shape as well as colour, including the call's reason and run outcome.
+        if cell.role == Role::Danger { style = style.add_modifier(ratatui::style::Modifier::UNDERLINED); }
         if card {
             if theme.background_for(cell.role).is_some() || cell.text.chars().all(char::is_whitespace) { style = style.bg(theme.surface.unwrap_or(ratatui::style::Color::Reset)); }
             // A bubble can start after ordinary page cells; only its Surface-owned cells inherit the face.

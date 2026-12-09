@@ -13,7 +13,8 @@ pub const UNAVAILABLE: &str = "That command needs a surface this Rust client doe
 pub enum PaletteAction {
     New, NewTab, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     Stop, Compact, Picker(PickerKind), PickModel(String), PickThinking(String), PickHarness(String),
-    Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, Quit,
+    Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, ToggleThoughts, ToggleIcons, Quit,
+    History, ShowFailedCall, RenameDraft, CycleWidth, SetWidth(awui_view::chat_width::ChatWidth),
     OpenSession(String), Delegated, Board, Team, Undo, PutBack,
     WorkPane(crate::app::WorkPaneKind),
     Unavailable(&'static str),
@@ -74,12 +75,12 @@ pub const LEADER_KEYS: &[(&str, &str)] = &[
 pub fn leader_action(key: char) -> PaletteAction {
     match key {
         'b' => PaletteAction::ToggleSidebar, 's' => PaletteAction::BrowseSessions,
-        'r' => PaletteAction::Unavailable("Session history is searchable in the command palette (Ctrl+K)"),
+        'r' => PaletteAction::History,
         'i' => PaletteAction::Unavailable("The Info panel is not in this Rust client yet"),
         'n' => PaletteAction::New, 'a' => PaletteAction::NewTab,
         ']' => PaletteAction::StepTab(1), '[' => PaletteAction::StepTab(-1), 'w' => PaletteAction::CloseTab,
         'm' => PaletteAction::Picker(PickerKind::Model),
-        'o' => PaletteAction::Unavailable("Reasoning visibility is not in this Rust client yet"),
+        'o' => PaletteAction::ToggleThoughts,
         't' => PaletteAction::Picker(PickerKind::Effort),
         'h' => PaletteAction::Unavailable("Choose a harness with Ctrl+K, then Harness"),
         'H' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Github),
@@ -89,7 +90,7 @@ pub fn leader_action(key: char) -> PaletteAction {
         'u' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Git),
         'p' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
         'e' => PaletteAction::ToggleWork,
-        'v' => PaletteAction::ToggleStyle, 'g' | 'l' => PaletteAction::Unavailable(UNAVAILABLE),
+        'v' => PaletteAction::ToggleStyle, 'g' => PaletteAction::Unavailable(UNAVAILABLE), 'l' => PaletteAction::CycleWidth,
         'N' => PaletteAction::StepTab(1), 'P' => PaletteAction::StepTab(-1),
         'q' => PaletteAction::Quit,
         _ => PaletteAction::Unavailable("That Ctrl+X key is undefined"),
@@ -166,27 +167,27 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     unsupported(&mut items, "usage", "Usage across chats", "tokens cost spend cache models harnesses", true);
     if has_chat { command(&mut items, "find", "Find in chat…", "C-s", PaletteAction::Find, None); }
     if app.find.as_ref().is_some_and(|find| !find.query.is_empty()) { command(&mut items, "find-clear", "Clear find marks", "M-n / M-p stop stepping", PaletteAction::ClearFind, None); }
-    unsupported(&mut items, "rename", "Rename this chat…", "title name call retitle", has_chat && caps("supportsRename"));
+    if has_chat && caps("supportsRename") { command(&mut items, "rename", "Rename this chat…", "title name call retitle", PaletteAction::RenameDraft, None); }
     unsupported(&mut items, "edit-draft", "Edit the draft in $EDITOR", "M-e", true);
-    unsupported(&mut items, "failed-call", "Show the last failed call", "error red broke test failure", has_chat);
+    if has_chat { command(&mut items, "failed-call", "Show the last failed call", "error red broke test failure", PaletteAction::ShowFailedCall, None); }
     unsupported(&mut items, "timeline", "File timeline…", "checkpoints undo restore files before each prompt history changes", chat.is_some_and(|chat| chat.get("checkpoints").and_then(serde_json::Value::as_array).is_some_and(|rows| !rows.is_empty())));
     unsupported(&mut items, "compare", "Compare agents on the draft in worktrees…", "one prompt, each agent its own checkout", true);
     unsupported(&mut items, "worktrees", "Worktrees…", "make one, or open a chat in one", true);
     unsupported(&mut items, "open-file", "Open a file…", "view read mention attach project files path", true);
     unsupported(&mut items, "search-chats", "Search every chat…", "find text sessions history all projects harnesses grep", true);
-    unsupported(&mut items, "history", "History…", "C-x r", true);
+    command(&mut items, "history", "History…", "C-r / C-x r", PaletteAction::History, None);
     command(&mut items, "sessions", "Browse sessions", "C-x s", PaletteAction::BrowseSessions, None);
     command(&mut items, "sidebar", if app.sidebar_visible { "Fold the side panel" } else { "Unfold the side panel" }, "C-x b", PaletteAction::ToggleSidebar, None);
     unsupported(&mut items, "panel", "Show info: context, usage, git, limits", "C-x i", true);
     command(&mut items, "work", if app.work_expanded { "Fold the work" } else { "Show the work of every turn" }, "C-x e", PaletteAction::ToggleWork, None);
-    unsupported(&mut items, "thoughts", "Fold all reasoning", "C-t", has_chat);
+    if has_chat { command(&mut items, "thoughts", if app.thoughts_open { "Fold all reasoning" } else { "Show all reasoning" }, "C-t / C-x o", PaletteAction::ToggleThoughts, None); }
     command(&mut items, "keybinds", if app.vim.style == crate::vim::KeybindStyle::Vim { "Vim keybinds: NORMAL keys, Space actions" } else { "Emacs keybinds: C-x actions" }, "emacs vim keys mode style C-x v", PaletteAction::ToggleStyle, None);
     unsupported(&mut items, "glass", "Glass on: see the terminal through", "C-x g", true);
-    unsupported(&mut items, "icons", "Icons: Nerd Font glyphs (needs a Nerd Font)", "glyphs symbols nerd font unicode pencil", true);
+    command(&mut items, "icons", if app.icons == crate::icons::Set::Unicode { "Icons: Nerd Font glyphs (needs a Nerd Font)" } else { "Icons: plain Unicode (works in any font)" }, "toggle nerd glyph unicode pencil", PaletteAction::ToggleIcons, None);
     unsupported(&mut items, "presets", "Presets: start a chat with a saved agent setup…", "preset role agent profile bundle model thinking harness save", true);
-    unsupported(&mut items, "width:comfortable", "Chat width: comfortable", "column layout measure", true);
-    unsupported(&mut items, "width:wide", "Chat width: wide", "column layout measure", true);
-    unsupported(&mut items, "width:full", "Chat width: full", "column layout measure", true);
+    for (id, label, width) in [("width:comfortable","Chat width: Comfortable",awui_view::chat_width::ChatWidth::Comfortable),("width:wide","Chat width: Wide",awui_view::chat_width::ChatWidth::Wide),("width:full","Chat width: Full",awui_view::chat_width::ChatWidth::Full)] {
+        command(&mut items, id, label, "column layout measure", PaletteAction::SetWidth(width), None);
+    }
     if has_chat && caps("supportsCompact") { command(&mut items, "compact", "Compact context", "C-x c", PaletteAction::Compact, working.then(|| "Wait until the agent is idle".into())); }
     if has_chat {
         command(&mut items, "model", "Choose model…", "m", PaletteAction::Picker(PickerKind::Model), None);
@@ -230,6 +231,15 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
 
 pub fn open(app: &mut App) { app.palette = Some(Palette::new("Commands", catalogue(app))); app.picker = None; app.show_help = false; app.leader = false; }
 
+/// Ctrl+R shares the palette's real session entries and actions, only its title and initial group differ.
+pub fn open_history(app: &mut App) {
+    let entries = catalogue(app).into_iter().filter(|entry| entry.item.id.starts_with("session:")).collect();
+    app.palette = Some(Palette::new("History · sessions newest first", entries));
+    app.picker = None;
+    app.show_help = false;
+    app.leader = false;
+}
+
 pub fn accept(app: &mut App) {
     let Some(entry) = app.palette.as_ref().and_then(|palette| palette.selected()).cloned() else { app.palette = None; return };
     app.palette = None;
@@ -263,6 +273,13 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::PickHarness(harness) => app.make_chat(true, Some(&harness)),
         PaletteAction::Find => crate::find::open(app),
         PaletteAction::ClearFind => crate::find::clear(app),
+        PaletteAction::History => open_history(app),
+        PaletteAction::ShowFailedCall => app.show_failed_call(),
+        PaletteAction::RenameDraft => app.rename_draft(),
+        PaletteAction::ToggleThoughts => app.toggle_thoughts(),
+        PaletteAction::ToggleIcons => app.toggle_icons(),
+        PaletteAction::CycleWidth => app.cycle_width(),
+        PaletteAction::SetWidth(width) => app.set_width(width),
         PaletteAction::BrowseSessions => { app.sidebar_visible = true; app.focus = crate::input::Focus::Sessions; }
         PaletteAction::ToggleSidebar => { app.sidebar_visible = !app.sidebar_visible; app.focus = crate::input::Focus::Composer; }
         PaletteAction::ToggleWork => app.toggle_work(),

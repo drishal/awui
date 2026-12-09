@@ -425,7 +425,6 @@ mod tests {
         assert!(line.spans.iter().any(|span| span.style.bg == theme.code_bg));
     }
     }
-
     #[test]
     fn quotes_and_soft_breaks_do_not_leave_markdown_delimiters_behind() {
         let text = text(&rows("> quoted line\n> continued\n\n***\n\nsite", 40, Role::Muted));

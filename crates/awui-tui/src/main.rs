@@ -1,53 +1,17 @@
-//! The Phase 6 terminal shell: raw-mode setup, short blocking input polls and
-//! cleanup on every return. All client and screen behavior lives in library modules.
+//! The terminal executable: raw-mode setup, short blocking input polls and
+//! cleanup on every return. `awui_tui` owns reusable behavior and drawing.
 #![forbid(unsafe_code)]
-mod app;
-mod dock;
-mod icons;
-mod assist;
-mod composer;
-mod vim;
-mod config;
-mod endpoint;
-mod find;
-mod input;
-mod diff_words;
-mod git_pane;
-mod github_pane;
-mod review;
-mod palette;
-mod sidebar_nav;
-mod tabs;
-mod picker;
-mod sidebar;
-mod delegated;
-mod board;
-mod team;
-mod undo;
-mod panes;
-mod text;
-mod markdown;
-mod theme;
-mod transcript;
-mod turn_surfaces;
-mod minimap;
-mod turn_cards;
-mod turn_changes;
-mod view;
-mod header;
-mod frame;
-mod shot;
-mod images;
-mod links;
 
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
-use app::{App, PaneKey};
+use awui_tui::app::{App, PaneKey};
+use awui_tui::{dock, endpoint, minimap, panes, shot, tabs, view, vim};
+use awui_tui::input::{Action, Focus, decide};
+use awui_tui::{handle_key, key_name};
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
-use input::{Action, Focus, decide};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -62,8 +26,13 @@ fn run() -> Result<(), String> {
         println!("awui-tui — a client of a running awui server\n\nusage: awui-tui [--url http://127.0.0.1:4783] [--vim|--no-vim]\n\n--url overrides $AWUI_URL; then <state folder>/awui/server.json, then the default port.\n\nTab focus · arrows select/scroll · Enter open/send · Shift+Enter newline/list · ↑/↓ prompt history\n@ project files · / commands · Tab complete · Ctrl+K palette · Ctrl+X action table · Ctrl+S find\nC-x a new tab · C-x ]/[ switch · C-x w close · Alt+1–9 select · Alt+Left/Right move\nSpace process / sidebar fold · n new chat · G follow · m model · p mode · e effort · ? help\ny approve · n deny · 1-9 choose · Esc stop · Ctrl+C quit · C-x v / SPC v vim keys\n\nThe TypeScript atui is unchanged; this client reuses its composer helpers and motion rules.");
         return Ok(());
     }
-    let style = raw.iter().find_map(|argument| vim::flag(argument));
-    let raw = raw.into_iter().filter(|argument| vim::flag(argument).is_none()).collect::<Vec<_>>();
+    let style = raw.iter().find_map(|argument| vim::flag(argument.as_str()));
+    let mut skip_value = false;
+    let raw = raw.into_iter().filter(|argument| {
+        if skip_value { skip_value = false; return false; }
+        if argument == "--keybinds" { skip_value = true; return false; }
+        vim::flag(argument.as_str()).is_none()
+    }).collect::<Vec<_>>();
     let options = endpoint::args(raw)?;
     let home = std::env::var_os("HOME").map_or_else(|| Path::new(".").to_path_buf(), |home| Path::new(&home).to_path_buf());
     let state = endpoint::state_dir(&|name| std::env::var(name).ok().filter(|value| !value.is_empty()), &home);
@@ -79,8 +48,6 @@ fn run() -> Result<(), String> {
     let mut app = found.ok_or_else(|| format!("no awui server answered:\n{}\nstart it first, or set AWUI_URL", errors.join("\n")))?;
     app.vim = vim::Vim::new(style.or_else(|| vim::saved(&|name| std::env::var(name).ok(), &home)).unwrap_or_else(|| vim::environment(std::env::var("ATUI_KEYBINDS").ok().as_deref(), std::env::var("ATUI_VIM").ok().as_deref())));
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() { return Err("awui-tui needs an interactive terminal".into()); }
-    // Query graphics capabilities before crossterm owns stdin's event reader.
-    app.images = images::Store::detect();
     terminal(&mut app, &home)
 }
 
@@ -105,12 +72,11 @@ fn terminal(app: &mut App, home: &Path) -> Result<(), String> {
 fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App, home: &Path) -> Result<(), String> {
     let mut pending_paste: std::collections::VecDeque<char> = std::collections::VecDeque::new();
     while !app.quit {
-        let areas = view::areas_for(terminal.size().map_err(|error| error.to_string())?.width, terminal.size().map_err(|error| error.to_string())?.height, app.sidebar_visible, !app.tabs.tabs.is_empty(), crate::dock::height(app));
+        let areas = view::areas_for(terminal.size().map_err(|error| error.to_string())?.width, terminal.size().map_err(|error| error.to_string())?.height, app.sidebar_visible, !app.tabs.tabs.is_empty(), dock::height(app));
         if app.work_pane.is_some() && !pending_paste.is_empty() {
-            while let Some(character) = pending_paste.pop_front() { app.action(crate::input::Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
+            while let Some(character) = pending_paste.pop_front() { app.action(Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
         }
         terminal.draw(|frame| view::draw(frame, app)).map_err(|error| error.to_string())?;
-        if app.links.enabled() && !app.link_cells.is_empty() { links::write(terminal.backend_mut(), &app.link_cells).map_err(|error| error.to_string())?; }
         while crossterm::event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
             match event {
@@ -142,14 +108,14 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
                     _ => {}
                 },
                 Event::Mouse(mouse) if mouse.row == areas.chat.y && !app.tabs.tabs.is_empty() => {
-                    if matches!(mouse.kind, MouseEventKind::Down(_)) { crate::view::open_navigator(app, areas);
+                    if matches!(mouse.kind, MouseEventKind::Down(_)) { view::open_navigator(app, areas);
                         if let Some(index) = tabs::at_position(&app.tabs, mouse.column.saturating_sub(areas.chat.x)) { app.switch_tab(index); }
                     }
                 },
                 Event::Mouse(mouse) => match mouse.kind {
                     MouseEventKind::ScrollUp => app.action(Action::Scroll(-3), areas.chat.height as usize),
                     MouseEventKind::ScrollDown => app.action(Action::Scroll(3), areas.chat.height as usize),
-                    MouseEventKind::Down(_) if minimap::hit(areas.content(), mouse.column, mouse.row) => minimap::jump(app, areas.content(), mouse.row),
+                    MouseEventKind::Down(_) if minimap::hit(areas.content(app.chat_width.unwrap_or(awui_view::chat_width::ChatWidth::Comfortable)), mouse.column, mouse.row) => minimap::jump(app, areas.content(app.chat_width.unwrap_or(awui_view::chat_width::ChatWidth::Comfortable)), mouse.row),
                     MouseEventKind::Down(_) => app.action(Action::Space, areas.chat.height as usize),
                     _ => {}
                 },
@@ -171,107 +137,4 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
         app.tick();
     }
     Ok(())
-}
-/// Composer keys are mode-sensitive. They return `false` when the legacy global table still owns the press.
-fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: usize) -> bool {
-    if app.work_pane.is_some() {
-        // Work panes own their keys. A form's text is never the hidden chat composer.
-        let key = crate::vim::event_key(event);
-        let mapped = match event.code {
-            KeyCode::Esc => PaneKey::Close,
-            KeyCode::Up => PaneKey::Move(-1),
-            KeyCode::Down => PaneKey::Move(1),
-            KeyCode::Left => PaneKey::Left,
-            KeyCode::Right => PaneKey::Right,
-            KeyCode::Backspace => PaneKey::Backspace,
-            KeyCode::Delete => PaneKey::Delete,
-            KeyCode::PageUp => PaneKey::NextPage(-1),
-            KeyCode::PageDown => PaneKey::NextPage(1),
-            KeyCode::Enter => PaneKey::Activate,
-            KeyCode::Char(' ') => PaneKey::Space,
-            KeyCode::Char(character) if !key.ctrl => PaneKey::Character(character),
-            KeyCode::Char('[') => PaneKey::NextFile(-1),
-            KeyCode::Char(']') => PaneKey::NextFile(1),
-            KeyCode::Char(character) => PaneKey::Character(character),
-            _ => return true,
-        };
-        app.action(crate::input::Action::Pane(mapped), viewport);
-        return true;
-    }
-    if (app.overlay() || app.pane.is_some()) && !app.leader { return false; }
-    let key = vim::event_key(event);
-    if key.ctrl && matches!(key.name.as_str(), "x" | "k" | "p" | "s") {
-        // The shared palette, find, and C-x bindings precede vim and composer editing in every mode.
-        let decision = decide(app.key_state(), &format!("ctrl+{}", key.name), None, true, app.status().working);
-        app.focus = decision.focus;
-        app.action(decision.action, viewport);
-        return true;
-    }
-    if key.meta && !app.leader {
-        let name = match event.code {
-            KeyCode::Left => "alt+left".into(), KeyCode::Right => "alt+right".into(),
-            KeyCode::Char(character) => format!("alt+{}", character.to_ascii_lowercase()),
-            _ => return true,
-        };
-        let decision = decide(app.key_state(), &name, None, false, app.status().working);
-        app.focus = decision.focus;
-        app.action(decision.action, viewport);
-        return true;
-    }
-    if app.leader && app.vim.pending != "SPC" {
-        app.notice.clear();
-        app.leader = false;
-        if key.ctrl && key.name == "g" || key.name == "escape" { app.vim.pending.clear(); return true; }
-        if let Some(character) = key.sequence.chars().next().filter(|_| !key.ctrl) {
-            let action = crate::palette::leader_bindings().into_iter().find(|binding| binding.key == key.sequence).map(|binding| binding.action).unwrap_or(Action::Leader(character));
-            app.action(action, viewport);
-        }
-        app.action(Action::CloseOverlay, viewport);
-        app.vim.pending.clear();
-        return true;
-    }
-    if app.vim.normal() {
-        if app.vim.pending == "SPC" {
-            app.vim.pending.clear();
-            app.leader = false;
-            app.show_help = false;
-            app.help_scroll = 0;
-            if key.sequence == "v" { app.toggle_style(); return true; }
-        }
-        if matches!(key.sequence.as_str(), " " | "?") && app.vim.pending.is_empty() {
-            app.action(Action::Help, viewport);
-            app.vim.pending = if key.sequence == " " { "SPC".into() } else { String::new() };
-            app.leader = key.sequence == " ";
-            app.notice = if key.sequence == " " { "SPC: v changes keybind style, Escape cancels".into() } else { String::new() };
-            return true;
-        }
-        return vim::normal_key(app, &key, viewport);
-    }
-    if app.focus == Focus::Composer {
-        if let Some(action) = composer::edit_action(app, &key) {
-            app.action(action, viewport);
-            return true;
-        }
-        // '?' belongs to the prompt in INSERT; NORMAL reserves it for the leader as atui does.
-        if app.vim.style == vim::KeybindStyle::Vim && key.sequence == "?" { app.action(Action::Character('?'), viewport); return true; }
-    }
-    false
-}
-
-
-
-fn key_name(event: &crossterm::event::KeyEvent) -> String {
-    if event.modifiers.contains(KeyModifiers::ALT) {
-        return match event.code { KeyCode::Left => "alt+left".into(), KeyCode::Right => "alt+right".into(), KeyCode::Char(c) => format!("alt+{}", c.to_ascii_lowercase()), _ => "alt".into() };
-    }
-    if event.modifiers.contains(KeyModifiers::CONTROL) {
-        return match event.code { KeyCode::Char('c') => "ctrl+c".into(), KeyCode::Char(c) => format!("ctrl+{c}"), _ => "control".into() };
-    }
-    match event.code {
-        KeyCode::Enter => "enter".into(), KeyCode::Esc => "escape".into(), KeyCode::Tab => "tab".into(),
-        KeyCode::BackTab => if event.modifiers.contains(KeyModifiers::SHIFT) { "backtab".into() } else { "tab".into() }, KeyCode::PageUp => "pageup".into(), KeyCode::PageDown => "pagedown".into(),
-        KeyCode::Up => "up".into(), KeyCode::Down => "down".into(), KeyCode::Left => "left".into(), KeyCode::Right => "right".into(),
-        KeyCode::Backspace => "backspace".into(), KeyCode::Delete => "delete".into(), KeyCode::Home => "home".into(), KeyCode::End => "end".into(),
-        KeyCode::Char(' ') => "space".into(), KeyCode::Char(c) => c.to_string(), _ => String::new(),
-    }
 }

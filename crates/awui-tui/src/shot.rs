@@ -51,6 +51,7 @@ pub fn theme(light: bool) -> Theme {
 /// No server, SSE stream, config file or harness is needed for a snapshot.
 pub fn app(scene: Scene, light: bool) -> Result<App, String> {
     let base = "http://127.0.0.1:9";
+    // Offline scenes keep Unicode stylistic intentions; runtime icon settings are read only by the endpoint.
     let mut record = scene.value()?;
     let root = record.as_object_mut().ok_or_else(|| format!("fixture {} is not a chat object", scene.source().display()))?;
     root.insert("context".into(), json!({"tokens":33000,"window":100000,"percent":33}));
@@ -69,6 +70,7 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
         "sessions":[{"id":"fake:recorded","harnessId":"fake","title":root.get("title").cloned().unwrap_or_else(|| json!(scene.name())),"liveChatId":"recorded","workspaceId":"fixture","updatedAt":"2026-12-05T00:00:00Z","messageCount":2}]
     })).map_err(|error| error.to_string())?;
     let mut app = App::new(base.into(), Client::new(base).map_err(|error| error.to_string())?, overview, theme(light), String::new());
+    app.icons = crate::icons::Set::Unicode;
     if matches!(scene, Scene::Imagefallback) { app.images = crate::images::Store::fallback(); }
     if matches!(scene, Scene::Imagecall | Scene::Imagefallback) {
         if let Some(answer) = record.get_mut("items").and_then(Value::as_array_mut).and_then(|items| items.iter_mut().find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant")).map(|item| &mut item["text"])) {
@@ -211,7 +213,7 @@ fn parse_key(token: &str) -> Result<crossterm::event::KeyEvent, String> {
     Ok(KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: crossterm::event::KeyEventState::NONE })
 }
 
-/// Deliver a parsed key after the sizing frame, using main.rs's actual handler.
+/// Deliver a parsed key after the sizing frame, using the binary and library's shared handler.
 fn press(app: &mut App, token: &str) -> Result<(), String> {
     let event = parse_key(token)?;
     let viewport = app.viewport.1 as usize;
@@ -221,7 +223,6 @@ fn press(app: &mut App, token: &str) -> Result<(), String> {
     let decision = crate::input::decide(app.key_state(), &crate::key_name(&event), character, event.modifiers.contains(crossterm::event::KeyModifiers::CONTROL), app.status().working);
     app.focus = decision.focus;
     app.action(decision.action, viewport);
-    app.recompute(false);
     // Fixture assists cannot refresh from a server, so their transient notice
     // must not masquerade as a connection error in an offline screenshot.
     app.notice.clear();
@@ -245,7 +246,7 @@ mod tests {
         let rows = document["cells"].as_array().expect("rows");
         assert_eq!(rows.len(), 48);
         assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 160)));
-        let tab_dot = rows.first().and_then(|row| row.as_array()).into_iter().flatten().find(|cell| cell["symbol"] == crate::icons::STATUS.of(app.icons).to_string()).expect("active tab dot");
+        let tab_dot = rows.first().and_then(|row| row.as_array()).into_iter().flatten().find(|cell| cell["symbol"] == crate::icons::STATUS.of(app.icons).to_string()).expect("status glyph");
         assert_eq!(tab_dot["style"]["fg"], json!("#4ed17e"));
         assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#171a20"));
         assert!(text(&document).contains("Echo: hello there"));
@@ -311,7 +312,7 @@ mod tests {
         dark.push('\n');
         let light = run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: true, keys: String::new() }).expect("light frame");
         let light: Value = serde_json::from_str(&light).expect("light JSON");
-        assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#ffffff"));
+        assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#ececec"));
         assert_eq!(light["appearance"], json!("light"));
         assert!(run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: false, keys: "nonsense".into() }).is_err());
     }

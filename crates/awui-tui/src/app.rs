@@ -8,7 +8,6 @@ use awui_view::model::{RequestKind, Step};
 use awui_view::session::{Answer, Session};
 use awui_client::{Client, SessionsOverview};
 use crate::picker::{Picker, PickerKind};
-#[cfg(test)]
 use serde_json::Value;
 use crate::config::{Draft, request_status};
 use crate::input::{Action, Focus, Status};
@@ -61,12 +60,18 @@ pub struct App {
     pub viewport: (usize, u16, u16),
     pub session: Option<Session>,
     pub git: Option<awui_view::git_words::GitStatus>,
+    /// Thoughts are shown by default; the global fold retains no local per-chat exception.
+    pub thoughts_open: bool,
+    /// The saved reading-column choice. Unknown server words keep the comfortable rendering.
+    pub chat_width: Option<awui_view::chat_width::ChatWidth>,
     pub folded: Option<Folded>,
     pub open: HashSet<String>,
     pub selected_process: usize,
     pub focus: Focus,
     pub scroll: u16,
     pub follow: bool,
+    /// The choice under the request card's arrows, reset when the request is answered.
+    pub request_selection: usize,
     pub notice: String,
     pub picker: Option<Picker>,
     pub show_help: bool,
@@ -114,8 +119,10 @@ impl App {
         if !overview.workspaces.iter().any(|workspace| workspace.id == opened.id) { overview.workspaces.push(opened); }
         // Theme failure is not a chat failure: every colour role has a default.
         let theme = Theme::from_server(client.theme().ok().as_ref());
+        let chat_width = client.settings().ok().and_then(|settings| match settings.values.chat_width { Some(awui_client::ChatWidth::Wide) => Some(awui_view::chat_width::ChatWidth::Wide), Some(awui_client::ChatWidth::Full) => Some(awui_view::chat_width::ChatWidth::Full), _ => None });
         let boot = client.bootstrap().ok();
         let mut app = Self::new(base.into(), client, overview, theme, String::new());
+        app.chat_width = chat_width;
         app.boot = boot;
         Ok(app)
     }
@@ -130,7 +137,8 @@ impl App {
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new() }
+        let chat_width = None;
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, thoughts_open: true, chat_width, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, request_selection: 0, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None, images: crate::images::Store::offline(), links: crate::links::LinkSetting::from_environment(&|name| std::env::var(name).ok()), link_cells: Vec::new() }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -149,20 +157,34 @@ impl App {
     pub fn work_items(&self) -> Vec<awui_view::turns::ChatItem> { self.session.as_ref().and_then(|session| session.value.get("items")).and_then(|items| serde_json::from_value(items.clone()).ok()).unwrap_or_default() }
     pub fn work_workspace(&self) -> Option<String> { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/id").and_then(serde_json::Value::as_str).map(str::to_string)).or_else(|| self.workspace_id.clone()) }
 
-    #[cfg(test)]
+    /// Construct a deterministic app from the same snapshot a live Session carries.
+    #[doc(hidden)]
     pub fn recorded(value: Value) -> App {
-        let app = Self::new("http://127.0.0.1:9".into(), Client::new("http://127.0.0.1:9").expect("valid test URL"), serde_json::from_value(serde_json::json!({})).expect("empty listing"), Theme::default(), String::new());
+        let mut app = Self::new("http://127.0.0.1:9".into(), Client::new("http://127.0.0.1:9").expect("valid test URL"), serde_json::from_value(serde_json::json!({})).expect("empty listing"), crate::shot::theme(false), String::new());
+        app.icons = crate::icons::Set::Unicode;
         app.apply_record(value)
     }
 
-    #[cfg(test)]
-    pub fn apply_record(mut self, value: Value) -> Self { self.folded = Some(fold(&value)); self }
-    #[cfg(test)]
+    pub(crate) fn apply_record(mut self, value: Value) -> Self { self.folded = Some(fold(&value)); self }
+    /// Point an offline Session's mutations at a local scripted transport, retaining its snapshot.
+    #[doc(hidden)]
+    pub fn set_recorded_transport(&mut self, base: &str) {
+        if let Some(session) = &self.session {
+            self.base = base.to_owned();
+            self.client = Client::new(base).map_err(|error| error.to_string()).expect("recorded client");
+            self.live.clear();
+            // A fixture override is part of subsequent sizing as well as the current session's mutations.
+            self.session = Some(Session::recorded(&self.base.clone(), &session.chat_id, session.value.clone()));
+        }
+    }
+
+    #[doc(hidden)]
     pub fn recorded_snapshot(value: Value) -> App {
         let mut app = Self::recorded(value.clone());
-        let mut session = fixture_session();
-        session.value = value;
-        app.session = Some(session);
+        let session = Session::recorded(&app.base, "recorded", value);
+        app.set_session_in_tab(session, false);
+        app.tab_id = app.tabs.tabs.get(app.tabs.active.max(0) as usize).map(|tab| tab.key.clone()).unwrap_or_default();
+        app.recompute(true);
         app
     }
 
@@ -296,6 +318,15 @@ impl App {
             Action::StepTab(step) => self.step_tab(step),
             Action::CloseTab => self.close_tab(),
             Action::MoveTab(step) => self.move_tab(step),
+            Action::ShowHistory => crate::palette::open_history(self),
+            Action::ShowFailedCall => self.show_failed_call(),
+            Action::ToggleThoughts => self.toggle_thoughts(),
+            Action::RenameDraft => {
+                if let Some(session) = &self.session { self.composer.set_text(format!("/rename {} ", session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or(""))); }
+                self.palette = None;
+            },
+            Action::ToggleIcons => self.toggle_icons(),
+            Action::CyclePermission => self.cycle_permission(),
             Action::FindOpen => crate::find::open(self),
             Action::FindNext => { let at = self.find.as_ref().map(|find| find.selected + 1).unwrap_or(0); self.select_match(at); },
             Action::FindPrevious => { let at = self.find.as_ref().map(|find| find.selected.saturating_sub(1)).unwrap_or(0); self.select_match(at); },
@@ -337,9 +368,22 @@ impl App {
             Action::Approve => self.answer(Answer::Approve),
             Action::Deny => self.answer(Answer::Deny),
             Action::Choice(index) => {
-                let choices = self.request_choices();
-                if let Some(choice) = choices.get(index.saturating_sub(1)).cloned() { self.answer(Answer::Choice(choice)); }
+                let request = self.folded.as_ref().and_then(|folded| folded.requests.first());
+                if matches!(request.map(|request| &request.kind), Some(RequestKind::Approval)) {
+                    // atui's numbered card offers approval first, denial second.
+                    match index { 1 => self.answer(Answer::Approve), 2 => self.answer(Answer::Deny), _ => {} }
+                } else if index == usize::MAX {
+                    let choices = self.request_choices();
+                    let at = self.request_selection.min(choices.len().saturating_sub(1));
+                    self.request_selection = 0;
+                    if let Some(choice) = choices.get(at).cloned() { self.answer(Answer::Choice(choice)); }
+                } else {
+                    let choices = self.request_choices();
+                    if let Some(choice) = choices.get(index.saturating_sub(1)).cloned() { self.answer(Answer::Choice(choice)); }
+                }
             }
+            Action::RequestPrevious => self.request_selection = self.request_selection.saturating_sub(1),
+            Action::RequestNext => self.request_selection = (self.request_selection + 1).min(self.request_choices().len().saturating_sub(1)),
             Action::ProcessPrevious => { self.selected_process = self.selected_process.saturating_sub(1); self.follow = true; }
             Action::ProcessNext => { self.selected_process = (self.selected_process + 1).min(self.process_ids().len().saturating_sub(1)); }
         }
@@ -380,7 +424,10 @@ impl App {
         KeyState { focus: self.focus, leader: self.leader, finding: self.find.as_ref().is_some_and(|find| find.editing), insert_mode: self.vim.style == crate::vim::KeybindStyle::Vim && self.vim.mode == crate::vim::Mode::Insert, has_chat: self.session.is_some(), draft_empty: self.draft().text.is_empty(), overlay: if self.palette.is_some() { crate::input::Overlay::Palette } else if self.picker.is_some() { crate::input::Overlay::Picker } else if self.show_help { crate::input::Overlay::Help } else { crate::input::Overlay::None },
         has_models: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/models").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
         has_permission_modes: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/permissionModes").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
-        has_effort: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/thinkingLevels").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())) }
+        has_effort: self.session.as_ref().is_some_and(|session| session.value.pointer("/config/thinkingLevels").and_then(serde_json::Value::as_array).is_some_and(|entries| !entries.is_empty())),
+        approval: self.status().approval,
+        choices: self.status().choices,
+    }
     }
 
     pub fn transcript(&self, width: usize) -> Vec<Visible> {
@@ -499,9 +546,9 @@ impl App {
         }
     }
 
-    pub(crate) fn set_session(&mut self, session: Session) { self.set_session_in_tab(session, false); }
+    pub fn set_session(&mut self, session: Session) { self.set_session_in_tab(session, false); }
 
-    pub(crate) fn set_session_in_tab(&mut self, session: Session, new_tab: bool) {
+    pub fn set_session_in_tab(&mut self, session: Session, new_tab: bool) {
         if new_tab { self.stash_tab(); }
         self.images.request(&self.client, &crate::images::references(&session.value));
         let snapshot = crate::tabs::snapshot(&session);
@@ -532,14 +579,18 @@ impl App {
         self.palette = None;
         self.leader = false;
         self.vim.pending.clear();
+        let session_client = self.session.as_ref().map(|session| session.base.clone());
         let chat_id = self.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
-        crate::assist::commands(&mut self.composer, &self.client, &chat_id);
+        if let Some(base) = session_client {
+            let client = Client::new(&base).map_err(|error| error.to_string()).expect("session transport");
+            crate::assist::commands(&mut self.composer, &client, &chat_id);
+        }
         self.focus = Focus::Composer;
         self.selected_process = 0;
         self.notice.clear();
     }
 
-    fn stash_tab(&mut self) {
+    pub fn stash_tab(&mut self) {
         if self.tab_id.is_empty() { return; }
         let Some(session) = self.session.take() else { return };
         self.live.insert(self.tab_id.clone(), TabLive { session, open: std::mem::take(&mut self.open), composer: std::mem::take(&mut self.composer), scroll: self.scroll, follow: self.follow, find: self.find.take() });
@@ -591,6 +642,68 @@ impl App {
         match result { Ok(session) => self.set_session_in_tab(session, new_tab), Err(error) => { if self.session.is_none() { self.restore_tab(); } self.notice = format!("Could not open the chat: {error}"); } }
     }
 
+    pub fn cycle_permission(&mut self) {
+        let Some(config) = self.chat_config() else { self.focus = Focus::Composer; return };
+        let modes = config.permission_modes.iter().filter(|mode| mode.caution != Some(true) || config.permission_mode.as_deref() == Some(mode.id.as_str())).collect::<Vec<_>>();
+        if modes.len() < 2 { self.focus = Focus::Composer; return; }
+        let current = config.permission_mode.as_deref().unwrap_or_default();
+        let at = modes.iter().position(|mode| mode.id == current).unwrap_or(0);
+        let Some(mode) = modes.get((at + 1) % modes.len()) else { return };
+        self.patch_choice(serde_json::json!({"permissionMode":mode.id}), &format!("Permission mode: {}", mode.label));
+        self.notice = format!("Permission mode: {}", mode.label);
+    }
+
+    pub fn cycle_width(&mut self) {
+        let next = awui_view::chat_width::next_chat_width(self.chat_width);
+        self.palette = None;
+        match self.client.save_settings(&serde_json::json!({"chatWidth":awui_view::chat_width::chat_width_label(Some(next)).to_ascii_lowercase()})) {
+            Ok(_) => { self.chat_width = Some(next); self.notice = format!("Chat width: {}", awui_view::chat_width::chat_width_label(Some(next))); },
+            Err(error) => self.notice = format!("Could not change chat width: {error}"),
+        }
+    }
+
+    pub fn set_width(&mut self, width: awui_view::chat_width::ChatWidth) {
+        self.palette = None;
+        match self.client.save_settings(&serde_json::json!({"chatWidth":awui_view::chat_width::chat_width_label(Some(width)).to_ascii_lowercase()})) {
+            Ok(_) => { self.chat_width = Some(width); self.notice = format!("Chat width: {}", awui_view::chat_width::chat_width_label(Some(width))); },
+            Err(error) => self.notice = format!("Could not change chat width: {error}"),
+        }
+    }
+
+    pub fn toggle_icons(&mut self) {
+        self.icons = if self.icons == crate::icons::Set::Unicode { crate::icons::Set::Nerd } else { crate::icons::Set::Unicode };
+        self.palette = None;
+        self.notice = if self.icons == crate::icons::Set::Nerd { "Icons: Nerd Font" } else { "Icons: Unicode" }.into();
+    }
+
+    pub fn rename_draft(&mut self) {
+        if let Some(session) = &self.session { self.composer.set_text(format!("/rename {} ", session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or(""))); }
+        self.palette = None;
+        self.focus = Focus::Composer;
+        self.recompute(true);
+    }
+
+    pub fn toggle_thoughts(&mut self) {
+        self.thoughts_open = !self.thoughts_open;
+        let ids: Vec<String> = self.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).filter_map(|turn| turn.process.as_ref()).flat_map(|process| process.steps.iter()).filter_map(|step| match step { Step::Thought { id, .. } => Some(id.clone()), _ => None }).collect();
+        if self.thoughts_open { self.open.extend(ids); } else { for id in ids { self.open.remove(&id); } }
+        self.palette = None;
+        self.notice = if self.thoughts_open { "Reasoning shown".into() } else { "Reasoning folded · C-t to show".into() };
+    }
+
+    /// The composer command owns its draft; sending only happens on the next Enter.
+    #[doc(hidden)]
+    pub fn apply_composer_action_for_test(&mut self, action: crate::composer::EditAction) { self.edit(action); }
+
+    pub fn show_failed_call(&mut self) {
+        self.palette = None;
+        let Some((head, failed)) = self.folded.as_ref().into_iter().flat_map(|folded| &folded.turns).filter_map(|turn| turn.process.as_ref()).rev().find_map(|process| process.steps.iter().rev().find_map(|step| match step { Step::Tool(call) if call.status == awui_view::model::Status::Failed => Some((process.id.clone(), call.id.clone())), _ => None })) else { self.notice = "No call has failed in this chat".into(); return };
+        self.open.insert(head);
+        self.focus = Focus::Processes;
+        self.selected_process = self.process_ids().iter().position(|id| id == &failed).unwrap_or(0);
+        self.follow = true;
+    }
+
     pub fn toggle_work(&mut self) {
         let ids = self.process_heads();
         if self.work_expanded { self.open.clear(); self.work_expanded = false; self.focus = Focus::Composer; }
@@ -616,7 +729,15 @@ impl App {
         if self.session.is_none() { self.stash_tab(); self.new_chat(); }
         let Some(session) = &self.session else { return };
         if self.draft().text.trim().is_empty() { self.notice = "Type a prompt first.".into(); return; }
+        if self.composer.slash_menu(false).is_some_and(|commands| !commands.is_empty()) && !self.draft().text.contains(char::is_whitespace) {
+            self.edit(crate::composer::EditAction::Complete(false));
+            return;
+        }
         let text = std::mem::take(&mut self.composer.draft.text);
+        if let Some(title) = text.trim().strip_prefix("/rename ") {
+            match session.rename(title.trim()) { Ok(_) => { self.composer.clear(); self.notice = "Chat renamed".into(); }, Err(error) => { self.composer.set_text(text); self.notice = format!("Could not rename: {error}"); } }
+            return;
+        }
         match session.send(&text) {
             Ok(()) => { self.composer.clear(); self.notice.clear(); },
             Err(error) => { self.composer.draft.cursor = text.len(); self.composer.draft.text = text; self.notice = format!("Could not send: {error}"); },
@@ -716,10 +837,10 @@ impl App {
 pub fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64 }
 
 
-#[cfg(test)]
+#[doc(hidden)]
 pub fn fixture_session() -> Session { fixture_session_id("recorded") }
 
-#[cfg(test)]
+#[doc(hidden)]
 pub fn fixture_session_id(id: &str) -> Session {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("test listener");

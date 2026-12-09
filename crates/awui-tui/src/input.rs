@@ -15,11 +15,12 @@ pub enum Action {
     None, Quit, New, Open(usize), Previous(usize), Next(usize), FocusNext, FocusBack,
     LeaderStart, Leader(char), OpenPalette, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     SidebarOpenTab,
+    ShowHistory, ShowFailedCall, ToggleThoughts, RenameDraft, ToggleIcons, CyclePermission,
     FindOpen, FindNext, FindPrevious, StepMatch(i32), FindChar(char), FindBackspace, FindPaste(String), FindLand,
     PaletteInsert(char), PaletteBackspace, PalettePaste(String), ToggleWork,
     Pane(crate::app::PaneKey),
     Enter, Space, Character(char), Backspace, Delete, Left, Right, Home, Paste(String),
-    Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), ProcessPrevious, ProcessNext,
+    Scroll(i32), Bottom, Stop, Approve, Deny, Choice(usize), RequestPrevious, RequestNext, ProcessPrevious, ProcessNext,
     OpenPicker(crate::picker::PickerKind), PickerPrevious, PickerNext, PickerAccept, CloseOverlay, Help, HelpScroll(i32),
     Composer(crate::composer::EditAction),
 }
@@ -39,7 +40,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("e", Action::OpenPicker(crate::picker::PickerKind::Effort), "Effort picker (when levels exist)"),
         ("?", Action::Help, "Open help"),
         ("tab", Action::FocusNext, "Next pane"),
-        ("backtab", Action::FocusBack, "Composer"),
+        ("backtab", Action::CyclePermission, "Cycle permission mode; Shift+Tab elsewhere returns to composer"),
         ("up", Action::Previous(0), "Previous session / scroll up"),
         ("down", Action::Next(0), "Next session / scroll down"),
         ("enter", Action::Enter, "Open session / send prompt; apply a picker option"),
@@ -52,7 +53,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("pageup", Action::Scroll(-10), "Scroll up a page"),
         ("pagedown", Action::Scroll(10), "Scroll down a page"),
         ("y", Action::Approve, "Approve a request"),
-        ("N", Action::Deny, "Approve / deny a request"),
+        ("N", Action::Deny, "Deny a request"),
         ("1–9", Action::Choice(1), "Answer a numbered question"),
         ("left", Action::Left, "← / move draft left / previous pane"),
         ("right", Action::Right, "→ / move draft right / next pane"),
@@ -61,6 +62,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("escape", Action::Stop, "Close overlay / stop a run / next pane"),
         ("ctrl+c", Action::Stop, "Stop a run; otherwise quit"),
         ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
+        ("ctrl+r", Action::ShowHistory, "Search all sessions"),
+        ("ctrl+t / C-x o", Action::ToggleThoughts, "Show or fold all reasoning"),
+        ("alt+h", Action::Leader('h'), "Harness"),
+        ("alt+m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model"),
+        ("alt+t", Action::OpenPicker(crate::picker::PickerKind::Effort), "Thinking"),
     ].into_iter().map(|(key, action, help)| KeyBinding { key, help, action }).collect::<Vec<_>>();
     rows.extend(crate::palette::leader_bindings());
     rows.extend([
@@ -107,6 +113,9 @@ pub struct KeyState {
     pub has_models: bool,
     pub has_permission_modes: bool,
     pub has_effort: bool,
+    /// The pending request's shape; numeric approvals count their options without becoming question choices.
+    pub approval: bool,
+    pub choices: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,7 +127,7 @@ pub struct KeyDecision {
 /// Apply deterministic local effects as well as translating a key. App confirms
 /// new-chat readiness before this trusts the returned focus.
 pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working: bool) -> KeyDecision {
-    let status = Status { working, approval: false, choices: 0 };
+    let status = Status { working, approval: state.approval, choices: state.choices };
     if state.finding {
         let action = match (name, ch) {
             ("escape", _) => Action::CloseOverlay, ("enter", _) => Action::FindLand,
@@ -135,7 +144,26 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     }
     if name == "ctrl+x" && state.overlay == Overlay::None { return KeyDecision { action: Action::LeaderStart, focus: state.focus }; }
     if (name == "ctrl+k" || name == "ctrl+p") && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::OpenPalette, focus: state.focus }; }
+    if name == "ctrl+r" && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::ShowHistory, focus: state.focus }; }
+    if name == "ctrl+t" && state.overlay == Overlay::None { return KeyDecision { action: Action::ToggleThoughts, focus: state.focus }; }
+    if state.overlay == Overlay::None {
+        match name { "alt+h" => return KeyDecision { action: Action::Leader('h'), focus: state.focus }, "alt+m" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Model), focus: state.focus }, "alt+t" => return KeyDecision { action: Action::OpenPicker(crate::picker::PickerKind::Effort), focus: state.focus }, _ => {} }
+    }
     if name == "ctrl+s" && matches!(state.overlay, Overlay::None | Overlay::Palette) { return KeyDecision { action: Action::FindOpen, focus: state.focus }; }
+    if state.overlay == Overlay::None && state.focus == Focus::Composer && state.choices >= 2 {
+        match name {
+            "enter" => return KeyDecision { action: Action::Choice(usize::MAX), focus: state.focus },
+            "up" => return KeyDecision { action: Action::RequestPrevious, focus: state.focus },
+            "down" => return KeyDecision { action: Action::RequestNext, focus: state.focus },
+            _ => {}
+        }
+        if let Some(digit) = ch.and_then(|ch| ch.to_digit(10)).filter(|digit| (1..=9).contains(digit)) {
+            return KeyDecision { action: Action::Choice(digit as usize), focus: state.focus };
+        }
+    }
+    if state.overlay == Overlay::None && state.focus == Focus::Composer && state.approval {
+        match name { "escape" => return KeyDecision { action: Action::Deny, focus: state.focus }, _ if ch == Some('y') || ch == Some('Y') => return KeyDecision { action: Action::Approve, focus: state.focus }, _ if ch == Some('n') || ch == Some('N') => return KeyDecision { action: Action::Deny, focus: state.focus }, "1" => return KeyDecision { action: Action::Approve, focus: state.focus }, "2" => return KeyDecision { action: Action::Deny, focus: state.focus }, _ => {} }
+    }
     if state.overlay != Overlay::None {
         if name == "alt+n" { return KeyDecision { action: Action::StepMatch(1), focus: state.focus }; }
         if name == "alt+p" { return KeyDecision { action: Action::StepMatch(-1), focus: state.focus }; }
@@ -193,7 +221,7 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     if !state.insert_mode && name == "n" && ch == Some('n') && state.draft_empty {
         return KeyDecision { action: Action::New, focus: state.focus };
     }
-    let action = key(name, ch, ctrl, state.focus, &status);
+    let action = key(name, ch, ctrl, state.focus, &Status { working: working && !state.approval && state.choices == 0, ..status });
     let focus = match action {
         Action::FocusNext if state.has_chat => match state.focus {
             Focus::Composer => Focus::Sessions,
@@ -210,15 +238,16 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
 pub fn key(name: &str, ch: Option<char>, ctrl: bool, focus: Focus, status: &Status) -> Action {
     match (name, ctrl) {
         ("ctrl+c", true) => return if status.working { Action::Stop } else { Action::Quit },
+        ("escape", false) if status.approval && !status.working && focus == Focus::Composer => return Action::Deny,
         ("escape", false) => return match focus { Focus::Sessions | Focus::Processes => Action::FocusNext, _ if status.working => Action::Stop, _ => Action::None },
-        ("enter", _) if status.choices >= 2 && focus != Focus::Sessions => return Action::Choice(0),
+        ("enter", _) if status.choices >= 2 && focus != Focus::Sessions => return Action::Choice(usize::MAX),
         ("space", _) if focus == Focus::Composer && !status.approval => return Action::Character(' '),
         ("tab", _) | ("backtab", _) | ("pageup", _) | ("pagedown", _) | ("home", _) | ("end", _) | ("enter", _) | ("backspace", _) | ("delete", _) => return if name == "end" { action_for("end / G").unwrap_or(Action::None) } else { action_for(name).unwrap_or(Action::None) },
         ("space", _) => return action_for("space").unwrap_or(Action::None),
         ("end / G", _) => return action_for("end / G").unwrap_or(Action::None),
         ("alt+k", _) => return Action::OpenPalette,
-        ("up", _) => return match focus { Focus::Composer => Action::Scroll(-1), Focus::Processes => action_for("k").unwrap_or(Action::None), _ => action_for("up").unwrap_or(Action::None) },
-        ("down", _) => return match focus { Focus::Composer => Action::Scroll(1), Focus::Processes => action_for("j").unwrap_or(Action::None), _ => action_for("down").unwrap_or(Action::None) },
+        ("up", _) => return match focus { Focus::Composer if status.choices >= 2 => Action::RequestPrevious, Focus::Composer => Action::Scroll(-1), Focus::Processes => action_for("k").unwrap_or(Action::None), _ => action_for("up").unwrap_or(Action::None) },
+        ("down", _) => return match focus { Focus::Composer if status.choices >= 2 => Action::RequestNext, Focus::Composer => Action::Scroll(1), Focus::Processes => action_for("j").unwrap_or(Action::None), _ => action_for("down").unwrap_or(Action::None) },
         ("left", _) => return if focus == Focus::Sessions { Action::Left } else { action_for("left").unwrap_or(Action::None) },
         ("right", _) => return if focus == Focus::Sessions { Action::FocusNext } else { action_for("right").unwrap_or(Action::None) },
         _ => {}

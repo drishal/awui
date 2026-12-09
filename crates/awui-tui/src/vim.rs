@@ -37,7 +37,7 @@ impl Vim {
 
 /// Parse the thin CLI's style option, falling back to atui's own environment names.
 pub fn flag(name: &str) -> Option<KeybindStyle> {
-    (name == "--vim" || name == "--no-vim").then_some(if name == "--vim" { KeybindStyle::Vim } else { KeybindStyle::Emacs })
+    (name == "--vim" || name == "--no-vim" || name == "--keybinds" || name.starts_with("--keybinds=")).then_some(if name == "--no-vim" || name == "--keybinds=emacs" { KeybindStyle::Emacs } else { KeybindStyle::Vim })
 }
 
 pub fn environment(value: Option<&str>, old: Option<&str>) -> KeybindStyle {
@@ -87,14 +87,14 @@ pub fn event_key(event: &crossterm::event::KeyEvent) -> VimKey {
         } else {
             match event.code {
                 KeyCode::Char(' ') => " ".into(), KeyCode::Char(character) => character.to_string(), KeyCode::Enter => "enter".into(),
-                KeyCode::Esc => "escape".into(), KeyCode::Tab | KeyCode::BackTab => "tab".into(), KeyCode::Up => "up".into(),
+                KeyCode::Esc => "escape".into(), KeyCode::Tab => "tab".into(), KeyCode::BackTab => "backtab".into(), KeyCode::Up => "up".into(),
                 KeyCode::Down => "down".into(), KeyCode::Left => "left".into(), KeyCode::Right => "right".into(), KeyCode::Home => "home".into(),
                 KeyCode::End => "end".into(), KeyCode::Backspace => "backspace".into(), KeyCode::Delete => "delete".into(),
                 KeyCode::PageUp => "pageup".into(), KeyCode::PageDown => "pagedown".into(), _ => String::new(),
             }
         },
         sequence: match event.code { KeyCode::Char(character) => character.to_string(), KeyCode::Enter => "return".into(), KeyCode::Tab | KeyCode::BackTab => "\t".into(), KeyCode::Up => "up".into(), KeyCode::Down => "down".into(), KeyCode::Esc => "escape".into(), _ => String::new() },
-        ctrl: control, shift: event.modifiers.contains(KeyModifiers::SHIFT), meta: event.modifiers.contains(KeyModifiers::ALT),
+        ctrl: control, shift: event.modifiers.contains(KeyModifiers::SHIFT) || event.code == KeyCode::BackTab, meta: event.modifiers.contains(KeyModifiers::ALT),
     }
 }
 

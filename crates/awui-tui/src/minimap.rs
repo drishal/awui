@@ -85,7 +85,7 @@ pub fn jump(app: &mut crate::app::App, area: ratatui::layout::Rect, row: u16) {
 mod geometry_tests {
     #[test]
     fn gutter_hit_and_jump_share_the_borderless_content_rectangle() {
-        let area = crate::view::areas_for(160, 48, true, true, 0).content();
+        let area = crate::view::areas_for(160, 48, true, true, 0).content(awui_view::chat_width::ChatWidth::Comfortable);
         assert!(crate::minimap::hit(area, area.right() - 1, area.y));
         assert!(!crate::minimap::hit(area, area.right() - 2, area.y));
         assert!(!crate::minimap::hit(area, area.right() - 1, area.y - 1));

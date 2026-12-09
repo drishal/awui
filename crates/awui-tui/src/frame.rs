@@ -10,13 +10,18 @@ pub const CONTENT_WIDTH: u16 = 100;
 /// A full-area chat and an inset sidebar are independent below 100 columns.
 pub fn sidebar(screen: Rect, visible: bool) -> Rect {
     if !visible { return Rect::new(screen.x, screen.y, 0, screen.height); }
-    if screen.width < CONTENT_WIDTH { Rect::new(screen.x, screen.y, 30.min(screen.width), screen.height) }
+    if screen.width < 110 { Rect::new(screen.x, screen.y, 30.min(screen.width), screen.height) }
     else { Rect::new(screen.x, screen.y, screen.width.clamp(28, 32), screen.height) }
 }
 
 pub fn content(area: Rect) -> Rect {
-    let width = area.width.min(CONTENT_WIDTH);
-    Rect::new(area.x + (area.width - width) / 2, area.y, width, area.height)
+    content_wide(area, awui_view::chat_width::ChatWidth::Comfortable)
+}
+
+/// Comfortable, wide, and full share a single `App`-owned width choice.
+pub fn content_wide(area: Rect, choice: awui_view::chat_width::ChatWidth) -> Rect {
+    let width = awui_view::chat_width::atui_column(Some(choice), area.width.into()).round().clamp(1.0, area.width.into()) as u16;
+    Rect::new(area.x + area.width.saturating_sub(width) / 2, area.y, width, area.height)
 }
 
 /// Cards have exact terminal corners, not an approximation with square-glyph substitutions.
@@ -53,7 +58,7 @@ mod tests {
         assert_eq!(sidebar(screen, true).width, 30);
         assert_eq!(content(screen).width, 90);
         assert_eq!(sidebar(Rect::new(0, 0, 160, 48), true).width, 32);
-        assert_eq!(content(Rect::new(32, 3, 128, 32)), Rect::new(46, 3, 100, 32));
+        assert_eq!(content(Rect::new(32, 3, 128, 32)), Rect::new(44, 3, 104, 32));
     }
 
     #[test]
@@ -76,12 +81,12 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 48)).expect("terminal");
         terminal.draw(|frame| crate::view::draw(frame, &mut app)).expect("frame");
         let areas = crate::view::areas_for(160, 48, true, true, 0);
-        assert_eq!(areas.content(), Rect::new(46, 3, 100, 41));
+        assert_eq!(areas.content(awui_view::chat_width::ChatWidth::Comfortable), Rect::new(44, 3, 104, 41));
         assert!(!areas.sidebar_overlay(160));
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer.cell((159, 30)).expect("page").style().bg, app.theme.background);
-        assert_eq!(buffer.cell((46, 47)).expect("composer corner").symbol(), "╰");
-        assert_eq!(buffer.cell((145, 47)).expect("composer corner").symbol(), "╯");
+        assert_eq!(buffer.cell((44, 47)).expect("composer corner").symbol(), "╰");
+        assert_eq!(buffer.cell((147, 47)).expect("composer corner").symbol(), "╯");
         assert_eq!(buffer.cell((46, 44)).expect("composer face").style().bg, app.theme.surface);
         assert!(areas.sidebar_overlay(90));
         assert_eq!(crate::view::areas_for(90, 40, true, true, 0).chat.x, 0);

@@ -1,7 +1,7 @@
 //! A folded chat as visible rows. `awui-view` owns the transcript semantics; this
 //! module only chooses labels, widths, glyphs and the process ids a key can toggle.
 use std::collections::HashSet;
-use awui_view::model::{Kind, Plan, Request, RequestKind, Step, ToolCall, Turn};
+use awui_view::model::{Kind, Plan, Request, RequestKind, Turn};
 use crate::text::{Cell, bold, span, wrap};
 use crate::theme::Role;
 

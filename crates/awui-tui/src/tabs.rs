@@ -25,7 +25,7 @@ use ratatui::layout::Rect;
 fn close_mark(app: &crate::app::App) -> char { crate::icons::CLOSE.of(app.icons) }
 pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::layout::Rect) {
     crate::header::fill(frame, area, app.theme.background);
-    if area.x > 0 && frame.area().width < crate::frame::CONTENT_WIDTH {
+    if area.x > 0 && frame.area().width < 110 {
         if let Some(tab) = app.tabs.tabs.get(app.tabs.active.max(0) as usize) {
             let title = format!("‹ {} ›", if tab.title.is_empty() { "New chat" } else { &tab.title });
             frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&title, area.width.saturating_sub(2) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Accent, false)), Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1));

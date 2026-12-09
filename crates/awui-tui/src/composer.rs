@@ -20,9 +20,15 @@ pub enum EditAction { History(bool), Newline, Indent(bool), Move(i32), Complete(
 /// Which composer key owns this press; the special entries here also appear in `input::bindings` for help.
 pub fn edit_action(app: &App, key: &VimKey) -> Option<Action> {
     if key.meta || key.ctrl && !matches!(key.name.as_str(), "j" | "ctrl+j") { return None; }
+    if app.folded.as_ref().is_some_and(|folded| !folded.requests.is_empty()) {
+        return match key.name.as_str() { "y" | "Y" => Some(Action::Approve), "n" | "N" => Some(Action::Deny), "1" => Some(Action::Approve), "2" => Some(Action::Deny), _ => None };
+    }
     let file = !app.composer.file_menu().is_empty();
     let slash = app.composer.slash_menu(false).is_some_and(|menu| !menu.is_empty());
-    let action = if matches!(key.name.as_str(), "up" | "down") && !key.shift {
+    let outdent = key.shift || key.name == "backtab";
+    let action = if matches!(key.name.as_str(), "backtab" | "tab") && outdent && app.focus == crate::input::Focus::Composer && app.chat_config().is_some_and(|config| config.permission_modes.len() > 1) {
+        Action::CyclePermission
+    } else if matches!(key.name.as_str(), "up" | "down") && !key.shift {
         if file || slash { Action::Composer(EditAction::Move(if key.name == "up" { -1 } else { 1 })) }
         else { Action::Composer(EditAction::History(key.name == "up")) }
     } else if key.name == "escape" && !key.ctrl {
@@ -33,9 +39,9 @@ pub fn edit_action(app: &App, key: &VimKey) -> Option<Action> {
         Action::Composer(EditAction::Complete(false))
     } else if key.name == "tab" && !key.shift && (file || slash) {
         Action::Composer(EditAction::Complete(true))
-    } else if key.name == "tab" {
+    } else if key.name == "tab" || outdent {
         let caret = app.composer.caret();
-        list_continue::indent_list(&app.composer.draft.text, caret, caret, key.shift).map(|_| Action::Composer(EditAction::Indent(key.shift)))?
+        list_continue::indent_list(&app.composer.draft.text, caret, caret, outdent).map(|_| Action::Composer(EditAction::Indent(outdent)))?
     } else { return None };
     Some(action)
 }
