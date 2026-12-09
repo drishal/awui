@@ -373,7 +373,7 @@ fn sentence_of(item: &ToolItem, workspace: &str, script: bool) -> ToolSentence {
     if named.eq_ignore_ascii_case("delegate_task") || named.eq_ignore_ascii_case("delegatetask") {
         if let Some(goal) = delegation_goal(&args) { return make("delegate_goal", &command_line(&goal, Some(50.0)), false, None, Vec::new(), item, &parsed); }
     }
-    if let Some(subagents) = item.extra.get("subagents") {
+    if let Some(subagents) = item.extra.get("subagents").filter(|value| !value.is_null()) {
         let runs = subagents.get("runs").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let names = runs.iter().filter_map(|run| run.get("agent").and_then(Value::as_str)).filter(|agent| !agent.is_empty()).fold(Vec::<String>::new(), |mut names, agent| { if !names.iter().any(|name| name == agent) && names.len() < 3 { names.push(agent.into()); } names });
         let counts = ["done", "failed", "running"].into_iter().filter_map(|status| {
@@ -554,6 +554,8 @@ mod tests {
             {"id":"1","agent":"scout","task":"a","status":"done"}, {"id":"2","agent":"worker","task":"b","status":"running"}
         ]}))]), ..tool("subagent", "agent") };
         assert_eq!(tool_sentence(&agents, WS).text, "Ran 2 agents: scout, worker");
+        let null_agents = ToolItem { extra: Map::from_iter([("subagents".into(), serde_json::Value::Null)]), paths: vec!["src/app.ts".into()], ..tool("read", "read") };
+        assert_eq!(tool_sentence(&null_agents, WS).text, "Read src/app.ts");
         assert_eq!(tool_sentence(&agents, WS).facts, ["1 done", "1 running"]);
         let mut plan = tool("TodoWrite", "other");
         plan.args = json!({"todos":[{"content":"a","status":"completed"},{"content":"b","status":"pending"}]}).to_string();
