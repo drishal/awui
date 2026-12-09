@@ -44,7 +44,7 @@ pub fn theme(light: bool) -> Theme {
     } else {
         &[("--bg", "#0e1014"), ("--surface", "#171a20"), ("--text", "#f5f6f7"), ("--muted", "#979da6"), ("--accent", "#7aaaff"), ("--ok", "#4ed17e"), ("--danger", "#f87171"), ("--warn", "#f7ad31"), ("--thinking", "#b69cff"), ("--link", "#8ab6ff"), ("--orange", "#fb923c"), ("--rare", "#d29922")]
     };
-    Theme::from_server(Some(&ServerTheme { source: "built-in".into(), polarity: Some(if light { "light" } else { "dark" }.into()), vars: values.iter().map(|(key, value)| ((*key).into(), (*value).into())).collect(), ..Default::default() }))
+    Theme::from_server_at(Some(&ServerTheme { source: "built-in".into(), polarity: Some(if light { "light" } else { "dark" }.into()), vars: values.iter().map(|(key, value)| ((*key).into(), (*value).into())).collect(), ..Default::default() }), crate::theme::Depth::Truecolor)
 }
 
 /// Build an actual App whose recorded transport is deliberately unreachable.
