@@ -50,12 +50,12 @@ fn session_result(s: &State, index: usize) -> El {
     let t = &s.theme;
     let Some(session) = s.nav.results.get(index) else { return el() };
     let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| session.workspace_id.clone());
-    let mut body = col().grow(1.0).min_w(0.0).px(12.0).gap(3.0).child(text(session.title.clone()).font(theme::row_title()).color(t.text).truncate()).child(text(format!("{} · {}", project, crate::inbox::harness_name(&session.harness_id))).font(theme::label()).color(t.muted).truncate());
+    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(text(session.title.clone()).font(theme::row_title()).color(t.text).truncate()).child(text(format!("{} · {}", project, crate::inbox::harness_name(&session.harness_id))).font(theme::label()).color(t.muted).truncate());
     for hit in s.nav.hits.get(index).into_iter().flatten().filter(|hit| hit.kind != "title") {
         body = body.child(row().w_full().gap(6.0).child(text(match hit.kind.as_str() { "answer" => "Reply", "prompt" => "You", "tool" => "Tool", _ => "Hit" }).font(theme::label()).color(t.accent)).child(text(hit.snippet.clone()).font(theme::small()).color(t.text_2).truncate()));
     }
     let chosen = index == s.nav.selected;
-    row().key(format!("browse-result-{index}")).w_full().min_h(54.0).radius(10.0).gap(8.0).center_y().fill(if chosen { t.active() } else { t.card() }).hover(t.hover()).role("option").label(format!("{}, {}, {}", session.title, project, crate::inbox::harness_name(&session.harness_id))).focusable(false).a11y_selected(chosen).on_press(move |s: &mut State| { s.nav.selected = index; session_nav::select(s, false); })
+    row().key(format!("browse-result-{index}")).w_full().min_h(54.0).radius(10.0).px(12.0).py(6.0).gap(10.0).center_y().fill(if chosen { t.active() } else { t.card() }).hover(t.hover()).role("option").label(format!("{}, {}, {}", session.title, project, crate::inbox::harness_name(&session.harness_id))).focusable(false).a11y_selected(chosen).on_press(move |s: &mut State| { s.nav.selected = index; session_nav::select(s, false); })
         .child(icon("search-mark", icons::CHAT, 18.0, t.muted)).child(body)
 }
 
@@ -67,7 +67,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .on_key(|s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| session_nav::key(s, key, tx))
         .on_submit(|s: &mut State, _tx: &mut rune::Tx| session_nav::select(s, false)).build(&s.kit).key("browse-input");
     let status = if let Some(error) = &s.nav.error { error.clone() } else if s.nav.mode == session_nav::SearchMode::Messages && s.nav.text.text.trim().chars().count() < 2 { "Type two characters or more to search what was said in every session.".into() } else if s.nav.busy || s.nav.answered_seq != s.nav.sent_seq { "Searching…".into() } else if s.nav.results.is_empty() { "No title, message, project, or harness matches".into() } else if s.nav.unavailable > 0 { format!("{} sessions · {} transcripts could not be read", s.nav.results.len(), s.nav.unavailable) } else { format!("{} sessions, newest first", s.nav.results.len()) };
-    let mut body = col().key("browse-body").w_full().gap(8.0).child(fields).child(row().gap(6.0)
+    let mut body = col().key("browse-body").w_full().px(20.0).py(12.0).gap(8.0).child(fields).child(row().gap(6.0)
         .child(chip("browse-titles".into(), "Titles".into(), s.nav.mode == session_nav::SearchMode::Titles, t, |s| { s.nav.mode = session_nav::SearchMode::Titles; s.nav.text.focused = true; session_nav::edit(s); }))
         .child(chip("browse-messages".into(), "Messages".into(), s.nav.mode == session_nav::SearchMode::Messages, t, |s| { s.nav.mode = session_nav::SearchMode::Messages; s.nav.text.focused = true; session_nav::edit(s); })))
         .child(text(status).font(theme::small()).color(if s.nav.error.is_some() { t.danger } else { t.muted }).wrap())
@@ -137,9 +137,9 @@ pub fn bulk_bar(s: &State) -> Option<El> {
     if !s.nav.selecting { return None; }
     let t = &s.theme;
     let count = s.nav.selection.len();
-    Some(row().key("session-bulk-bar").w_full().h(44.0).px(12.0).gap(6.0).center_y().role("toolbar").label(format!("{count} sessions selected")).fill(t.surface_2).child(text(format!("{count} selected")).font(theme::small()).color(t.text))
+    Some(row().key("session-bulk-bar").w_full().h(44.0).px(12.0).gap(4.0).center_y().role("toolbar").label(format!("{count} sessions selected")).fill(t.surface_2).child(text(format!("{count} selected")).font(theme::label()).color(t.text))
         .child(el().grow(1.0))
-        .child(Button::new("Mark read").control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| session_nav::bulk_mark_read(s)).build(&s.kit).key("bulk-read"))
+        .child(Button::new("Read").control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| session_nav::bulk_mark_read(s)).build(&s.kit).key("bulk-read"))
         .child(Button::new("Snooze").control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| session_nav::mark_selected(s, "snooze")).build(&s.kit).key("bulk-snooze"))
         .child(Button::new("Archive").control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| session_nav::mark_selected(s, "archive")).build(&s.kit).key("bulk-archive")))
 }

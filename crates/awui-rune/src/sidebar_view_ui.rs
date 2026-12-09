@@ -71,7 +71,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
             } else { s.open_row(index); }
         })
         .child(col().grow(1.0).min_w(0.0).gap(3.0).justify_center()
-            .child(row().gap(6.0).center_y().child(selection_checkbox(s, index)).child(text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate()))
+            .child({ let title = text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate(); if s.nav.selecting { row().gap(6.0).center_y().child(selection_checkbox(s, index)).child(title) } else { row().center_y().child(title) } })
             .child(row().w_full().gap(6.0).center_y().child(badge(t, &r.subtitle)).child(text(r.subtitle.as_str()).font(theme::label()).color(t.muted).truncate().grow(1.0)).child(end)));
     if !s.nav.selecting {
         line = line.child(el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).role("button").label("Session actions").focusable(true).radius(8.0).hover(t.active()).motion(theme::SPRING).center()
