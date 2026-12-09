@@ -63,7 +63,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         ("ctrl+c", Action::Stop, "Stop a run; otherwise quit"),
         ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
         ("ctrl+r", Action::ShowHistory, "Search all sessions"),
-        ("ctrl+t / C-x o", Action::ToggleThoughts, "Show or fold all reasoning"),
+        ("ctrl+t / ctrl+x o", Action::ToggleThoughts, "Show or fold all reasoning"),
+        ("ctrl+x v / SPC v", Action::Composer(crate::composer::EditAction::ToggleStyle), "Toggle Emacs / vim mode (NORMAL, INSERT, counts, gg/G, turns, jumplist)"),
         ("alt+h", Action::Leader('h'), "Harness"),
         ("alt+m", Action::OpenPicker(crate::picker::PickerKind::Model), "Model"),
         ("alt+t", Action::OpenPicker(crate::picker::PickerKind::Effort), "Thinking"),
@@ -206,7 +207,7 @@ pub fn decide(state: KeyState, name: &str, ch: Option<char>, ctrl: bool, working
     if state.insert_mode && state.focus == Focus::Composer && !ctrl && matches!(ch, Some('?' | 'G')) {
         return KeyDecision { action: Action::Character(ch.expect("matched printable")), focus: state.focus };
     }
-    if ch == Some('?') && !ctrl && !state.insert_mode { return KeyDecision { action: action_for("?").unwrap_or(Action::None), focus: state.focus }; }
+    if ch == Some('?') && !ctrl && !state.insert_mode { return KeyDecision { action: if state.insert_mode { Action::Help } else { action_for("?").unwrap_or(Action::None) }, focus: state.focus }; }
     if ch == Some('G') && !ctrl && !state.insert_mode { return KeyDecision { action: action_for("end / G").unwrap_or(Action::None), focus: state.focus }; }
     if !state.insert_mode && state.focus != Focus::Sessions {
         match ch {
