@@ -518,6 +518,12 @@ impl Client {
         self.discard(self.execute(api::endpoints::compact(chat_id, instructions)?, None))
     }
 
+    /// Appoint the server to send "continue" at `at` (epoch ms), or cancel with `None`; returns the time it accepted.
+    pub fn continue_at(&self, chat_id: &str, at: Option<i64>) -> Result<Option<i64>, ClientError> {
+        let result: Value = self.decode(self.execute(api::endpoints::continue_at(chat_id, at)?, None))?;
+        Ok(result.get("continueAt").and_then(Value::as_i64))
+    }
+
     /// Close a live chat without altering its harness session record.
     pub fn close(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::close(chat_id)?, None))

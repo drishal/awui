@@ -47,6 +47,9 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
         dock = dock.child(ui::approvals_card(s));
     }
+    if let Some(card) = limit_card(s) {
+        dock = dock.child(card).child(el().h(6.0));
+    }
     if let Some(hint) = cold_card(s) {
         dock = dock.child(hint).child(el().h(6.0));
     }
@@ -105,6 +108,87 @@ fn cold_card(s: &State) -> Option<El> {
                     .child(text(cold_resume_text(&hint)).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
                     .child(compact)
                     .child(dismiss),
+            ),
+    )
+}
+
+/// A little after the reset, so the first request does not race it (`AFTER_RESET_MS` in `LimitRecovery.tsx`).
+const AFTER_RESET_MS: f64 = 20_000.0;
+
+/// The recovery card (`LimitRecovery.tsx`): the last run stopped on a usage limit, so it says when the limit resets and
+/// offers to send "continue" then (the server keeps that appointment, so no window has to stay open) or right now.
+/// It wears the warn tint of the web's `.limit-recovery`: the card face with the warn token mixed in at 9 %, a hairline
+/// toward warn, and the gauge in warn. Dismissing is remembered per chat and per stop, so the next limit asks again.
+fn limit_card(s: &State) -> Option<El> {
+    if s.working || !s.requests.is_empty() {
+        return None;
+    }
+    let stop = s.limit_stop()?;
+    if s.prefs.flag(&s.limit_dismiss_key(&stop.id)) {
+        return None;
+    }
+    let t = &s.theme;
+    let now = s.wall_now();
+    let offset = crate::local_offset_ms();
+    let at = s.continue_at.or(stop.resets_at);
+    let when = at.map(|at| awui_view::turn_time::format_when(at, now, offset, "en-US"));
+    let detail = match (s.continue_at, &when) {
+        (Some(_), Some(when)) => format!("continues at {when}, no window has to stay open"),
+        (None, Some(when)) => format!("resets {when} ({})", awui_view::limit_words::resets_in(stop.resets_at, now).unwrap_or_else(|| "soon".into())),
+        _ => "reset time unknown".into(),
+    };
+    let button = |label: &str, key: &str, variant: rune_kit::ButtonVariant| rune_kit::Button::new(label).variant(variant).control_size(rune_kit::ControlSize::Small);
+    let primary = match (s.continue_at, stop.resets_at) {
+        (Some(_), _) => Some(button("Cancel", "limit-cancel", rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.schedule_continue(None)).build(&s.kit).key("limit-cancel")),
+        (None, Some(reset)) => Some(
+            button("Continue when it resets", "limit-schedule", rune_kit::ButtonVariant::Outline)
+                .on_press(move |s: &mut State| s.schedule_continue(Some(reset + AFTER_RESET_MS)))
+                .build(&s.kit)
+                .key("limit-schedule"),
+        ),
+        _ => None,
+    };
+    let now_button = button("Continue now", "limit-now", rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.continue_now()).build(&s.kit).key("limit-now");
+    let id = stop.id.clone();
+    let dismiss = ui::icon_button("limit-dismiss", icons::X, "Dismiss", t.muted, t).on_press(move |s: &mut State| s.dismiss_limit(&id));
+    let mut actions = row().gap(4.0).center_y().shrink();
+    if let Some(primary) = primary {
+        actions = actions.child(primary);
+    }
+    let actions = actions.child(now_button).child(dismiss);
+    Some(
+        col()
+            .key("limit-recovery")
+            .role("status")
+            .w_full()
+            .max_w(CHAT_COL)
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .fill(theme::srgb_mix(t.card(), t.warn, 0.09))
+            .border(1.0, t.warn.alpha(0.42))
+            .growth(GrowthSpec::default())
+            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            .child(
+                row()
+                    .w_full()
+                    .min_h(38.0)
+                    .pl(12.0)
+                    .pr(4.0)
+                    .py(3.0)
+                    .gap(10.0)
+                    .center_y()
+                    .child(icon("limit-gauge", icons::GAUGE, 15.0, t.warn))
+                    .child(
+                        row()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(6.0)
+                            .flex_wrap()
+                            .child(text("Usage limit reached").font(theme::heading()).color(t.text))
+                            .child(text(detail).font(theme::small()).color(t.muted).wrap()),
+                    )
+                    .child(actions),
             ),
     )
 }

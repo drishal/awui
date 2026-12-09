@@ -73,6 +73,36 @@ fn wall_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
+/// This machine's offset from UTC in milliseconds, read once from `date` (a "resets 5pm" is the person's own 5pm).
+/// A daylight-saving change while the window is open is not followed; the card's time is a courtesy, the server's is exact.
+fn local_offset_ms() -> f64 {
+    static OFFSET: OnceLock<f64> = OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        let out = std::process::Command::new("date").arg("+%z").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
+        let z = out.trim();
+        if z.len() != 5 {
+            return 0.0;
+        }
+        let sign = if z.starts_with('-') { -1.0 } else { 1.0 };
+        let (h, m) = (z[1..3].parse::<f64>().unwrap_or(0.0), z[3..5].parse::<f64>().unwrap_or(0.0));
+        sign * (h * 60.0 + m) * 60_000.0
+    })
+}
+
+/// A recorded chat whose last reply is a usage-limit error naming its reset, for the recovery card's stills.
+fn limit_record() -> String {
+    serde_json::json!({
+        "status": "idle",
+        "title": "Refactor the session list",
+        "items": [
+            {"at": 1796703001696u64, "id": "u1", "kind": "user", "text": "Split the sidebar's session list into its own module."},
+            {"at": 1796703001713u64, "endedAt": 1796703001954u64, "id": "a1", "kind": "assistant", "model": "claude-sonnet-5-5", "streaming": false, "text": "", "thinking": "", "error": "You've hit your limit · resets 11pm"}
+        ],
+        "pending": []
+    })
+    .to_string()
+}
+
 fn millis_now() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
@@ -138,6 +168,8 @@ struct State {
     workspace_path: String,
     /// What the cold-resume hint reads from the open chat (`cold-resume.ts`); the clock is applied when it is drawn.
     cold: Option<awui_view::cold_resume::ColdResumeInput>,
+    /// The server's appointment to send "continue" for this chat (`continueAt`, epoch ms), if one is set.
+    continue_at: Option<f64>,
     /// This device's own choices ("Don't ask again"), kept beside the client rather than in the server's config.
     prefs: prefs::Prefs,
     requests: Vec<Request>,
@@ -343,6 +375,7 @@ impl State {
             chat_items: Vec::new(),
             workspace_path: String::new(),
             cold: None,
+            continue_at: None,
             prefs: prefs::Prefs::load(),
             requests: Vec::new(),
             open: std::collections::HashSet::new(),
@@ -1227,6 +1260,51 @@ impl State {
         wall_ms()
     }
 
+    /// The last run's usage-limit stop, if it ended on one and nothing runs now (`limitStop`); the chat's own
+    /// error or notice names the limit, and a "resets 5pm" in it is read in this machine's clock.
+    fn limit_stop(&self) -> Option<awui_view::limit_stop::LimitStop> {
+        let status = if self.working { awui_view::turns::ChatStatus::Running } else { awui_view::turns::ChatStatus::Idle };
+        let offset = local_offset_ms();
+        awui_view::limit_stop::limit_stop(&self.chat_items, status, None, "", self.wall_now(), offset, offset)
+    }
+
+    /// Where a dismissal of the recovery card is remembered: one flag per chat and per stop, so a later limit asks again.
+    fn limit_dismiss_key(&self, stop_id: &str) -> String {
+        format!("recover.{}.{stop_id}.dismissed", self.session.as_ref().map_or("", |s| s.chat_id.as_str()))
+    }
+
+    /// Appoint the server's own "continue" (or cancel it); the server keeps it with every window closed.
+    fn schedule_continue(&mut self, at: Option<f64>) {
+        let now = self.now;
+        let Some(session) = &self.session else {
+            self.continue_at = at;
+            return;
+        };
+        match session.continue_at(at.map(|at| at as i64)) {
+            Ok(set) => self.continue_at = set.map(|at| at as f64),
+            Err(error) => self.toasts.push("continue-failed", &format!("Could not schedule that: {error}"), toasts::Kind::Danger, now),
+        }
+    }
+
+    /// Send the continue prompt now (`CONTINUE_TEXT`), which also clears an appointment the server held.
+    fn continue_now(&mut self) {
+        let now = self.now;
+        if let Some(session) = &self.session {
+            if let Err(error) = session.send(awui_view::limit_stop::CONTINUE_TEXT) {
+                self.toasts.push("continue-failed", &format!("Could not continue: {error}"), toasts::Kind::Danger, now);
+            }
+        }
+    }
+
+    /// Hide the card for this stop; a scheduled continue is cancelled with it, as the web does.
+    fn dismiss_limit(&mut self, stop_id: &str) {
+        if self.continue_at.is_some() {
+            self.schedule_continue(None);
+        }
+        let key = self.limit_dismiss_key(stop_id);
+        self.prefs.set_flag(&key, true);
+    }
+
     fn compact_chat(&mut self) {
         let now = self.now;
         match &self.session {
@@ -1259,6 +1337,7 @@ impl State {
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.cold = Some(cold_input(&session.value, &folded.items));
+        self.continue_at = session.value.get("continueAt").and_then(serde_json::Value::as_f64);
         self.chat_items = folded.items;
         self.workspace_path = session.value.get("workspace").and_then(|w| w.get("path")).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
         self.requests = folded.requests;
@@ -2216,6 +2295,16 @@ fn main() {
                     supports_compact: true,
                     ..Default::default()
                 });
+            }),
+            ("limit", |s| {
+                // The run stopped on a usage limit that resets in the evening: the dock offers to continue then, or now.
+                s.load_record(&limit_record());
+                s.prefs = prefs::Prefs::memory();
+            }),
+            ("limit-set", |s| {
+                s.load_record(&limit_record());
+                s.prefs = prefs::Prefs::memory();
+                s.continue_at = Some(wall_ms() + 3.0 * 3_600_000.0);
             }),
             ("recap", |s| {
                 // The showcase record with its Work recap opened: files with their counts and the check it ran.

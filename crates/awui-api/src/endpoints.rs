@@ -50,6 +50,10 @@ pub fn compact(chat_id: &str, instructions: Option<&str>) -> Result<Req, ApiErro
     let body = match instructions { Some(text) if !text.trim().is_empty() => json!({ "instructions": text }), _ => json!({}) };
     Req::json(Method::Post, format!("/api/chats/{}/compact", path_segment(chat_id)), &body)
 }
+/// Appoint a "continue" at `at` (epoch milliseconds), or cancel the appointment with `None`. The server keeps it, so it fires with every client closed.
+pub fn continue_at(chat_id: &str, at: Option<i64>) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/continue-at", path_segment(chat_id)), &json!({ "at": at }))
+}
 pub fn close(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/dispose", path_segment(chat_id)), &json!({})) }
 /// Project-relative source paths for a file picker, bounded by the server's own file query.
 pub fn project_files(workspace_id: &str, query: &str) -> Req { Req::get(format!("/api/workspaces/{}/files", path_segment(workspace_id))).with_query("q", query) }

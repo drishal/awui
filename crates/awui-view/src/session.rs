@@ -102,6 +102,11 @@ impl Session {
         self.client.compact(&self.chat_id, None).map_err(|e| e.to_string())
     }
 
+    /// Appoint the server's own "continue" for after a usage limit resets, or cancel it with `None`.
+    pub fn continue_at(&self, at: Option<i64>) -> Result<Option<i64>, String> {
+        self.client.continue_at(&self.chat_id, at).map_err(|e| e.to_string())
+    }
+
     pub fn stop(&self) -> Result<(), String> {
         self.client.stop(&self.chat_id).map_err(|e| e.to_string())
     }
