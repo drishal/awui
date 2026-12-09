@@ -681,7 +681,10 @@ pub fn build_app(
         .route("/api/themes/{id}", axum::routing::delete(delete_theme))
         .route("/api/usage", get(usage))
         .route("/api/limits", get(limits))
-        .route("/api/orchestration/prompts", get(orchestration_prompts))
+        .route("/api/orchestration/prompts", get(crate::orchestration_routes::prompts))
+        .route("/api/orchestration/tools", get(crate::orchestration_routes::tools))
+        .route("/api/orchestration/call", post(crate::orchestration_routes::call))
+        .route("/api/orchestration/mcp", post(crate::orchestration_routes::mcp).get(crate::orchestration_routes::mcp_no_stream).delete(crate::orchestration_routes::mcp_no_stream))
         .route("/api/compare", post(compare_agents))
         .route("/api/races", get(list_races))
         .route("/api/races/{id}", get(get_race))
@@ -708,7 +711,8 @@ pub fn build_app(
         .route("/api/chats/{id}/git/unstage", post(git_unstage))
         .route("/api/chats/{id}/git/commit", post(git_commit))
         .route("/api/chats/{id}/tasks/{taskId}/review", get(crate::unported_guards::chat_task_review).post(task_review))
-        .route("/api/chats/{id}/tasks/{taskId}/cancel", post(cancel_task))
+        .route("/api/chats/{id}/tasks/{taskId}/cancel", post(crate::orchestration_routes::cancel_task))
+        .route("/api/chats/{id}/tasks", get(crate::orchestration_routes::list_tasks))
         .route("/api/races/{id}/winner", post(race_winner))
         .route("/api/races/{id}/cleanup", post(race_cleanup))
         .route("/api/workspaces/{id}/github/push", post(github_push))
@@ -847,6 +851,9 @@ pub fn public_api_path(path: &str) -> bool {
             | "/api/render"
             | "/api/render/action"
             | "/api/orchestration/call"
+            | "/api/orchestration/tools"
+            | "/api/orchestration/prompts"
+            | "/api/orchestration/mcp"
             | "/api/page-guest/redeem"
             | "/api/guests/redeem"
             | "/api/guest"
@@ -2641,7 +2648,7 @@ async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): ax
 }
 
 /// The chat a route names, or the 404 its client draws.
-fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
+pub(crate) fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
     state.chats().get(id).ok_or_else(|| {
         error_response(
             StatusCode::NOT_FOUND,

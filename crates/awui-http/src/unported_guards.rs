@@ -37,15 +37,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/mesh/tasks", get(mesh_tasks))
         .route("/api/mesh/terms", get(mesh_terms))
         .route("/api/mesh/peers/{name}", axum::routing::delete(mesh_remove_peer))
-        // The orchestration MCP endpoint answers a stream on POST and nothing on a
-        // GET or a DELETE; a POST without a chat's token is refused first.
-        .route(
-            "/api/orchestration/mcp",
-            get(orchestration_mcp_no_stream)
-                .post(orchestration_mcp)
-                .delete(orchestration_mcp_no_stream),
-        )
-        .route("/api/orchestration/tools", get(orchestration_tools))
         // Pages pinned to a bot or a room, and the guest view of one.
         .route("/api/team-pages/{kind}/{ownerId}", get(team_pages))
         .route("/api/pages/{kind}/{ownerId}/document/{renderId}", get(page_document))
@@ -64,8 +55,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/notifications", get(notifications))
         // A held interaction form, and the tasks and runs a chat's calls produced.
         .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form))
-        .route("/api/chats/{id}/tasks", get(chat_tasks))
-        .route("/api/chats/{id}/tasks/{taskId}/review/diff", get(chat_task_review_diff))
         .route("/api/chats/{id}/tasks/{taskId}/review/cleanup", post(chat_task_action))
         .route("/api/chats/{id}/tasks/{taskId}/unreview", post(chat_task_action))
         // The chat's own reads whose store this server does not keep yet.

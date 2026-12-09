@@ -1,0 +1,125 @@
+//! Token-gated callbacks for the harness children, plus Active-work's task reads.
+//! This file owns only HTTP. It does not own tasks, transcripts, credentials, or chat opens.
+
+use axum::{
+    extract::{Path, Request, State},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
+use awui_orchestrate::{
+    lifecycle::OrchestrationError,
+    tools::{self, McpCallOutcome, McpDeps},
+};
+use crate::{app::{AppState, require_grant, trusted_of}, orchestration::{ORCH_TOKEN_HEADER, OrchestrationService}};
+
+pub fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, axum::Json(json!({"ok":false,"code":code,"message":message}))).into_response()
+}
+fn bad_token() -> Response { refusal(StatusCode::UNAUTHORIZED, "bad_orch_token", "Not a live chat's orchestration token") }
+
+fn service_for<'a>(state: &'a AppState, req:&Request) -> Result<&'a OrchestrationService, Response> {
+    let Some(service)=state.orchestration() else {return Err(refusal(StatusCode::NOT_FOUND,"orch_off","Orchestration is not wired on this server"))};
+    if !service.enabled() {return Err(refusal(StatusCode::NOT_FOUND,"orch_off","Orchestration is turned off in config.yml (orchestration.enabled)"))};
+    if !service.reserved(req.headers().get(ORCH_TOKEN_HEADER).and_then(|s|s.to_str().ok()).unwrap_or("")) {return Err(bad_token())}
+    Ok(service)
+}
+fn caller(state:&AppState,req:&Request)->Result<std::sync::Arc<awui_harness::chats::Chat>,Response>{
+    let service=service_for(state,req)?;
+    let token=req.headers().get(ORCH_TOKEN_HEADER).and_then(|s|s.to_str().ok()).unwrap_or("");
+    if service.token_expired(&token) {return Err(refusal(StatusCode::UNAUTHORIZED,"orch_token_expired","This chat's tool token expired; restart the chat to get a new one"))};
+    service.caller(&token).ok_or_else(bad_token)
+}
+fn failure(error:OrchestrationError)->Response {
+    let status=match error.code.as_str() {
+        "bad_orch_token"|"orch_token_expired"=>StatusCode::UNAUTHORIZED,
+        "caller_read_only"|"mode_escalation_denied"|"not_your_task"=>StatusCode::FORBIDDEN,
+        "unknown_task"|"unknown_tool"|"chat_not_found"=>StatusCode::NOT_FOUND,
+        "busy"|"cannot_send"|"send_failed"|"task_not_running"=>StatusCode::CONFLICT,
+        _=>StatusCode::BAD_REQUEST,
+    };
+    refusal(status,&error.code,&error.message)
+}
+async fn body(req:Request)->Result<Vec<u8>,Response>{
+    let data=req.into_body().collect().await.map_err(|_|refusal(StatusCode::BAD_REQUEST,"invalid_request","Could not read the request"))?.to_bytes();
+    if data.len()>512*1024{return Err(refusal(StatusCode::PAYLOAD_TOO_LARGE,"too_large","Expected at most 512 kb"))}
+    Ok(data.to_vec())
+}
+
+pub async fn tools(State(state):State<AppState>, req:Request)->Response {
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_FOUND,"orch_off","Orchestration is not wired on this server")};
+    if !service.enabled() {return refusal(StatusCode::NOT_FOUND,"orch_off","Orchestration is turned off in config.yml (orchestration.enabled)")}
+    let token=req.headers().get(ORCH_TOKEN_HEADER).and_then(|s|s.to_str().ok()).unwrap_or("");
+    if !service.reserved(&token) {return bad_token()}
+    axum::Json(tools::CatalogueDocument {tools:service.tools_for(&token),instructions:tools::instructions()}).into_response()
+}
+
+pub async fn prompts(State(state):State<AppState>, req:Request)->Response {
+    if let Err(refusal)=service_for(&state,&req) {return refusal}
+    // This package supports the bridge's fixed prompt document. O3a defines MCP prompt shapes;
+    // the shared skill loader is kept separate from the task writer.
+    axum::Json(json!({"prompts":[]})).into_response()
+}
+
+pub async fn call(State(state):State<AppState>, req:Request)->Response {
+    let chat=match caller(&state,&req){Ok(chat)=>chat,Err(refusal)=>return refusal};
+    let input=match body(req).await.and_then(|bytes|serde_json::from_slice::<Value>(&bytes).map_err(|_|refusal(StatusCode::BAD_REQUEST,"invalid_request","Expected a JSON object"))){
+        Ok(value)=>value,Err(refusal)=>return refusal,
+    };
+    let name=input.get("tool").and_then(Value::as_str).unwrap_or("");
+    if name.is_empty()||name.len()>64||input.as_object().is_none_or(|object|object.keys().any(|key|!matches!(key.as_str(),"tool"|"args"))) {return refusal(StatusCode::BAD_REQUEST,"invalid_request","tool must contain 1-64 characters; only tool and args are accepted")}
+    match state.orchestration().expect("caller implies service").call(chat,name.to_string(),input.get("args").cloned().unwrap_or(json!({}))).await {
+        Ok(result)=>axum::Json(json!({"ok":true,"text":result.text,"data":result.data,"truncated":result.truncated})).into_response(),
+        Err(error)=>failure(error),
+    }
+}
+
+pub async fn list_tasks(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
+    let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration() else{return axum::Json(json!({"tasks":[]})).into_response()};
+    axum::Json(json!({"tasks":service.tasks_json(&chat).await})).into_response()
+}
+
+pub async fn cancel_task(State(state):State<AppState>,Path((id,task)):Path<(String,String)>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.write"){return refusal}
+    let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_FOUND,"unknown_task","No such delegated task")};
+    match service.cancel(chat,&task).await {Ok(task)=>axum::Json(json!({"task":task})).into_response(),Err(error)=>failure(error)}
+}
+
+pub async fn mcp_no_stream(_req:Request)->Response {
+    (StatusCode::METHOD_NOT_ALLOWED,[(header::ALLOW,HeaderValue::from_static("POST"))],axum::body::Body::empty()).into_response()
+}
+
+/// Streamable HTTP MCP: every request is one JSON-RPC message, never a stale tool session.
+pub async fn mcp(State(state):State<AppState>,req:Request)->Response {
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_FOUND,"orch_off","Orchestration is not wired on this server")};
+    if !service.enabled(){return refusal(StatusCode::NOT_FOUND,"orch_off","Orchestration is turned off in config.yml (orchestration.enabled)")}
+    let token=req.headers().get(header::AUTHORIZATION).and_then(|value|value.to_str().ok()).and_then(|value|value.strip_prefix("Bearer ")).unwrap_or("").to_string();
+    if !service.reserved(&token) {return bad_token()}
+    let bytes=match body(req).await {Ok(bytes)=>bytes,Err(response)=>return response};
+    let message:Value=match serde_json::from_slice(&bytes) {
+        Ok(message)=>message,
+        Err(_)=>return (StatusCode::BAD_REQUEST,axum::Json(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}))).into_response(),
+    };
+    let chat=service.caller(&token);
+    if tools::is_tool_call(&message)&&chat.is_none(){
+        if service.token_expired(&token) {return refusal(StatusCode::UNAUTHORIZED,"orch_token_expired","This chat's tool token expired; restart the chat to get a new one")}
+        return bad_token()
+    }
+    let service=service.clone();
+    let deps=McpDeps {
+        tools:service.tools_for(&token),instructions:tools::instructions(),prompts:Vec::new(),
+        call:move |name,args| {
+            let service=service.clone();let chat=chat.clone();
+            async move {match chat {
+                Some(chat)=>match service.call(chat,name,args).await {Ok(out)=>McpCallOutcome::from(out),Err(error)=>McpCallOutcome::from(error)},
+                None=>McpCallOutcome::from(OrchestrationError::new("bad_orch_token","Not a live chat's orchestration token")),
+            }}
+        },
+    };
+    let answer=tools::answer_mcp(message,&deps).await;
+    match answer.body {Some(result)=>(StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK),axum::Json(result)).into_response(),None=>StatusCode::from_u16(answer.status).unwrap_or(StatusCode::ACCEPTED).into_response()}
+}

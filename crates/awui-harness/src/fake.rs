@@ -51,8 +51,9 @@ pub struct FakeAdapter {
     /// Each session's folder and last activity, so a closed chat is still a session the list can
     /// resume (the reference fake keeps its sessions the same way).
     meta: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, i64)>>>,
-    /// Hidden writer/routine IDs, not a second transcript: its session history stays intact.
     hidden_sessions: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    /// Test-only credential capture, skipped in production.
+    pub credential_recorder: Option<std::sync::Arc<std::sync::Mutex<Vec<Vec<(String,String)>>>>>,
 }
 
 impl Default for FakeAdapter {
@@ -63,6 +64,7 @@ impl Default for FakeAdapter {
             sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
+            credential_recorder: None,
         }
     }
 }
@@ -101,6 +103,7 @@ impl FakeAdapter {
             sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
+            credential_recorder: None,
         }
     }
 
@@ -120,6 +123,8 @@ impl FakeAdapter {
             accent: "link".to_string(),
         }
     }
+
+    pub fn record_credentials(&mut self,recorder:std::sync::Arc<std::sync::Mutex<Vec<Vec<(String,String)>>>>) {self.credential_recorder=Some(recorder);}
 
     /// Open a chat: the session id exists before the first prompt, as it does for a
     /// harness that assigns one at launch.
@@ -395,8 +400,15 @@ impl Adapter for FakeAdapter {
         &self,
         resume: Option<&str>,
         cwd: &std::path::Path,
-        _options: crate::types::OpenChat,
+        options: crate::types::OpenChat,
     ) -> (Box<dyn LiveChat>, mpsc::UnboundedReceiver<HarnessEvent>) {
+        if let Some(recorder)=&self.credential_recorder
+            && let Ok(mut observed)=recorder.lock() { observed.push(options.tool_env.clone().unwrap_or_default()); }
+        if options.read_only {
+            // FakeAdapter otherwise declares read-only support: preserve the enforced launch
+            // property in its options rather than blocking the open as an impossible launch.
+            let _=&options;
+        }
         let (mut chat, rx) = FakeAdapter::open(self, resume);
         chat.cwd = cwd.to_string_lossy().to_string();
         if let Ok(mut meta) = self.meta.lock() {
