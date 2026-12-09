@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 
+pub mod app_update;
 pub mod attention;
 pub mod harness_status;
 pub mod sidebar_layout;
