@@ -7,7 +7,19 @@ use awui_api::{
     PrStack, PrStackCreateRequest, PrStackCreated, PrStackMergeRequest, PrStackMerged, PrTourGuide, PrWatch, PrWatchRequest, PullRequestRef, Race,
     RaceCleanupRequest, RaceCleanupResult, RaceMemberDiff, RaceWinnerRequest, RaceWinnerResult, Response, ResumeOptions, ReviewThread, SecondOpinion,
     ServerTheme, SessionsOverview, SideChat, Workspace,
+ResumeCommand,
 };
+/// The new chat after a handoff. The snapshot follows SSE, rather than being edited locally.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffResult {
+    pub chat_id: String,
+    pub snapshot: ChatSnapshot,
+    pub how: String,
+    pub turns: u64,
+    #[serde(default)]
+    pub fallback: Option<String>,
+}
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -644,6 +656,61 @@ impl Client {
     /// Close a live chat without altering its harness session record.
     pub fn close(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::close(chat_id)?, None))
+    }
+
+    /// A side question becomes its own live chat, with read-only enforcement stated by the server.
+    pub fn side_thread(&self, chat_id: &str, question: &str, turn: Option<u64>) -> Result<ChatSnapshot, ClientError> {
+        let mut body = serde_json::json!({"question":question});
+        if let Some(turn) = turn { body["turn"] = serde_json::json!(turn); }
+        let answer: Value = self.decode(self.execute(api::endpoints::side_thread(chat_id, &body)?, None))?;
+        serde_json::from_value(answer["snapshot"].clone()).map_err(|error| ClientError::Decode(format!("side chat snapshot: {error}")))
+    }
+    pub fn side_open(&self, chat_id: &str, side_id: &str) -> Result<ChatSnapshot, ClientError> {
+        let body = serde_json::json!({"sideId":side_id});
+        let answer: Value = self.decode(self.execute(api::endpoints::side_thread(chat_id, &body)?, None))?;
+        serde_json::from_value(answer["snapshot"].clone()).map_err(|error| ClientError::Decode(format!("side chat snapshot: {error}")))
+    }
+    pub fn side_discard(&self, chat_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::side_discard(chat_id), None))
+    }
+    /// One receipt belongs to one target and way of continuing, including the writer choice.
+    pub fn handoff(&self, chat_id: &str, target: &str, options: &Value, draft: &str) -> Result<HandoffResult, ClientError> {
+        let body = {
+    let mut body = serde_json::json!({"harness":target,"how":if options.get("writer").is_some_and(|writer| !writer.is_null()) { "summary" } else { options["how"].as_str().unwrap_or_default() }});
+    if options["model"].as_str().is_some_and(|model| !model.is_empty()) { body["model"] = options["model"].clone(); }
+    if let Some(writer) = options.get("writer").filter(|writer| !writer.is_null()) { body["writer"] = writer.clone(); }
+    if !draft.trim().is_empty() { body["prompt"] = serde_json::Value::String(draft.into()); }
+    body
+};
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/handoff"), &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::handoff(chat_id, &body)?, &self.inner.base, Some(&key), &body))
+    }
+    pub fn handoff_stop(&self, chat_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::handoff_stop(chat_id), None))
+    }
+    pub fn checkpoint_points(&self, chat_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::checkpoints(chat_id), None))
+    }
+    pub fn checkpoint_compare(&self, chat_id: &str, from: &str, to: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::checkpoint_compare(chat_id, from, to), None))
+    }
+    pub fn fork_chat(&self, chat_id: &str, through: u64) -> Result<ChatSnapshot, ClientError> {
+        let body = serde_json::json!({"through":through});
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/fork"), &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::fork_chat(chat_id, through)?, &self.inner.base, Some(&key), &body))
+    }
+    pub fn resume_command(&self, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<ResumeCommand, ClientError> {
+        self.decode(self.execute(api::endpoints::resume_command(harness_id, workspace_id, session_id), None))
+    }
+    pub fn session_handover(&self, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<ResumeCommand, ClientError> {
+        self.decode(self.execute(api::endpoints::session_action("handover", harness_id, workspace_id, session_id)?, None))
+    }
+    /// Reclaim only releases the lock. It never runs the terminal's command.
+    pub fn session_reclaim(&self, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::session_action("reclaim", harness_id, workspace_id, session_id)?, None))
+    }
+    pub fn rewind(&self, chat_id: &str, turn: u64, text: &str, images: &[Value]) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::rewind(chat_id, turn, text, images)?, None))
     }
 
     /// Alias for the session list's Delete action.

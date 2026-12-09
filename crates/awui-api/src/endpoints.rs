@@ -116,6 +116,41 @@ pub fn heartbeats() -> Req { Req::get("/api/heartbeats") }
 pub fn delete_heartbeat(id: &str) -> Req { Req::delete(format!("/api/heartbeats/{}", path_segment(id))) }
 pub fn side_chats(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/side", path_segment(chat_id))) }
 
+/// Ask a question beside the parent, or reopen one of its stored side chats. Only the parent is written to.
+pub fn side_thread(chat_id: &str, body: &Value) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/side", path_segment(chat_id)), body)
+}
+/// Discard a side chat from itself. Its native transcript stays with its harness, not with awui.
+pub fn side_discard(chat_id: &str) -> Req { Req::delete(format!("/api/chats/{}/side", path_segment(chat_id))) }
+/// How the conversation continues in another harness (copy, summary, optionally a writer).
+pub fn handoff(chat_id: &str, body: &Value) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/handoff", path_segment(chat_id)), body)
+}
+/// Stop the summary-writing phase. The server says when it is already too late to stop.
+pub fn handoff_stop(chat_id: &str) -> Req { Req::delete(format!("/api/chats/{}/handoff", path_segment(chat_id))) }
+/// Every prompt's checkpoint. Comparing two of them never changes the working tree.
+pub fn checkpoints(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/checkpoints", path_segment(chat_id))) }
+pub fn checkpoint_compare(chat_id: &str, from: &str, to: &str) -> Req {
+    checkpoints(chat_id).with_query("from", from).with_query("to", to)
+}
+/// Preserve the conversation separately from the selected file restore when it asks for a fork.
+pub fn fork_chat(chat_id: &str, through: u64) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/fork", path_segment(chat_id)), &json!({"through":through}))
+}
+/// An exact shell line, provided by the adapter rather than guessed by a client.
+pub fn resume_command(harness_id: &str, workspace_id: &str, session_id: &str) -> Req {
+    Req::get("/api/sessions/resume-command").with_query("harnessId", harness_id).with_query("workspaceId", workspace_id).with_query("sessionId", session_id)
+}
+pub fn session_action(path: &str, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/sessions/{path}"), &json!({"harnessId":harness_id,"workspaceId":workspace_id,"sessionId":session_id}))
+}
+/// The native session's own replace-and-resend operation, not a transcript edit. Image payloads are preserved whole.
+pub fn rewind(chat_id: &str, turn: u64, text: &str, images: &[Value]) -> Result<Req, ApiError> {
+    let mut body = json!({"turn":turn,"text":text});
+    if !images.is_empty() { body["images"] = Value::Array(images.to_vec()); }
+    Req::json(Method::Post, format!("/api/chats/{}/rewind", path_segment(chat_id)), &body)
+}
+
 /// All comparisons; a client shows only the current chat's workspace.
 pub fn races() -> Req { Req::get("/api/races") }
 
@@ -305,6 +340,28 @@ mod tests {
     #[test]
     fn side_chats_read_the_escaped_parents_side_route() {
         assert_get_without_body(&side_chats("chat/one?#"), "/api/chats/chat%2Fone%3F%23/side");
+    }
+
+    #[test]
+    fn side_handoff_restore_and_handover_routes_escape_opaque_ids() {
+        let id = "chat/one?#";
+        let escaped = "chat%2Fone%3F%23";
+        assert_eq!(side_thread(id, &json!({"question":"why?","turn":2})).unwrap().path, format!("/api/chats/{escaped}/side"));
+        assert_eq!(handoff(id, &json!({"harness":"claude","how":"summary"})).unwrap().path, format!("/api/chats/{escaped}/handoff"));
+        assert_eq!(handoff_stop(id).path, format!("/api/chats/{escaped}/handoff"));
+        assert_eq!(checkpoint_compare(id, "2", "now").query, [("from".into(), "2".into()), ("to".into(), "now".into())]);
+        let fork = fork_chat(id, 2).unwrap();
+        assert_eq!(fork.path, format!("/api/chats/{escaped}/fork"));
+        assert_eq!(fork.body.as_deref(), Some(r#"{"through":2}"#));
+        let retry = rewind(id, 2, "try again", &[json!({"mimeType":"image/png","data":"image data"})]).unwrap();
+        assert_eq!(retry.path, format!("/api/chats/{escaped}/rewind"));
+        let body: Value = serde_json::from_str(&retry.body.unwrap()).unwrap();
+        assert_eq!(body["turn"], 2);
+        assert_eq!(body["text"], "try again");
+        assert_eq!(body["images"][0]["data"], "image data");
+        assert_eq!(resume_command("pi", "project", "pi:session").query, [("harnessId".into(), "pi".into()), ("workspaceId".into(), "project".into()), ("sessionId".into(), "pi:session".into())]);
+        assert_eq!(session_action("reclaim", "pi", "project", "pi:session").unwrap().path, "/api/sessions/reclaim");
+        assert_eq!(side_discard(id).method, Method::Delete);
     }
 
     #[test]
