@@ -61,6 +61,27 @@ pub fn usage_report(days: u32) -> Req { Req::get("/api/usage").with_query("days"
 /// A chat's delegated work; the route opens no child and carries no transcript.
 pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks", path_segment(chat_id))) }
 
+    /// Stop a worker and its still-live descendants. This never stops an ordinary chat.
+    pub fn cancel_task(chat_id: &str, task_id: &str) -> Result<Req, ApiError> {
+        Req::json(Method::Post, format!("/api/chats/{}/tasks/{}/cancel", path_segment(chat_id), path_segment(task_id)), &json!({}))
+    }
+
+    /// File changes before a prompt, compared with the present working tree.
+    pub fn checkpoint_preview(chat_id: &str, turn: u64) -> Req { Req::get(format!("/api/chats/{}/checkpoints/{turn}", path_segment(chat_id))) }
+
+    /// Restore selected paths; every route segment comes from an id or a validated number.
+    pub fn checkpoint_restore(chat_id: &str, turn: u64, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/checkpoints/{turn}/restore", path_segment(chat_id)), body) }
+
+    /// Revert the immediately preceding restore, using only the tree that response returned.
+    pub fn checkpoint_put_back(chat_id: &str) -> Result<Req, ApiError> {
+        Req::json(Method::Post, format!("/api/chats/{}/checkpoints/put-back", path_segment(chat_id)), &json!({}))
+    }
+
+    /// Read Board data without creating a bot, a room, or a harness process.
+    pub fn bots() -> Req { Req::get("/api/bots") }
+    pub fn rooms() -> Req { Req::get("/api/rooms") }
+    pub fn room(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}", path_segment(room_id))) }
+    pub fn room_message(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/messages", path_segment(room_id)), body) }
 /// A parent's side chats, newest use first. Opening one is a separate, write-side operation.
 pub fn side_chats(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/side", path_segment(chat_id))) }
 

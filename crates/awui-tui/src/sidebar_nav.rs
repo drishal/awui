@@ -21,7 +21,7 @@ pub fn rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<S
     awui_view::sidebar_nav::sidebar_rows(&view, opts, folded)
 }
 
-fn project_session(session: &SessionSummary) -> ProjectSession {
+pub fn project_session(session: &SessionSummary) -> ProjectSession {
     let raw = serde_json::to_value(session).unwrap_or_default();
     serde_json::from_value(raw).unwrap_or_else(|_| ProjectSession {
         id: session.id.clone(), harness_id: session.harness_id.clone(), title: session.title.clone(), workspace_id: session.workspace_id.clone().unwrap_or_default(), ..Default::default()

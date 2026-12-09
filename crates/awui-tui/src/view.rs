@@ -52,6 +52,15 @@ pub fn mouse_row(app: &App, scroll: u16, row: u16) -> Option<usize> {
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let areas = areas_for(frame.area().width, frame.area().height, app.sidebar_visible, !app.tabs.tabs.is_empty());
+    if app.pane.is_some() {
+        crate::panes::draw(frame, app, areas.chat);
+        palette_popup(frame, app, areas);
+        picker(frame, app, areas);
+        leader_popup(frame, app, areas);
+        help(frame, app, areas);
+        if !app.notice.is_empty() { frame.render_widget(Paragraph::new(clip(&app.notice, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, crate::theme::Role::Warn, false)), Rect::new(areas.chat.x + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1)); }
+        return;
+    }
     if let Some(background) = app.theme.background { frame.render_widget(Block::default().style(Style::default().bg(background)), frame.area()); }
     if app.sidebar_visible { sidebar(frame, app, areas.sidebar); }
     let body = pane("Chat", &app.theme, false);

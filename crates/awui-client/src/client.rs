@@ -187,6 +187,46 @@ impl Client {
         Ok(response.tasks)
     }
 
+    /// Cancel a running delegated subtree. The server decides whether the task may still stop.
+    pub fn cancel_task(&self, chat_id: &str, task_id: &str) -> Result<(), ClientError> {
+        self.decode::<Value>(self.execute(api::endpoints::cancel_task(chat_id, task_id)?, None)).map(|_| ())
+    }
+
+    /// Read a checkpoint's file effects without changing the working tree.
+    pub fn checkpoint_preview(&self, chat_id: &str, turn: u64) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::checkpoint_preview(chat_id, turn), None))
+    }
+
+    /// Restore only paths chosen by the person. The receipt lets the inverse put them back.
+    pub fn checkpoint_restore(&self, chat_id: &str, turn: u64, paths: &[String]) -> Result<Value, ClientError> {
+        let body = serde_json::json!({"paths": paths});
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/checkpoints/{turn}/restore"), &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::checkpoint_restore(chat_id, turn, &body)?, &self.inner.base, Some(&key), &body))
+    }
+
+    /// Reverse the previous selected-file restore with the server's returned tree.
+    pub fn checkpoint_put_back(&self, chat_id: &str, tree: &str, paths: &[String]) -> Result<Value, ClientError> {
+        let body = serde_json::json!({"tree": tree, "paths": paths});
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/checkpoints/put-back"), &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::checkpoint_put_back(chat_id)?, &self.inner.base, Some(&key), &body))
+    }
+
+    /// Reusable bot profiles, not the instructions or memory records their sessions own.
+    pub fn bots(&self) -> Result<Vec<Value>, ClientError> { self.decode(self.execute(api::endpoints::bots(), None)) }
+
+    /// Board room summaries for the read-only native room list.
+    pub fn rooms(&self) -> Result<Vec<Value>, ClientError> { self.decode(self.execute(api::endpoints::rooms(), None)) }
+
+    /// One Board room's bounded snapshot. Event streaming belongs to a later live-room pass.
+    pub fn room(&self, room_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::room(room_id), None)) }
+
+    /// Post a room message only after the person has explicitly submitted it.
+    pub fn room_message(&self, room_id: &str, text: &str, mentions: &[String]) -> Result<Value, ClientError> {
+        let body = serde_json::json!({"text": text, "mentions": mentions});
+        let key = self.idempotency_key("POST", &format!("/api/rooms/{room_id}/messages"), &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::room_message(room_id, &body)?, &self.inner.base, Some(&key), &body))
+    }
+
     /// Read the parent's side-chat metadata without starting or resuming any child.
     pub fn side_chats(&self, chat_id: &str) -> Result<Vec<SideChat>, ClientError> {
         let response: api::SideChats = self.decode(self.execute(api::endpoints::side_chats(chat_id), None))?;

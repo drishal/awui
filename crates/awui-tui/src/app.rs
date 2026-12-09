@@ -67,9 +67,32 @@ pub struct App {
     pub composer: crate::composer::Composer,
     pub vim: Vim,
     pub boot: Option<awui_client::Bootstrap>,
+    /// A full-pane owned feature never replaces the chat's own streaming state.
+    pub pane: Option<crate::panes::PaneKind>,
+    pub pane_delegated: Option<crate::delegated::Delegated>,
+    pub board: Option<crate::board::Board>,
+    pub rooms: Option<crate::board::Rooms>,
+    pub team: Option<crate::team::Team>,
+    pub undo: Option<crate::undo::Undo>,
+    pub undo_receipt: Option<crate::undo::UndoReceipt>,
+
 }
 
 impl App {
+    /// The view overview is converted at the App's data boundaries, not lazily during a render.
+    pub fn view_overview(&self) -> awui_view::session_groups::SessionsOverview {
+        let sessions = self.rows.iter().filter_map(|row| row.session()).cloned().collect();
+        awui_view::session_groups::SessionsOverview { workspaces: self.overview.workspaces.clone(), sessions, ..Default::default() }
+    }
+
+    /// Open a real session by id, including a Team thread outside the scoped sidebar.
+    pub fn open_external(&mut self, harness: &str, workspace: &str, session: &str, live: Option<&str>) -> Result<(), String> {
+        self.stash_tab();
+        let result = live.map_or_else(|| Session::resume(&self.base, harness, workspace, session), |chat| Session::open(&self.base, chat));
+        match result { Ok(session) => { self.set_session_in_tab(session, false); Ok(()) }, Err(error) => { if self.session.is_none() { self.restore_tab(); } Err(error) } }
+    }
+
+    pub fn open_row_by_id(&mut self, id: &str, new_tab: bool) { self.open_session_by_id(id, new_tab); }
     pub fn connect(base: &str) -> Result<App, String> {
         let client = Client::new(base).map_err(|error| error.to_string())?;
         let current = std::env::current_dir().map_err(|error| error.to_string())?;
@@ -87,7 +110,7 @@ impl App {
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false, boot: None }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None }
     }
 
     #[cfg(test)]
@@ -98,6 +121,14 @@ impl App {
 
     #[cfg(test)]
     pub fn apply_record(mut self, value: Value) -> Self { self.folded = Some(fold(&value)); self }
+    #[cfg(test)]
+    pub fn recorded_snapshot(value: Value) -> App {
+        let mut app = Self::recorded(value.clone());
+        let mut session = fixture_session();
+        session.value = value;
+        app.session = Some(session);
+        app
+    }
 
     fn refresh_rows(&mut self) -> Result<(), String> {
         self.overview = self.client.sessions().map_err(|error| error.to_string())?;
@@ -173,6 +204,7 @@ impl App {
             if !session.note.is_empty() { note = Some(session.note.clone()); }
         }
         if changed { self.folded = self.session.as_ref().map(|session| fold(&session.value)); }
+        if changed { crate::delegated::refresh(self); }
         if let Some(note) = note { self.notice = note; }
         crate::find::refresh(self);
         if let Some(session) = &self.session {
@@ -220,7 +252,7 @@ impl App {
             Action::PickerPrevious => if let Some(picker) = &mut self.picker { picker.previous(); },
             Action::PickerNext => if let Some(picker) = &mut self.picker { picker.next(); },
             Action::PickerAccept => self.accept_picker(),
-            Action::CloseOverlay => { self.picker = None; self.show_help = false; self.help_scroll = 0; }
+            Action::CloseOverlay => { self.picker = None; self.show_help = false; self.help_scroll = 0; if self.pane.is_some() { crate::panes::close(self); } }
             Action::OpenPicker(kind) => self.open_picker(kind),
             Action::Help => { self.show_help = true; self.help_scroll = 0; }
             Action::HelpScroll(lines) => self.help_scroll = self.help_scroll.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16).min(crate::input::bindings().len().saturating_sub(1) as u16),
@@ -439,7 +471,7 @@ impl App {
 
     pub fn switch_tab(&mut self, index: usize) {
         if index >= self.tabs.tabs.len() || index as i64 == self.tabs.active { return; }
-        self.stash_tab();
+        crate::panes::close(self); self.stash_tab();
         self.tabs.active = index as i64;
         self.restore_tab();
     }
@@ -469,7 +501,7 @@ impl App {
         match result { Ok(session) => { self.selected_session = None; if self.session.is_none() { self.restore_tab(); } self.set_session_in_tab(session, new_tab); }, Err(error) => { if self.session.is_none() { self.restore_tab(); } self.notice = format!("Could not start a chat: {error}"); } }
     }
 
-    pub fn open_session_by_id(&mut self, id: &str, new_tab: bool) {
+    pub fn open_session_by_id(&mut self, id: &str, new_tab: bool) { self.pane = None; self.pane_delegated = None; self.board = None; self.rooms = None; self.team = None; self.undo = None;
         let Some((at, _)) = self.rows.iter().enumerate().find(|(_, row)| row.session().is_some_and(|session| session.id == id)) else { self.notice = "That session is no longer listed.".into(); return };
         self.open_row(at, new_tab);
     }

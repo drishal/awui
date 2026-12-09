@@ -14,7 +14,7 @@ pub enum PaletteAction {
     New, NewTab, SwitchTab(usize), StepTab(i32), CloseTab, MoveTab(i32),
     Stop, Compact, Picker(PickerKind), PickModel(String), PickThinking(String), PickHarness(String),
     Find, ClearFind, BrowseSessions, ToggleSidebar, ToggleWork, ToggleStyle, Quit,
-    OpenSession(String),
+    OpenSession(String), Delegated, Board, Team, Undo, PutBack,
     Unavailable(&'static str),
 }
 
@@ -82,7 +82,8 @@ pub fn leader_action(key: char) -> PaletteAction {
         't' => PaletteAction::Picker(PickerKind::Effort),
         'h' => PaletteAction::Unavailable("Choose a harness with Ctrl+K, then Harness"),
         'c' => PaletteAction::Compact,
-        'z' | 'd' | 'j' | 'k' | 'T' | 'p' | 'u' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
+        'z' => PaletteAction::PutBack, 'j' => PaletteAction::Delegated, 'k' => PaletteAction::Board, 'T' => PaletteAction::Team,
+        'd' | 'p' | 'u' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
         'e' => PaletteAction::ToggleWork,
         'v' => PaletteAction::ToggleStyle, 'g' | 'l' => PaletteAction::Unavailable(UNAVAILABLE),
         'N' => PaletteAction::StepTab(1), 'P' => PaletteAction::StepTab(-1),
@@ -101,7 +102,7 @@ pub fn leader_bindings() -> Vec<KeyBinding> {
 fn group(id: &str) -> &'static str {
     match id {
         "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" => "Chats",
-        "stop" | "review" | "board" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "harness" | "presets" => "Agent",
+        "stop" | "review" | "board" | "rooms" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "harness" | "presets" => "Agent",
         "sidebar" | "panel" | "work" | "thoughts" | "keybinds" | "glass" | "icons" => "View",
         "git" | "github" | "usage" | "compare" | "race" => "Project",
         _ if id.starts_with("width:") => "View",
@@ -141,19 +142,20 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     if working { command(&mut items, "stop", "Stop the agent", "Esc", PaletteAction::Stop, None); }
     unsupported(&mut items, "retry", "Retry the last message", "", last);
     unsupported(&mut items, "edit", "Edit the last message", "", last);
-    unsupported(&mut items, "undo", "Undo file changes from the last message…", "", last);
+    command(&mut items, "undo", "Undo file changes from the last message…", "checkpoint restore selected files", PaletteAction::Undo, (!chat.is_some_and(|chat| chat.get("checkpoints").and_then(serde_json::Value::as_array).is_some_and(|checkpoint| !checkpoint.is_empty()))).then(|| "No checkpoint is available in this chat".into()));
     unsupported(&mut items, "branches", "Branches: continue a path an edit left behind…", "tree branch fork edit retry rewind history paths", last && caps("supportsBranches"));
     unsupported(&mut items, "fork", "Fork this chat into a new tab", "", last && caps("supportsFork"));
     unsupported(&mut items, "review", "Review changes", "C-x d", has_chat);
-    unsupported(&mut items, "board", "Agents board", "C-x k", true);
-    unsupported(&mut items, "team", "Team: bots and their threads", "C-x T", true);
-    unsupported(&mut items, "delegated", "Delegated work", "C-x j", has_chat);
+    command(&mut items, "board", "Agents board and Board rooms", "C-x k", PaletteAction::Board, None);
+    command(&mut items, "rooms", "Board rooms", "agents room mentions transcript", PaletteAction::Board, None);
+    command(&mut items, "team", "Team: bots and their threads", "C-x T", PaletteAction::Team, None);
+    command(&mut items, "delegated", "Delegated work: workers, runs and jobs", "C-x j cancel", PaletteAction::Delegated, (!has_chat).then(|| "Open a chat first".into()));
     unsupported(&mut items, "active-work", "Active work", "C-x p", has_chat);
     unsupported(&mut items, "git", "Git", "C-x u", has_chat);
     unsupported(&mut items, "github", "GitHub", "pull request, checks, stack", true);
     unsupported(&mut items, "run", "Run a command from the answer…", "C-x x", has_chat);
     unsupported(&mut items, "quote", "Quote the selection into the message", "M-q", has_chat);
-    unsupported(&mut items, "put-back", "Put the undone files back", "C-x z", false);
+    if app.undo_receipt.is_some() { command(&mut items, "put-back", "Put the undone files back", "C-x z", PaletteAction::PutBack, None); }
     unsupported(&mut items, "copy-answer", "Copy the last answer", "", last);
     unsupported(&mut items, "copy-turn", "Copy the last turn as Markdown", "", last);
     unsupported(&mut items, "timing", "Timing of the last turn", "waterfall slow speed duration steps calls", last);
@@ -233,6 +235,11 @@ pub fn accept(app: &mut App) {
 
 pub fn execute(app: &mut App, action: PaletteAction) {
     match action {
+        PaletteAction::Delegated => crate::delegated::open(app),
+        PaletteAction::Board => crate::board::open(app, true),
+        PaletteAction::Team => crate::team::refresh(app, true),
+        PaletteAction::Undo => crate::undo::open_latest(app),
+        PaletteAction::PutBack => crate::undo::put_back(app),
         PaletteAction::OpenSession(id) => app.open_session_by_id(&id, false),
         PaletteAction::New => app.make_chat(false, None),
         PaletteAction::NewTab => app.make_chat(true, None),

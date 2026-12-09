@@ -125,7 +125,18 @@ impl Session {
         };
         self.client.answer_request(&self.chat_id, request_id, &answer).map_err(|e| e.to_string())
     }
+
+
+    /// A fixture record whose action client targets `base`. Its unused event listener cannot consume a scripted action response.
+    #[doc(hidden)]
+    pub fn recorded(base: &str, chat_id: &str, value: Value) -> Session {
+        let client = Client::new(base).expect("test client");
+        // No live chat is meant to feed this fixture; the action server follows no SSE transport.
+        let (rx, _stop) = spawn_chat_stream("http://127.0.0.1:9", chat_id, None);
+        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop, value, note: String::new() }
+    }
 }
+
 
 /// What the person pressed on a request.
 #[derive(Clone, Debug, PartialEq, Eq)]

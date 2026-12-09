@@ -15,6 +15,11 @@ mod sidebar_nav;
 mod tabs;
 mod picker;
 mod sidebar;
+mod delegated;
+mod board;
+mod team;
+mod undo;
+mod panes;
 mod text;
 mod markdown;
 mod theme;
@@ -88,8 +93,13 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
         while crossterm::event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
             match event {
+                Event::Key(event) if app.pane.is_some() && panes::handle_key(app, &event, areas.chat.height as usize) => {
+                    app.recompute(false);
+                    continue;
+                }
                 // An overlay owns navigation. Paste stays on its query input; mouse clicks never edit the chat behind it.
                 Event::Mouse(_) if app.overlay() => {}
+                Event::Mouse(_) if app.pane.is_some() => {}
                 Event::Key(event) => {
                     let previous = app.vim.style;
                     if event.kind == KeyEventKind::Release { continue; }
@@ -122,6 +132,9 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
                     MouseEventKind::Down(_) => app.action(Action::Space, areas.chat.height as usize),
                     _ => {}
                 },
+                Event::Paste(text) if app.rooms.as_ref().is_some_and(|rooms| rooms.composing) => {
+                    if let Some(rooms) = &mut app.rooms { rooms.draft.push_str(if rooms.draft.is_empty() { text.trim_start() } else { &text }); rooms.submit_ready = false; }
+                }
                 Event::Paste(text) => {
                     if app.folded.as_ref().is_some_and(|folded| !folded.requests.is_empty()) { continue; }
                     let action = if app.palette.is_some() { Action::PalettePaste(text) } else if app.find.as_ref().is_some_and(|find| find.editing) { Action::FindPaste(text) } else { Action::Paste(text) };
@@ -139,7 +152,7 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
 }
 /// Composer keys are mode-sensitive. They return `false` when the legacy global table still owns the press.
 fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: usize) -> bool {
-    if app.overlay() && !app.leader { return false; }
+    if (app.overlay() || app.pane.is_some()) && !app.leader { return false; }
     let key = vim::event_key(event);
     if key.ctrl && matches!(key.name.as_str(), "x" | "k" | "p" | "s") {
         // The shared palette, find, and C-x bindings precede vim and composer editing in every mode.
