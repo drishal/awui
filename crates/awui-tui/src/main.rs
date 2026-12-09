@@ -26,6 +26,7 @@ mod theme;
 mod transcript;
 mod minimap;
 mod view;
+mod shot;
 
 use std::io::{self, IsTerminal};
 use std::path::Path;
@@ -44,6 +45,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.iter().any(|arg| arg == "--scene") || std::env::args().next().is_some_and(|arg| arg.ends_with("/tui-shot") || arg.ends_with("\\tui-shot.exe")) { return shot::run_from_args(raw.into_iter()); }
     if raw.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
         println!("awui-tui — a client of a running awui server\n\nusage: awui-tui [--url http://127.0.0.1:4783] [--vim|--no-vim]\n\n--url overrides $AWUI_URL; then <state folder>/awui/server.json, then the default port.\n\nTab focus · arrows select/scroll · Enter open/send · Shift+Enter newline/list · ↑/↓ prompt history\n@ project files · / commands · Tab complete · Ctrl+K palette · Ctrl+X action table · Ctrl+S find\nC-x a new tab · C-x ]/[ switch · C-x w close · Alt+1–9 select · Alt+Left/Right move\nSpace process / sidebar fold · n new chat · G follow · m model · p mode · e effort · ? help\ny approve · n deny · 1-9 choose · Esc stop · Ctrl+C quit · C-x v / SPC v vim keys\n\nThe TypeScript atui is unchanged; this client reuses its composer helpers and motion rules.");
         return Ok(());

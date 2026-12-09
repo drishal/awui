@@ -64,6 +64,13 @@ target/debug/awui-tui --url http://127.0.0.1:4783
 `$XDG_STATE_HOME/awui` (`~/.local/state/awui` by default), then tries port 4783.
 The server must already be running. This first cut uses local, unsigned-in servers only.
 
+To review one frame without a server, `cargo run -p awui-tui --example tui-shot --`
+runs the same App and key handler with a recorded fixture. Its stdout is a
+complete JSON cell dump: symbols, foreground/background colours, and style bits.
+Choose `plain`, `showcase`, `toolfail`, `planned`, or `ask`, e.g.
+`cargo run -p awui-tui --example tui-shot -- --scene showcase --cols 160 --rows 48 --light --keys tab,space`.
+The local `.todo/tools/tui-shot.sh SCENE out.png [--cols N --rows N --light]`
+renders that JSON into a 2× PNG with `python3 -I` and the machine's monospace font.
 The left sidebar groups sessions into **Needs you**, **Today**, and **Earlier**.
 Each row shows the title, project, age, or a working/asking mark. **Tab** moves
 between the composer, sessions, and visible process rows. In the session list,
