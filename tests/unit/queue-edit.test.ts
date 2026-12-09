@@ -33,4 +33,27 @@ describe("editing the queue", () => {
     sse.close();
     expect((await agent.put(`/api/chats/${chat.chatId}/queue`).send({ steering: [], followUp: [] })).status).toBe(409);
   });
+  it("promotes a removed follow-up and runs a second follow-up behind it", async () => {
+    t = await makeTestApp();
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "slow stream please" });
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first prompt now", mode: "followUp" });
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "second prompt later", mode: "followUp" });
+    await agent.put(`/api/chats/${chat.chatId}/queue`).send({ steering: [], followUp: ["second prompt later"] });
+    await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "first prompt now", mode: "stopAndSend" });
+    const deadline = Date.now() + 10_000;
+    let texts: string[] = [];
+    while (Date.now() < deadline) {
+      const current = (await agent.get(`/api/chats/${chat.chatId}`)).body as ChatSnapshot;
+      texts = current.items.filter((item) => item.kind === "user").map((item) => item.text);
+      if (texts.includes("second prompt later") && current.status === "idle") break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(texts).toEqual(expect.arrayContaining(["first prompt now", "second prompt later"]));
+    expect(texts.filter((text) => text === "first prompt now")).toHaveLength(1);
+    expect(texts.filter((text) => text === "second prompt later")).toHaveLength(1);
+    expect(texts.indexOf("first prompt now")).toBeLessThan(texts.indexOf("second prompt later"));
+  });
 });

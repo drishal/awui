@@ -4,7 +4,7 @@ use crate::http::{ApiError, Method, Req, path_segment};
 use crate::work::{CompareRequest, RaceCleanupRequest, RaceWinnerRequest};
 use crate::pr::{PrDraftRequest, PrRepairRequest, PrWatchRequest};
 use crate::stack::{PrStackCreateRequest, PrStackMergeRequest};
-use crate::types::{InteractionAnswer, PrCreateRequest, QueueState, ResumeOptions};
+use crate::types::{InteractionAnswer, PrCreateRequest, ResumeOptions};
 use serde_json::{Value, json};
 
 pub fn health() -> Req { Req::get("/api/health") }
@@ -47,14 +47,6 @@ pub fn send_message(chat_id: &str, text: &str) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/messages", path_segment(chat_id)), &json!({ "text": text }))
 }
 pub fn stop(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/abort", path_segment(chat_id)), &json!({})) }
-/// An explicit run mode reaches the same send route: ordinary prompts stay default normal sends.
-pub fn send_message_mode(chat_id: &str, text: &str, mode: &str) -> Result<Req, ApiError> {
-    Req::json(Method::Post, format!("/api/chats/{}/messages", path_segment(chat_id)), &json!({ "text": text, "mode": mode }))
-}
-/// Replace the harness's whole queue, preserving the protocol's two ordered groups.
-pub fn replace_queue(chat_id: &str, queue: &QueueState) -> Result<Req, ApiError> {
-    Req::json(Method::Put, format!("/api/chats/{}/queue", path_segment(chat_id)), &serde_json::to_value(queue).map_err(|error| ApiError::Decode(format!("queue request could not be encoded: {error}")))?)
-}
 pub fn answer_request(chat_id: &str, request_id: &str, answer: &InteractionAnswer) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/requests/{}", path_segment(chat_id), path_segment(request_id)), &json!({ "answer": answer }))
 }
@@ -320,19 +312,6 @@ mod compare_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn queue_and_stop_and_send_use_the_server_contract() {
-        let id = "chat/one?#";
-        let escaped = "chat%2Fone%3F%23";
-        let promote = send_message_mode(id, "Run this first", "stopAndSend").unwrap();
-        assert_eq!((promote.method, promote.path.as_str()), (Method::Post, "/api/chats/chat%2Fone%3F%23/messages"));
-        assert_eq!(serde_json::from_str::<Value>(&promote.body.unwrap()).unwrap(), json!({"text":"Run this first","mode":"stopAndSend"}));
-        let replace = replace_queue(id, &QueueState { steering: vec!["now".into()], follow_up: vec!["next".into()] }).unwrap();
-        assert_eq!((replace.method, replace.path.as_str()), (Method::Put, "/api/chats/chat%2Fone%3F%23/queue"));
-        assert_eq!(serde_json::from_str::<Value>(&replace.body.unwrap()).unwrap(), json!({"steering":["now"],"followUp":["next"]}));
-        assert_eq!(replace.path, format!("/api/chats/{escaped}/queue"));
-    }
 
     #[test]
     fn github_routes_escape_workspace_ids_and_keep_action_bodies() {

@@ -3537,7 +3537,18 @@ export async function createApp(deps: AppDeps) {
     const header = pastes
       .map((p) => `[Pasted content is saved as ${p.path} (${p.lines.toLocaleString("en-US")} lines). Read that file with your tools rather than asking me to resend it.]`)
       .join("\n");
-    await chat.send(header ? `${header}\n\n${text}` : text, mode, images, compactFirst ? { compactFirst } : {});
+    if (mode === "stopAndSend") {
+      // A promoted sibling begins the next run in order after this explicit stop-and-send request settles.
+      // Retain the harness's exact remaining list (including its order), not a fabricated duplicate queue.
+      const rest = { steering: [...chat.snapshot().queue.steering], followUp: [...chat.snapshot().queue.followUp] };
+      await chat.send(header ? `${header}\n\n${text}` : text, mode, images, compactFirst ? { compactFirst } : {});
+      if (rest.steering.length > 0 || rest.followUp.length > 0) {
+        for (const text of rest.steering) await chat.send(text, "steer");
+        for (const text of rest.followUp) await chat.send(text, "followUp");
+      }
+    } else {
+      await chat.send(header ? `${header}\n\n${text}` : text, mode, images, compactFirst ? { compactFirst } : {});
+    }
     res.status(202).json({ accepted: true, mode });
   });
 
