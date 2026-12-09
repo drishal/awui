@@ -162,6 +162,7 @@ struct Inner {
     decisions: AsyncMutex<awui_orchestrate::decisions::DecisionStore>,
     host: ServerChatHost,
     settings: Settings,
+    plans: AsyncMutex<awui_orchestrate::plan_store::PlanStore>,
     base_url: String,
     catalogue: PathBuf,
     log: Arc<dyn Fn(&str) + Send + Sync>,
@@ -179,6 +180,7 @@ impl OrchestrationService {
         let inner = Arc::new(Inner {
             engine: AsyncMutex::new(engine),
             decisions: AsyncMutex::new(awui_orchestrate::decisions::DecisionStore::new(Some(state_dir.join("orchestration").join("decisions.json"))).ready(now_ms())),
+            plans:AsyncMutex::new(awui_orchestrate::plan_store::PlanStore::open(Some(state_dir.join("orchestration").join("plans.json")),now_ms())),
             credentials: Mutex::new(HashMap::new()),
             host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), log,
         });
@@ -248,19 +250,8 @@ impl OrchestrationService {
     }
 
     pub async fn prompts(&self, only: Option<&str>) -> Result<Vec<awui_orchestrate::tools::McpPrompt>, OrchestrationError> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-        let names = ["council", "advisor", "handoff"];
-        let mut prompts = Vec::new();
-        for name in names {
-            if only.is_some_and(|asked| asked != name) { continue; }
-            let text = std::fs::read_to_string(root.join(name).join("SKILL.md")).map_err(|error| OrchestrationError::new("skill_failed", format!("could not read skills/{name}/SKILL.md: {error}")))?;
-            let (meta, body) = text.strip_prefix("---\n").and_then(|remainder| remainder.split_once("\n---\n")).ok_or_else(|| OrchestrationError::new("skill_failed", format!("skills/{name}/SKILL.md has malformed frontmatter")))?;
-            let key = |wanted: &str| meta.lines().find_map(|line| line.strip_prefix(&format!("{wanted}:")).map(|value| value.trim().trim_matches('"').to_string())).unwrap_or_default();
-            if key("name") != name || key("description").is_empty() || body.trim().is_empty() { return Err(OrchestrationError::new("skill_failed", format!("skills/{name}/SKILL.md has invalid skill metadata"))); }
-            prompts.push(awui_orchestrate::tools::McpPrompt { name: name.into(), description: key("description"), text: body.trim().to_string() });
-        }
-        if prompts.is_empty() { return Err(OrchestrationError::new("invalid_request", format!("No skill named {}; they are council, advisor, handoff", only.unwrap_or("")))); }
-        Ok(prompts)
+        let prompts=awui_orchestrate::skills::all()?.into_iter().filter(|skill|only.is_none_or(|name|name==skill.name)).map(|skill|awui_orchestrate::tools::McpPrompt{name:skill.name,description:skill.description,text:skill.text}).collect::<Vec<_>>();
+        if prompts.is_empty(){return Err(OrchestrationError::new("invalid_request",format!("No skill named {}; they are council, advisor, handoff",only.unwrap_or(""))))}Ok(prompts)
     }
 
     /// The engine's caller identifies a chat and native session, with a graph depth from the
@@ -290,10 +281,13 @@ impl OrchestrationService {
         context.limits = limits;
         context.roles = roles;
         let mut decisions=self.inner.decisions.lock().await;
-        let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),..Default::default()};
+        let mut plans=self.inner.plans.lock().await;
+        let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),..Default::default()};
         let mut engine = self.inner.engine.lock().await;
         let result = tools::dispatch(ToolCall { name, arguments }, &mut *engine, &context, &mut services).await;
         let effects = engine.take_effects();
+        if result.is_ok() { let output=std::mem::take(&mut services.plans); *plans=output;plans.persist(&context.caller).await?; }
+        drop(plans);
         if let Some(store)=services.decisions {*decisions=store;}
         drop(decisions);
         let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();

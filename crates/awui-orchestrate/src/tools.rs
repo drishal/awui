@@ -3,7 +3,8 @@
 //! beside its golden fixture. Brushes register `exposure: "direct"`; no HTTP, harness SDK, or
 //! model probing belongs here. Dispatch delegates to the O2 engine using typed caller context.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap,time::Duration};
+pub use crate::plan_store::{PlanStore,StoredPlan,MAX_PLANS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -223,58 +224,6 @@ pub fn plan_action(args: PlanEditArgs) -> Result<PlanEdit, OrchestrationError> {
 }
 fn valid_plan_id(id: &str) -> bool { (8..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredPlan {
-    pub id: String,
-    pub title: String,
-    pub tasks: Vec<crate::plans::PlanTask>,
-    pub max_parallel: usize,
-    pub status: String,
-    pub created_at: i64,
-    pub updated_at: i64,
-    pub task_ids: BTreeMap<String, String>,
-    pub note: Option<String>,
-    pub parent_chat_id: crate::ChatId,
-    pub parent_session_id: Option<SessionId>,
-}
-#[derive(Debug, Clone, Default)]
-pub struct PlanStore { pub records: BTreeMap<String, StoredPlan> }
-impl PlanStore {
-    fn owned(&self, caller: &CallContext, id: &str) -> bool {
-        self.records.get(id).is_some_and(|record| record.parent_chat_id == caller.chat_id || (record.parent_session_id.is_some() && record.parent_session_id == caller.session_id))
-    }
-    pub fn own(&self, caller: &CallContext, id: &str) -> Result<&StoredPlan, OrchestrationError> {
-        if !self.owned(caller, id) { return Err(OrchestrationError::new("unknown_plan", format!("No plan {id} in this chat"))); }
-        Ok(self.records.get(id).expect("owned record exists"))
-    }
-    pub fn own_mut(&mut self, caller: &CallContext, id: &str) -> Result<&mut StoredPlan, OrchestrationError> {
-        if !self.owned(caller, id) { return Err(OrchestrationError::new("unknown_plan", format!("No plan {id} in this chat"))); }
-        Ok(self.records.get_mut(id).expect("owned record exists"))
-    }
-    pub fn save(&mut self, caller: &CallContext, existing: Option<String>, plan: crate::plans::Plan, now: i64) -> Result<StoredPlan, OrchestrationError> {
-        crate::plans::validate_plan(&plan).map_err(|error| OrchestrationError::new(error.code, error.message))?;
-        if let Some(id) = &existing {
-            let previous = self.own(caller, id)?;
-            if previous.status != "draft" { return Err(OrchestrationError::new("plan_not_draft", "A confirmed plan cannot be edited; cancel it or inspect the workers")); }
-            let record = StoredPlan { title: plan.title, tasks: plan.tasks, max_parallel: plan.max_parallel, updated_at: now, ..previous.clone() };
-            self.records.insert(id.clone(), record.clone());
-            return Ok(record);
-        }
-        fn hex_id() -> Result<String, &'static str> {
-            let mut source = std::fs::File::open("/dev/urandom").map_err(|_| "no operating-system entropy")?;
-            let mut bytes = [0_u8; 8];
-            std::io::Read::read_exact(&mut source, &mut bytes).map_err(|_| "no operating-system entropy")?;
-            Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-        }
-        let mut id = hex_id().map_err(|error| OrchestrationError::new("id_failed", error))?;
-        for _ in 0..128 { if self.records.contains_key(&id) { id = hex_id().map_err(|error| OrchestrationError::new("id_failed", error))?; } else { break; } }
-        if self.records.contains_key(&id) { return Err(OrchestrationError::new("id_failed", "Could not find an unused plan id")); }
-        let record = StoredPlan { id: id.clone(), title: plan.title, tasks: plan.tasks, max_parallel: plan.max_parallel, status: "draft".into(), created_at: now, updated_at: now, task_ids: BTreeMap::new(), note: None, parent_chat_id: caller.chat_id.clone(), parent_session_id: caller.session_id.clone() };
-        self.records.insert(id, record.clone());
-        Ok(record)
-    }
-}
 pub struct ToolCall {
     pub name: String,
     pub arguments: Value,
@@ -482,7 +431,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             let args: PlanEditArgs = decode(call.arguments)?;
             match plan_action(args)? {
                 PlanEdit::Save { plan_id, plan, .. } => {
-                    let saved = services.plans.save(&context.caller, plan_id, plan, context.now)?;
+                    let saved = services.plans.save(&context.caller, plan_id, plan, context.now).await?;
                     Ok(ToolOutput { text: format!("Draft plan {} saved. No worker has started.", saved.id), data: serde_json::json!({"state":"draft", "planId": saved.id.clone(), "plan": saved}), truncated: false })
                 },
                 PlanEdit::Confirm { plan_id, .. } => {
