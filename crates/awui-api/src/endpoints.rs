@@ -130,6 +130,10 @@ pub fn compact(chat_id: &str, instructions: Option<&str>) -> Result<Req, ApiErro
 pub fn continue_at(chat_id: &str, at: Option<i64>) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/continue-at", path_segment(chat_id)), &json!({ "at": at }))
 }
+/// A one-line command from an answer's shell fence, run in this chat's project by the server.
+pub fn run_command(chat_id: &str, shell: &str, command: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/run", path_segment(chat_id)), &json!({"shell":shell,"command":command}))
+}
 pub fn close(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/dispose", path_segment(chat_id)), &json!({})) }
 /// Project-relative source paths for a file picker, bounded by the server's own file query.
 pub fn project_files(workspace_id: &str, query: &str) -> Req { Req::get(format!("/api/workspaces/{}/files", path_segment(workspace_id))).with_query("q", query) }
@@ -494,6 +498,16 @@ mod tests {
         assert_eq!(terminal_resize("w", "t", 120, 40).unwrap().path, "/api/workspaces/w/terminal/t/resize");
         assert_eq!(terminal_events("w", "t").path, "/api/workspaces/w/terminal/t/events");
         assert_eq!(terminal_close("w", "t").unwrap().method, Method::Delete);
+    }
+
+    #[test]
+    #[test]
+    fn code_run_posts_an_escaped_one_line_command() {
+        let request = run_command("chat/one?#", "sh", "printf 'hello world'").unwrap();
+        assert_eq!(request.method, Method::Post);
+        assert_eq!(request.path, "/api/chats/chat%2Fone%3F%23/run");
+        let body: Value = serde_json::from_str(&request.body.unwrap()).unwrap();
+        assert_eq!(body, json!({"command":"printf 'hello world'","shell":"sh"}));
     }
 
     #[test]

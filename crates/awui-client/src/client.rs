@@ -749,6 +749,11 @@ impl Client {
         Ok(result.get("continueAt").and_then(Value::as_i64))
     }
 
+    /// Run an answer's one-line shell command in this chat's project. The response is its real exit and output.
+    pub fn run_command(&self, chat_id: &str, shell: &str, command: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::run_command(chat_id, shell, command)?, None))
+    }
+
     /// Close a live chat without altering its harness session record.
     pub fn close(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::close(chat_id)?, None))

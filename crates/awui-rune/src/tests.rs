@@ -235,6 +235,45 @@ fn a_branch_opens_only_the_server_created_fork() {
 }
 
 #[test]
+fn code_run_returns_only_the_server_result_and_wrap_is_reversible() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut s = fixture_at(&base, "code", Default::default());
+    let task = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let body = request(&mut socket);
+        assert!(body.starts_with("POST /api/chats/code/run "), "{body}");
+        let parsed: serde_json::Value = serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(parsed, serde_json::json!({"command":"printf hello","shell":"sh"}));
+        snapshot_request(&mut socket, r#"{"exitCode":0,"output":"hello\n","timedOut":false,"truncated":false,"durationMs":2}"#);
+    });
+    s.run_code_block("code-0-0-0".into(), "sh".into(), "printf hello".into());
+    for _ in 0..1000 {
+        if s.receive_code_runs() { break }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    task.join().unwrap();
+    let run = s.code_runs.get("code-0-0-0").unwrap();
+    assert!(!run.running);
+    assert_eq!(run.result.as_ref().unwrap()["exitCode"], 0);
+    assert_eq!(run.result.as_ref().unwrap()["output"], "hello\n");
+    s.prefs.set_flag("codeWrap", true);
+    assert!(crate::code_ui_actions::wrap(&s));
+    s.prefs.set_flag("codeWrap", false);
+    assert!(!crate::code_ui_actions::wrap(&s));
+    s.code_runs.remove("code-0-0-0");
+    assert!(crate::code_ui_actions::run_result(&s, "code-0-0-0").is_none());
+}
+
+#[test]
+fn transcript_data_allows_a_tool_family_dispatch() {
+    let item = awui_view::turns::ToolItem::new("t1", "todo_write", "other");
+    assert_eq!(crate::tool_body::arg_json(&item), Some(serde_json::json!({})));
+    let item = awui_view::turns::ToolItem::new("t1", "mcp__tracker__triage_ticket", "other");
+    assert!(crate::tool_body::arg_json(&item).is_some());
+}
+
+#[test]
 fn base16_scenes_use_a_server_palette_without_changing_session_facts() {
     let context = context_details::ContextData::from_value(&serde_json::json!({"context":{"window":10000,"tokens":2400,"percent":24}}),"",0.0);
     assert_eq!(context.context.window,10000.0);

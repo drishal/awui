@@ -8,10 +8,12 @@
 # Globals (overridable):
 #   TAG          subdir of /home/drishal/awui/.todo/out; default "p2d"
 #   PORT         port for awui-serve; default 49211 (the second p2d dedicated port)
+#   TARGET_DIR   cargo target directory containing the binaries; default p2d's shared cache
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TAG="${TAG:-p2d}"
 PORT="${PORT:-49211}"
+TARGET_DIR="${TARGET_DIR:-/home/drishal/.cache/awui-target-p2d/debug}"
 OUT_BASE="/home/drishal/awui/.todo/out/${TAG}"
 SCENARIO="${1:?scenario name}"
 OUT_DIR="${2:-$OUT_BASE/live-$SCENARIO}"
@@ -46,7 +48,7 @@ AWUI_HERDR=0 \
 AWUI_FAKE_DELAY_MS="${AWUI_FAKE_DELAY_MS:-200}" \
 AWUI_CONFIG_DIR="" \
 XDG_CONFIG_HOME="$STATE_DIR/config" \
-/home/drishal/.cache/awui-target-p2d/debug/awui-serve --port "$PORT" --host 127.0.0.1 \
+"$TARGET_DIR/awui-serve" --port "$PORT" --host 127.0.0.1 \
   > "$OUT_DIR/serve.log" 2>&1 &
 SERVE_PID=$!
 
@@ -74,7 +76,7 @@ HOME="$STATE_DIR/home" \
 XDG_STATE_HOME="$STATE_DIR/xdg-state" \
 XDG_CONFIG_HOME="$STATE_DIR/xdg-config" \
 AWUI_SPIKE_DEBUG=1 \
-/home/drishal/.cache/awui-target-p2d/debug/awui-rune \
+"$TARGET_DIR/awui-rune" \
   --live "http://127.0.0.1:$PORT" \
   --realtime \
   --script "$SCRIPT" \

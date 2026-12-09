@@ -105,6 +105,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.shortcuts_open {
         frame = frame.child(crate::shortcuts_ui::dialog(s, cx.window_size()));
     }
+    if let Some(face) = crate::output_ui::dialog(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::restore_notice::notice(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::turn_actions::menu(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::side_ui::question(s, cx.window_size()) { frame = frame.child(face); }
@@ -934,27 +935,18 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool) 
 /// number beside every line.
 fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
     let t = &s.theme;
-    let label = if lang.is_empty() { "code".to_string() } else { lang.to_string() };
     let mut panel = col()
-        .key(key)
+        .key(key.clone())
         .w_full()
         .radius(10.0)
         .clip_rounded(10.0)
         .fill(t.code_bg())
         .border(1.0, t.hairline())
-        .child(
-            row()
-                .key("code-head")
-                .w_full()
-                .h(30.0)
-                .px(12.0)
-                .center_y()
-                .child(text(label).font(theme::mono_small()).color(t.muted))
-                .child(el().grow(1.0))
-                .child(text(format!("{} lines", lines.len())).font(theme::mono_small()).color(t.faint())),
-        )
+        .child(crate::code_ui_actions::panel_header(s, &key, lang, lines.len(), &lines.join("\n")))
         .child(hairline(t));
+    let wrap = crate::code_ui_actions::wrap(s);
     for (n, line) in lines.iter().enumerate() {
+        let content = text(line.as_str()).font(theme::mono()).color(t.text_2);
         panel = panel.child(
             row()
                 .key(format!("code-line-{n}"))
@@ -962,16 +954,18 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
                 .px(12.0)
                 .gap(12.0)
                 .child(
-                    el().w(18.0).child(
-                        text(format!("{}", n + 1))
-                            .font(theme::mono_small())
-                            .color(t.faint()),
+                    el().w(if wrap { 0.0 } else { 18.0 }).child(
+                        if wrap { el() } else { text(format!("{}", n + 1)).font(theme::mono_small()).color(t.faint()) },
                     ),
                 )
-                .child(text(line.as_str()).font(theme::mono()).color(t.text_2).truncate()),
+                .child(if wrap { content.wrap() } else { content.truncate() }),
         );
     }
-    panel.child(el().w_full().h(8.0))
+    let panel = panel.child(el().w_full().h(8.0));
+    if let Some(result) = crate::code_ui_actions::run_result(s, &key) {
+        return panel.child(result);
+    }
+    panel
 }
 
 /// A pipe table: a tinted label band over its rules, then one row per record.

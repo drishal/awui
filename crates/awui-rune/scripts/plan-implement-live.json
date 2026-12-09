@@ -1,0 +1,6 @@
+[
+  {"t": 0.3, "focus_key": "composer-input", "wait_s": 8.0},
+  {"t": 0.4, "type": "type", "text": "planned", "every": 0.03},
+  {"t": 1.2, "type": "key", "name": "Enter"},
+  {"t": 3.5, "type": "tap", "key": "btn-implement", "wait_s": 10.0}
+]

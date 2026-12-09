@@ -61,6 +61,9 @@ mod r2;
 mod timeline_ui;
 mod turn_actions;
 mod prompt_actions;
+mod tool_body;
+mod output_ui;
+mod code_ui_actions;
 mod restore_notice;
 
 use awui_view::settings::SettingsDraft;
@@ -178,6 +181,16 @@ struct WorkLinks {
     side_chats: std::collections::HashMap<String, String>,
 }
 
+/// A code fence's command result. Only the server supplies exit state and command output.
+#[derive(Debug, Default)]
+struct CodeRun {
+    command: String,
+    running: bool,
+    result: Option<serde_json::Value>,
+    error: Option<String>,
+    rx: Option<std::sync::mpsc::Receiver<(String, Result<serde_json::Value, String>)>>,
+}
+
 struct State {
     theme: Theme,
     kit: Kit,
@@ -293,6 +306,13 @@ struct State {
     side_question: side_ui::Question,
     /// Retry/edit/copy state for the transcript's own prompt and answer actions.
     transcript: prompt_actions::TranscriptActions,
+    /// JSON tree fold paths, namespaced per tool call so equal property names do not share state.
+    json_toggled: std::collections::HashSet<String>,
+    json_whole: std::collections::HashSet<String>,
+    /// A shell fence's pending run reply, keyed by its code panel.
+    code_runs: std::collections::HashMap<String, CodeRun>,
+    /// Which tool call's complete retained output the full-output sheet names.
+    output_full: Option<String>,
     turn_menu: Option<(bool, String)>,
     pub(crate) timeline: timeline_ui::Timeline,
     handoff: handoff_ui::Handoff,
@@ -528,7 +548,7 @@ impl State {
             term_rx: None,
             usage_rx: None,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
-            side_question: Default::default(), transcript: Default::default(), turn_menu: None,
+            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
@@ -2134,6 +2154,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.now = t;
     changed |= s.tick_transcript_actions();
     changed |= s.receive_rerun();
+    changed |= s.receive_code_runs();
+    if s.code_runs.values().any(|run| run.running) { tx.wake_after(Duration::from_millis(16)); }
     if s.transcript.prompt_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if s.transcript.copied.is_some() || s.transcript.copy_failed.is_some() {
         tx.wake_after(Duration::from_millis(25));
@@ -2959,8 +2981,48 @@ fn main() {
                 // The copied state is explicit fixture input: the headless clipboard need not own an OS selection.
                 s.acknowledge_copy(format!("copy-{}", s.turns[0].id), true);
             }),
-            ("plan-implement", |s| {
+            ("output-head-tail", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/scenes/output-head-tail.json")));
+                if let Some(process) = &s.turns[0].process { let process = process.id.clone(); s.open.insert(format!("proc-{process}")); }
+                s.open.insert("call-fake-long-1".into());
+            }),
+            ("prompt-actions-base16", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
+                s.acknowledge_copy(format!("copy-{}", s.turns[0].id), true);
+                s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme { source:"library".into(),name:Some("Base16 Ocean".into()),polarity:Some("dark".into()),vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect() });
+                s.kit = kit_for(&s.theme);
+            }),
+            ("tool-codemode", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/codemode.json")));
+                if let Some(process) = &s.turns[0].process { let process = process.id.clone(); s.open.insert(format!("proc-{process}")); }
+                s.open.insert("call-fake-codemode-1".into());
+            }),
+            ("output-full", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/longlog.json")));
+                if let Some(process) = &s.turns[0].process { let process = process.id.clone(); s.open.insert(format!("proc-{process}")); }
+                s.open.insert("call-fake-long-1".into());
+                s.output_full = Some("fake-long-1".into());
+            }),
+            ("tool-command", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                if let Some(process) = &s.turns[0].process { let process = process.id.clone(); s.open.insert(format!("proc-{process}")); }
+                for id in ["show-3", "show-7", "show-8"] { s.open.insert(format!("call-{id}")); }
+            }),
+            ("tool-command-light", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                if let Some(process) = &s.turns[0].process { let process = process.id.clone(); s.open.insert(format!("proc-{process}")); }
+                for id in ["show-3", "show-7", "show-8"] { s.open.insert(format!("call-{id}")); }
+            }),
+            ("code-block-run", |s| {
+                s.turns = vec![crate::model::Turn {
+                    id: "code".into(), prompt: "Try this command".into(), time: "9:40 am".into(), answer: "```bash\nprintf 'code block proof'\n```\n".into(), plan: None, process: None, running: false, files: Vec::new()
+                }];
+                s.prefs = prefs::Prefs::memory();
+                s.prefs.set_flag("codeWrap", true);
+                s.session = Some(session::Session::recorded("http://127.0.0.1:9", "code-fixture", serde_json::json!({"chatId":"code-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{}})));
+                s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "printf 'code block proof'".into(), result: Some(serde_json::json!({"exitCode":0,"output":"code block proof\n","timedOut":false,"truncated":false,"durationMs":4})), ..Default::default() });
+            }),
+            ("plan-implement", |s| {
                 s.prefs = prefs::Prefs::memory();
                 s.session = Some(session::Session::recorded("http://127.0.0.1:9", "plan-fixture", serde_json::json!({
                     "chatId":"plan-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},

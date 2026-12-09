@@ -11,7 +11,7 @@
 
 use crate::icons::Glyph;
 use rune::{Color, El, GrowthSpec, LoopSpec, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, ToolCall, Turn};
 use crate::theme::{self, Theme};
@@ -140,7 +140,7 @@ fn ghost_icon(key: String, path: Glyph, label: &str, t: &Theme) -> El {
 
 /// A CopyButton's native equivalent: the clipboard's acceptance swaps the glyph and accessible name
 /// for 1.5 s, then it returns. Another copy supersedes the last one; the OS failure is not called Copied.
-fn copy_icon(s: &State, key: String, path: Glyph, label: &str, done: &str, content: String) -> El {
+pub(crate) fn copy_icon(s: &State, key: String, path: Glyph, label: &str, done: &str, content: String) -> El {
     let t = &s.theme;
     let feedback = s.copy_state(&key);
     let name = s.copy_button_label(&key, label, done);
@@ -160,7 +160,7 @@ fn copy_icon(s: &State, key: String, path: Glyph, label: &str, done: &str, conte
 fn prompt_editor(s: &State, edit: &crate::prompt_actions::PromptEdit) -> El {
     let th = &s.theme;
     let editing = edit.id.clone();
-    let field = TextInput::new(&edit.draft)
+    let field = rune_kit::TextInput::new(&edit.draft)
         .label("Edit message")
         .on_edit(|s: &mut State| {
             let Some(edit) = s.transcript.editing.as_mut() else { return &mut s.draft };
@@ -338,7 +338,7 @@ fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
 
 /// One call: lead glyph | verb + target | fact | chevron. A running row wears the rule and the tint;
 /// a failed one a danger glyph and, opened, its reason.
-fn tool_row(s: &State, _t: &Turn, _p: &Process, c: &ToolCall) -> El {
+fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
     let th = &s.theme;
     let key = format!("call-{}", c.id);
     let open = s.is_open(&key);
@@ -412,7 +412,7 @@ fn tool_row(s: &State, _t: &Turn, _p: &Process, c: &ToolCall) -> El {
         r = r.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(33.0).fill(th.accent));
     }
     if open {
-        r = r.child(call_body(s, c));
+        r = r.child(crate::tool_body::body(s, t, c));
     }
     r
 }
@@ -442,7 +442,8 @@ fn monogram(c: char, t: &Theme) -> El {
         .child(text(c.to_string()).font(theme::monogram()).color(t.text_2))
 }
 
-/// What an opened call shows: its diff, else its output, with a failed call's reason first.
+/// What an opened fixture call shows: its diff, else its output, with a failed call's reason first.
+#[allow(dead_code)]
 fn call_body(s: &State, c: &ToolCall) -> El {
     let th = &s.theme;
     let mut b = col()
@@ -467,6 +468,50 @@ fn call_body(s: &State, c: &ToolCall) -> El {
     b
 }
 
+/// A labelled CopyButton for a JSON or output sheet: it uses the same confirmed feedback as a ghost copy icon.
+pub(crate) fn copy_text_button(s: &State, key: String, label: &str, done: &str, content: String) -> El {
+    let t = &s.theme;
+    let shown = s.copy_button_label(&key, label, done);
+    row().key(format!("text-{key}")).role("button").label(shown.clone()).focusable(true).min_h(26.0).px(7.0).radius(8.0).center_y().hover(t.hover())
+        .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| {
+            let key = key.clone();
+            tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
+        })
+        .child(text(shown).font(theme::small()).color(t.muted))
+}
+
+/// Head and tail plus a sheet opener and Copy. An output of forty lines already fits completely.
+pub(crate) fn output_block_with_action(s: &State, c: &ToolCall, out: &str) -> El {
+    let t = &s.theme;
+    let mut wrap = col().key("output-wrap").w_full().gap(1.0);
+    let lines = out.lines().count();
+    let head = lines.min(20);
+    let tail = lines.saturating_sub(head + 20);
+    for (i, line) in out.lines().take(head).enumerate() {
+        wrap = wrap.child(output_line(t, &format!("out-head-{i}"), line));
+    }
+    if tail > 0 {
+        wrap = wrap.child(text(format!("… {tail} lines omitted in this row")).key("output-cut").font(theme::label()).color(t.muted));
+        for (i, line) in out.lines().skip(lines - 20).enumerate() {
+            wrap = wrap.child(output_line(t, &format!("out-tail-{i}"), line));
+        }
+    }
+    let id = c.id.clone();
+    wrap = wrap.child(row().gap(8.0).center_y()
+        .child(copy_text_button(s, format!("output-copy-{}", c.id), "Copy output", "Copied", out.to_string()))
+        .child(row().key(format!("output-open-{}", c.id)).role("button").label("Show full output").focusable(true).min_h(26.0).px(7.0).radius(8.0).center_y().hover(t.hover())
+            .on_press(move |s: &mut State| s.output_full = Some(id.clone()))
+            .child(text("Show full output").font(theme::small()).color(t.muted))));
+    let boxed = col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(1.0).child(wrap);
+    if out.is_empty() { return boxed.child(text("No output yet").font(theme::small()).color(t.muted)); }
+    boxed
+}
+
+fn output_line(t: &Theme, key: &str, line: &str) -> El {
+    text(if line.is_empty() { " " } else { line }).key(key.to_string()).font(theme::mono_small_plain()).color(t.text_2).wrap()
+}
+
+#[allow(dead_code)]
 pub(crate) fn output_block(t: &Theme, out: &str) -> El {
     let mut block = col().w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(1.0);
     for (i, line) in out.lines().take(40).enumerate() {
