@@ -1692,7 +1692,7 @@ impl State {
         if self.room_ui.state.as_ref().is_some_and(|room| room.room["archived"].as_bool() == Some(true)) { self.room_ui.error = Some("This room is archived. Unarchive it to send messages.".into()); return; }
         if resolved.ids.is_empty() && self.room_ui.state.as_ref().is_some_and(|room| room.room["leadMemberId"].is_null()) { self.room_ui.error = Some("This room has no lead. Pick one in Members before sending.".into()); return; }
         if self.room_ui.state.as_ref().is_some_and(|room| room.room["budgets"]["maxDirectResponders"].as_u64().is_some_and(|limit| resolved.ids.len() as u64 > limit)) { self.room_ui.error = Some("Address fewer bots in one message.".into()); return; }
-        if self.base.is_none() { self.room_ui.draft.text.clear(); return; }
+        if self.base.is_none() { self.room_ui.error = Some("This fixture is a read-only preview. Open it on your live server to send.".into()); return; }
         let id = self.room_id();
         let Some(base) = self.base.clone() else { return };
         self.room_ui.busy = Some("send");
@@ -1702,6 +1702,7 @@ impl State {
         std::thread::spawn(move || {
             let value = awui_client::Client::new(&base).and_then(|client| client.room_message(&id, &text, &resolved.ids)).map_err(|e| e.to_string());
             let accepted = value.is_ok();
+            if accepted { let _ = tx.send(team_ui::RoomReply::Snapshot { seq, value: awui_client::Client::new(&base).and_then(|client| client.room(&id)).map_err(|e| e.to_string()) }); }
             let _ = tx.send(team_ui::RoomReply::Sent { seq, value });
             if accepted { let _ = tx.send(team_ui::RoomReply::SentText { seq }); }
         });
@@ -1727,6 +1728,10 @@ impl State {
         self.room_rx = Some(rx);
         std::thread::spawn(move || {
             let result = awui_client::Client::new(&base).and_then(|client| client.room_answer(&id, &request, answer)).map_err(|e| e.to_string());
+            if result.is_ok() {
+                let value = awui_client::Client::new(&base).and_then(|client| client.room(&id)).map_err(|e| e.to_string());
+                let _ = tx.send(team_ui::RoomReply::Snapshot { seq, value });
+            }
             let _ = tx.send(team_ui::RoomReply::Sent { seq, value: result });
         });
     }
@@ -1740,6 +1745,10 @@ impl State {
         self.room_rx = Some(rx);
         std::thread::spawn(move || {
             let result = if let Some(turn) = _queue { awui_client::Client::new(&base).and_then(|client| client.room_cancel_queued(&id, &turn)).map_err(|e| e.to_string()) } else { awui_client::Client::new(&base).and_then(|client| client.room_stop(&id)).map_err(|e| e.to_string()) };
+            if result.is_ok() {
+                let value = awui_client::Client::new(&base).and_then(|client| client.room(&id)).map_err(|e| e.to_string());
+                let _ = tx.send(team_ui::RoomReply::Snapshot { seq, value });
+            }
             let _ = tx.send(team_ui::RoomReply::Sent { seq, value: result });
         });
     }

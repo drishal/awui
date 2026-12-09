@@ -173,6 +173,8 @@ impl TeamState {
 
 pub fn open_sidebar(s: &mut State) {
     s.team.sidebar = true;
+    s.room_ui.view = false;
+    s.room_stream = None;
     if s.base.is_none() && s.team.bots.is_none() { s.team = TeamState::sample(); }
     refresh(s);
 }
@@ -295,31 +297,37 @@ pub fn open_bot_editor(s: &mut State, id: Option<&str>) {
         busy: false,
         seq: s.team.editor.seq.wrapping_add(1),
     };
-    let (tx, rx) = std::sync::mpsc::channel();
-    s.bot_rx = Some(rx);
+    // The opening sequence increments before its catalog read; another click supersedes that reply.
+    load_bot_models(s);
+}
+fn load_bot_models(s: &mut State) {
+    let (tx,rx)=std::sync::mpsc::channel(); s.bot_rx=Some(rx);
     if s.base.is_none() {
-        let _ = tx.send(BotReply::Models { seq: s.team.editor.seq, value: Ok(vec![("deepseek-v4.1-flash".into(),"DeepSeek V4.1 Flash".into()), ("sonnet-4.6".into(),"Sonnet 4.6".into()), ("opus-4.6".into(),"Opus 4.6".into())]) });
-        return;
+        let _=tx.send(BotReply::Models {seq:s.team.editor.seq,value:Ok(vec![("deepseek-v4.1-flash".into(),"DeepSeek V4.1 Flash".into()),("sonnet-4.6".into(),"Sonnet 4.6".into()),("opus-4.6".into(),"Opus 4.6".into())])});return;
     }
-    let Some(base) = s.base.clone() else { return };
-    let workspace = s.room_ui.state.as_ref().map(|room| room.room["workspaceId"].as_str().unwrap_or("").to_string()).or_else(|| s.rows.first().map(|row| row.workspace.clone())).unwrap_or_default();
-    let (harness, seq) = (s.team.editor.harness_id.clone(), s.team.editor.seq);
-    std::thread::spawn(move || {
-        let value = awui_client::Client::new(&base).and_then(|client| client.harness_models(&harness, &workspace)).map_err(|e| e.to_string()).map(|value| value["models"].as_array().into_iter().flatten().map(|model| (model["key"].as_str().unwrap_or("").into(), model["name"].as_str().unwrap_or("").into())).filter(|model: &(String,String)| !model.0.is_empty()).collect());
-        let _ = tx.send(BotReply::Models { seq, value });
+    let Some(base)=s.base.clone() else{return};
+    let harness=s.team.editor.harness_id.clone();let seq=s.team.editor.seq;
+    let workspace=s.room_ui.state.as_ref().map(|room|room.room["workspaceId"].as_str().unwrap_or("").into()).or_else(||s.rows.first().map(|row|row.workspace.clone())).unwrap_or_default();
+    std::thread::spawn(move||{
+        let value=awui_client::Client::new(&base).and_then(|client|client.harness_models(&harness,&workspace)).map_err(|e|e.to_string()).map(|value|value["models"].as_array().into_iter().flatten().map(|model|(model["key"].as_str().unwrap_or("").into(),model["name"].as_str().unwrap_or("").into())).filter(|model:&(String,String)|!model.0.is_empty()).collect());
+        let _=tx.send(BotReply::Models {seq,value});
     });
 }
+
 
 pub fn save_bot(s: &mut State) {
     let draft = s.team.editor.clone();
     if draft.busy { return; }
     let name = draft.name.text.trim();
     if name.is_empty() || name.chars().count() > 64 { s.team.editor.error = Some("Name the bot in 64 characters or fewer.".into()); return; }
+    if draft.models.is_none() { s.team.editor.error = Some("Wait for this harness's model catalog, or read it again.".into()); return; }
     if draft.harness_id.is_empty() { s.team.editor.error = Some("Pick an available harness.".into()); return; }
     let harness = s.team.harnesses.iter().find(|harness| harness.id == draft.harness_id);
     if harness.is_some_and(|harness| !harness.available) { s.team.editor.error = Some("That harness is not available here.".into()); return; }
     let model = draft.model.text.trim();
     if draft.models.as_ref().is_some_and(|models| !model.is_empty() && !models.iter().any(|(id,_)| id == model)) { s.team.editor.error = Some("Choose a model this harness offers, or use its default.".into()); return; }
+    if harness.is_some_and(|harness| !harness.capabilities.supports_model_selection && !model.is_empty()) { s.team.editor.error = Some("This harness does not offer model selection here. Use its default.".into()); return; }
+    if draft.role.text.trim().chars().count() > 64 { s.team.editor.error = Some("Keep the role to 64 characters.".into()); return; }
     let level = draft.thinking.text.trim();
     if !level.is_empty() && harness.is_some_and(|harness| !harness.capabilities.supports_thinking_level) { s.team.editor.error = Some("This harness has no thinking-level setting.".into()); return; }
     let cost = draft.max_cost.text.trim();
@@ -367,7 +375,10 @@ pub fn apply_bot_reply(s: &mut State, reply: BotReply) {
             s.team.editor.busy = false;
             match value {
                 Ok(saved) => {
-                    if let Ok(bot) = serde_json::from_value(saved) { s.team.bots.get_or_insert_with(Vec::new).push(bot); }
+                    if let Ok(bot) = serde_json::from_value::<awui_view::session_groups::BotProfile>(saved) {
+                        let bots = s.team.bots.get_or_insert_with(Vec::new);
+                        if let Some(existing) = bots.iter_mut().find(|existing| existing.id == bot.id) { *existing = bot; } else { bots.push(bot); }
+                    }
                     s.team.editor.open = false;
                     s.team.routines = None;
                     refresh(s);
@@ -399,11 +410,14 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         for harness in &s.team.harnesses {
             let selected = harness.id == draft.harness_id;
             let id = harness.id.clone();
-            harnesses = harnesses.child(row().key(format!("bot-harness-{}",harness.id)).h(32.0).px(9.0).radius(8.0).center_y().role("button").label(format!("Use {}",harness.display_name)).focusable(true).fill(if selected {t.accent.alpha(0.14)} else {Color::TRANSPARENT}).border(1.0, if selected {t.accent.alpha(0.5)} else {t.hairline()}).hover(t.hover()).opacity(if harness.available {1.0} else {0.45}).on_press(move |s: &mut State| { s.team.editor.harness_id = id.clone(); }).child(text(harness.display_name.clone()).font(theme::label()).color(if selected {t.accent} else {t.text_2})));
+            harnesses = harnesses.child(row().key(format!("bot-harness-{}",harness.id)).h(32.0).px(9.0).radius(8.0).center_y().role("button").label(format!("Use {}",harness.display_name)).focusable(true).fill(if selected {t.accent.alpha(0.14)} else {Color::TRANSPARENT}).border(1.0, if selected {t.accent.alpha(0.5)} else {t.hairline()}).hover(t.hover()).opacity(if harness.available {1.0} else {0.45}).on_press(move |s: &mut State| { s.team.editor.harness_id = id.clone(); s.team.editor.models = None; s.team.editor.model.text.clear(); s.team.editor.seq = s.team.editor.seq.wrapping_add(1); crate::team_ui::load_bot_models(s); }).child(text(harness.display_name.clone()).font(theme::label()).color(if selected {t.accent} else {t.text_2})));
         }
         form = form.child(col().gap(4.0).child(text("Harness").font(theme::label()).color(t.muted)).child(harnesses));
     }
     // A picker offers only what the server reports. A custom model remains a bounded explicit id.
+    if draft.models.is_none() {
+        form=form.child(crate::github_ui::button(s,"bot-models-retry","Read models again",rune_kit::ButtonVariant::Outline,move |s: &mut State| { s.team.editor.models=None; s.team.editor.seq=s.team.editor.seq.wrapping_add(1); crate::team_ui::load_bot_models(s); }));
+    }
     if let Some(models) = &draft.models {
         let mut choices = row().key("bot-models").w_full().gap(6.0).wrap();
         let chosen = draft.model.text.clone();

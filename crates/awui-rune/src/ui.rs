@@ -59,7 +59,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         body = body.child(rail(s, &mut layer));
     }
     body = body.child(centre(s, &mut layer));
-    body = body.child(if s.room_ui.view && s.room_ui.members_open { crate::room_ui::members_drawer(s) } else if s.file_open.is_some() {
+    body = body.child(if s.room_ui.members_open { crate::room_ui::members_drawer(s) } else if s.file_open.is_some() {
         crate::code_ui::panel(s)
     } else if s.ctx_open {
         crate::context_ui::panel(s)

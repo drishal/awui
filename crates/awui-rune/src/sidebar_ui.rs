@@ -62,11 +62,15 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                 .gap(4.0)
                 .radius(7.0)
                 .center_y()
+                .role("button")
+                .label("Sidebar view: Recent or Team")
+                .focusable(true)
                 .hover(t.active())
                 .on_press(|s: &mut State| { if s.team.sidebar { s.team.sidebar = false; } else { crate::team_ui::open_sidebar(s); } })
                 .child(text(if s.team.sidebar { "Team" } else { "Recent" }).font(theme::body_medium_13()).color(t.text_2))
                 .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)),
         )
+        .child(icon_button("filter", icons::FILTER, "Filter sessions", t.muted, t));
 
     // One virtual list holds the heads and the rows together, so a folded section keeps its head. It is one
     // roving focus group (`focus_group`): Tab lands on the list once and the arrows walk it, which is what keeps

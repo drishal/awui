@@ -233,8 +233,9 @@ impl Client {
 
     /// Post a room message only after the person has explicitly submitted it.
     pub fn room_message(&self, room_id: &str, text: &str, mentions: &[String]) -> Result<Value, ClientError> {
-        let body = serde_json::json!({"text": text, "mentions": mentions});
+        let mut body = serde_json::json!({"text": text, "mentions": mentions});
         let key = self.idempotency_key("POST", &format!("/api/rooms/{room_id}/messages"), &body)?;
+        body["clientId"] = serde_json::Value::String(key.clone());
         self.decode(self.execute_at_with_body(api::endpoints::room_message(room_id, &body)?, &self.inner.base, Some(&key), &body))
     }
     /// Stop this room's turn and its queued work, on the person's explicit press.
@@ -247,11 +248,14 @@ impl Client {
         self.decode(self.execute(api::endpoints::room_answer(room_id, request_id, &body)?, None))
     }
 
+    pub fn room_events(&self, room_id: &str) -> Result<RoomEvents, ClientError> { self.room_events_from(room_id, None) }
+
     /// One reconnecting stream of the room's portable events, never a harness's private wire.
-    pub fn room_events(&self, room_id: &str) -> Result<RoomEvents, ClientError> {
+    pub fn room_events_from(&self, room_id: &str, last_event_id: Option<u64>) -> Result<RoomEvents, ClientError> {
         let config = self.stream_config();
         let mut request = self.inner.agent.get(format!("{}/api/rooms/{}/events", config.base, api::path_segment(room_id))).header("Accept", "text/event-stream");
         if let Some(header) = config.header { request = request.header(&header.name, &header.value); }
+        if let Some(last_event_id)=last_event_id { request = request.header("Last-Event-ID", last_event_id.to_string()); }
         let response = request.call().map_err(|error| ClientError::Transport(error.to_string()))?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) { let bytes = awui_api::read_bounded(response.into_body().into_reader(), awui_api::MAX_BODY_BYTES)?; return Err(awui_api::server_error(status, &bytes)); }

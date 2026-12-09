@@ -70,6 +70,10 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
     if seq != s.room_seq { return false; }
     match reply {
         RoomReply::Snapshot { value: Ok(snapshot), .. } => {
+            // A reconciled snapshot is a new stream generation: the old connection and its receiver cannot feed it again.
+            s.room_stream = None;
+            s.room_rx = None;
+            s.room_ui.stream_failed = None;
             s.room_ui.state = Some(room_snapshot(snapshot));
             if let Some(base) = s.base.clone() {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -77,13 +81,14 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
                 if let Ok(client) = awui_client::Client::new(&base) {
                     let stop = client.interrupter();
                     let room_id = s.room_id();
+                    let last_event_id = s.room_ui.state.as_ref().map(|room| room.last_event_id as u64);
                     let worker = std::thread::spawn(move || {
-                        let Ok(mut stream) = client.room_events(&room_id) else { let _ = tx.send(RoomReply::Failed { seq, error: "Could not open the room stream.".into() }); return; };
+                        let Ok(mut stream) = client.room_events_from(&room_id, last_event_id) else { let _ = tx.send(RoomReply::Failed { seq, error: "Could not open the room stream.".into() }); return; };
                         loop {
                             match stream.next_event() {
                                 Ok(Some(event)) => if tx.send(RoomReply::Event { seq, events: vec![event] }).is_err() { break },
                                 Ok(None) => {}
-                                Err(error) => { let _ = tx.send(RoomReply::Failed { seq, error: error.to_string() }); break; }
+                                Err(error) => { let _ = tx.send(RoomReply::Failed { seq, error: error.to_string() }); std::thread::park_timeout(std::time::Duration::from_millis(500)); let value = client.room(&room_id).map_err(|e| e.to_string()); if tx.send(RoomReply::Snapshot { seq, value }).is_err() { break; } }
                             }
                         }
                     });
@@ -121,7 +126,7 @@ pub fn header(s: &State) -> El {
         .child(text(name.to_string()).font(theme::row_title()).color(t.text).truncate())
         .child(text(format!("{status} · {count} bots")).font(theme::label()).color(if status == "Idle" { t.muted } else { t.accent }))
         .child(el().grow(1.0))
-        .child(icon_button("room-members", icons::AGENTS, "Room members", t.muted, t).expanded(s.room_ui.members_open).on_press(|s: &mut State| s.room_ui.members_open = !s.room_ui.members_open))
+        .child(icon_button("room-members", icons::AGENTS, "Room members", t.muted, t).expanded(s.room_ui.members_open).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }))
         .child(icon_button("room-back", icons::CHEVRON_LEFT, "Back to chats", t.muted, t).on_press(|s: &mut State| { s.room_ui.view = false; s.room_stream = None; }))
 }
 
