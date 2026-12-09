@@ -32,6 +32,7 @@ pub mod tool_kind;
 pub mod types;
 pub mod claude;
 pub mod codex;
+pub mod codex_transcript;
 pub mod claude_sessions;
 
 pub mod normalizer;

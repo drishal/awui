@@ -326,6 +326,73 @@ fn first_string(args: &Value, keys: &[&str]) -> Option<String> {
 }
 
 /// Every line is new: a file written whole, or text inserted at an anchor.
+fn all_deleted(content: &str) -> Option<ToolDiff> {
+    finish(split_lines(content).into_iter().enumerate().map(|(i, text)| DiffLine { kind: "del", text, line: Some(i as u32 + 1) }).collect())
+}
+
+/// Bounded parsing used by the shared browser/server unified-diff reader.
+fn unified_diff(text: &str) -> Option<ToolDiff> {
+    let parsed = awui_core::unified_diff::parse_unified(text)?;
+    let added = parsed.get("added").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let removed = parsed.get("removed").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let lines = parsed.get("lines").and_then(Value::as_array).into_iter().flatten().filter_map(|line| Some(DiffLine {
+        kind: match line.get("kind").and_then(Value::as_str) {
+            Some("add") => "add", Some("del") => "del", Some("hunk") => "hunk", Some("gap") => "gap", _ => "ctx",
+        },
+        text: line.get("text").and_then(Value::as_str)?.to_string(),
+        line: line.get("line").and_then(Value::as_u64).map(|line| line as u32),
+    })).collect::<Vec<_>>();
+    Some(ToolDiff { lines, added, removed })
+}
+
+/// Codex names each file beside its patch, one hunk per file, not one concatenated patch.
+pub fn parse_file_changes(changes: &[Value]) -> Option<ToolDiff> {
+    let mut lines = Vec::new();
+    for change in changes {
+        let Some(path) = change.get("path").and_then(Value::as_str) else { continue };
+        let kind = change.get("kind").and_then(|kind| kind.get("type")).and_then(Value::as_str);
+        let body = change.get("diff").and_then(Value::as_str).unwrap_or("");
+        let part = match kind {
+            Some("add") => all_added(body),
+            Some("delete") => all_deleted(body),
+            _ => unified_diff(body),
+        };
+        let Some(part) = part else { continue };
+        if !lines.is_empty() { lines.push(DiffLine { kind: "gap", text: String::new(), line: None }); }
+        lines.push(DiffLine { kind: "hunk", text: path.to_string(), line: None });
+        lines.extend(part.lines);
+    }
+    finish(lines)
+}
+
+/// Codex's combined `*** Begin Patch` argument follows the same unified hunk grammar. Its
+/// Update/Add/Delete file headers are retained alongside the line counts.
+fn args_patch(args: &Value) -> Option<ToolDiff> {
+    if let Some(text) = ["diff", "patch", "unifiedDiff"].into_iter().find_map(|key| args.get(key).and_then(Value::as_str))
+        && text.contains('\n')
+        && let Some(diff) = unified_diff(text)
+    { return Some(diff); }
+    unified_diff(args.get("input")?.as_str()?)
+}
+
+/// A result's own structured diff takes precedence over the patch a call requested.
+pub fn result_diff(details: &Value, output: &str) -> Option<ToolDiff> {
+    if let Some(object) = details.as_object() {
+        if let Some(text) = object.get("diff").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
+            if let Some(diff) = details_diff(&json!({ "diff": text })).or_else(|| unified_diff(text)) { return Some(diff); }
+        }
+        if let Some(changes) = object.get("changes").and_then(Value::as_array).filter(|changes| !changes.is_empty())
+            && let Some(diff) = parse_file_changes(changes)
+        { return Some(diff); }
+    }
+    let trimmed = output.trim_start();
+    if trimmed.starts_with('{') && trimmed.contains("\"diff\"")
+        && let Ok(payload) = serde_json::from_str::<Value>(trimmed)
+        && let Some(diff) = payload.get("diff").and_then(Value::as_str)
+    { return unified_diff(diff); }
+    None
+}
+
 fn all_added(content: &str) -> Option<ToolDiff> {
     finish(
         split_lines(content)
@@ -350,6 +417,7 @@ pub fn args_diff(args: &Value) -> Option<ToolDiff> {
     if !args.is_object() {
         return None;
     }
+    if let Some(diff) = args_patch(args) { return Some(diff); }
     let old_text = first_string(args, &OLD_KEYS);
     let new_text = first_string(args, &NEW_KEYS);
     if old_text.is_some() || new_text.is_some() {
@@ -375,6 +443,10 @@ pub fn args_diff(args: &Value) -> Option<ToolDiff> {
             None,
         )));
     }
+    if let Some(input) = args.get("input").and_then(Value::as_str)
+        && input.contains("*** Begin Patch")
+        && let Some(diff) = unified_diff(input)
+    { return Some(diff); }
     // An edit may carry several changes; each becomes its own stretch, told apart by a gap.
     if let Some(edits) = args.get("edits").and_then(Value::as_array) {
         let mut lines: Vec<DiffLine> = Vec::new();
@@ -681,6 +753,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn codex_begin_patch_arguments_keep_their_file_headers() {
+        let args = json!({ "input": "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** Add File: b.txt\n+fresh\n*** End Patch" });
+        let diff = args_diff(&args).expect("the recorded compound patch");
+        assert_eq!((diff.added, diff.removed), (2, 1));
+        assert!(diff.lines.iter().any(|line| line.kind == "hunk" && line.text == "a.txt"));
+        assert!(diff.lines.iter().any(|line| line.kind == "hunk" && line.text == "b.txt"));
+    }
+
+    #[test]
+    fn codex_file_changes_are_numbered_hunks_per_file() {
+        let changes = json!([
+            { "path": "/w/a.txt", "kind": { "type": "update" }, "diff": "@@ -1 +1 @@\n-old\n+new\n" },
+            { "path": "/w/b.txt", "kind": { "type": "add" }, "diff": "fresh\n" },
+        ]);
+        let diff = parse_file_changes(changes.as_array().unwrap()).expect("two changed files");
+        assert_eq!((diff.added, diff.removed), (2, 1));
+        assert_eq!(diff.lines.iter().filter(|line| line.kind == "hunk").map(|line| line.text.as_str()).collect::<Vec<_>>(), vec!["/w/a.txt", "/w/b.txt"]);
+        assert_eq!(diff.lines.iter().find(|line| line.kind == "del").unwrap().line, Some(1));
+        assert!(result_diff(&json!({ "changes": changes }), "").is_some());
+        assert_eq!(result_diff(&Value::Null, "{\"diff\":\"@@ -1 +1 @@\\n-a\\n+b\\n\"}").unwrap().added, 1);
     }
 
     #[test]

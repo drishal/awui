@@ -157,6 +157,20 @@ pub struct NativeSession {
     pub message_count: Option<u32>,
 }
 
+/// One model call in a harness's own transcript, without starting that harness.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct UsageEntry {
+    pub at: i64,
+    pub model: Option<String>,
+    pub input: i64,
+    #[serde(rename = "cachedInput")]
+    pub cached_input: i64,
+    #[serde(rename = "cacheWrite")]
+    pub cache_write: i64,
+    pub output: i64,
+    pub cost: Option<f64>,
+}
+
 /// Everything an adapter tells the server about a chat.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HarnessEvent {
@@ -382,6 +396,12 @@ pub trait Adapter: Send + Sync {
     /// session for this folder; None when nothing is saved, which the route turns into a 404.
     fn resume_command(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<Vec<String>> {
         None
+    }
+    /// Sessions this harness reads for usage. No native reader means no extra sessions or probes.
+    fn native_usage_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> { Vec::new() }
+    /// The calls a harness's own session store recorded (the reference's readUsage).
+    fn native_usage(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<UsageEntry> {
+        Vec::new()
     }
     /// Project-scoped models and primary agents for a start screen, before a chat exists.
     fn project_catalog(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }

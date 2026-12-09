@@ -1708,6 +1708,7 @@ impl Chat {
                         if let Some(diff) = details
                             .as_ref()
                             .and_then(crate::tool_diff::details_diff)
+                            .or_else(|| details.as_ref().and_then(|details| crate::tool_diff::result_diff(details, &output)))
                             .or_else(|| crate::tool_diff::args_diff(&args))
                         {
                             // `diffStat` beside the diff: the row draws its `+1 −1` badge from that

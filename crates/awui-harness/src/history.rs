@@ -472,7 +472,7 @@ fn cut_utf16(text: &str, max: usize) -> String {
 }
 
 /// One-line description matching agent-events.ts: meaningful arguments first, never raw JSON alone.
-fn tool_summary(args: &Value, _name: &str) -> String {
+pub fn tool_summary(args: &Value, _name: &str) -> String {
     if let Value::String(text) = args { return one_line(text); }
     if _name.to_ascii_lowercase().contains("todo")
         && let Some(action) = args.get("action").and_then(Value::as_str)
@@ -611,7 +611,14 @@ fn render_marker(output: &str) -> Option<Value> {
     let marker = output.strip_prefix("awui-html-render:").or_else(|| output.rsplit_once("\nawui-html-render:").map(|(_, tail)| tail))?;
     render_reference(&json!({"htmlRender":serde_json::from_str::<Value>(marker.lines().next()?).ok()?}))
 }
-fn strip_render_marker(output: &str) -> String { output.rfind("\nawui-html-render:").map(|at| output[..at].trim_end().to_string()).unwrap_or_else(|| output.to_string()) }
+pub(crate) fn render_from_output(name: &str, args: &Value, output: &str) -> Option<Value> {
+    if !crate::render_token::is_html_render_call(name, args) { return None; }
+    crate::render_token::split_render_marker(output).1
+}
+
+pub(crate) fn strip_render_marker(output: &str) -> String {
+    crate::render_token::split_render_marker(output).0
+}
 
 fn job_reports(details: &Value) -> Option<Vec<crate::jobs::BackgroundJob>> {
     let mut all = details.get("jobs").and_then(Value::as_array).cloned().unwrap_or_default();
