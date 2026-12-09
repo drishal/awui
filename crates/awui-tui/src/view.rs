@@ -21,7 +21,7 @@ pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, 
 pub fn areas_for(width: u16, height: u16, show_sidebar: bool, show_tabs: bool) -> Areas {
     let sidebar_width = if show_sidebar && width >= 100 { width.clamp(28, 32) } else if show_sidebar { width.min(28) } else { 0 };
     let columns = Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(1)]).split(Rect::new(0, 0, width, height));
-    let chat_height = height.saturating_sub(if show_tabs { 9 } else { 8 });
+    let chat_height = height.saturating_sub(if show_tabs { 10 } else { 9 });
     let composer_height = height.saturating_sub(chat_height + 1).clamp(3, 7);
     let rows = Layout::vertical([Constraint::Min(2), Constraint::Length(composer_height), Constraint::Length(1)]);
     let chat_rows = rows.split(columns[1]);
@@ -41,11 +41,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if let Some(background) = app.theme.background { frame.render_widget(Block::default().style(Style::default().bg(background)), frame.area()); }
     if app.sidebar_visible { crate::sidebar::draw(frame, app, areas.sidebar, crate::app::now_ms()); }
-    let body = pane("Chat", &app.theme, false);
-    let inner = body.inner(areas.chat);
+    let inner = Rect::new(areas.chat.x, areas.chat.y + 3, areas.chat.width, areas.chat.height.saturating_sub(3));
     app.viewport = (inner.width.saturating_sub(2) as usize, inner.height, areas.sidebar.height.saturating_sub(8));
     app.ensure_process_visible();
-    frame.render_widget(body, areas.chat);
+    crate::header::draw(frame, app, Rect::new(areas.chat.x, areas.chat.y, areas.chat.width, 3));
     let lines = app.transcript(inner.width.saturating_sub(2) as usize);
     let scroll = app.visible_scroll(inner.height as usize, inner.width.saturating_sub(2) as usize);
     let minimap = crate::minimap::draw(app, &lines, inner, scroll);
@@ -65,15 +64,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         };
         let block = pane(&view.title, &app.theme, true);
         let inner = block.inner(areas.chat);
+        frame.render_widget(Clear, areas.chat);
         frame.render_widget(block, areas.chat);
         frame.render_widget(Paragraph::new(view.rows).wrap(Wrap { trim: true }), Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) });
         frame.render_widget(Paragraph::new(clip(&view.footer, inner.width.saturating_sub(1) as usize)).style(style(&app.theme, Role::Muted, false)), Rect { x: inner.x, y: inner.bottom().saturating_sub(1), width: inner.width, height: 1 });
         help(frame, app, areas);
         return;
-    }
-    if !app.tabs.tabs.is_empty() {
-        let label = crate::tabs::strip(&app.tabs, areas.chat.width.saturating_sub(2));
-        frame.render_widget(Paragraph::new(clip(&label, areas.chat.width.saturating_sub(2) as usize)).style(style(&app.theme, Role::Accent, false)), Rect { x: areas.chat.x + 1, y: 0, width: areas.chat.width.saturating_sub(2), height: 1 });
     }
     composer(frame, app, areas.composer);
     help(frame, app, areas);

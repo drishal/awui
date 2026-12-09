@@ -32,6 +32,7 @@ mod minimap;
 mod turn_cards;
 mod turn_changes;
 mod view;
+mod header;
 mod shot;
 
 use std::io::{self, IsTerminal};

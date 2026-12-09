@@ -13,31 +13,52 @@ pub fn snapshot(session: &Session) -> TabChatSnapshot {
         workspace: TabWorkspace { path: session.value.pointer("/workspace/path").and_then(Value::as_str).unwrap_or_default().into() },
         title: session.value.get("title").and_then(Value::as_str).filter(|title| !title.trim().is_empty()).unwrap_or("New chat").into(),
     }
+
 }
 
-pub fn strip(state: &TabState, number: u16) -> String {
-    if state.tabs.is_empty() { return String::new(); }
-    let labels = state.tabs.iter().enumerate().map(|(index, tab)| {
-        let title = if tab.title.is_empty() { "New chat" } else { tab.title.as_str() };
-        let shown = if index as i64 == state.active { "›" } else { " " };
-        format!(" {} {}:{} {}{}", shown, index + 1, tab.harness_id, title, if tab.unread == Some(true) { " ·" } else { "" })
-    }).collect::<Vec<_>>().join("│");
-    crate::text::clip(&labels, number as usize)
+fn label(tab: &awui_view::tabs::Tab) -> String {
+    format!("{} ×", if tab.title.is_empty() { "New chat" } else { tab.title.as_str() })
 }
 
-pub fn close(state: &TabState) -> TabState { close_tab(state, state.active) }
-pub fn reorder(state: &TabState, step: i32) -> TabState { move_tab(state, state.active, state.active + step as i64) }
+
+use ratatui::layout::Rect;
+pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::layout::Rect) {
+    crate::header::fill(frame, area, app.theme.background);
+    for (index, tab) in app.tabs.tabs.iter().enumerate() {
+        let (start, end) = span_at(&app.tabs, index);
+        let available = end.saturating_sub(start);
+        if start >= area.width { break; }
+        let width = available.min(area.width - start);
+        let active = index as i64 == app.tabs.active;
+        let x = area.x + start;
+        let face = Rect::new(x, area.y, width, 1);
+        if active { crate::header::fill(frame, face, app.theme.surface_2); }
+        let active_session = app.session.as_ref().filter(|session| Some(&session.chat_id) == tab.chat_id.as_ref());
+        let live = active_session.map(|session| &session.value).or_else(|| app.live.get(tab.chat_id.as_deref().unwrap_or("")).map(|live| &live.session.value));
+        let status = live.and_then(|value| value.get("status")).and_then(serde_json::Value::as_str).unwrap_or("idle");
+        let role = if matches!(status, "running" | "starting" | "stopping" | "compacting") { crate::theme::Role::Accent } else { crate::theme::Role::Ok };
+        if width >= 2 { frame.render_widget(ratatui::widgets::Paragraph::new("●").style(crate::text::style(&app.theme, role, false)), Rect::new(x + 1, area.y, 1, 1)); }
+        if width >= 6 { frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&label(tab), width.saturating_sub(4) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Text, false)), Rect::new(x + 3, area.y, width.saturating_sub(4), 1)); }
+        // A bottom rule occupies this cell row in a terminal; it never moves the transcript another row.
+        if active { frame.render_widget(ratatui::widgets::Paragraph::new("▁").style(crate::text::style(&app.theme, crate::theme::Role::Accent, false)), Rect::new(face.right().saturating_sub(1), face.y, 1, 1)); }
+    }
+    let end = span_at(&app.tabs, app.tabs.tabs.len()).0;
+    if end + 3 < area.width { frame.render_widget(ratatui::widgets::Paragraph::new("+").style(crate::text::style(&app.theme, crate::theme::Role::Muted, false)), Rect::new(area.x + end + 3, area.y, 1, 1)); }
+}
+
+fn span_at(state: &TabState, index: usize) -> (u16, u16) {
+    let mut start = 0u16;
+    for tab in state.tabs.iter().take(index) { start = start.saturating_add(crate::text::width(&label(tab)) as u16 + 7); }
+    let end = start + state.tabs.get(index).map(|tab| (crate::text::width(&label(tab)) as u16 + 4).min(32)).unwrap_or(0);
+    (start, end)
+}
 
 pub fn at_position(state: &TabState, position: u16) -> Option<usize> {
-    let mut x = 0usize;
-    for (index, tab) in state.tabs.iter().enumerate() {
-        let title = if tab.title.is_empty() { "New chat" } else { tab.title.as_str() };
-        let width = 1 + 1 + (index + 1).to_string().len() + 1 + crate::text::width(&tab.harness_id) + 1 + 1 + crate::text::width(title) + if tab.unread == Some(true) { 2 } else { 0 };
-        if (position as usize) < x + width { return Some(index); }
-        x += width + 1;
-    }
-    None
+    if position >= span_at(state, state.tabs.len()).0 { return None; }
+    (0..state.tabs.len()).find(|index| { let (start, end) = span_at(state, *index); position >= start && position < end })
 }
+pub fn close(state: &TabState) -> TabState { close_tab(state, state.active) }
+pub fn reorder(state: &TabState, step: i32) -> TabState { move_tab(state, state.active, state.active + step as i64) }
 
 #[cfg(test)]
 mod hit_tests {
@@ -132,7 +153,6 @@ mod tests {
         let moved = move_tab(&state, 1, 2);
         assert_eq!(moved.active, 2);
         assert_eq!(moved.tabs[0].key, "one");
-        assert_eq!(strip(&moved, 100), "   1:fake One│   2:fake Three│ › 3:fake Two");
         let closed = close(&moved);
         assert_eq!(closed.active, 1);
         assert_eq!(closed.tabs[closed.active as usize].key, "three");

@@ -73,7 +73,18 @@ pub fn app(scene: Scene, light: bool) -> Result<App, String> {
 }
 
 /// Size the app before delivering keys, exactly as the event loop's first draw.
-pub fn prepare(app: &mut App, cols: u16, rows: u16) -> Result<(), String> { draw(app, cols, rows).map(|_| ()) }
+pub fn prepare(app: &mut App, cols: u16, rows: u16) -> Result<(), String> {
+    if cols >= 120 && app.tabs.tabs.len() == 1 {
+        let Some(current) = app.session.as_ref().map(|session| (session.chat_id.clone(), session.value.clone())) else { return draw(app, cols, rows).map(|_| ()) };
+        let mut other = current.1.clone();
+        other["chatId"] = json!("other");
+        other["sessionId"] = json!("fake:other");
+        other["title"] = json!("Earlier chat");
+        app.set_session_in_tab(Session::recorded(&app.base, "other", other), true);
+        app.set_session_in_tab(Session::recorded(&app.base, &current.0, current.1), true);
+    }
+    draw(app, cols, rows).map(|_| ())
+}
 
 /// Draw the real view, then give the caller every complete styled cell.
 pub fn draw(app: &mut App, cols: u16, rows: u16) -> Result<Terminal<TestBackend>, String> {
@@ -218,8 +229,9 @@ mod tests {
         let rows = document["cells"].as_array().expect("rows");
         assert_eq!(rows.len(), 40);
         assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 100)));
-        assert_eq!(document.pointer("/cells/0/34/symbol").and_then(Value::as_str), Some("›"));
-        assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#0e1014"));
+        let tab_dot = rows.first().and_then(|row| row.as_array()).into_iter().flatten().find(|cell| cell["symbol"] == "●").expect("active tab dot");
+        assert_eq!(tab_dot["style"]["fg"], json!("#4ed17e"));
+        assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#171a20"));
         assert!(text(&document).contains("Echo: hello there"));
         let answer = rows.iter().flat_map(|row| row.as_array().into_iter().flatten()).find(|cell| cell["symbol"] == "E").expect("echo cell");
         assert_eq!(answer["style"]["fg"], json!("#f5f6f7"));
