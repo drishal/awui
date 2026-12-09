@@ -39,7 +39,8 @@ impl Default for OrchestrationLimits {
 impl OrchestrationLimits {
     pub fn model_policy(&self) -> ModelPolicy { ModelPolicy { allowed_models: self.allowed_models.clone(), denied_models: self.denied_models.clone() } }
     pub fn role_depth(&self, role: Option<&DelegationRole>) -> u32 {
-        role.and_then(|role| role.limits.max_depth).unwrap_or(self.max_depth).min(self.max_depth)
+        // Role depth counts launches below the selected child, not its absolute graph depth.
+        role.and_then(|role| role.limits.max_depth).map_or(self.max_depth, |depth| depth.saturating_add(1)).min(self.max_depth)
     }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +150,14 @@ mod tests {
         }
         assert!(admit(&OrchestrationLimits::default(), Some(&role()), LaunchOperation::Launch, full).is_err());
         assert!(admit(&OrchestrationLimits::default(), Some(&role()), LaunchOperation::Continuation, LaunchCounts { depth: 3, ..full }).is_err());
+    }
+
+    #[test]
+    fn zero_role_depth_allows_the_first_child_but_never_its_children() {
+        let outer = OrchestrationLimits { max_live_tasks: 64, max_tasks_per_chat: 500, ..Default::default() };
+        let role = DelegationRole { limits: RoleLimits { max_depth: Some(0), ..role().limits }, ..role() };
+        assert!(admit(&outer, Some(&role), LaunchOperation::Launch, LaunchCounts { depth: 1, ..counts() }).is_ok());
+        assert_eq!(admit(&outer, Some(&role), LaunchOperation::Launch, LaunchCounts { depth: 2, ..counts() }).expect_err("no descendants").code, "max_depth");
     }
 
     #[test]

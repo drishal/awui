@@ -6,7 +6,7 @@
 
 use std::{fmt, str::FromStr};
 
-use serde::{de, Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 pub const MAX_TASK_AGE_MS: i64 = 7 * 24 * 60 * 60_000;
@@ -54,8 +54,7 @@ macro_rules! identifier {
         }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let visitor = IdentifierVisitor::<$name>::new($what);
-                deserializer.deserialize_any(visitor)
+                Self::parse(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
             }
         }
     };
@@ -65,31 +64,12 @@ macro_rules! identifier {
 #[error("{0}")]
 pub struct IdentifierError(pub String);
 
-// The adapter accepts JSON only, but represents numbers using JS's numeric model.
-// Keep the visitor bounded to the same range as the schema rather than relying on
-// a Rust integer conversion which would accept a fractional or overflowing number.
-struct IdentifierVisitor<T> { what: &'static str, marker: std::marker::PhantomData<T> }
-impl<T> IdentifierVisitor<T> {
-    fn new(what: &'static str) -> Self { Self { what, marker: std::marker::PhantomData } }
-}
-macro_rules! identifier_visitors {
-    ($($name:ident),*) => {$ (
-        impl<'de> de::Visitor<'de> for IdentifierVisitor<$name> {
-            type Value = $name;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "a valid {}", self.what) }
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> { $name::parse(value).map_err(E::custom) }
-            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> { $name::parse(value).map_err(E::custom) }
-        }
-    ) *};
-}
-
 identifier!(TaskId, "task id", 16);
 identifier!(ChatId, "chat id", 128);
 identifier!(HarnessId, "harness id", 64);
 identifier!(RoleId, "role id", 64);
 identifier!(SessionId, "session id", 512);
 identifier!(RequestId, "request id", 128);
-identifier_visitors!(TaskId, ChatId, HarnessId, RoleId, SessionId, RequestId);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -333,7 +313,7 @@ mod tests {
         for (key, value) in fixture.as_object().expect("fixture object") { assert_eq!(encoded.get(key), Some(value), "{key}"); }
         let decoded: StoredTask = serde_json::from_value(encoded).expect("stored task round-trip");
         assert_eq!(decoded, task);
-        assert_eq!(decoded.view().reviewable, false);
+        assert!(!decoded.view().reviewable);
     }
 
     #[test]
@@ -341,6 +321,29 @@ mod tests {
         let mut fixture = stored_json();
         fixture["id"] = Value::String(String::new());
         assert!(serde_json::from_value::<StoredTask>(fixture).is_err());
+    }
+
+    #[test]
+    fn report_storage_outlives_the_preview_and_a_cut_preview_is_marked_for_paging() {
+        assert_eq!(MAX_STORED_RESULT_CHARS, 20_000);
+        assert_eq!(MAX_RESULT_CHARS, 12_000);
+        let preview = ReportPreview { task_id: TaskId::parse("abcdefgh").expect("id"), text: "Answer prefix".into(), total_chars: MAX_STORED_RESULT_CHARS, next_offset: Some(MAX_RESULT_CHARS) };
+        let json = serde_json::to_value(preview).expect("preview wire");
+        assert_eq!(json["nextOffset"], 12_000);
+        assert_eq!(json["totalChars"], 20_000);
+    }
+
+    #[test]
+    fn pruning_keeps_live_tasks_and_newest_recent_tasks() {
+        let fixture = stored_json();
+        let task: StoredTask = serde_json::from_value(fixture).expect("task");
+        let now = 7 * 24 * 60 * 60_000 + 10_000_i64;
+        let mut tasks = (0..3).map(|index| StoredTask { id: TaskId::parse(format!("abcdefg{index}")).expect("id"), created_at: now - index * 10, ..task.clone() }).collect::<Vec<_>>();
+        tasks.push(StoredTask { id: TaskId::parse("oldtask9").expect("id"), state: TaskState::ResultAvailable, ended_at: Some(0), ..task });
+        prune_tasks(&mut tasks, now);
+        assert_eq!(tasks.len(), 3);
+        assert!(tasks.iter().all(|task| task.state.is_live()));
+        assert_eq!(tasks.iter().map(|task| task.created_at).collect::<Vec<_>>(), vec![now, now - 10, now - 20]);
     }
 
     #[test]

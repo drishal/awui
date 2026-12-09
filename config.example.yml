@@ -138,6 +138,24 @@ herdr: true
 #   allowedModels: [pi/local2/**] # canonical harness/provider/id globs; [] allows none
 #   deniedModels: [pi/local2/huge] # denied wins; * stays in a segment, ** crosses /
 #   prTools: ask               # ask: pr_create and ci_rerun raise an approval card first; auto: they act at once
+#   # Optional named routes: the role supplies the child's prompt, access, target
+#   # harness/model, and launch budgets. Role depth counts launches below the child;
+#   # zero prevents that child from delegating. Every role cap stays inside the outer
+#   # limits above. A missing model uses the selected harness's own default.
+#   roles:
+#     - id: explorer
+#       route: "Read-only lookups and inventories across many files."
+#       prompt: "Read only. Report concisely with file:line citations."
+#       access: read-only       # read-only | write
+#       isolation: none         # none | worktree (worktree allocation is a later Rust port)
+#       harness: pi
+#       model: provider/model-id
+#       thinkingLevel: low
+#       fallbackHarness: claude # only for an unavailable primary; its own model default
+#       maxPerTask: 6           # new launches across the delegation graph
+#       maxConcurrent: 3        # live tasks of this role in that graph
+#       maxPerSession: 20       # cumulative launches in the root native session
+#       maxDepth: 0             # no launches below this child
 
 # Tool cards from a small decision model (the optional normalizer): off by default,
 # managed in Settings → Tool cards, which is also where its keys go. When on, a

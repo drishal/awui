@@ -706,6 +706,16 @@ pub fn write_patch(
             replace_block(&mut lines, "agent_profiles", rendered);
             continue;
         }
+        if name == "orchestrationRoles" {
+            let roles = serde_json::from_value::<Vec<awui_orchestrate::roles::DelegationRole>>(value.clone()).map_err(|error| SettingsError::schema(format!("orchestrationRoles: {error}")))?;
+            let mut block = working.orchestration.clone().unwrap_or_default();
+            block.roles = roles;
+            working.orchestration = Some(block.clone());
+            let json = serde_json::to_value(block).map_err(|error| SettingsError::schema(error.to_string()))?;
+            let rendered = rendered_key("orchestration", json)?;
+            replace_block(&mut lines, "orchestration", Some(rendered));
+            continue;
+        }
         if let Some(key) = normalizer_secret(name) {
             let Some(text) = value
                 .as_str()
@@ -804,7 +814,7 @@ pub fn write_patch(
 /// compared against to say what waits for a restart. The `auth` values are the file's
 /// own at startup, not the environment-merged login, so a save is compared against
 /// the file it replaced rather than itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunningSettings {
     pub port: u16,
     pub host: String,
@@ -817,6 +827,9 @@ pub struct RunningSettings {
     pub harness_launch: Vec<(String, crate::user_config::LaunchSetting)>,
     /// The public instance entries at startup; an id, base, or name change rebuilds an adapter on restart.
     pub harness_instances: Vec<serde_json::Value>,
+    /// A future role executor consumes this baseline; the current HTTP port still loads it at startup.
+    pub orchestration: awui_orchestrate::limits::OrchestrationLimits,
+    pub roles: Vec<awui_orchestrate::roles::DelegationRole>,
 }
 
 impl RunningSettings {
@@ -834,6 +847,8 @@ impl RunningSettings {
             allowed_tailscale_users: config.allowed_tailscale_users.clone(),
             harness_launch: config.launch.clone(),
             harness_instances: crate::user_config::instance_settings(startup.unwrap_or(&UserConfig::default())),
+            orchestration: config.orchestration.clone(),
+            roles: config.roles.clone(),
         }
     }
 }
@@ -926,6 +941,9 @@ pub fn needs_restart(
         out.push("harnessLaunch");
     }
     if crate::user_config::instance_settings(after) != running.harness_instances { out.push("harnessInstances"); }
+    // The current Rust HTTP process receives these only on its startup snapshot, as it does launches.
+    if crate::user_config::orchestration_limits(Some(after)) != running.orchestration { out.push("orchestration"); }
+    if after.orchestration.as_ref().map_or(&[] as &[awui_orchestrate::roles::DelegationRole], |block| &block.roles) != running.roles.as_slice() { out.push("orchestrationRoles"); }
     out
 }
 
@@ -977,6 +995,7 @@ mod tests {
             allowed_tailscale_users: Vec::new(),
             harness_launch: Vec::new(),
             harness_instances: Vec::new(),
+            orchestration: Default::default(), roles: Vec::new(),
         }
     }
 
@@ -1095,6 +1114,7 @@ mod tests {
         assert!(needs_restart(&running, &after, &Env::default(), &home).contains(&"harnessLaunch"));
     }
 
+    #[test]
     fn a_scalar_is_set_and_removed_in_place() {
         let mut lines = vec!["# comment".to_string(), "port: 4800".to_string()];
         set_path(&mut lines, "text_scale", Some(LineValue::Scalar("1".to_string())));
@@ -1304,6 +1324,24 @@ mod tests {
     }
 
     #[test]
+    fn orchestration_roles_round_trip_without_disturbing_launch_settings() {
+        let file = scratch("orchestration-roles");
+        std::fs::write(&file, "# keep this comment\nharnesses:\n  pi:\n    command: pi-dev\norchestration:\n  enabled: true\n  maxDepth: 2\n  roles:\n    - id: explorer\n      route: Inspect and cite paths\n      prompt: Read only\n      access: read-only\n      harness: pi\n      model: acme/good\n      thinkingLevel: low\n      maxPerTask: 4\n      maxConcurrent: 2\n      maxPerSession: 20\n      maxDepth: 1\n").expect("initial settings");
+        let saved = crate::user_config::read_user_config(file.parent()).expect("read").expect("file").config;
+        let roles = &saved.orchestration.as_ref().expect("block").roles;
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles[0].access, awui_orchestrate::types::Access::ReadOnly);
+        let updated = write_patch(&file, &serde_json::from_value(serde_json::json!({"orchestrationEnabled": false})).expect("patch")).expect("save preserves roles");
+        assert_eq!(updated.orchestration.as_ref().expect("block").roles, *roles);
+        assert_eq!(updated.launch[0].1.command.as_deref(), Some("pi-dev"));
+        let reloaded = crate::user_config::read_user_config(file.parent()).expect("read back").expect("file").config;
+        assert_eq!(reloaded, updated);
+        let replacement = write_patch(&file, &serde_json::from_value(serde_json::json!({"orchestrationRoles": []})).expect("patch")).expect("empty roles");
+        assert!(replacement.orchestration.expect("block").roles.is_empty());
+        std::fs::remove_file(&file).expect("cleanup");
+    }
+
+    #[test]
     fn env_overrides_name_the_fields_the_environment_sets() {
         let env = Env::from_pairs(&[
             ("AUTH_PASSWORD", "pw"),
@@ -1337,6 +1375,7 @@ mod tests {
             theme_file: PathBuf::from("/home/me/.config/awui/theme.yml"),
             theme_file_explicit: false,
             state_dir: PathBuf::from("/home/me/.local/state/awui"),
+            orchestration: Default::default(), roles: Vec::new(),
             home: PathBuf::from("/home/me"),
         };
         let startup = UserConfig {

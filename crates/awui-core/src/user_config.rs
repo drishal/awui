@@ -4,6 +4,7 @@
 //! parity/features.md's open gaps).
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_norway::Value;
 
 use crate::config::Env;
@@ -213,13 +214,80 @@ impl NormalizerFileConfig {
     }
 }
 
-/// config.yml's `orchestration:` block: whether delegation is on, and the model globs it
-/// may and may not use (the Settings dialog's two lists).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// config.yml's `orchestration:` block, serialized through the same camelCase wire
+/// types the new pure crate accepts. Every number remains optional until resolution.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationBlock {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_children_per_chat: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tasks_per_chat: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_tasks: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_wall_clock_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_parents: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_wakes_per_hour: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_per_minute: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_bot_cost_max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_bot_invocations_max: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denied_models: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_tools: Option<awui_orchestrate::limits::PrTools>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<awui_orchestrate::roles::DelegationRole>,
+}
+
+impl OrchestrationBlock {
+    /// Apply the TypeScript defaults without changing the stored optional block.
+    pub fn effective_limits(&self) -> awui_orchestrate::limits::OrchestrationLimits {
+        let defaults = awui_orchestrate::limits::OrchestrationLimits::default();
+        awui_orchestrate::limits::OrchestrationLimits {
+            enabled: self.enabled.unwrap_or(defaults.enabled), max_children_per_chat: self.max_children_per_chat.unwrap_or(defaults.max_children_per_chat),
+            max_tasks_per_chat: self.max_tasks_per_chat.unwrap_or(defaults.max_tasks_per_chat), max_live_tasks: self.max_live_tasks.unwrap_or(defaults.max_live_tasks),
+            max_depth: self.max_depth.unwrap_or(defaults.max_depth), task_wall_clock_ms: self.task_wall_clock_ms.unwrap_or(defaults.task_wall_clock_ms),
+            wake_parents: self.wake_parents.unwrap_or(defaults.wake_parents), max_wakes_per_hour: self.max_wakes_per_hour.unwrap_or(defaults.max_wakes_per_hour),
+            calls_per_minute: self.calls_per_minute.unwrap_or(defaults.calls_per_minute), daily_bot_cost_max: self.daily_bot_cost_max,
+            daily_bot_invocations_max: self.daily_bot_invocations_max, allowed_models: self.allowed_models.clone(), denied_models: self.denied_models.clone(), pr_tools: self.pr_tools.unwrap_or(defaults.pr_tools),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (name, value, low, high) in [
+            ("maxChildrenPerChat", self.max_children_per_chat, 1, 32), ("maxTasksPerChat", self.max_tasks_per_chat, 1, 500),
+            ("maxLiveTasks", self.max_live_tasks, 1, 64), ("maxDepth", self.max_depth, 0, 4),
+            ("maxWakesPerHour", self.max_wakes_per_hour, 0, 1000), ("callsPerMinute", self.calls_per_minute, 1, 6000),
+        ] {
+            if value.is_some_and(|value| !(low..=high).contains(&value)) { return Err(format!("orchestration.{name} must be {low}-{high}")); }
+        }
+        if self.task_wall_clock_ms.is_some_and(|value| !(60_000..=86_400_000).contains(&value)) { return Err("orchestration.taskWallClockMs must be 60000-86400000".into()); }
+        if self.daily_bot_cost_max.is_some_and(|value| !value.is_finite() || value < 0.0) { return Err("orchestration.dailyBotCostMax must be nonnegative".into()); }
+        for (key, patterns) in [("allowedModels", &self.allowed_models), ("deniedModels", &self.denied_models)] {
+            let patterns = patterns.as_ref().map(Vec::as_slice).unwrap_or_default();
+            if patterns.len() > 64 || patterns.iter().any(|pattern| pattern.is_empty() || pattern.len() > 512 || !pattern.split_once('/').is_some_and(|(harness, model)| !harness.is_empty() && !model.is_empty() && !harness.chars().any(char::is_whitespace) && !model.chars().any(char::is_whitespace))) {
+                return Err(format!("orchestration.{key} must contain at most 64 harness/model globs"));
+            }
+        }
+        awui_orchestrate::roles::validate_roles(&self.roles, &self.effective_limits()).map_err(|error| format!("orchestration.roles: {error}"))
+    }
+}
+
+/// Effective delegation defaults when the config block is absent.
+pub fn orchestration_limits(config: Option<&UserConfig>) -> awui_orchestrate::limits::OrchestrationLimits {
+    config.and_then(|config| config.orchestration.as_ref()).map_or_else(awui_orchestrate::limits::OrchestrationLimits::default, OrchestrationBlock::effective_limits)
 }
 
 /// What the server reads out of config.yml so far.
@@ -364,38 +432,6 @@ fn optional_string_list(
     }
 }
 
-fn optional_bool_at(
-    file: &Path,
-    doc: &Value,
-    key: &str,
-    name: &str,
-) -> Result<Option<bool>, UserConfigError> {
-    match doc.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(_) => Err(type_error(file, name, "Expected boolean")),
-    }
-}
-
-fn optional_string_list_at(
-    file: &Path,
-    doc: &Value,
-    key: &str,
-    name: &str,
-) -> Result<Option<Vec<String>>, UserConfigError> {
-    match doc.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Sequence(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for (index, item) in items.iter().enumerate() {
-                out.push(string_at(file, item, &format!("{name}.{index}"))?);
-            }
-            Ok(Some(out))
-        }
-        Some(_) => Err(type_error(file, name, "Expected array")),
-    }
-}
-
 /// Check the parts of config.yml this server reads, with the schema's wording.
 pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserConfigError> {
     let Some(map) = doc.as_mapping() else {
@@ -465,12 +501,9 @@ fn orchestration(file: &Path, doc: &Value) -> Result<Option<OrchestrationBlock>,
     let Some(map) = value.as_mapping() else {
         return Err(type_error(file, "orchestration", "Expected object"));
     };
-    let block = Value::Mapping(map.clone());
-    Ok(Some(OrchestrationBlock {
-        enabled: optional_bool_at(file, &block, "enabled", "orchestration.enabled")?,
-        allowed_models: optional_string_list_at(file, &block, "allowedModels", "orchestration.allowedModels")?,
-        denied_models: optional_string_list_at(file, &block, "deniedModels", "orchestration.deniedModels")?,
-    }))
+    let parsed: OrchestrationBlock = serde_norway::from_value(Value::Mapping(map.clone())).map_err(|error| type_error(file, "orchestration", &error.to_string()))?;
+    parsed.validate().map_err(|error| type_error(file, "orchestration", &error))?;
+    Ok(Some(parsed))
 }
 
 /// A trimmed command: nonempty, bounded, and with no control characters.
@@ -1167,6 +1200,32 @@ mod tests {
     }
 
     #[test]
+    fn orchestration_settings_round_trip_with_launch_and_roles() {
+        let text = "harnesses:\n  claude:\n    command: ~/bin/claude\norchestration:\n  maxLiveTasks: 12\n  maxDepth: 2\n  allowedModels: [pi/acme/**]\n  roles:\n    - id: explorer\n      route: Read-only inventories\n      prompt: Cite paths and lines\n      access: read-only\n      isolation: none\n      harness: pi\n      model: acme/good\n      thinkingLevel: low\n      maxPerTask: 6\n      maxConcurrent: 3\n      maxPerSession: 20\n      maxDepth: 1\n";
+        let doc: Value = serde_norway::from_str(text).expect("config YAML");
+        let parsed = check_user_config(&doc, &file()).expect("roles and launch parse");
+        let role = &parsed.orchestration.as_ref().expect("orchestration").roles[0];
+        assert_eq!(serde_json::to_value(role).expect("role wire")["thinkingLevel"], "low");
+        let encoded = serde_norway::to_string(parsed.orchestration.as_ref().expect("orchestration")).expect("block YAML");
+        let decoded: OrchestrationBlock = serde_norway::from_str(&encoded).expect("orchestration round trip");
+        assert_eq!(decoded, parsed.orchestration.expect("block"));
+        assert_eq!(parsed.launch[0].0, "claude");
+    }
+
+    #[test]
+    fn a_role_breaking_an_outer_bound_is_refused_at_config_load() {
+        let errors = [
+            "orchestration:\n  maxDepth: 1\n  roles:\n    - {id: explorer, route: Inspect, maxDepth: 2}\n",
+            "orchestration:\n  allowedModels: [pi/other/**]\n  roles:\n    - {id: explorer, route: Inspect, harness: pi, model: acme/bad}\n",
+        ];
+        for yaml in errors {
+            let error = check_user_config(&serde_norway::from_str(yaml).expect("YAML"), &file()).expect_err("invalid role").to_string();
+            assert!(error.lines().count() <= 2, "{error}");
+            assert!(error.contains("explorer"), "{error}");
+        }
+    }
+
+    #[test]
     fn terminal_icons_default_to_nerd_and_validate_the_choice() {
         let empty = check_user_config(&serde_norway::from_str("{}").unwrap(), &file()).unwrap();
         assert_eq!(empty.tui_icons, None);
@@ -1264,6 +1323,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_wrong_type_names_its_key() {
         let doc: Value = serde_norway::from_str("port: nope\n").unwrap();
         assert_eq!(

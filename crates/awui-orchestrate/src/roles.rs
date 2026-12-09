@@ -15,7 +15,7 @@ pub const PUSH_FIRST_REPORT_RULE: &str = "Its report comes to you by itself when
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleRoute { #[default] Awui, Native }
-/// The two tool-choice contracts overlap, never both in the same prompt.
+/// Only one tool-choice contract enters a prompt.
 pub fn delegation_rule(route: RoleRoute) -> &'static str {
     match route {
         RoleRoute::Native => "Use your own subagent tool for a quick read-only lookup on your own model. Use delegate_task when the work needs a different harness or model, its own worktree or write scope, should count against the team's budget and review, must outlive this turn, or a person should be able to open it as a chat.",
@@ -85,7 +85,7 @@ pub fn validate_role(role: &DelegationRole, outer: &OrchestrationLimits) -> Resu
     }
     // A role can narrow per-chat lifetime/concurrency and global depth/live tasks,
     // never use its route to widen those outer budgets.
-    for (name, value, cap) in [("maxDepth", role.limits.max_depth, outer.max_depth), ("maxConcurrent", role.limits.max_concurrent, outer.max_live_tasks), ("maxPerSession", role.limits.max_per_session, outer.max_tasks_per_chat)] {
+    for (name, value, cap) in [("maxDepth", role.limits.max_depth, outer.max_depth), ("maxPerTask", role.limits.max_per_task, outer.max_live_tasks), ("maxConcurrent", role.limits.max_concurrent, outer.max_live_tasks), ("maxPerSession", role.limits.max_per_session, outer.max_tasks_per_chat)] {
         if value.is_some_and(|value| value > cap) { return Err(RoleError::new(id, format!("{name} must not exceed the outer bound {cap}"))); }
     }
     if role.limits.max_per_task.zip(role.limits.max_per_session).is_some_and(|(per_task, per_session)| per_task > per_session) {
@@ -210,16 +210,22 @@ fn resolve_or_direct(
         return Err(RoleError::new(role_label(role), "a role cannot be combined with harness, model, thinkingLevel, access, or isolation overrides"));
     }
     let harness = role.and_then(|role| role.harness.clone()).or_else(|| request.harness.clone()).unwrap_or_else(|| caller.harness.clone());
+    let inherits = harness == caller.harness;
+    let (model, thinking_level) = match (role, inherits) {
+        (Some(role), true) => (role.model.clone().or_else(|| caller.model.clone()), role.thinking_level.clone().or_else(|| caller.thinking_level.clone())),
+        (Some(role), false) => (role.model.clone(), role.thinking_level.clone()),
+        (None, _) => (request.model.clone().or_else(|| caller.model.clone()), request.thinking_level.clone().or_else(|| caller.thinking_level.clone())),
+    };
     let mut spec = LaunchSpec {
-        role: role.map_or_else(|| caller.role.clone(), |role| role.id.clone()), harness,
-        model: role.and_then(|role| role.model.clone()).or_else(|| request.model.clone()).or_else(|| caller.model.clone()),
-        thinking_level: role.and_then(|role| role.thinking_level.clone()).or_else(|| request.thinking_level.clone()).or_else(|| caller.thinking_level.clone()),
+        role: role.map_or_else(|| caller.role.clone(), |role| role.id.clone()), harness, model, thinking_level,
         access: role.map_or(caller.access, |role| role.access), isolation: role.map_or(caller.isolation, |role| role.isolation),
         fallback_harness: None,
         brief: String::new(),
     };
-    let primary_missing = spec.access == Access::ReadOnly && !supports_read_only(&spec.harness) || !request.primary_harness_available;
-    if primary_missing {
+    if request.primary_harness_available && spec.access == Access::ReadOnly && !supports_read_only(&spec.harness) {
+        return Err(RoleError::new(role_label(role), format!("read-only access was requested, but harness {} does not declare supportsReadOnlyOpen", spec.harness)));
+    }
+    if !request.primary_harness_available {
         let fallback = role.and_then(|role| role.fallback_harness.as_ref()).filter(|fallback| request.fallback_harness_available && (spec.access == Access::Write || supports_read_only(fallback)));
         if let Some(fallback) = fallback {
             // An alternate is another default seat, not a license to carry an incompatible model.
@@ -286,6 +292,7 @@ mod tests {
             ("bad model", DelegationRole { model: Some("garbled spaces".into()), ..fixture() }, "model"),
             ("depth", DelegationRole { limits: RoleLimits { max_depth: Some(3), ..fixture().limits }, ..fixture() }, "maxDepth"),
             ("global live", DelegationRole { limits: RoleLimits { max_concurrent: Some(13), ..fixture().limits }, ..fixture() }, "maxConcurrent"),
+            ("graph launch outer cap", DelegationRole { limits: RoleLimits { max_per_task: Some(13), max_per_session: Some(32), ..fixture().limits }, ..fixture() }, "maxPerTask"),
             ("session", DelegationRole { limits: RoleLimits { max_per_session: Some(33), ..fixture().limits }, ..fixture() }, "maxPerSession"),
             ("zero", DelegationRole { limits: RoleLimits { max_concurrent: Some(0), ..fixture().limits }, ..fixture() }, "at least 1"),
         ];
@@ -335,10 +342,23 @@ mod tests {
         let delegated = DelegationRole { fallback_harness: Some(HarnessId::parse("omp").expect("omp")), ..fixture() };
         let delegated_roles = [delegated.clone()];
         let registry = RoleRegistry::new(&delegated_roles, &outer).expect("validate");
-        let spec = registry.resolve(LaunchRequest::role("Use fallback.", &delegated), &models, &caller, |harness| harness.as_str() == "omp").expect("safe fallback");
+        assert!(registry.resolve(LaunchRequest::role("No capability fallback.", &delegated), &models, &caller, |harness| harness.as_str() == "omp").is_err(), "a fallback cannot hide an available harness's missing read-only capability");
+        let unavailable = LaunchRequest { primary_harness_available: false, ..LaunchRequest::role("Primary unavailable.", &delegated) };
+        let result = registry.resolve(unavailable, &models, &caller, |_| true).expect("safe fallback on unavailability");
+        assert_eq!(result.fallback_harness.as_ref().map(HarnessId::as_str), Some("omp"));
+    }
+
+    #[test]
+    fn a_different_role_harness_uses_its_own_model_and_level_defaults() {
+        let role = DelegationRole { harness: Some(HarnessId::parse("omp").expect("omp")), model: None, thinking_level: None, ..fixture() };
+        let roles = [role.clone()];
+        let outer = OrchestrationLimits::default();
+        let registry = RoleRegistry::new(&roles, &outer).expect("valid config");
+        let caller = caller();
+        let spec = registry.resolve(LaunchRequest::role("Use the role's seat.", &role), &Vec::<ModelEntry>::new(), &caller, |_| true).expect("resolved");
         assert_eq!(spec.harness.as_str(), "omp");
         assert_eq!(spec.model, None);
-        assert_eq!(spec.fallback_harness.as_ref().map(HarnessId::as_str), Some("omp"));
+        assert_eq!(spec.thinking_level, None);
     }
 
     #[test]
@@ -353,6 +373,9 @@ mod tests {
         let spec = registry.resolve(request, &models, &caller, |_| true).expect("direct call");
         assert_eq!(spec.harness.as_str(), "pi");
         assert_eq!(spec.model.as_deref(), Some("acme/good"));
+        let rejected = LaunchRequest { role: None, brief: "Unknown.".into(), harness: None, model: Some("acme/missing".into()), thinking_level: None, access: None, isolation: None, primary_harness_available: true, fallback_harness_available: true };
+        let error = registry.resolve(rejected, &models, &caller, |_| true).expect_err("explicit unknown model");
+        assert!(error.to_string().contains("Valid ids for pi: acme/good"), "{error}");
         request_none_override_is_left_out_of_execution();
     }
 

@@ -120,6 +120,8 @@ pub struct ServerConfig {
     pub theme_file: PathBuf,
     pub theme_file_explicit: bool,
     pub state_dir: PathBuf,
+    pub orchestration: awui_orchestrate::limits::OrchestrationLimits,
+    pub roles: Vec<awui_orchestrate::roles::DelegationRole>,
     pub home: PathBuf,
 }
 
@@ -433,6 +435,8 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
         theme_file,
         config_dir,
         state_dir,
+        orchestration: crate::user_config::orchestration_limits(file),
+        roles: file.map(|config| config.orchestration.as_ref().map(|orchestration| orchestration.roles.clone()).unwrap_or_default()).unwrap_or_default(),
         home,
     })
 }
