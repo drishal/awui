@@ -265,10 +265,113 @@ fn code(t: &Theme) -> opencode_ui::palette::Code {
     }
 }
 
-/// The pane's outer width: 42 % of what the sidebar leaves, 420 to 640 px, so the chat keeps at least a column.
-pub(crate) fn pane_width() -> f32 {
-    let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
+/// What the person last dragged the work pane to, in px (0 = never set: the flexible default below). One width for the
+/// pane beside the chat, kept as a plain atomic so `pane_width()` stays a free function the layout and the shell can both
+/// call; the device's prefs file keeps it across runs (`awui_view::pane_widths`' "widths saved only once set").
+static PANE_SET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The prefs key for that width.
+pub(crate) const PANE_PREF: &str = "paneWidth.side";
+
+fn root_width() -> f32 {
+    rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0)
+}
+
+fn default_pane_width(root_w: f32) -> f32 {
     ((root_w - crate::ui::SIDEBAR_W) * 0.42).clamp(420.0, 640.0)
+}
+
+/// The pane's bounds, from its width and what the chat keeps (`pane_widths::pane_bounds`: the chat keeps 360 px).
+fn pane_bounds(width: f32, root_w: f32) -> awui_view::pane_widths::PaneBounds {
+    let main = (root_w - crate::ui::SIDEBAR_W - width) as f64;
+    let mut b = awui_view::pane_widths::pane_bounds("side", width as f64, main);
+    // Rune's header (title, status, five tools) and tab strip need about 560 px before they clip, 200 more than the web's
+    // 360 px floor, which collapses its own header instead; so the pane stops where the chat would drop below that.
+    b.max = b.max.min((root_w - crate::ui::SIDEBAR_W - CHAT_MIN) as f64).max(b.min);
+    b
+}
+
+/// The chat column's floor beside a pane.
+const CHAT_MIN: f32 = 560.0;
+
+/// The pane's outer width: the dragged one, held inside the bounds, else 42 % of what the sidebar leaves (420 to 640 px)
+/// so the chat keeps at least a column.
+pub(crate) fn pane_width() -> f32 {
+    let root_w = root_width();
+    let set = PANE_SET.load(std::sync::atomic::Ordering::Relaxed);
+    let default = default_pane_width(root_w);
+    if set == 0 {
+        return default;
+    }
+    let b = pane_bounds(set as f32, root_w);
+    awui_view::pane_widths::clamp_pane(set as f64, b) as f32
+}
+
+/// Remember a width (`None` is the reset: back to the flexible default).
+pub(crate) fn set_pane_width(width: Option<f32>) {
+    PANE_SET.store(width.map_or(0, |w| w.round().max(1.0) as u32), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Take the saved width at start.
+pub(crate) fn restore_pane_width(prefs: &crate::prefs::Prefs) {
+    set_pane_width(prefs.number(PANE_PREF).map(|n| n as f32));
+}
+
+/// The handle on the pane's inner edge: 8 px to grab, an accent wash on hover or focus. Left/Right nudge by 16 (64 with Shift), Home/End jump to the bounds, Enter resets
+/// (`pane_widths::pane_key`); the width is saved when the drag or key settles.
+fn resizer(t: &Theme) -> El {
+    use awui_view::pane_widths::{PaneKey, pane_key};
+    let width = pane_width();
+    let b = pane_bounds(width, root_width());
+    el().key("pane-resizer")
+        .absolute(0.0, 0.0)
+        .w(8.0)
+        .h_full()
+        .role("separator")
+        .label("Resize pane")
+        .focusable(true)
+        .range_value(width as f64, b.min, b.max)
+        .hover(t.accent.alpha(0.10))
+        .focus_fill(t.accent.alpha(0.16))
+        .no_focus_ring()
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
+            let root_w = root_width();
+            match d.phase {
+                rune::Phase::Down => d.data = pane_width(),
+                _ => {
+                    // The handle is on the pane's left edge, so travelling left widens it.
+                    let want = (d.data - d.dx) as f64;
+                    let b = pane_bounds(d.data, root_w);
+                    set_pane_width(Some(awui_view::pane_widths::clamp_pane(want, b) as f32));
+                    if matches!(d.phase, rune::Phase::Up) {
+                        s.prefs.set_number(PANE_PREF, Some(pane_width() as f64));
+                    }
+                }
+            }
+        })
+        .on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            let name = match &k.key {
+                rune::Key::Left => "ArrowLeft",
+                rune::Key::Right => "ArrowRight",
+                rune::Key::Home => "Home",
+                rune::Key::End => "End",
+                rune::Key::Enter => "Enter",
+                _ => return false,
+            };
+            let width = pane_width();
+            let b = pane_bounds(width, root_width());
+            match pane_key(name, width as f64, b, k.mods.shift) {
+                PaneKey::Reset => {
+                    set_pane_width(None);
+                    s.prefs.set_number(PANE_PREF, None);
+                }
+                PaneKey::Width(w) => {
+                    set_pane_width(Some(w as f32));
+                    s.prefs.set_number(PANE_PREF, Some(w));
+                }
+                PaneKey::Ignored => return false,
+            }
+            true
+        })
 }
 
 /// The slot is exactly the pane's width, with an 8 px well around a 12 px card (a work card, not a modal);
@@ -280,6 +383,7 @@ pub(crate) fn frame(t: &Theme, body: El) -> El {
         .h_full()
         .padding(8.0)
         .fill(t.bg)
+        .child(resizer(t))
         .child(
             row()
                 .key("file-pane")

@@ -2653,6 +2653,7 @@ fn local_utc_offset() -> i64 {
 fn start_state() -> State {
     fold::UTC_OFFSET_SECS.store(local_utc_offset(), Ordering::Relaxed);
     let mut s = State::new();
+    code_ui::restore_pane_width(&s.prefs);
     s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
     s.reduced = REDUCED.load(Ordering::Relaxed);
     // The first view backed by a real server: the sidebar's rows come from `--live`, and a

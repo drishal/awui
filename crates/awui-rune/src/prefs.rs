@@ -40,6 +40,20 @@ impl Prefs {
         let _ = self.save();
     }
 
+    /// A remembered number (a pane's width), or `None` while the person has never set one.
+    pub fn number(&self, key: &str) -> Option<f64> {
+        self.values.get(key).and_then(Value::as_f64).filter(|n| n.is_finite())
+    }
+
+    /// Remember a number, or forget it with `None`. Written like a flag.
+    pub fn set_number(&mut self, key: &str, value: Option<f64>) {
+        match value.and_then(serde_json::Number::from_f64) {
+            Some(n) => self.values.insert(key.to_string(), Value::Number(n)),
+            None => self.values.remove(key),
+        };
+        let _ = self.save();
+    }
+
     fn save(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
         let dir = path.parent().unwrap_or(path);
