@@ -71,6 +71,7 @@ src/web/styles/` finds a class's rules.
 | A dialog or a phone sheet | `Dialog.tsx` (its exit is `useSheetClose`) | `banners-dialogs.css`, `phones.css` |
 | A form of settings | Settings' card of rows (`FormRow.tsx`) | `settings.css` |
 | Something that opens and folds | `Collapse.tsx` (`unfurl` for a container), the `fold-chevron` class on its chevron | `motion.css` |
+| Text that streams in (an answer, a thought) | `usePacedText` in `Markdown.tsx` over `stream-pace.ts` (`revealStep`/`revealCut`, the same pair atui and Rune use): a steady typing pace, faster when far behind, a whole word at a time; a settled answer, reduced motion or a stream opened part-way draws everything at once | `tests/unit/stream-pace.test.ts` |
 | A pane beside the chat | `usePane`, `PaneResizer.tsx` | `side-pane.css` |
 | A harness's mark or colour | `HarnessMark.tsx`, `--harness` via `harnessColor()` | `tokens.css` |
 | A save, copy, or confirm answer | `SaveButton.tsx`, `CopyButton.tsx`, `ConfirmButton.tsx`, `HoldButton.tsx` | `controls.css` |
