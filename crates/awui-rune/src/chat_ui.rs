@@ -718,12 +718,22 @@ fn settled_row(s: &State, id: &str, body: &str, approved: bool, _i: usize) -> El
 fn answer(s: &State, t: &Turn) -> El {
     let th = &s.theme;
     let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running);
+    let hover = t.id.clone();
     let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).child(body);
     if !t.running {
+        let timing = s.source.iter().find(|web| web.id == t.id).and_then(crate::timeline_ui::turn_hover);
+        if s.answer_hover.as_deref() == Some(t.id.as_str()) {
+            if let Some(timing) = timing {
+                col_ = col_.child(text(timing).key("answer-time-hover").font(theme::label()).color(th.muted));
+            }
+        }
         col_ = col_.child(
             row()
                 .key("answer-actions")
                 .gap(2.0)
+                .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+                    s.answer_hover = inside.then(|| hover.clone());
+                })
                 .child(copy_icon(s, format!("ac-{}", t.id), icons::COPY, "Copy reply", "Copied", t.answer.clone()))
                 .children(s.copy_turn_markdown(&t.id).map(|markdown| copy_icon(s, format!("am-{}", t.id), icons::FILE, "Copy turn as Markdown", "Turn copied", markdown)))
                 .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) })),

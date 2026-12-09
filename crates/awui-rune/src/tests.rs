@@ -339,6 +339,14 @@ fn an_exact_tool_hit_has_its_own_fold_and_scroll_target() {
 }
 
 #[test]
+fn answer_hover_uses_only_the_turns_own_clock() {
+    let user: awui_view::turns::ChatItem = serde_json::from_value(serde_json::json!({"kind":"user","id":"u1","at":1000,"text":"go"})).unwrap();
+    let answer: awui_view::turns::ChatItem = serde_json::from_value(serde_json::json!({"kind":"assistant","id":"a1","at":2200,"endedAt":25000,"text":"done","thinking":"","streaming":false})).unwrap();
+    let turn = awui_view::turns::build_turns(vec![user, answer], awui_view::turns::ChatStatus::Idle, None).remove(0);
+    assert_eq!(crate::timeline_ui::turn_hover(&turn).as_deref(), Some("24s · first token 1.2s"));
+}
+
+#[test]
 fn base16_scenes_use_a_server_palette_without_changing_session_facts() {
     let context = context_details::ContextData::from_value(&serde_json::json!({"context":{"window":10000,"tokens":2400,"percent":24}}),"",0.0);
     assert_eq!(context.context.window,10000.0);

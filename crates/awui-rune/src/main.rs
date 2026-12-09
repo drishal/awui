@@ -203,6 +203,8 @@ struct State {
     messages: Vec<Message>,
     /// The chat as the real transcript draws it (`chat_ui`): turns, and what waits on a person.
     turns: Vec<Turn>,
+    /// The answer row the pointer holds, for its quiet turn-time label.
+    answer_hover: Option<String>,
     /// The same record grouped by the web's turn rules (`fold::Folded::source`), for the ported readers: find in chat and
     /// the chapters. Empty for a demo scene, whose drawn turns have no record behind them.
     source: Vec<awui_view::turns::Turn>,
@@ -486,6 +488,7 @@ impl State {
             ],
             messages: feed::seed_transcript(),
             turns: Vec::new(),
+            answer_hover: None,
             source: Vec::new(),
             jobs: None,
             chat_items: Vec::new(),
@@ -2773,6 +2776,7 @@ fn scene_timing(s: &mut State) {
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
     s.timeline.open = true;
     if let Some(index) = s.source.iter().position(|turn| !turn.process.is_empty()) { s.timeline.turn = Some(index); }
+    rune::scene_hover("timing-0");
 }
 fn scene_handoff(s: &mut State) {
     json_side(s, "Handoff recorded", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
@@ -2977,6 +2981,10 @@ fn main() {
             ("room-members", |s| { crate::room_ui::open(s,"release"); s.room_ui.members_open=true; }),
             ("r2-side", scene_side),
             ("r2-timing", scene_timing),
+            ("answer-hover", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                rune::scene_hover("answer-actions");
+            }),
             ("r2-handoff", scene_handoff),
             ("r2-restore", scene_restore),
             ("r2-handover", scene_handover),

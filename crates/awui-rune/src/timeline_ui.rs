@@ -40,6 +40,8 @@ pub struct Timeline {
     pub comparison: Option<Value>,
     pub error: Option<String>,
     pub restore: Restore,
+    /// The timing row whose hover/focus holds its start/end and slowest facts.
+    pub timing_hover: Option<usize>,
 }
 impl Timeline {
     pub fn choose(&mut self, pick: End) -> (u64, End) {
@@ -120,6 +122,12 @@ fn note(t: &Theme, content: &str) -> El { text(content.to_string()).font(theme::
 fn close_restore(s: &mut State) { s.timeline.restore.turn = None; s.timeline.restore.hold_at = None; }
 fn close_timeline(s: &mut State) { s.timeline.open = false; s.timeline.turn = None; }
 
+pub(crate) fn turn_hover(turn: &awui_view::turns::Turn) -> Option<String> {
+    // The answer hover is the turn's own speed, never a session average; no measurements yet means no invented label.
+    let timing = awui_view::turn_time::turn_timing(turn, None);
+    awui_view::turn_time::timing_label(&timing)
+}
+
 fn timing_body(s: &State, turn: &awui_view::turns::Turn, width: f32) -> El {
     let t = &s.theme;
     let mut tools = serde_json::Map::new();
@@ -135,6 +143,10 @@ fn timing_body(s: &State, turn: &awui_view::turns::Turn, width: f32) -> El {
     }
     let end = waterfall.rows.iter().map(|row| row.end).fold(0.0f64, f64::max);
     body = body.child(text(format!("{} from prompt to settle", awui_view::waterfall::at_label(end))).font(theme::small()).color(t.muted));
+    if let Some(hovered) = s.timeline.timing_hover.filter(|hovered| *hovered < waterfall.rows.len()) {
+        body = body.child(row().key("waterfall-hover").w_full().radius(8.0).fill(t.code_bg()).px(10.0).py(6.0)
+            .child(text(awui_view::waterfall::row_name(&waterfall.rows[hovered])).font(theme::small()).color(t.muted).wrap()));
+    }
     let labels = (width * 0.35).clamp(150.0, 240.0);
     let track = (width - labels - 80.0).max(64.0);
     for (i, row) in waterfall.rows.iter().enumerate() {
@@ -148,6 +160,9 @@ fn timing_body(s: &State, turn: &awui_view::turns::Turn, width: f32) -> El {
         let w = ((row.end - row.start).max(1.0) / waterfall.total.max(1.0) * track as f64).max(2.0) as f32;
         let tick = el().w(track).h(14.0).child(el().absolute(left, 2.0).w(w).h(10.0).radius(2.0).fill(ink.alpha(if row.running { 0.55 } else { 1.0 })));
         body = body.child(rune::row().key(format!("timing-{i}")).w_full().h(30.0).center_y().hover(t.hover()).role("listitem").label(awui_view::waterfall::row_name(row)).focusable(true)
+            .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+                s.timeline.timing_hover = inside.then_some(i);
+            })
             .child(text("  ".repeat(row.depth as usize) + &row.label).font(theme::label()).color(if row.depth > 0 { t.muted } else { t.text_2 }).truncate().w(labels))
             .child(tick)
             .child(text(awui_view::waterfall::at_label(row.end - row.start)).font(theme::mono_small()).color(t.muted).w(60.0)));
