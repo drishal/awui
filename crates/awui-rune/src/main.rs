@@ -3069,6 +3069,7 @@ fn main() {
                 s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "printf 'code block proof'".into(), result: Some(serde_json::json!({"exitCode":0,"output":"code block proof\n","timedOut":false,"truncated":false,"durationMs":4})), ..Default::default() });
             }),
             ("plan-implement", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
                 s.prefs = prefs::Prefs::memory();
                 s.session = Some(session::Session::recorded("http://127.0.0.1:9", "plan-fixture", serde_json::json!({
                     "chatId":"plan-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},
