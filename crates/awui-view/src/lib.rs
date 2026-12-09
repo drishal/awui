@@ -15,6 +15,7 @@ pub mod arrivals;
 pub mod resume_command;
 pub mod selection_mode;
 pub mod palette;
+pub mod sidebar_nav;
 pub mod sessions;
 pub mod export;
 pub mod tabs;
