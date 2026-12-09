@@ -10,7 +10,6 @@ pub fn size(width: usize) -> usize { width.min(100).max(1) }
 pub fn width_of(cells: &[Cell]) -> usize { cells.iter().map(|cell| cell_width(&cell.text)).sum() }
 
 /// A bounded line with independently coloured cells and a right-aligned fact.
-/// A bounded line with independently coloured cells and a right-aligned fact.
 pub fn fit(cells: Vec<Cell>, fact: &str, width: usize) -> Vec<Cell> {
     let reserve = if fact.is_empty() { 0 } else { cell_width(fact) + 2 };
     let mut available = width.saturating_sub(reserve);
