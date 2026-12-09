@@ -47,29 +47,38 @@ pub fn card_row(content: &[Cell], width: usize, edge: Option<bool>) -> Vec<Cell>
     cells
 }
 
-pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected: Option<&str>) -> Vec<(Vec<Cell>, Option<String>)> {
+pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected: Option<&str>, icons: crate::icons::Set) -> Vec<(Vec<Cell>, Option<String>)> {
     let count = process.tool_count();
     let label = format!("{} · Used {} {}", process.label, count, if count == 1 { "tool" } else { "tools" });
     let expanded = open.contains(&process.id);
     let inner = width.saturating_sub(4);
     let mut out = Vec::new();
     let mut head = Vec::new();
-    for kind in process.kinds() { head.push(span(&format!("{} ", crate::transcript::kind_mark(kind)), Role::SurfaceMuted)); }
-    head.push(span(&format!("{} ", if expanded { "⌄" } else { "›" }), Role::SurfaceMuted));
-    head.push(Cell { text: label, role: if selected == Some(&process.id) { Role::Accent } else { Role::SurfaceText }, bold: true });
-    head.push(span(if expanded { "  ⌃" } else { "  ›" }, Role::SurfaceMuted));
+    let chevron = if expanded { crate::icons::CHEVRON_DOWN.of(icons) } else { crate::icons::CHEVRON_RIGHT.of(icons) };
+    head.push(span(&format!("{chevron} "), Role::SurfaceMuted));
+    head.push(Cell { text: label.clone(), role: if selected == Some(&process.id) { Role::Accent } else { Role::SurfaceText }, bold: true });
+    // The header is text first; an optional tool-kind chip row never steals its title border.
     out.push((card_row(&fit(head, "", inner), width, Some(true)), Some(process.id.clone())));
-    if !expanded { return out; }
+    let all_marks = process.kinds();
+    let marks = all_marks.iter().map(|kind| crate::transcript::tool_icon(*kind, icons)).collect::<String>();
+    let marks_needed = crate::text::width(&marks) + 5;
+    if marks_needed <= inner {
+        out.push((card_row(&fit(vec![span("  ", Role::SurfaceMuted), span(&marks.chars().flat_map(|glyph| [glyph, ' ']).collect::<String>(), Role::SurfaceMuted)], "", inner), width, None), None));
+    }
+    if !expanded {
+        out.push((card_row(&[], width, Some(false)), None));
+        return out;
+    }
     let steps = &process.steps;
     for (index, step) in steps.iter().enumerate() {
         let branch = if index + 1 == steps.len() { "└─" } else { "├─" };
         match step {
             Step::Tool(call) => {
-                out.extend(call_rows(call, open, inner, selected, branch).into_iter().map(|(cells, id)| (card_row(&cells, width, None), id)));
+                out.extend(call_rows(call, open, inner, selected, branch, icons).into_iter().map(|(cells, id)| (card_row(&cells, width, None), id)));
             }
             Step::Thought { id, text, .. } => {
                 let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let cells = vec![span(&format!("{branch} ✦ "), Role::Thinking), span("Thought · ", Role::SurfaceMuted), span(&format!("{}{}", clip(&preview, 160), if open.contains(id) { "  ⌃" } else { "  ›" }), Role::SurfaceMuted)];
+                let cells = vec![span(&format!("{branch} {} ", crate::icons::THOUGHT.of(icons)), Role::Thinking), span("Thought · ", Role::SurfaceMuted), span(&format!("{}{}", clip(&preview, 160), if open.contains(id) { format!("  {}", crate::icons::CHEVRON_UP.of(icons)) } else { format!("  {}", crate::icons::CHEVRON_RIGHT.of(icons)) }), Role::SurfaceMuted)];
                 out.push((card_row(&fit(cells, "", inner), width, None), Some(id.clone())));
                 if open.contains(id) {
                     for line in crate::markdown::rows(text, inner.saturating_sub(5), Role::SurfaceMuted) {
@@ -80,9 +89,9 @@ pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected
                 }
             }
             Step::Agents { id, title, runs, .. } => {
-                out.push((card_row(&vec![span(&format!("{branch} ◈ {title}"), Role::SurfaceMuted)], width, None), Some(id.clone())));
+                out.push((card_row(&vec![span(&format!("{branch} {} {title}", crate::icons::AGENT.of(icons)), Role::SurfaceMuted)], width, None), Some(id.clone())));
                 for run in runs {
-                    let cells = vec![span(&format!("   {} {} ", if run.done { "✓" } else { "◐" }, run.name), Role::SurfaceMuted), span(&run.task, Role::SurfaceText), span(&format!(" · {}", run.meta), Role::SurfaceMuted)];
+                    let cells = vec![span(&format!("   {} {} ", if run.done { "✓".to_string() } else { crate::icons::WORKING.of(icons).to_string() }, run.name), Role::SurfaceMuted), span(&run.task, Role::SurfaceText), span(&format!(" · {}", run.meta), Role::SurfaceMuted)];
                     out.push((card_row(&fit(cells, "", inner), width, None), None));
                 }
             }
@@ -94,10 +103,10 @@ pub fn process(process: &Process, open: &HashSet<String>, width: usize, selected
     out
 }
 
-fn call_rows(call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>, branch: &str) -> Vec<(Vec<Cell>, Option<String>)> {
-    let (status, role) = match call.status { Status::Running => ("◐", Role::Accent), Status::Done => ("✓", Role::Ok), Status::Failed => ("×", Role::Danger) };
+fn call_rows(call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>, branch: &str, icons: crate::icons::Set) -> Vec<(Vec<Cell>, Option<String>)> {
+    let (status, role) = match call.status { Status::Running => (crate::icons::WORKING.of(icons).to_string(), Role::Accent), Status::Done => ("✓".to_string(), Role::Ok), Status::Failed => ("×".to_string(), Role::Danger) };
     let target = if matches!(call.kind, Kind::Command | Kind::Script) && !call.target.is_empty() && !call.target.starts_with('$') { format!("$ {}", call.target) } else { call.target.clone() };
-    let mut cells = vec![span(&format!("{branch} {status} {} ", crate::transcript::kind_mark(call.kind)), if selected == Some(&call.id) { Role::Accent } else { role }), span(&call.verb, Role::SurfaceMuted)];
+    let mut cells = vec![span(&format!("{branch} {status} {} ", crate::transcript::tool_icon(call.kind, icons)), if selected == Some(&call.id) { Role::Accent } else { role }), span(&call.verb, Role::SurfaceMuted)];
     if !target.is_empty() { cells.push(span(&format!(" {target}"), Role::SurfaceText)); }
     if !call.tail.is_empty() { cells.push(span(&format!(" {}", call.tail), Role::SurfaceMuted)); }
     let fact = call.fact.clone();
@@ -106,7 +115,7 @@ fn call_rows(call: &ToolCall, open: &HashSet<String>, width: usize, selected: Op
         if !reason.is_empty() { cells.push(span(&format!("  {reason}"), Role::Danger)); }
     }
     let mut fact = fact;
-    if call.has_body() { fact.push_str(if open.contains(&call.id) { "  ⌃" } else { "  ›" }); }
+    if call.has_body() { let mark = if open.contains(&call.id) { crate::icons::CHEVRON_UP.of(icons) } else { crate::icons::CHEVRON_RIGHT.of(icons) }; fact.push_str(&format!("  {mark}")); }
     let mut rows = vec![(fit(cells, &fact, width.saturating_sub(1)), Some(call.id.clone()))];
     if open.contains(&call.id) {
         for line in crate::diff_words::rows(&call.diff, width.saturating_sub(5)) {
@@ -140,10 +149,10 @@ mod tests {
             ],
         };
         let open = HashSet::from(["p".into()]);
-        let rows = super::process(&process, &open, 100, None);
+        let rows = super::process(&process, &open, 100, None, crate::icons::Set::Unicode);
         assert!(rows[0].0.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("Worked for 5s · Used 2 tools"));
         let text = rows.iter().map(|(cells, _)| cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("✦ Thought · A compact thought preview"), "{text}");
+        assert!(text.contains(&format!("{} Thought · A compact thought preview", crate::icons::THOUGHT.of(crate::icons::Set::Unicode))), "{text}");
         assert!(text.contains("├─") && text.contains("└─"), "{text}");
         assert!(!text.contains(" Ran "), "a failed command retains its failure verb");
         assert!(text.contains("Couldn't run $ cargo test"), "{text}");
@@ -177,9 +186,9 @@ mod tests {
             Step::Thought{id:"think".into(),text:"First line.\nMore thought.".into(),secs:0.0},
         ] };
         let open = HashSet::from(["p".into(), "think".into()]);
-        let rows = super::process(&process, &open, 100, None);
+        let rows = super::process(&process, &open, 100, None, crate::icons::Set::Unicode);
         let text = rows.iter().map(|(cells, _)| cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("◐ › Running $ npm test"), "{text}");
+        assert!(text.contains(&format!("{} {} Running $ npm test", crate::icons::WORKING.of(crate::icons::Set::Unicode), crate::icons::RUN.of(crate::icons::Set::Unicode))), "{text}");
         assert!(text.contains("More thought."), "{text}");
     }
 }

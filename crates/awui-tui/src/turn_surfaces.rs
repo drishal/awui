@@ -27,7 +27,9 @@ fn bubble_row(content: &[Cell], left: usize, inner: usize, top: Option<bool>) ->
     row
 }
 
-pub fn prompt(source: &Turn, width: usize) -> Vec<Vec<Cell>> {
+pub fn action_labels(set: crate::icons::Set) -> String { [crate::icons::COPY.label(set, "copy"), crate::icons::FILE.label(set, "file"), crate::icons::MORE.label(set, "more")].join("  ") }
+
+pub fn prompt(source: &Turn, width: usize, icons: crate::icons::Set) -> Vec<Vec<Cell>> {
     if width < 12 { return wrap(&[span(&source.prompt, Role::Text)], width); }
     let maximum = width.saturating_sub(width / 5).saturating_sub(2);
     let inner_max = maximum.saturating_sub(2);
@@ -41,7 +43,7 @@ pub fn prompt(source: &Turn, width: usize) -> Vec<Vec<Cell>> {
     }
     rows.push(bubble_row(&[], left, inner + 2, Some(false)));
     if !source.time.is_empty() {
-        let actions = "c  §  ⋯";
+        let actions = action_labels(icons);
         let label = format!("{}   {}", source.time, actions);
         rows.push(vec![span(&" ".repeat(width.saturating_sub(cell_width(&label))), Role::Muted), span(&label, Role::Muted)]);
     }
@@ -57,7 +59,7 @@ mod tests {
     #[test]
     fn bubbles_wrap_long_prompts_without_losing_words() {
         let source = Turn { id: "u".into(), prompt: "short prompt\nnext line".into(), time: "4:10 am".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: false };
-        let rows = prompt(&source, 80);
+        let rows = prompt(&source, 80, crate::icons::Set::Unicode);
         assert_eq!(cell_width(&rows[0].iter().map(|cell| cell.text.as_str()).collect::<String>()), 80);
         assert!(rows[1].iter().map(|cell| cell.text.as_str()).collect::<String>().contains("short prompt"));
         assert!(rows[2].iter().map(|cell| cell.text.as_str()).collect::<String>().contains("next line"));
@@ -75,6 +77,6 @@ mod tests {
         assert_eq!(cell.style().bg, theme.surface);
         assert_eq!(cell.style().fg, theme.text);
         assert!(cell.symbol() != " ");
-        assert!(text.contains("c  §  ⋯"), "{text}");
+        assert!(text.contains("c copy  f file  ⋯ more"), "{text}");
     }
 }

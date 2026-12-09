@@ -54,6 +54,7 @@ and history alike, with the small data record preserved ahead of the ordinary ou
 
 `crates/awui-tui` is a separate, pure-Rust terminal client using `ratatui` and `crossterm`.
 It is a thin client of a running server. It does not replace `atui` yet.
+It uses Nerd Font Mono icons by default. Set `tui_icons: unicode` in `~/.config/awui/config.yml` on an unpatched terminal, or `AWUI_TUI_ICONS=nerd|unicode` to override that choice; the setting is read at startup. The same setting is available under Settings → Layout → **Terminal icons**. The dock draws the chat's queued prompts, work recap, active jobs, usage-limit recovery and cold-resume hint from the server's shared view models, followed by its actual git status and the rounded composer.
 
 ```bash
 CARGO_TARGET_DIR=$PWD/target cargo build -p awui-tui

@@ -20,17 +20,17 @@ impl Visible {
 /// The app supplies every turn in order. Each visible row remembers the turn
 /// that owns it, so the minimap remains exact across wrapped and expanded rows.
 pub fn flat(turns: &[Turn], open: &HashSet<String>, width: usize, selected: Option<&str>) -> Vec<Visible> {
-    flat_timed(turns, &[], open, width, selected)
+    flat_timed(turns, &[], open, width, selected, crate::icons::Set::Unicode)
 }
 
 /// Match the drawing fold with the web-shaped turns, so its own measured time
 /// is the same as the desktop's rather than an average borrowed from a session.
-pub fn flat_timed(turns: &[Turn], source: &[awui_view::turns::Turn], open: &HashSet<String>, width: usize, selected: Option<&str>) -> Vec<Visible> {
+pub fn flat_timed(turns: &[Turn], source: &[awui_view::turns::Turn], open: &HashSet<String>, width: usize, selected: Option<&str>, icons: crate::icons::Set) -> Vec<Visible> {
     let mut out = Vec::new();
     for (index, item) in turns.iter().enumerate() {
         if index > 0 { out.push(Visible::new(Vec::new(), None)); }
         let timing = source.get(index).and_then(|source| awui_view::turn_time::timing_label(&awui_view::turn_time::turn_timing(&with_tool_clock(source), None)));
-        out.extend(turn_with_timing(item, open, width, selected, timing.as_deref()).rows.into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
+        out.extend(turn_with_timing(item, open, width, selected, timing.as_deref(), icons).rows.into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
     }
     out
 }
@@ -52,17 +52,17 @@ fn with_tool_clock(source: &awui_view::turns::Turn) -> awui_view::turns::Turn {
 #[derive(Clone, Debug, Default)]
 pub struct Layout { pub rows: Vec<Visible> }
 
-pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_process: Option<&str>) -> Layout {
-    turn_with_timing(source, open, width, selected_process, None)
+pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_process: Option<&str>, icons: crate::icons::Set) -> Layout {
+    turn_with_timing(source, open, width, selected_process, None, icons)
 }
 
-pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, selected_process: Option<&str>, timing: Option<&str>) -> Layout {
+pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, selected_process: Option<&str>, timing: Option<&str>, icons: crate::icons::Set) -> Layout {
     let mut rows = Vec::new();
-    if !source.prompt.is_empty() { for cells in crate::turn_surfaces::prompt(source, width) { rows.push(Visible::new(cells, None)); } }
+    if !source.prompt.is_empty() { for cells in crate::turn_surfaces::prompt(source, width, icons) { rows.push(Visible::new(cells, None)); } }
     if let Some(process) = &source.process {
         let card_width = crate::turn_cards::size(width);
         let left = width.saturating_sub(card_width) / 2;
-        for (cells, id) in crate::turn_cards::process(process, open, card_width, selected_process) {
+        for (cells, id) in crate::turn_cards::process(process, open, card_width, selected_process, icons) {
             let mut line = Vec::new();
             if left > 0 { line.push(span(&" ".repeat(left), Role::Muted)); }
             line.extend(cells);
@@ -74,7 +74,7 @@ pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, sel
         rows.push(Visible::new(Vec::new(), None));
         answer_rows(&mut rows, &source.answer, width);
         if let Some(timing) = timing {
-            let text = format!("c  §  ⋯   {timing}");
+            let text = format!("{}   {timing}", crate::turn_surfaces::action_labels(icons));
             push(&mut rows, &[span(&text, Role::Muted)], width);
         }
     }
@@ -123,13 +123,12 @@ pub fn request_rows(request: &Request, width: usize) -> Vec<Vec<Cell>> {
     rows
 }
 
-pub fn kind_mark(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Read => "R", Kind::Edit => "E", Kind::Write => "W", Kind::Command => "›",
-        Kind::Test => "✓", Kind::Search => "/", Kind::Web => "↗", Kind::Agent => "A",
-        Kind::Plan => "=", Kind::Script => "›", Kind::Mcp => "◇", Kind::Other => "·",
-    }
+pub fn tool_icon(kind: Kind, set: crate::icons::Set) -> char {
+    use crate::icons::*;
+    match kind { Kind::Read => READ, Kind::Edit => EDIT, Kind::Write => WRITE, Kind::Command | Kind::Script => RUN, Kind::Test => TEST, Kind::Search => TOOL_SEARCH, Kind::Web => FETCH, Kind::Agent => AGENT, Kind::Plan => PLAN, Kind::Mcp => MCP, Kind::Other => MORE }.of(set)
 }
+
+pub fn kind_mark(kind: Kind, set: crate::icons::Set) -> String { tool_icon(kind, set).to_string() }
 
 
 fn push(rows: &mut Vec<Visible>, cells: &[Cell], width: usize) { rows.extend(wrap(cells, width).into_iter().map(|cells| Visible::new(cells, None))); }
@@ -147,7 +146,7 @@ mod tests {
     fn recorded_showcase_lays_out_a_prompt_process_answer_and_edits() {
         let value: Value = serde_json::from_str(include_str!("../../../tests/fixtures/chats/showcase.json")).unwrap();
         let folded = fold(&value);
-        let closed = turn(&folded.turns[0], &HashSet::new(), 150, None);
+        let closed = turn(&folded.turns[0], &HashSet::new(), 150, None, crate::icons::Set::Unicode);
         let text = visible(&closed.rows);
         assert!(text.contains("showcase"));
         assert!(text.contains("Worked for"));
@@ -156,14 +155,14 @@ mod tests {
         assert!(!text.contains("Edited src/server.ts"));
         assert!(text.contains("Changed 2 files"));
         let ids: HashSet<String> = closed.rows.iter().filter_map(|row| row.process.clone()).collect();
-        let opened = turn(&folded.turns[0], &ids, 150, None);
+        let opened = turn(&folded.turns[0], &ids, 150, None, crate::icons::Set::Unicode);
         assert!(visible(&opened.rows).contains("Edited src/server.ts"), "{}", visible(&opened.rows));
     }
 
     #[test]
     fn the_answer_marker_does_not_clip_a_wide_markdown_document() {
         let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false };
-        let text = visible(&turn(&source, &HashSet::new(), 32, None).rows);
+        let text = visible(&turn(&source, &HashSet::new(), 32, None, crate::icons::Set::Unicode).rows);
         assert!(text.contains("● Heading"), "{text}");
         assert!(text.lines().all(|line| crate::text::width(line) <= 32), "{text}");
         assert!(text.contains("docs (https://example.test)"), "{text}");
@@ -176,11 +175,11 @@ mod tests {
             {"kind":"assistant","id":"a","text":"done","streaming":false,"thinking":"","at":3000,"endedAt":6400}
         ]});
         let folded = fold(&value);
-        let lines = flat_timed(&folded.turns, &folded.source, &HashSet::new(), 100, None);
+        let lines = flat_timed(&folded.turns, &folded.source, &HashSet::new(), 100, None, crate::icons::Set::Unicode);
         let text = visible(&lines);
-        assert!(text.contains("c  §  ⋯   5.4s · first token 2.0s"), "{text}");
+        assert!(text.contains("c copy  f file  ⋯ more   5.4s · first token 2.0s"), "{text}");
         let no_source = folded.turns.clone();
-        assert!(!visible(&flat_timed(&no_source, &[], &HashSet::new(), 100, None)).contains("first token"));
+        assert!(!visible(&flat_timed(&no_source, &[], &HashSet::new(), 100, None, crate::icons::Set::Unicode)).contains("first token"));
     }
 
     #[test]
@@ -199,7 +198,7 @@ mod tests {
             }),
         };
         let open = HashSet::from(["process".to_string()]);
-        let rows = turn(&source, &open, 120, None).rows;
+        let rows = turn(&source, &open, 120, None, crate::icons::Set::Unicode).rows;
         let text = visible(&rows);
         for path in ["a.txt", "b.rs", "TODO", "cargo test", "make build"] { assert!(text.contains(path), "{text}"); }
         assert!(text.contains("Read a.txt") && text.contains("Searched for TODO"), "{text}");
@@ -208,7 +207,7 @@ mod tests {
         assert!(!open.contains("command"));
         let text = visible(&rows);
         for wrapped in text.lines() { assert!(crate::text::width(wrapped) <= 120, "{wrapped}"); }
-        let card = crate::turn_cards::process(source.process.as_ref().unwrap(), &open, 100, None);
+        let card = crate::turn_cards::process(source.process.as_ref().unwrap(), &open, 100, None, crate::icons::Set::Unicode);
         for (cells, _) in card { assert_eq!(crate::turn_cards::width_of(&cells), 100); }
     }
 }

@@ -113,7 +113,7 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
             let mut at = 0i64;
             for turn in app.folded.as_ref().map(|folded| &folded.turns).into_iter().flatten() {
                 tops.push(at);
-                at += crate::transcript::turn(turn, &app.open, app.viewport.0, None).rows.len() as i64 + 1;
+                at += crate::transcript::turn(turn, &app.open, app.viewport.0, None, app.icons).rows.len() as i64 + 1;
             }
             let top = app.visible_scroll(app.viewport.1 as usize, app.viewport.0) as i64;
             if let Some(delta) = awui_view::vim::turn_offset(&tops, top, count) {
