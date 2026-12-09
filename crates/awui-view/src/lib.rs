@@ -169,3 +169,4 @@ pub mod routine_schedule;
 pub mod acp_command;
 pub mod acp_presets;
 pub mod theme_scheme;
+pub mod unified_diff;
