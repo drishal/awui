@@ -149,7 +149,11 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
             app.scroll = at.saturating_sub(app.viewport.1 as usize / 2) as u16;
         }
         VimAction::Insert { open } => {
-            if open == Some(true) { app.action(Action::New, viewport); }
+            if open == Some(true) {
+                app.notice.clear();
+                app.action(Action::New, viewport);
+                if app.session.is_none() { app.vim.to_normal(); return true; }
+            }
             app.vim.mode = Mode::Insert;
             app.vim.pending.clear();
             app.focus = Focus::Composer;
@@ -256,5 +260,38 @@ mod tests {
         normal_key(&mut app, &key("G"), 12);
         normal_key(&mut app, &VimKey { ctrl: true, ..key("o") }, 12);
         assert_eq!(app.visible_scroll(12, 42), before_jump);
+    }
+
+    #[test]
+    fn counts_turns_centring_sidebar_and_insert_all_follow_their_motions() {
+        let mut app = app();
+        normal_key(&mut app, &VimKey { name: "return".into(), sequence: "return".into(), ctrl: false, shift: false, meta: false }, 12);
+        assert_eq!(app.vim.mode, Mode::Insert);
+        app.vim.to_normal();
+        let middle = app.transcript(42).len() / 2;
+        app.scroll = middle as u16;
+        app.follow = false;
+        normal_key(&mut app, &key("}"), 12);
+        assert!(app.visible_scroll(12, 42) > middle as u16);
+        let next = app.visible_scroll(12, 42);
+        normal_key(&mut app, &key("{"), 12);
+        assert!(app.visible_scroll(12, 42) < middle as u16 && app.visible_scroll(12, 42) > 0);
+        app.scroll = next;
+        for _ in 0..2 { normal_key(&mut app, &key("z"), 12); }
+        assert_eq!(app.visible_scroll(12, 42), next.saturating_sub(6));
+        normal_key(&mut app, &key("l"), 12);
+        assert_eq!(app.focus, Focus::Composer);
+        normal_key(&mut app, &key("h"), 12);
+        assert_eq!(app.focus, Focus::Sessions);
+        app.focus = Focus::Composer;
+        normal_key(&mut app, &key("o"), 12);
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.vim.mode, Mode::Normal);
+        assert!(app.notice.contains("no project") || app.notice.contains("Could not start a chat"));
+        app.notice = "old notice".into();
+        normal_key(&mut app, &key("q"), 12);
+        assert!(app.notice.contains("Tabs are not"));
+        normal_key(&mut app, &VimKey { ctrl: true, ..key("u") }, 12);
+        assert!(app.visible_scroll(12, 42) <= next.saturating_sub(6));
     }
 }
