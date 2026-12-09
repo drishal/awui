@@ -6,6 +6,7 @@
 pub use awui_view::{fold, model, session};
 mod chat_ui;
 mod composer_ui;
+mod picker_ui;
 mod context_ui;
 mod effort;
 mod fixture;
@@ -355,6 +356,12 @@ struct State {
     start_rx: Option<std::sync::mpsc::Receiver<start_ui::StartReply>>,
     folders: workspace_ui::FolderState,
     folder_rx: Option<std::sync::mpsc::Receiver<workspace_ui::FolderReply>>,
+    /// The open model/agent picker (composer or start screen), and its background answers.
+    picker: Option<picker_ui::PickerState>,
+    /// The server-side model prefs (config.yml `models:`), by harness id, saved through the picker.
+    model_prefs: std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>,
+    prefs_rx: Option<std::sync::mpsc::Receiver<Result<std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>, String>>>,
+    refresh_rx: Option<std::sync::mpsc::Receiver<picker_ui::RefreshReply>>,
 }
 
 /// The kit for a scheme: the palette from its three seeds, and awui's type ramp over the kit's own
@@ -523,6 +530,10 @@ impl State {
 
             folders: workspace_ui::FolderState::default(),
             folder_rx: None,
+            picker: None,
+            model_prefs: Default::default(),
+            prefs_rx: None,
+            refresh_rx: None,
         }
     }
 }
@@ -1076,6 +1087,9 @@ impl State {
         self.effort_open = which == 1 && !was[1];
         self.perm_open = which == 2 && !was[2];
         self.more_open = which == 3 && !was[3];
+        // Another chip's popover replaces an open picker; the draft takes typing back.
+        if self.picker.is_some() { self.draft.focused = true; }
+        self.picker = None;
     }
 
     fn close_pops(&mut self) {
@@ -1084,11 +1098,14 @@ impl State {
         self.perm_open = false;
         self.more_open = false;
         self.rail_peek = None;
+        // An open picker owns its own close (Escape returns focus to the composer); it is not a pop.
+        if self.picker.is_some() { self.draft.focused = true; }
+        self.picker = None;
     }
 
     /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
     fn any_pop(&self) -> bool {
-        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some()
+        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some()
     }
 
     /// Whether the fold with this key is open.
@@ -1414,6 +1431,9 @@ impl State {
         let current = config.get("model").and_then(|m| m.as_str()).unwrap_or("");
         self.model = models.iter().find(|(key, ..)| key == current).map(|(_, name, _)| name.clone()).unwrap_or_else(|| current.to_string());
         self.model_options = models;
+        // The shared chip wording (model_label::chip_words) names the picked model and its level.
+        let catalog = config.get("models").and_then(|m| serde_json::from_value::<Vec<awui_client::ModelInfo>>(m.clone()).ok()).unwrap_or_default();
+        self.model = picker_ui::chip_label(&picker_ui::chip_words(&catalog, config.get("model").and_then(|m| m.as_str()), None, config.get("thinkingLevel").and_then(|l| l.as_str()), "No model"), false);
         self.perm_options = config
             .get("permissionModes")
             .and_then(|m| m.as_array())
@@ -1538,6 +1558,7 @@ impl State {
     fn open_row(&mut self, index: usize) {
         let (Some(base), Some(row)) = (self.base.clone(), self.rows.get(index).cloned()) else { return };
         if row.handover { self.open_handover(&row.id.clone()); return; }
+        self.picker = None;
         self.timeline.open = false;
         self.ops.bump(crate::r2::Destination::Side);
         self.side.open = false;
@@ -1595,6 +1616,7 @@ impl State {
             return;
         }
         let Some(base) = self.base.clone() else { return };
+        self.picker = None;
         match session::Session::open(&base, chat_id) {
             Ok(opened) => {
                 self.session = Some(opened);
@@ -1792,6 +1814,32 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.folder_rx = None;
         for reply in folders { changed |= workspace_ui::receive(s, reply); }
     } else if s.folder_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    // The picker's two background answers: a saved model-prefs map replaces the local one, and only
+    // the newest refresh seq may settle its spinner (a late reply after a newer click is dropped).
+    if let Some(rx) = &s.prefs_rx {
+        let replies: Vec<_> = rx.try_iter().collect();
+        if !replies.is_empty() {
+            s.prefs_rx = None;
+            for reply in replies {
+                match reply {
+                    Ok(prefs) => {
+                        s.model_prefs = prefs.clone();
+                        s.start.model_prefs = prefs;
+                        changed = true;
+                    }
+                    Err(error) => {
+                        if let Some(picker) = &mut s.picker { picker.prefs_error = Some(error); }
+                        changed = true;
+                    }
+                }
+            }
+        } else { tx.wake_after(Duration::from_millis(16)); }
+    }
+    if let Some(rx) = &s.refresh_rx {
+        let replies: Vec<_> = rx.try_iter().collect();
+        for reply in replies { changed |= picker_ui::receive_refresh(s, reply); }
+        if s.picker.as_ref().is_some_and(|p| p.refreshing) { tx.wake_after(Duration::from_millis(16)); } else { s.refresh_rx = None; }
+    }
     let dt = (t - s.now).max(0.0).min(0.25);
     s.now = t;
     s.scale_hint = tx.scale();
@@ -2517,7 +2565,11 @@ fn main() {
             ("r1-start-folderless", start_ui::folderless),
             ("r1-start-picker", |s| { start_ui::scene(s); workspace_ui::open(s); }),
             ("r1-start-picker-hidden", |s| { start_ui::scene(s); workspace_ui::open(s); s.folders.show_hidden = true; }),
-            ("r1-start-menu", |s| { start_ui::scene(s); s.start.menu = Some("model".into()); }),
+            ("r1-start-menu", |s| { start_ui::scene(s); s.open_model_picker(""); }),
+            ("model-picker", picker_ui::scene_model_picker),
+            ("model-picker-search", picker_ui::scene_model_search),
+            ("agent-picker", picker_ui::scene_agent_picker),
+            ("model-picker-empty", picker_ui::scene_model_empty),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("team", |s| { crate::team_ui::open_sidebar(s); }),

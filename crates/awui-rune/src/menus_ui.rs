@@ -62,25 +62,17 @@ pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: boo
 /// the composer keeps in its tree.
 pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
-    if s.menu_open {
-        let mut m = popup(t, "model-menu", "model-chip", 260.0);
-        let stand_ins: Vec<(String, String, String)> = [("deepseek-v4.1-flash", "fast, cheap"), ("opus-4.6", "deep reasoning"), ("sonnet-4.6", "balanced"), ("local-qwen", "on device")]
-            .into_iter()
-            .map(|(id, note)| (id.to_string(), id.to_string(), note.to_string()))
-            .collect();
-        let options = if s.model_options.is_empty() { &stand_ins } else { &s.model_options };
-        // A long catalogue scrolls rather than growing the menu past the window.
-        let mut list = col().key("model-list").w_full().gap(2.0).max_h(360.0).scroll(rune::ScrollSpec { stick_bottom: false });
-        for (i, (key, label, note)) in options.iter().enumerate() {
-            let (key2, label2) = (key.clone(), label.clone());
-            list = list.child(item(t, format!("model-{i}"), label, note, *label == s.model, move |s: &mut State| {
-                s.model = label2.clone();
-                s.patch_config(serde_json::json!({ "model": key2 }));
-                s.close_pops();
-            }));
-        }
-        m = m.child(list);
-        layer.push(m);
+    // The real model picker and the agent listbox replace the stand-in flat list: search, provider
+    // groups, favorites/recents, prefs and refresh (picker_ui.rs, ModelPicker.tsx/AgentOptions.tsx).
+    if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Chat) {
+        let source = crate::picker_ui::chat_source(s);
+        let pop = crate::picker_ui::popup(t, "model-menu", "model-chip", 440.0);
+        layer.push(crate::picker_ui::model_menu(s, &source, pop));
+    }
+    if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent && p.host == crate::picker_ui::PickerHost::Chat) {
+        let (agents, current) = s.agents_and_current();
+        let pop = crate::picker_ui::popup(t, "agent-menu", "agent-chip", 420.0).padding(6.0);
+        layer.push(crate::picker_ui::agent_menu(s, &agents, current.as_deref(), false, pop));
     }
     if s.effort_open {
         let label = s.effort_label();

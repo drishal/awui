@@ -30,6 +30,10 @@ pub fn harness_models(harness_id: &str, workspace_id: &str, refresh: bool) -> Re
     if refresh { req.with_query("refresh", "1") } else { req }
 }
 pub fn create_chat(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/chats", body) }
+/// Re-read the chat's models from its harness; the new list arrives as a config event on the stream.
+pub fn chat_models_refresh(chat_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/models/refresh", path_segment(chat_id)), &json!({}))
+}
 pub fn resume_chat(harness_id: &str, workspace_id: &str, session_id: &str, options: &ResumeOptions) -> Result<Req, ApiError> {
     let mut body = json!({ "harnessId": harness_id, "workspaceId": workspace_id, "sessionId": session_id });
     if options.reclaim { body["reclaim"] = json!(true); }
@@ -410,8 +414,13 @@ mod tests {
     }
 
     #[test]
-    fn compact_posts_to_the_chat_with_optional_instructions() {
-        let plain = compact("chat/1", None).unwrap();
+    fn chat_models_refresh_posts_an_empty_body_to_the_chat() {
+        let request = chat_models_refresh("chat/one?#").unwrap();
+        assert_eq!((request.method, request.path.as_str(), request.body.as_deref()), (Method::Post, "/api/chats/chat%2Fone%3F%23/models/refresh", Some("{}")));
+    }
+
+    #[test]
+    fn compact_posts_to_the_chat_with_optional_instructions() {        let plain = compact("chat/1", None).unwrap();
         assert_eq!((plain.method, plain.path.as_str(), plain.body.as_deref()), (Method::Post, "/api/chats/chat%2F1/compact", Some("{}")));
         assert_eq!(compact("c", Some("  ")).unwrap().body.as_deref(), Some("{}"));
         assert_eq!(compact("c", Some("keep the plan")).unwrap().body.as_deref(), Some(r#"{"instructions":"keep the plan"}"#));

@@ -508,6 +508,11 @@ impl Client {
     pub fn harness_models(&self, harness_id: &str, workspace_id: &str, refresh: bool) -> Result<api::ModelCatalog, ClientError> {
         self.decode(self.execute(api::endpoints::harness_models(harness_id, workspace_id, refresh), None))
     }
+    /// Ask the chat's harness to re-read its models. The answer is only an acknowledgement; the
+    /// refreshed catalogue reaches the picker through the session's own config event.
+    pub fn refresh_chat_models(&self, chat_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::chat_models_refresh(chat_id)?, None))
+    }
     /// Register a chosen project, create exactly one chat with the start choices, then accept its first prompt.
     ///
     /// The receipt keys come from the create body and the message route/body, so uncertain retries reuse

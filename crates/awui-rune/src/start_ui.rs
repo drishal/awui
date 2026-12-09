@@ -140,12 +140,33 @@ fn start_text_style(width: f32, base: f32, weight: f32) -> TextStyle {
 }
 
 fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) -> El {
-    let open = s.start.menu.as_deref() == Some(menu);
+    let open = s.start.menu.as_deref() == Some(menu)
+        || (menu == "model" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model))
+        || (menu == "role" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent));
     let menu_owned = menu.to_string();
-    pill(format!("start-{key}"), &label, &label, true, open, &s.theme).max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 }).on_press(move |s: &mut State| {
-
+    let menu_key = menu_owned.clone();
+    let model_words = if menu == "model" {
+        crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), None, "Default model"), s.start.loading)
+    } else { label.clone() };
+    let shown = if menu == "model" { &model_words } else { &label };
+    pill(format!("start-{key}"), shown, shown, true, open, &s.theme).max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 }).on_press(move |s: &mut State| {
+        if menu_owned == "model" {
+            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
+            return;
+        }
+        if menu_owned == "role" {
+            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
+            return;
+        }
         s.start.menu = if s.start.menu.as_deref() == Some(menu_owned.as_str()) { None } else { Some(menu_owned.clone()) };
         s.close_pops();
+    }).on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+        // Type-ahead on the model chip: a letter opens the picker already searched (ModelPicker's trigger).
+        if menu_key != "model" || s.picker.is_some() { return false; }
+        match k.key {
+            rune::Key::Text(ref c) if c.chars().all(char::is_alphanumeric) && !k.mods.ctrl && !k.mods.cmd && !k.mods.alt => { s.open_model_picker(c); true }
+            _ => false,
+        }
     })
 }
 
@@ -172,12 +193,6 @@ fn harness_pick(s: &mut State, id: String, _name: String) {
     s.load_start_config(false);
     s.draft.focused = true;
 }
-fn model_pick(s: &mut State, key: String, name: String) {
-    s.start.model = Some(key);
-    s.start.model_name = name;
-    s.start.menu = None;
-    s.draft.focused = true;
-}
 fn effort_pick(s: &mut State, key: String, _name: String) {
     s.start.thinking = key;
     s.start.menu = None;
@@ -188,24 +203,25 @@ fn permission_pick(s: &mut State, key: String, _name: String) {
     s.start.menu = None;
     s.draft.focused = true;
 }
-fn agent_pick(s: &mut State, key: String, _name: String) {
-    s.start.agent = Some(key);
-    s.start.menu = None;
-    s.draft.focused = true;
-}
 
 fn menus(s: &State, layer: &mut Vec<El>) -> El {
     let harnesses: Vec<(String, String, String)> = s.start.harnesses.iter().map(|h| (h.id.clone(), h.display_name.clone(), if h.available { h.accent.clone() } else { h.reason.clone().unwrap_or_else(|| "Not available".into()) })).collect();
     if let Some(menu) = config_menu(s, "agent", "start-agent", harnesses, &s.start.harness, harness_pick) { layer.push(menu); }
-    let model_lists = awui_view::model_prefs::apply_model_prefs(&s.start.catalog.models, s.start.model_prefs.get(&s.start.harness), &[s.start.model.clone()]);
-    let models: Vec<(String, String, String)> = model_lists.shown.into_iter().map(|m| (m.key, m.name.clone(), m.provider_name.unwrap_or(m.provider))).collect();
-    if let Some(menu) = config_menu(s, "model", "start-model", models, s.start.model.as_deref().unwrap_or(""), model_pick) { layer.push(menu); }
+    // The model and primary-role chips open the shared searchable picker (picker_ui.rs), not a flat list.
+    if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Start) {
+        let source = crate::picker_ui::start_source(s);
+        let pop = crate::picker_ui::popup(&s.theme, "start-model-menu", "start-model", 440.0);
+        layer.push(crate::picker_ui::model_menu(s, &source, pop));
+    }
+    if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent && p.host == crate::picker_ui::PickerHost::Start) {
+        let (agents, current) = s.agents_and_current();
+        let pop = crate::picker_ui::popup(&s.theme, "start-role-menu", "start-role", 420.0).padding(6.0);
+        layer.push(crate::picker_ui::agent_menu(s, &agents, current.as_deref(), true, pop));
+    }
     let effort = s.start.catalog.thinking_levels.iter().map(|level| (level.clone(), level.clone(), String::new())).collect();
     if let Some(menu) = config_menu(s, "effort", "start-effort", effort, &s.start.thinking, effort_pick) { layer.push(menu); }
     let permission = s.start.catalog.permission_modes.iter().map(|mode| (mode.id.clone(), mode.label.clone(), mode.description.clone())).collect();
     if let Some(menu) = config_menu(s, "permission", "start-permission", permission, s.start.permission.as_deref().unwrap_or(""), permission_pick) { layer.push(menu); }
-    let agents = s.start.catalog.agents.iter().map(|agent| (agent.id.clone(), agent.label.clone(), agent.description.clone())).collect();
-    if let Some(menu) = config_menu(s, "role", "start-role", agents, s.start.agent.as_deref().unwrap_or(""), agent_pick) { layer.push(menu); }
     if s.start.menu.as_deref() == Some("folder") {
         let t = &s.theme;
         let mut menu = col().key("start-folder-menu").role("menu").label("Folder").anchored("start-folder".to_string(), rune::Side::Top, rune::Align::Start, 8.0).w(320.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55)).on_escape(|s: &mut State, _tx| s.start.menu = None).transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
@@ -437,6 +453,7 @@ impl State {
             StartReply::Bootstrap(result) => match result {
                 Ok((harnesses, workspace, model_prefs)) => {
                     if let Some(first) = harnesses.first() { self.start.harness = first.id.clone(); }
+                    self.model_prefs = model_prefs.clone();
                     self.start.model_prefs = model_prefs;
                     self.start.harnesses = harnesses;
                     self.start.workspace = workspace;
@@ -447,6 +464,8 @@ impl State {
             StartReply::Catalog { seq, result } => {
                 if seq != self.start.config_seq { return false; }
                 self.start.loading = false;
+                // The model picker's refresh spinner settles only on the newest catalog reply.
+                if let Some(picker) = &mut self.picker { if picker.kind == crate::picker_ui::PickKind::Model && picker.host == crate::picker_ui::PickerHost::Start { picker.refreshing = false; } }
                 match result {
                     Ok((catalog, home)) => {
                         if let Some(home) = home {
@@ -478,6 +497,7 @@ impl State {
     /// Open the id the server returned, even when its first message was refused. The error is
     /// attached to the new chat and its draft restored, so Retry never creates a second session.
     fn open_started_chat(&mut self, base: &str, chat: &str, failed: Option<(String, String)>) {
+        self.picker = None;
         match crate::session::Session::open(base, chat) {
             Ok(opened) => {
                 self.base = Some(base.to_string());
@@ -502,6 +522,8 @@ impl State {
     pub(crate) fn submit_start(&mut self) {
 
         if self.start.busy { return; }
+        // Sending dismisses the picker's chips, like the web's dismiss count on the start screen.
+        self.picker = None;
         match awui_view::start_screen::start_action(&setup(self)) {
             awui_view::start_screen::StartAction::Blocked(_) => return,
             awui_view::start_screen::StartAction::PickFolder => { crate::workspace_ui::open(self); return; }
@@ -579,6 +601,7 @@ fn fixtures_allowed(live: bool) -> bool { !live }
         self.session = None;
         self.open_row = None;
         self.opening = None;
+        self.picker = None;
 
         self.player.no_stream = true;
         self.player.stream = None;

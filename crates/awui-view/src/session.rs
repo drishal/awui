@@ -97,6 +97,9 @@ impl Session {
         self.client.patch_config(&self.chat_id, &patch).map(|_| ()).map_err(|e| e.to_string())
     }
 
+    /// A cloneable HTTP handle for the picker's refresh worker (the stream itself never leaves the UI thread).
+    pub fn chat_client(&self) -> Client { self.client.clone() }
+
     /// Rename the chat; the title the server kept (trimmed, bounded) comes back.
     pub fn rename(&self, title: &str) -> Result<String, String> {
         self.client.rename(&self.chat_id, title).map_err(|e| e.to_string())

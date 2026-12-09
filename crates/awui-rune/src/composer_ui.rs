@@ -674,8 +674,21 @@ fn chip_group(s: &State, tier: u8) -> El {
         .radius(10.0)
         .clip_rounded(10.0)
         .fill(t.hover())
-        .child(seg("agent-chip", "Agent for this chat", "awui", t.text, false, Some(icons::SPARK)).on_press(|_: &mut State| {}))
-        .child(seg("model-chip", "Model", s.model.as_str(), t.muted, s.menu_open, None).on_press(|s: &mut State| s.pop(0)))
+        .child(seg("agent-chip", &crate::picker_ui::agent_chip_label(s), crate::picker_ui::agent_chip_text(s).as_str(), t.text, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent), Some(icons::SPARK)).on_press(|s: &mut State| {
+            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
+        }))
+        .child(seg("model-chip", "Model", s.model.as_str(), t.muted, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model), None)
+            .on_press(|s: &mut State| {
+                if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
+            })
+            .on_key(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                // Type-ahead: a letter on the focused chip opens the picker already searched.
+                if s.picker.is_some() { return false; }
+                match k.key {
+                    rune::Key::Text(ref c) if c.chars().all(char::is_alphanumeric) && !k.mods.ctrl && !k.mods.cmd && !k.mods.alt => { s.open_model_picker(c); true }
+                    _ => false,
+                }
+            }))
         .child(seg("effort-chip", "Effort", s.effort_label().as_str(), t.text, s.effort_open, None).on_press(|s: &mut State| s.pop(1)))
 }
 

@@ -53,6 +53,17 @@ impl Prefs {
         };
         let _ = self.save();
     }
+    /// A device-local string list (recent model keys per harness), bounded like the web's eight recents.
+    pub fn strings(&self, key: &str) -> Vec<String> {
+        self.values.get(key).and_then(Value::as_array).map(|rows| rows.iter().filter_map(|row| row.as_str().map(str::to_string)).take(8).collect()).unwrap_or_default()
+    }
+
+    /// Remember a string list whole (the caller owns the ordering and cap of what it saves).
+    pub fn set_strings(&mut self, key: &str, values: Vec<String>) {
+        self.values.insert(key.to_string(), Value::Array(values.into_iter().map(Value::String).collect()));
+        let _ = self.save();
+    }
+
     /// This device's recent project paths: newest first, bounded like the web's eight saved places.
     pub fn recent_workspaces(&self) -> Vec<String> {
         self.values.get("recentWorkspaces").and_then(Value::as_array).map(|rows| rows.iter().filter_map(|row| row.as_str().filter(|path| !path.is_empty()).map(str::to_string)).take(8).collect()).unwrap_or_default()
