@@ -58,6 +58,7 @@ pub fn fold(snapshot: &Value) -> Folded {
     }
 
     let (source, whole, typed) = web_turns(snapshot, items);
+    let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
     // Both folds split at each prompt, so the web's turn at an index is this group's. An item the typed protocol
     // refuses would leave the two out of step (a missing answer, a shifted group), so then every group keeps its own rules.
     let aligned = whole && source.len() == groups.len();
@@ -77,7 +78,7 @@ pub fn fold(snapshot: &Value) -> Folded {
             let running = web.map_or(working && at + 1 == groups.len(), |turn| turn.live);
             // One id for both shapes, so a match or a chapter found in the web's turn names the drawn one.
             let id = web.map_or(id, |turn| turn.id.clone());
-            fold_turn(id, group, at, running, web, &mut todos)
+            fold_turn(id, group, at, running, web, &mut todos, workspace)
         })
         .collect::<Vec<_>>();
 
@@ -116,7 +117,7 @@ fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool, Vec<
     (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
 }
 
-fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, todos: &mut Vec<Todo>) -> Turn {
+fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, todos: &mut Vec<Todo>, workspace: &str) -> Turn {
     let prompt_at = group.iter().position(|item| kind_of(item) == "user");
     let prompt = prompt_at.and_then(|at| group.get(at));
     let rest = prompt_at.map_or(group, |at| &group[at + 1..]);
@@ -142,7 +143,7 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
                 if let Some(subagents) = item.get("subagents").filter(|value| value.get("runs").is_some()) {
                     steps.push(agents_step(item, subagents));
                 } else if !tool_kind(item).0.eq_ignore_ascii_case("plan") || plan.is_none() {
-                    steps.push(Step::Tool(tool_call(item)));
+                    steps.push(Step::Tool(tool_call(item, workspace)));
                 }
                 change_files(item, &mut files, &mut totals, &mut shared);
             }
@@ -246,7 +247,7 @@ fn push_thought(steps: &mut Vec<Step>, item: &Value, text: &str) {
     steps.push(Step::Thought { id: format!("{}-thought", text_at(item, "id")), text: bounded(text, MAX_THOUGHT), secs });
 }
 
-fn tool_call(item: &Value) -> ToolCall {
+fn tool_call(item: &Value, workspace: &str) -> ToolCall {
     let (declared, server) = tool_kind(item);
     let category = string_at(item, "category");
     let args = args_of(item);
@@ -367,6 +368,21 @@ fn tool_call(item: &Value) -> ToolCall {
     } else {
         facts.error.as_deref().map(|error| bounded(error, 140)).unwrap_or_default()
     };
+    // The web's own sentence (shared/tool-row.ts, ported) words the row when the item reads as one; the wording above is the fallback.
+    let (mut verb, mut target) = (verb, target);
+    let mut error = error;
+    if let Ok(typed) = serde_json::from_value::<crate::turns::ToolItem>(item.clone()) {
+        let sentence = crate::tool_row::tool_sentence(&typed, workspace);
+        verb = sentence.verb;
+        target = sentence.target;
+        tail = sentence.rest.unwrap_or_default();
+        if tense.0 != Status::Running && kind != Kind::Mcp {
+            fact = sentence.facts.join(" · ");
+        }
+        if let Some(line) = sentence.error {
+            error = bounded(&line, MAX_THOUGHT);
+        }
+    }
     let mut call = ToolCall::new(text_at(item, "id"), kind, &verb, &target).status(status).tail(&tail).fact(&fact).diff(diff_rows(item)).output(&output);
     // The `error` builder marks a call failed; a done call keeps only its quiet note.
     call.error = error;
