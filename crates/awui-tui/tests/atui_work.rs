@@ -46,7 +46,7 @@ fn pull_request_checks_and_the_title_form_draw_real_fields() {
     let checks:Vec<awui_client::GithubCheck>=serde_json::from_value(json!([{"name":"build","state":"pass"},{"name":"e2e","state":"fail"}])).unwrap();
     let mut app=App::recorded_snapshot(json!({"items":[],"status":"idle"}));
     app.work_pane=Some(awui_tui::app::WorkPane::Github(awui_tui::github_pane::State{status:Some(status),pr:Some(pr),checks,..Default::default()}));
-    let mut ui=mount(app,120,40);
+    let mut ui=mount(app,190,44);
     ui.show("pull/7");
     ui.show("1/2 checks passing");
     ui.press(KeyCode::Char('n'));

@@ -18,7 +18,9 @@ fn serve_binary() -> PathBuf {
 struct Temporary { path:PathBuf }
 impl Temporary {
     fn new() -> Self {
-        let path=std::env::temp_dir().join(format!("awui-tui-live-{}",awui_tui::app::now_ms()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let unique=format!("awui-tui-live-{}-{}-{}",awui_tui::app::now_ms(),std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::SeqCst));
+        let path=std::env::temp_dir().join(unique);
         for child in ["config/awui","state","workspaces/alpha","workspaces/beta","home"] { std::fs::create_dir_all(path.join(child)).expect("fixture directory"); }
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;std::fs::set_permissions(path.join("state"),std::fs::Permissions::from_mode(0o700)).expect("private state"); }
         Self{path}
@@ -68,7 +70,9 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         #[cfg(unix)] {
-            let _=Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).status();
+            if self.child.try_wait().ok().flatten().is_none() {
+                let _=Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).stderr(Stdio::null()).status();
+            }
             let deadline=Instant::now()+Duration::from_secs(3);
             while Instant::now()<deadline { if self.child.try_wait().ok().flatten().is_some() {return} std::thread::sleep(Duration::from_millis(25)); }
         }
@@ -81,7 +85,7 @@ fn live_chat_answer_and_settings_width_updates_render_in_real_frames() {
     let temporary=Temporary::new();
     let server=Server::start(&temporary);
     std::env::set_current_dir(temporary.path.join("workspaces/alpha")).expect("project");
-    let app=App::connect(&server.base).expect("connect");
+    let app=App::connect_project(temporary.path.join("workspaces/alpha"),&server.base).expect("connect");
     let mut ui=mount(app,170,54);
     ui.ty("tool please");ui.enter();
     if ui.app.session.is_none(){panic!("no live chat after Enter: {}\nlogs {}",ui.app.notice,std::fs::read_to_string(&server.log).unwrap_or_default());}
@@ -106,7 +110,7 @@ fn numeric_approval_completes_the_live_fake_run() {
     let temporary=Temporary::new();
     let server=Server::start(&temporary);
     std::env::set_current_dir(temporary.path.join("workspaces/alpha")).expect("project");
-    let app=App::connect(&server.base).expect("connect");
+    let app=App::connect_project(temporary.path.join("workspaces/alpha"),&server.base).expect("connect");
     let mut ui=mount(app,150,45);
     ui.ty("please ask first");ui.enter();
     pump(&mut ui,"Request");

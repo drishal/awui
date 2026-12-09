@@ -112,8 +112,12 @@ impl App {
 
     pub fn open_row_by_id(&mut self, id: &str, new_tab: bool) { self.open_session_by_id(id, new_tab); }
     pub fn connect(base: &str) -> Result<App, String> {
+        Self::connect_project(std::env::current_dir().map_err(|error| error.to_string())?, base)
+    }
+
+    pub fn connect_project(current: std::path::PathBuf, base: &str) -> Result<App, String> {
         let client = Client::new(base).map_err(|error| error.to_string())?;
-        let current = std::env::current_dir().map_err(|error| error.to_string())?;
+        let current = current.canonicalize().map_err(|error| error.to_string())?;
         let opened = client.open_workspace(&current.to_string_lossy()).map_err(|error| error.to_string())?;
         let mut overview = client.sessions().map_err(|error| error.to_string())?;
         if !overview.workspaces.iter().any(|workspace| workspace.id == opened.id) { overview.workspaces.push(opened); }
@@ -562,7 +566,7 @@ impl App {
     fn restore_tab(&mut self) {
         let Some(tab) = (self.tabs.active >= 0).then(|| self.tabs.tabs.get(self.tabs.active as usize)).flatten().cloned() else { self.session = None; self.folded = None; self.tab_id.clear(); self.find = None; self.focus = Focus::Composer; return; };
         self.tab_id = tab.key.clone();
-        self.work_pane = None;
+        // Replacing a tab's chat must not discard an open work pane.
         let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; return };
         self.folded = Some(fold(&live.session.value));
         self.session = Some(live.session);
