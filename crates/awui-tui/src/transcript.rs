@@ -75,7 +75,7 @@ pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, sel
         answer_rows(&mut rows, &source.answer, width);
         if let Some(timing) = timing {
             let text = format!("c  §  ⋯   {timing}");
-            push(&mut rows, &[span(&text, Role::Muted)], crate::turn_cards::size(width));
+            push(&mut rows, &[span(&text, Role::Muted)], width);
         }
     }
     if !source.files.is_empty() { file_rows(&mut rows, source, open, width); }

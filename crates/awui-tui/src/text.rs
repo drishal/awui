@@ -20,7 +20,7 @@ pub fn code(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bo
 pub fn style(theme: &Theme, role: Role, bold: bool) -> Style {
     let mut style = Style::default();
     if let Some(color) = theme.colour(role) { style = style.fg(color); }
-    if let Some(color) = theme.surface_for(role) { style = style.bg(color); }
+    if let Some(color) = theme.surface_for(role).or_else(|| theme.background_for(role)) { style = style.bg(color); }
     if bold { style = style.add_modifier(Modifier::BOLD); }
     style
 }

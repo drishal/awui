@@ -58,7 +58,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let lines = app.transcript(inner.width.saturating_sub(2) as usize);
     let scroll = app.visible_scroll(inner.height as usize, inner.width.saturating_sub(2) as usize);
     let minimap = crate::minimap::draw(app, &lines, inner, scroll);
-    frame.render_widget(Paragraph::new(lines.into_iter().map(|visible| line(&app.theme, &visible.cells)).collect::<Vec<_>>()).scroll((scroll, 0)).block(Block::default().padding(Padding::horizontal(1))), inner);
+    frame.render_widget(Paragraph::new(lines.into_iter().map(|visible| line(&app.theme, &visible.cells)).collect::<Vec<_>>()).scroll((scroll, 0)).block(Block::default().padding(Padding::new(0, 1, 0, 0))), inner);
     request(frame, app, areas);
     frame.render_widget(Paragraph::new(minimap), Rect { x: inner.right().saturating_sub(1), y: inner.y, width: 1, height: inner.height });
     palette_popup(frame, app, areas);
@@ -228,9 +228,16 @@ fn pane<'a>(title: &'a str, theme: &Theme, focused: bool) -> Block<'a> {
 }
 
 pub fn line(theme: &Theme, cells: &[Cell]) -> Line<'static> {
+    let card = cells.iter().any(|cell| matches!(cell.role, Role::SurfaceText | Role::SurfaceMuted | Role::SurfaceBorder));
+    let code = |role| matches!(role, Role::CodeComment | Role::CodeString | Role::CodeNumber | Role::CodeKeyword | Role::CodeType | Role::CodePlain);
     Line::from(cells.iter().map(|cell| {
         let mut style = style(theme, cell.role, cell.bold);
-        if let Some(surface) = theme.surface.filter(|_| matches!(cell.role, Role::CodeComment | Role::CodeString | Role::CodeNumber | Role::CodeKeyword | Role::CodeType | Role::CodePlain)) { style = style.bg(surface); }
+        if card {
+            if theme.background_for(cell.role).is_some() || cell.text.chars().all(char::is_whitespace) { style = style.bg(theme.surface.unwrap_or(ratatui::style::Color::Reset)); }
+            style = style.bg(theme.surface.unwrap_or(ratatui::style::Color::Reset));
+        } else if code(cell.role) {
+            if let Some(surface) = theme.surface.filter(|_| cell.role != Role::CodePlain || !cell.text.chars().all(char::is_whitespace)) { style = style.bg(surface); }
+        }
         Span::styled(cell.text.clone(), style)
     }).collect::<Vec<_>>())
 }
@@ -279,6 +286,32 @@ mod tests {
         assert!(!app.follow);
         terminal.draw(|frame| draw(frame, &mut app)).expect("diff only redraw");
         assert!(screen(&terminal).contains("Done"));
+    }
+
+    #[test]
+    fn desktop_cards_keep_their_edges_ink_and_answer_alignment() {
+        let mut app = crate::shot::app(crate::shot::Scene::Showcase, false).expect("fixture");
+        crate::shot::prepare(&mut app, 160, 48).expect("prepare fixture");
+        let terminal = crate::shot::draw(&mut app, 160, 48).expect("draw fixture");
+        let buffer = terminal.backend().buffer();
+        let rows = (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x, y)).expect("cell").symbol()).collect::<String>()).collect::<Vec<_>>();
+        let prompt_y = rows.iter().position(|row| row.contains("│ showcase │")).expect("prompt body");
+        let gutter_x = (0..buffer.area.width).rev().find(|&x| buffer.cell((x, prompt_y as u16)).is_some_and(|cell| cell.symbol() == "║")).expect("gutter");
+        assert_eq!(buffer.cell((gutter_x - 1, prompt_y as u16)).expect("blank gutter gap").symbol(), " ");
+        assert_eq!(buffer.cell((gutter_x - 2, prompt_y as u16)).expect("prompt edge").symbol(), "│");
+        let process_y = rows.iter().position(|row| row.contains("Worked for 1s")).expect("process");
+        let answer_x = rows.iter().position(|row| row.contains("● Echo: showcase")).and_then(|y| rows[y].find("● Echo")).expect("answer marker");
+        assert!(rows[process_y].contains("╭E") && rows[process_y].contains("╮"));
+        let metadata_y = rows.iter().position(|row| row.contains("first token")).expect("answer metadata");
+        assert_eq!(rows[metadata_y].find("c  §").expect("answer metadata"), answer_x);
+        let tally_y = rows.iter().position(|row| row.contains("+3 −2")).expect("changed file");
+        let tally_x = text_width(rows[tally_y].split("+3").next().expect("additions prefix"));
+        let cell = buffer.cell((tally_x as u16, tally_y as u16)).expect("tally cell");
+        assert_eq!((cell.style().fg, cell.style().bg), (app.theme.ok, app.theme.surface), "cell={cell:?} rows={}", rows[tally_y]);
+        let styled = app.transcript(100).into_iter().find(|visible| visible.cells.iter().any(|cell| cell.text == "+3")).expect("styled additions");
+        let styled = line(&app.theme, &styled.cells);
+        let tally = styled.spans.iter().find(|span| span.content == "+3").expect("additions span");
+        assert_eq!(tally.style.bg, app.theme.surface, "span={tally:?}");
     }
 
     #[test]

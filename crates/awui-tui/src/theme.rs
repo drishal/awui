@@ -92,8 +92,8 @@ impl Theme {
 
     pub fn colour(&self, role: Role) -> Option<Color> {
         match role {
-            Role::Text | Role::SurfaceText | Role::RaisedText | Role::InlineCode => self.text,
-            Role::Muted | Role::SurfaceMuted | Role::RaisedMuted => self.muted.or(self.text),
+            Role::Text | Role::RaisedText | Role::InlineCode => self.text,
+            Role::Muted | Role::RaisedMuted => self.muted.or(self.text),
             Role::Accent => self.accent.or(self.text),
             Role::Ok => self.ok.or(self.text),
             Role::Danger => self.danger.or(self.text),
@@ -107,6 +107,8 @@ impl Theme {
             Role::CodeKeyword => self.thinking.or(self.accent).or(self.text),
             Role::CodeType => self.rare.or(self.accent).or(self.text),
             Role::CodePlain => None,
+            Role::SurfaceText => self.text,
+            Role::SurfaceMuted => self.muted.or(self.text),
             Role::SurfaceBorder | Role::RaisedBorder => self.hairline(),
         }
     }
@@ -114,14 +116,21 @@ impl Theme {
     /// Filled roles let the existing one-line renderer paint a card without knowing the frame.
     pub fn surface_for(&self, role: Role) -> Option<Color> {
         match role {
-            Role::SurfaceText | Role::SurfaceMuted | Role::SurfaceBorder => Some(self.surface.unwrap_or_else(|| self.fallback_surface(false))),
             Role::RaisedText | Role::RaisedMuted | Role::RaisedBorder => Some(self.surface_2.unwrap_or_else(|| self.fallback_surface(true))),
             Role::InlineCode => self.code_bg.or_else(|| mix_fraction(self.surface_2.or(self.surface), self.background, 0.45)),
             _ => None,
         }
     }
 
-    /// Derive a subtle fill only when the server did not provide its computed token.
+    /// Cards use only their background from a surface role; semantic foregrounds stay semantic.
+    pub fn background_for(&self, role: Role) -> Option<Color> {
+        match role {
+            Role::SurfaceText | Role::SurfaceMuted | Role::SurfaceBorder => Some(self.surface.unwrap_or_else(|| self.fallback_surface(false))),
+            Role::RaisedText | Role::RaisedMuted | Role::RaisedBorder => Some(self.surface_2.unwrap_or_else(|| self.fallback_surface(true))),
+            _ => None,
+        }
+    }
+
     fn fallback_surface(&self, raised: bool) -> Color {
         mix_fraction(self.text, self.background, if raised { 0.06 } else { 0.025 }).unwrap_or(Color::Reset)
     }
@@ -227,7 +236,7 @@ mod tests {
         assert_eq!(theme.colour(Role::Danger), theme.text);
         assert_eq!(hex("#12xy00"), None);
         assert_eq!(hex("red"), None);
-        assert_eq!(theme.surface_for(Role::SurfaceText), Some(Color::Rgb(32, 32, 32)));
+        assert_eq!(theme.background_for(Role::SurfaceText), Some(Color::Rgb(32, 32, 32)));
         assert_eq!(theme.surface_for(Role::Text), None);
     }
 
