@@ -20,17 +20,43 @@ impl Visible {
 /// The app supplies every turn in order. Each visible row remembers the turn
 /// that owns it, so the minimap remains exact across wrapped and expanded rows.
 pub fn flat(turns: &[Turn], open: &HashSet<String>, width: usize, selected: Option<&str>) -> Vec<Visible> {
+    flat_timed(turns, &[], open, width, selected)
+}
+
+/// Match the drawing fold with the web-shaped turns, so its own measured time
+/// is the same as the desktop's rather than an average borrowed from a session.
+pub fn flat_timed(turns: &[Turn], source: &[awui_view::turns::Turn], open: &HashSet<String>, width: usize, selected: Option<&str>) -> Vec<Visible> {
     let mut out = Vec::new();
-    for (index, source) in turns.iter().enumerate() {
+    for (index, item) in turns.iter().enumerate() {
         if index > 0 { out.push(Visible::new(Vec::new(), None)); }
-        out.extend(turn(source, open, width, selected).rows.into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
+        let timing = source.get(index).and_then(|source| awui_view::turn_time::timing_label(&awui_view::turn_time::turn_timing(&with_tool_clock(source), None)));
+        out.extend(turn_with_timing(item, open, width, selected, timing.as_deref()).rows.into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
     }
     out
+}
+/// A turn made only of a prompt, tools and an answer has no explicit endedAt in
+/// `turns.rs`. Its latest recorded clock is still its own measured end, not an estimate.
+fn with_tool_clock(source: &awui_view::turns::Turn) -> awui_view::turns::Turn {
+    let mut turn = source.clone();
+    if turn.ended_at.is_none() {
+        let end = turn.process.iter().chain(&turn.work_after).filter_map(|item| match item {
+            awui_view::turns::ChatItem::Tool(item) => item.ended_at.or(item.at),
+            awui_view::turns::ChatItem::Assistant(item) => item.ended_at.or(item.at),
+            _ => None,
+        }).chain(turn.answer.as_ref().and_then(|item| item.ended_at.or(item.at)))
+            .fold(None, |latest: Option<f64>, at| Some(latest.map_or(at, |latest| latest.max(at))));
+        turn.ended_at = end;
+    }
+    turn
 }
 #[derive(Clone, Debug, Default)]
 pub struct Layout { pub rows: Vec<Visible> }
 
 pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_process: Option<&str>) -> Layout {
+    turn_with_timing(source, open, width, selected_process, None)
+}
+
+pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, selected_process: Option<&str>, timing: Option<&str>) -> Layout {
     let mut rows = Vec::new();
     if !source.prompt.is_empty() { for cells in crate::turn_surfaces::prompt(source, width) { rows.push(Visible::new(cells, None)); } }
     if let Some(process) = &source.process {
@@ -47,6 +73,10 @@ pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_proces
     if !source.answer.is_empty() {
         rows.push(Visible::new(Vec::new(), None));
         answer_rows(&mut rows, &source.answer, width);
+        if let Some(timing) = timing {
+            let text = format!("c  §  ⋯   {timing}");
+            push(&mut rows, &[span(&text, Role::Muted)], crate::turn_cards::size(width));
+        }
     }
     if !source.files.is_empty() { file_rows(&mut rows, &source.files, width); }
     Layout { rows }
@@ -134,6 +164,20 @@ mod tests {
         assert!(text.contains("● Heading"), "{text}");
         assert!(text.lines().all(|line| crate::text::width(line) <= 32), "{text}");
         assert!(text.contains("docs (https://example.test)"), "{text}");
+    }
+
+    #[test]
+    fn the_answer_meta_line_uses_the_turns_measured_time() {
+        let value = serde_json::json!({"status":"idle", "items":[
+            {"kind":"user","id":"u","text":"measure","at":1000},
+            {"kind":"assistant","id":"a","text":"done","streaming":false,"thinking":"","at":3000,"endedAt":6400}
+        ]});
+        let folded = fold(&value);
+        let lines = flat_timed(&folded.turns, &folded.source, &HashSet::new(), 100, None);
+        let text = visible(&lines);
+        assert!(text.contains("c  §  ⋯   5.4s · first token 2.0s"), "{text}");
+        let no_source = folded.turns.clone();
+        assert!(!visible(&flat_timed(&no_source, &[], &HashSet::new(), 100, None)).contains("first token"));
     }
 
     #[test]

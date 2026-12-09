@@ -41,7 +41,7 @@ pub fn prompt(source: &Turn, width: usize) -> Vec<Vec<Cell>> {
     }
     rows.push(bubble_row(&[], left, inner + 2, Some(false)));
     if !source.time.is_empty() {
-        let actions = "c  ▤  ⋯";
+        let actions = "c  §  ⋯";
         let label = format!("{}   {}", source.time, actions);
         rows.push(vec![span(&" ".repeat(width.saturating_sub(cell_width(&label))), Role::Muted), span(&label, Role::Muted)]);
     }
@@ -75,6 +75,6 @@ mod tests {
         assert_eq!(cell.style().bg, theme.surface);
         assert_eq!(cell.style().fg, theme.text);
         assert!(cell.symbol() != " ");
-        assert!(text.contains("c  ▤  ⋯"), "{text}");
+        assert!(text.contains("c  §  ⋯"), "{text}");
     }
 }

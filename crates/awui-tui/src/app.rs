@@ -373,7 +373,7 @@ impl App {
         let Some(folded) = &self.folded else { return vec![Visible::plain(crate::text::span("Choose a session with Tab, ↑/↓ and Enter. Or create a chat there.", crate::theme::Role::Muted))] };
         if folded.title.is_empty() && folded.turns.is_empty() { return vec![Visible::plain(crate::text::span("What should the agent do? Type a prompt and press Enter.", crate::theme::Role::Muted))]; }
         let selected = if self.focus == Focus::Processes { self.selected_process_id() } else { None };
-        flat(&folded.turns, &self.open, width, selected.as_deref())
+        crate::transcript::flat_timed(&folded.turns, &folded.source, &self.open, width, selected.as_deref())
     }
     pub fn visible_scroll(&self, height: usize, width: usize) -> u16 {
         let total = self.transcript(width).len();

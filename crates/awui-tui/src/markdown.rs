@@ -12,7 +12,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 pub fn rows(text: &str, width: usize, role: Role) -> Vec<Vec<Cell>> { Renderer::new(width, role).render(text) }
 
 struct List { ordered: Option<u64>, marker_width: usize }
-struct Code { language: Option<String>, source: String }
+struct Code { language: Option<String>, label: Option<String>, source: String }
 struct Table { aligns: Vec<Alignment>, rows: Vec<Vec<Vec<Cell>>>, current: Vec<Vec<Cell>> }
 struct Link { destination: String, text: String }
 
@@ -94,8 +94,14 @@ impl Renderer {
             }
             Tag::CodeBlock(kind) => {
                 self.block();
-                let language = match kind { CodeBlockKind::Indented => None, CodeBlockKind::Fenced(info) => language(info.split_whitespace().next().unwrap_or("")) };
-                self.code = Some(Code { language, source: String::new() });
+                let (label, language) = match kind {
+                    CodeBlockKind::Indented => (None, None),
+                    CodeBlockKind::Fenced(info) => {
+                        let label = info.split_whitespace().next().unwrap_or("");
+                        (Some(label.to_string()), language(label))
+                    }
+                };
+                self.code = Some(Code { language, label, source: String::new() });
             }
             Tag::List(first) => {
                 if let Some(indent) = self.list_indents.last_mut().filter(|indent| **indent == 0) { *indent = self.lists.last().map_or(2, |list| list.marker_width); }
@@ -223,8 +229,7 @@ impl Renderer {
     }
 
     fn code_span(&mut self, text: &str) {
-        if self.line.is_empty() { self.prefix(); }
-        self.line.push(span(text, Role::Rare));
+        self.line.push(span(&format!(" {text} "), Role::InlineCode));
     }
 
     fn raw(&mut self, html: &str) {
@@ -235,13 +240,17 @@ impl Renderer {
     fn finish_line(&mut self) {
         if self.line.is_empty() { return; }
         let line = std::mem::take(&mut self.line);
-        // Wrap the content within the remaining width, then restore the syntax
-        // indentation on every row. The wrap helper prefixes plain text only.
+        // The marker belongs to the item's indent on continuation rows. Keep it
+        // separate from the whitespace and text, rather than wrapping only the text.
         let prefix: Vec<Cell> = line.iter().take_while(|cell| cell.text.trim().is_empty()).cloned().collect();
         let indent = prefix.iter().map(|cell| cell_width(&cell.text)).sum();
+        let marker = self.list_indents.last().filter(|indent| **indent > 0).copied().unwrap_or(0);
+        let hang = indent + marker;
+        let body = &line[prefix.len()..];
         let mut first = true;
-        for wrapped in wrap_indented(&line[prefix.len()..], self.width.saturating_sub(indent), 0) {
-            let mut padded = if first { prefix.clone() } else { vec![span(&" ".repeat(indent), Role::Muted)] };
+        for mut wrapped in wrap_indented(body, self.width.saturating_sub(indent), marker) {
+            let mut padded = if first { prefix.clone() } else { vec![span(&" ".repeat(hang), Role::Muted)] };
+            if !first && !wrapped.is_empty() && wrapped[0].text.starts_with(&" ".repeat(marker)) { wrapped.remove(0); }
             padded.extend(wrapped);
             self.rows.push(padded);
             first = false;
@@ -259,6 +268,9 @@ impl Renderer {
     fn quote_indent(&self) -> usize { self.quotes.saturating_mul(2) }
 
     fn code_rows(&mut self, code: Code) {
+        if let Some(label) = code.label.as_deref().filter(|label| !label.is_empty()) {
+            self.rows.push(vec![crate::text::code(&format!("{} ", label), Role::CodeComment)]);
+        }
         let marked = highlight_lines(&code.source, code.language.as_deref());
         let marked_count = marked.len();
         for (number, line) in marked.into_iter().enumerate() {
@@ -357,7 +369,7 @@ mod tests {
         let rows = rows("# Result\n\nUse **strong** and `inline()` with [docs](https://example.test).\n\n- [ ] Write\n- [x] Test\n  - nested item\n\n```rust\n// Explain\nlet answer: Answer = \"yes\";\n```\n", 80, Role::Text);
         let text = text(&rows);
         assert!(text.contains("Result\n──"), "{text}");
-        assert!(text.contains("Use strong and inline() with docs (https://example.test)."), "{text}");
+        assert!(text.contains("Use strong and  inline()  with docs (https://example.test)."), "{text}");
         assert!(text.contains("• ☐ Write\n• ☑ Test\n  • nested item"), "{text}");
         assert!(text.contains("// Explain\n  let answer: Answer = \"yes\";"), "{text}");
         assert!(!text.contains("# Result"), "{text}");
@@ -388,6 +400,19 @@ mod tests {
             let text = text(&rows("# Heading\n\nA [link](https://example.test)\n\n- [x] long item\n", width, Role::Text));
             assert!(!text.contains('\0'));
         }
+
+    #[test]
+    fn lists_hang_inline_code_and_fences_have_desktop_cells() {
+        let rendered = rows("1. a long item which wraps onto another terminal line\n\nUse `x`.\n\n```rust\nlet x = 1;\n```\n", 24, Role::Text);
+        let lines = text(&rendered);
+        assert!(lines.contains("\n   "), "{lines}");
+        assert!(lines.contains("rust "), "{lines}");
+        assert!(lines.contains(" let x = 1;"), "{lines}");
+        assert!(rendered.iter().flatten().any(|cell| cell.text == " x " && cell.role == Role::InlineCode));
+        let theme = crate::shot::theme(false);
+        let line = crate::view::line(&theme, &rendered.iter().flatten().cloned().collect::<Vec<_>>());
+        assert!(line.spans.iter().any(|span| span.style.bg == theme.code_bg));
+    }
     }
 
     #[test]
