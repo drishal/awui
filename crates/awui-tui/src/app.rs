@@ -49,6 +49,7 @@ pub struct App {
     pub base: String,
     pub client: Client,
     pub theme: Theme,
+    pub icons: crate::icons::Set,
     /// The project opened at startup is kept even though /api/sessions lists only projects with sessions.
     pub workspace_id: Option<String>,
     pub overview: SessionsOverview,
@@ -59,6 +60,7 @@ pub struct App {
     /// The drawn transcript width, viewport height and sidebar height, not the whole terminal.
     pub viewport: (usize, u16, u16),
     pub session: Option<Session>,
+    pub git: Option<awui_view::git_words::GitStatus>,
     pub folded: Option<Folded>,
     pub open: HashSet<String>,
     pub selected_process: usize,
@@ -115,10 +117,17 @@ impl App {
         Ok(app)
     }
 
+    fn icon_set() -> crate::icons::Set {
+        let env = awui_core::config::Env::default();
+        let home = std::env::var_os("HOME").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+        let config = awui_core::user_config::config_dir(&env, &home).and_then(|dir| awui_core::user_config::read_user_config(Some(&dir)).ok().flatten()).map(|read| read.config);
+        crate::icons::Set::from_sources(config.as_ref(), std::env::var("AWUI_TUI_ICONS").ok().as_deref())
+    }
+
     pub fn new(base: String, client: Client, overview: SessionsOverview, theme: Theme, notice: String) -> App {
         let rows = crate::sidebar_nav::rows(&overview, &awui_view::session_groups::GroupOptions { current_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), harness_id: overview.sessions.first().map(|session| session.harness_id.clone()), ..Default::default() }, &HashSet::new());
         let selected_session = awui_view::sidebar_nav::sidebar_key(rows.first(), 0, &rows);
-        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None }
+        App { tabs: awui_view::tabs::no_tabs(), live: std::collections::HashMap::new(), tab_counter: 0, tab_id: String::new(), palette: None, find: None, work_pane: None, sidebar_visible: true, work_expanded: false, leader: false, sidebar_folds: HashSet::new(), base, client, theme, icons: Self::icon_set(), workspace_id: overview.workspaces.first().map(|workspace| workspace.id.clone()), overview, rows, selected: 0, selected_session, sidebar_scroll: 0, viewport: (80, 20, 20), session: None, git: None, folded: None, open: HashSet::new(), picker: None, show_help: false, help_scroll: 0, selected_process: 0, composer: crate::composer::Composer::default(), vim: Vim::new(crate::vim::KeybindStyle::Emacs), focus: Focus::Composer, scroll: 0, follow: true, notice, last_list: Instant::now(), quit: false, boot: None, pane: None, pane_delegated: None, board: None, rooms: None, team: None, undo: None, undo_receipt: None }
     }
 
     pub fn open_work_pane(&mut self, kind: WorkPaneKind) {
@@ -178,6 +187,7 @@ impl App {
         }
         if self.last_list.elapsed() >= Duration::from_secs(4) {
             self.last_list = Instant::now();
+            self.refresh_git();
             if let Err(error) = self.refresh_rows() { self.notice = error; }
         }
     }
@@ -373,7 +383,7 @@ impl App {
         let Some(folded) = &self.folded else { return vec![Visible::plain(crate::text::span("Choose a session with Tab, ↑/↓ and Enter. Or create a chat there.", crate::theme::Role::Muted))] };
         if folded.title.is_empty() && folded.turns.is_empty() { return vec![Visible::plain(crate::text::span("What should the agent do? Type a prompt and press Enter.", crate::theme::Role::Muted))]; }
         let selected = if self.focus == Focus::Processes { self.selected_process_id() } else { None };
-        crate::transcript::flat_timed(&folded.turns, &folded.source, &self.open, width, selected.as_deref())
+        crate::transcript::flat_timed(&folded.turns, &folded.source, &self.open, width, selected.as_deref(), self.icons)
     }
     pub fn visible_scroll(&self, height: usize, width: usize) -> u16 {
         let total = self.transcript(width).len();
@@ -490,6 +500,8 @@ impl App {
         let Some(mut live) = self.live.remove(&tab.key) else { self.session = None; self.folded = None; return };
         self.folded = Some(fold(&live.session.value));
         self.session = Some(live.session);
+        self.git = None;
+        self.last_list = Instant::now().checked_sub(Duration::from_secs(4)).unwrap_or_else(Instant::now);
         self.open = std::mem::take(&mut live.open);
         self.composer = std::mem::take(&mut live.composer);
         self.scroll = live.scroll;

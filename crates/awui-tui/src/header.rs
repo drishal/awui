@@ -20,18 +20,19 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
     let harness = value.and_then(|value| value.get("harnessId")).and_then(serde_json::Value::as_str).unwrap_or("");
     let status = value.and_then(|value| value.get("status")).and_then(serde_json::Value::as_str).unwrap_or("idle");
     let asking = value.and_then(|value| value.get("pending")).and_then(serde_json::Value::as_array).is_some_and(|pending| !pending.is_empty());
-    let (mark, word, _role) = if asking { ("●", "Asking", Role::Warn) } else { match status {
-        "running" | "starting" | "stopping" | "compacting" => ("⠿", "Working", Role::Accent),
-        "error" => ("●", "Failed", Role::Danger),
-        _ => ("●", "Idle", Role::Ok),
+    let status_icon = if asking { crate::icons::ASK.of(app.icons) } else if matches!(status, "running" | "starting" | "stopping" | "compacting") { crate::icons::WORKING.of(app.icons) } else { crate::icons::STATUS.of(app.icons) };
+    let (mark, word, _role) = if asking { (status_icon, "Asking", Role::Warn) } else { match status {
+        "running" | "starting" | "stopping" | "compacting" => (status_icon, "Working", Role::Accent),
+        "error" => (status_icon, "Failed", Role::Danger),
+        _ => (status_icon, "Idle", Role::Ok),
     } };
-    let tools = "▤ >_ ⎇ ⌕ ◫";
-    let tools_width = width(tools) as u16;
+    let tools = crate::icons::HEADER_TOOLS.iter().map(|icon| icon.of(app.icons).to_string()).collect::<Vec<_>>().join(" ");
+    let tools_width = width(&tools) as u16;
     let detail_width = area.width.saturating_sub(tools_width + 3);
     let left = format!("{} / {}  {} {}  {}", project, title, mark, word, harness);
     let details = Paragraph::new(clip(&left, detail_width.saturating_sub(1) as usize)).style(Style::default().fg(app.theme.text.unwrap_or(Color::Reset)));
     frame.render_widget(details, Rect::new(area.x + 1, area.y + 1, detail_width, 1));
-    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(tools, Role::Muted)])), Rect::new(area.right().saturating_sub(tools_width + 1), area.y + 1, tools_width, 1));
+    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&tools, Role::Muted)])), Rect::new(area.right().saturating_sub(tools_width + 1), area.y + 1, tools_width, 1));
     crate::frame::hairline(frame, Rect::new(area.x, area.y + 2, area.width, 1), app.theme.hairline);
 }
 
@@ -48,6 +49,8 @@ pub fn fill(frame: &mut Frame, area: Rect, color: Option<Color>) {
 }
 
 #[cfg(test)]
+fn close_mark_for_test(app: &App) -> char { crate::icons::CLOSE.of(app.icons) }
+#[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
@@ -62,12 +65,12 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let text = (0..buffer.area.height).map(|y| (0..buffer.area.width).map(|x| buffer.cell((x, y)).expect("cell").symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");
         assert!(text.contains("Project / showcase"), "{text}");
-        assert!(text.contains("● Idle  fake"), "{text}");
-        assert!(text.contains("▤ >_ ⎇ ⌕ ◫"), "{text}");
-        assert_eq!(buffer.cell((1, 0)).expect("tab status").symbol(), "●");
+        assert!(text.contains(&format!("{} Idle  fake", crate::icons::STATUS.of(app.icons))), "{text}");
+        assert!(text.contains(&crate::icons::HEADER_TOOLS.map(|icon| icon.of(app.icons).to_string()).join(" ")), "{text}");
+        assert_eq!(buffer.cell((1, 0)).expect("tab status").symbol(), crate::icons::STATUS.of(app.icons).to_string());
         assert_eq!(buffer.cell((1, 0)).expect("tab status").style().fg, app.theme.ok);
         assert!(text.contains("Recorded showcase") || text.contains("showcase"));
-        assert!(text.contains('▁') && text.contains('×'), "{text}");
+        assert!(text.contains('▁') && text.contains(close_mark_for_test(&app)), "{text}");
         assert_eq!(buffer.cell((4, 2)).expect("divider").symbol(), "─");
     }
 }

@@ -211,6 +211,7 @@ name = "awui-tui"
 version = "0.1.0"
 dependencies = [
  "awui-client",
+ "awui-core",
  "awui-view",
  "crossterm",
  "pulldown-cmark",

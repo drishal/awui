@@ -17,11 +17,12 @@ pub fn snapshot(session: &Session) -> TabChatSnapshot {
 }
 
 fn label(tab: &awui_view::tabs::Tab) -> String {
-    format!("{} ×", if tab.title.is_empty() { "New chat" } else { tab.title.as_str() })
+    format!("{} {}", if tab.title.is_empty() { "New chat" } else { tab.title.as_str() }, crate::icons::CLOSE.of(crate::icons::Set::Unicode))
 }
 
 
 use ratatui::layout::Rect;
+fn close_mark(app: &crate::app::App) -> char { crate::icons::CLOSE.of(app.icons) }
 pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::layout::Rect) {
     crate::header::fill(frame, area, app.theme.background);
     if area.x > 0 && frame.area().width < crate::frame::CONTENT_WIDTH {
@@ -44,8 +45,8 @@ pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::la
         let live = active_session.map(|session| &session.value).or_else(|| app.live.get(tab.chat_id.as_deref().unwrap_or("")).map(|live| &live.session.value));
         let status = live.and_then(|value| value.get("status")).and_then(serde_json::Value::as_str).unwrap_or("idle");
         let role = if matches!(status, "running" | "starting" | "stopping" | "compacting") { crate::theme::Role::Accent } else { crate::theme::Role::Ok };
-        if width >= 2 { frame.render_widget(ratatui::widgets::Paragraph::new("●").style(crate::text::style(&app.theme, role, false)), Rect::new(x + 1, area.y, 1, 1)); }
-        if width >= 6 { frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&label(tab), width.saturating_sub(4) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Text, false)), Rect::new(x + 3, area.y, width.saturating_sub(4), 1)); }
+        if width >= 2 { frame.render_widget(ratatui::widgets::Paragraph::new(crate::icons::STATUS.of(app.icons).to_string()).style(crate::text::style(&app.theme, role, false)), Rect::new(x + 1, area.y, 1, 1)); }
+        if width >= 6 { frame.render_widget(ratatui::widgets::Paragraph::new(crate::text::clip(&format!("{} {}", if tab.title.is_empty() { "New chat" } else { &tab.title }, close_mark(app)), width.saturating_sub(4) as usize)).style(crate::text::style(&app.theme, crate::theme::Role::Text, false)), Rect::new(x + 3, area.y, width.saturating_sub(4), 1)); }
         if active && width >= 6 {
             // Keep labels and close glyphs: only an owning blank cell becomes the underline.
             for column in 0..width {
@@ -57,7 +58,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &crate::app::App, area: ratatui::la
         }
     }
     let end = span_at(&app.tabs, app.tabs.tabs.len()).0;
-    if end + 3 < area.width { frame.render_widget(ratatui::widgets::Paragraph::new("+").style(crate::text::style(&app.theme, crate::theme::Role::Muted, false)), Rect::new(area.x + end + 3, area.y, 1, 1)); }
+    if end + 3 < area.width { frame.render_widget(ratatui::widgets::Paragraph::new(crate::icons::NEW_CHAT.of(app.icons).to_string()).style(crate::text::style(&app.theme, crate::theme::Role::Muted, false)), Rect::new(area.x + end + 3, area.y, 1, 1)); }
 }
 
 fn span_at(state: &TabState, index: usize) -> (u16, u16) {

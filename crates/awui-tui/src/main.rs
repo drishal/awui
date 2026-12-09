@@ -2,6 +2,8 @@
 //! cleanup on every return. All client and screen behavior lives in library modules.
 #![forbid(unsafe_code)]
 mod app;
+mod dock;
+mod icons;
 mod assist;
 mod composer;
 mod vim;
@@ -99,7 +101,7 @@ fn terminal(app: &mut App, home: &Path) -> Result<(), String> {
 fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App, home: &Path) -> Result<(), String> {
     let mut pending_paste: std::collections::VecDeque<char> = std::collections::VecDeque::new();
     while !app.quit {
-        let areas = view::areas_for(terminal.size().map_err(|error| error.to_string())?.width, terminal.size().map_err(|error| error.to_string())?.height, app.sidebar_visible, !app.tabs.tabs.is_empty());
+        let areas = view::areas_for(terminal.size().map_err(|error| error.to_string())?.width, terminal.size().map_err(|error| error.to_string())?.height, app.sidebar_visible, !app.tabs.tabs.is_empty(), crate::dock::height(app));
         if app.work_pane.is_some() && !pending_paste.is_empty() {
             while let Some(character) = pending_paste.pop_front() { app.action(crate::input::Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
         }

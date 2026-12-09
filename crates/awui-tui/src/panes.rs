@@ -235,7 +235,7 @@ fn delegated_draw(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
         lines.push(row(app, format!("{} workers · {} agent runs · {} background jobs", tasks, run_count, job_count), Role::Muted));
     }
     for run in awui_view::context_panel::run_entries(&crate::delegated::items(app)) {
-        lines.push(row(app, format!("  ◈ {} · {} · {}", if run.label.is_empty() { run.agent } else { run.label }, run.status, run.activity.unwrap_or_default()), Role::Text));
+        lines.push(row(app, format!("  {} {} · {} · {}", crate::icons::AGENT.of(app.icons), if run.label.is_empty() { run.agent } else { run.label }, run.status, run.activity.unwrap_or_default()), Role::Text));
     }
     let now = crate::app::now_ms() as f64;
     for job in jobs {
@@ -265,7 +265,7 @@ fn board_draw(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
             lines.push(row(app, format!("{} {} {} · {} · {}", if active { "› ●" } else { "  ●" }, card.session.harness_id, crate::board::session_title(&card.session), crate::board::project_name(app, &card.session.workspace_id), card.session.status.as_ref().map_or("settled", |_| "working")), if active { Role::Accent } else if card.session.asking == Some(true) { Role::Warn } else { Role::Text }));
             if let Some(detail) = crate::board::card_detail(&card.session).split('\n').next().filter(|text| !text.is_empty()) { lines.push(row(app, format!("      {detail}"), Role::Muted)); }
             for child in &card.children {
-                lines.push(row(app, format!("      └ ◈ {} · {}", crate::board::session_title(&child), child.lineage.as_ref().and_then(|lineage| lineage.role.clone()).unwrap_or_else(|| "worker".into())), Role::Muted));
+                lines.push(row(app, format!("      └ {} {} · {}", crate::icons::AGENT.of(app.icons), crate::board::session_title(&child), child.lineage.as_ref().and_then(|lineage| lineage.role.clone()).unwrap_or_else(|| "worker".into())), Role::Muted));
             }
         }
         if list.is_empty() { lines.push(row(app, awui_view::dashboard::BOARD_EMPTY[column as usize].1.into(), Role::Muted)); }
@@ -294,7 +294,7 @@ fn rooms_draw(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
                 Some("user") => { for line in record.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().lines() { lines.push(row(app, format!("❯ {line}"), Role::Accent)); } }
                 Some("bot_run") => {
                     let member = awui_view::room_state::find_member(Some(&state.room), record.get("memberId").and_then(serde_json::Value::as_str).unwrap_or_default());
-                    lines.push(row(app, format!("◈ {} · {}", member.as_ref().and_then(|member| member.get("name")).and_then(serde_json::Value::as_str).unwrap_or("worker"), record.get("status").and_then(serde_json::Value::as_str).unwrap_or("unknown")), Role::Muted));
+                    lines.push(row(app, format!("{} {} · {}", crate::icons::AGENT.of(app.icons), member.as_ref().and_then(|member| member.get("name")).and_then(serde_json::Value::as_str).unwrap_or("worker"), record.get("status").and_then(serde_json::Value::as_str).unwrap_or("unknown")), Role::Muted));
                     for item in record.get("items").and_then(serde_json::Value::as_array).into_iter().flatten() {
                         if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) { for line in text.lines() { lines.push(row(app, format!("  {line}"), Role::Text)); } }
                         if let Some(output) = item.get("output").and_then(serde_json::Value::as_str).filter(|output| !output.is_empty()) { for line in output.lines().take(8) { lines.push(row(app, format!("  └ {line}"), Role::Muted)); } }

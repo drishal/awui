@@ -112,10 +112,10 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new("awui").style(Style::default().fg(app.theme.text.unwrap_or(ratatui::style::Color::Reset)).add_modifier(Modifier::BOLD)), Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(1), 1));
-    frame.render_widget(Paragraph::new("◫").style(style(&app.theme, Role::Muted, false)), Rect::new(inner.right().saturating_sub(2), inner.y, 1, 1));
-    frame.render_widget(crate::view::line(&app.theme, &[span("+ ", Role::Accent), span("New chat", Role::Text)]), Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(1), 1));
-    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span("⌕ ", Role::Muted), span("Search sessions", Role::Muted)])), Rect::new(inner.x + 1, inner.y + 2, inner.width.saturating_sub(1), 1));
-    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span("♧ ", Role::Muted), span("Team", Role::Muted)])), Rect::new(inner.x + 1, inner.y + 3, inner.width.saturating_sub(1), 1));
+    frame.render_widget(Paragraph::new(crate::icons::PANEL.of(app.icons).to_string()).style(style(&app.theme, Role::Muted, false)), Rect::new(inner.right().saturating_sub(2), inner.y, 1, 1));
+    frame.render_widget(crate::view::line(&app.theme, &[span(&format!("{} ", crate::icons::NEW_CHAT.of(app.icons)), Role::Accent), span("New chat", Role::Text)]), Rect::new(inner.x + 1, inner.y + 1, inner.width.saturating_sub(1), 1));
+    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&format!("{} ", crate::icons::SEARCH.of(app.icons)), Role::Muted), span("Search sessions", Role::Muted)])), Rect::new(inner.x + 1, inner.y + 2, inner.width.saturating_sub(1), 1));
+    frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&format!("{} ", crate::icons::TEAM.of(app.icons)), Role::Muted), span("Team", Role::Muted)])), Rect::new(inner.x + 1, inner.y + 3, inner.width.saturating_sub(1), 1));
     frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&format!("Sessions {}", app.overview.sessions.len()), Role::Muted)])), Rect::new(inner.x + 1, inner.y + 4, inner.width.saturating_sub(1), 1));
 
     let list = Rect::new(inner.x, inner.y + HEADER, inner.width, inner.height.saturating_sub(HEADER + FOOTER));
@@ -134,7 +134,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
                 y += 1;
             }
             let idle = app.overview.sessions.len().saturating_sub(settled);
-            frame.render_widget(crate::view::line(&app.theme, &[span(&format!("• Idle {idle} ⌄"), Role::Muted)]), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
+            frame.render_widget(crate::view::line(&app.theme, &[span(&format!("• Idle {idle} {}", crate::icons::CHEVRON_DOWN.of(app.icons)), Role::Muted)]), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
             y += 1;
             continue;
         }
@@ -144,8 +144,8 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
                 if skipped > 0 { skipped = skipped.saturating_sub(1); continue; }
                 if y >= list.bottom() { break; }
                 let closed = group_closed(app, row, index);
-                let (mark, role) = match id { SectionId::Needs => ("▲", Role::Warn), SectionId::Working => ("⠿", Role::Accent), SectionId::Pinned => ("✓", Role::Ok) };
-                let text = format!("{} {} {} {}", mark, if matches!(id, SectionId::Pinned) { "Done" } else { label }, count, if closed { "›" } else { "⌄" });
+                let (mark, role) = match id { SectionId::Needs => ('▲', Role::Warn), SectionId::Working => (crate::icons::WORKING.of(app.icons), Role::Accent), SectionId::Pinned => ('✓', Role::Ok) };
+                let text = format!("{} {} {} {}", mark, if matches!(id, SectionId::Pinned) { "Done" } else { label }, count, if closed { crate::icons::CHEVRON_RIGHT.of(app.icons) } else { crate::icons::CHEVRON_DOWN.of(app.icons) });
                 frame.render_widget(Paragraph::new(crate::view::line(&app.theme, &[span(&text, role)])), Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
                 y += 1;
             }
@@ -154,7 +154,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
                 if y >= list.bottom() { break; }
                 let open = crate::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, false);
                 let branch = app.overview.checkouts.get(&workspace.id).and_then(|checkout| checkout.get("branch")).and_then(serde_json::Value::as_str).unwrap_or("");
-                let label = format!("{} {}{}", if open { "⌄" } else { "›" }, workspace.name, if branch.is_empty() { "" } else { " · " });
+                let label = format!("{} {}{}", if open { crate::icons::CHEVRON_DOWN.of(app.icons) } else { crate::icons::CHEVRON_RIGHT.of(app.icons) }, workspace.name, if branch.is_empty() { "" } else { " · " });
                 let line = crate::view::line(&app.theme, &[span(&format!("{label}{branch}"), Role::Muted)]);
                 frame.render_widget(line, Rect::new(list.x + 1, y, list.width.saturating_sub(2), 1));
                 y += 1;
@@ -166,7 +166,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
                 let open = is_open(app, s);
                 if open || selected { paint_row(frame, &app.theme, row_area, open); }
                 if open { frame.render_widget(Paragraph::new("▍").style(style(&app.theme, Role::Accent, true)), Rect::new(list.x, y, 1, 1)); }
-                frame.render_widget(Paragraph::new(status(s, now, std::env::var_os("NO_MOTION").is_some()).0.to_string()).style(style(&app.theme, status_role(s), false)), Rect::new(list.x + 1, y, 1, 1));
+                frame.render_widget(Paragraph::new(status(s, now, std::env::var_os("NO_MOTION").is_some(), app.icons).0.to_string()).style(style(&app.theme, status_role(s), false)), Rect::new(list.x + 1, y, 1, 1));
                 let title = format!("{} {}", if child == &Some(true) { "↳ " } else { "" }, s.title);
                 frame.render_widget(Paragraph::new(clip(&title, list.width.saturating_sub(4) as usize)).style(Style::default().fg(app.theme.text.unwrap_or(ratatui::style::Color::Reset))), Rect::new(list.x + 3, y, list.width.saturating_sub(3), 1));
                 if y + 1 < list.bottom() {
@@ -187,7 +187,9 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
     }
     let footer = Rect::new(inner.x + 1, area.bottom().saturating_sub(2), inner.width.saturating_sub(2), 1);
     frame.render_widget(Paragraph::new("─".repeat(footer.width as usize)).style(Style::default().fg(app.theme.hairline.unwrap_or(ratatui::style::Color::Reset))), Rect::new(footer.x, footer.y - 1, footer.width, 1));
-    frame.render_widget(crate::view::line(&app.theme, &[span("↗ Usage", Role::Muted), span(&" ".repeat(footer.width.saturating_sub(14) as usize), Role::Muted), span("◐  ⚙", Role::Muted)]), footer);
+    let icons = format!("{} Usage", crate::icons::USAGE.of(app.icons));
+    let controls = format!("{}  {}", crate::icons::THEME.of(app.icons), crate::icons::SETTINGS.of(app.icons));
+    frame.render_widget(crate::view::line(&app.theme, &[span(&icons, Role::Muted), span(&" ".repeat(footer.width.saturating_sub(width(&icons) as u16 + width(&controls) as u16 + 2) as usize), Role::Muted), span(&controls, Role::Muted)]), footer);
 }
 
 fn group_closed(app: &App, row: &SidebarRow, index: usize) -> bool {
@@ -208,10 +210,11 @@ fn status_role(session: &ProjectSession) -> Role {
 }
 
 /// Frame time is explicit so tests and snapshots never depend on a spinner's phase.
-pub fn status(session: &ProjectSession, now: i64, reduced_motion: bool) -> (char, Role) {
+pub fn status(session: &ProjectSession, now: i64, reduced_motion: bool, set: crate::icons::Set) -> (char, Role) {
     let running = awui_view::session_groups::is_busy(session.status.as_ref());
-    let mark = if session.asking == Some(true) { '●' }
-    else if running && reduced_motion { '◐' }
+    let mark = if session.asking == Some(true) { crate::icons::STATUS.of(set) }
+    else if running && reduced_motion { crate::icons::WORKING.of(set) }
+    else if running && set == crate::icons::Set::Nerd { crate::icons::WORKING.of(set) }
     else if running { ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][(now / 120).rem_euclid(10) as usize] }
     else if session.status.as_ref().is_some_and(|status| status.is_settled()) { '✓' } else { '•' };
     (mark, status_role(session))
@@ -268,10 +271,10 @@ mod tests {
         assert_eq!(buffer.cell((5, open_y)).expect("cell").style().bg, app.theme.accent_wash);
         assert_eq!(buffer.cell((0, open_y)).expect("accent").symbol(), "▍");
         let asking_y = (0..buffer.area.height).find(|y| (0..buffer.area.width).map(|x| buffer.cell((x, *y)).map(|cell| cell.symbol()).unwrap_or("")).collect::<String>().contains("Waiting chat")).expect("asking row");
-        assert_eq!(buffer.cell((1, asking_y)).expect("warn dot").symbol(), "●");
+        assert_eq!(buffer.cell((1, asking_y)).expect("warn dot").symbol(), crate::icons::STATUS.of(app.icons).to_string());
         assert_eq!(buffer.cell((1, asking_y)).expect("warn dot").style().fg, app.theme.warn);
         let running_y = (0..buffer.area.height).find(|y| (0..buffer.area.width).map(|x| buffer.cell((x, *y)).map(|cell| cell.symbol()).unwrap_or("")).collect::<String>().contains("Running chat")).expect("running row");
-        assert_eq!(buffer.cell((1, running_y)).expect("spinner").symbol(), "⠋");
+        assert_eq!(buffer.cell((1, running_y)).expect("spinner").symbol(), crate::icons::WORKING.of(app.icons).to_string());
         assert_eq!(buffer.cell((1, running_y)).expect("spinner").style().fg, app.theme.accent);
         assert!(mouse_row(&app, 0, 5).is_none());
         let entries = drawn_rows(&app);

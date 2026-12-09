@@ -117,7 +117,7 @@ fn notice(app: &mut App) {
     let Some(find) = &app.find else { return };
     if let Some(found) = find.selected() {
         let work = if found.in_work { " · in the work" } else { "" };
-        app.notice = format!("⌕ “{}” · match {}/{} · {}×{work} · M-n / M-p", find.query, find.selected + 1, find.matches.len(), found.count);
+        app.notice = format!("{} “{}” · match {}/{} · {}×{work} · M-n / M-p", crate::icons::SEARCH.of(app.icons), find.query, find.selected + 1, find.matches.len(), found.count, work=work);
     }
 }
 
@@ -132,7 +132,7 @@ fn scroll_to_turn(app: &mut App, turn_id: &str) {
             app.scroll = offset.min(app.transcript(width).len().saturating_sub(app.viewport.1 as usize)) as u16;
             return;
         }
-        offset += crate::transcript::turn(turn, &app.open, width, None).rows.len();
+        offset += crate::transcript::turn(turn, &app.open, width, None, app.icons).rows.len();
     }
 }
 
