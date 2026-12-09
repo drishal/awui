@@ -334,11 +334,17 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
                 let n1 = name.clone();
                 let v1 = option.value.clone();
                 let radio1 = *radio;
-                let mark = if checked { if *radio { "◉" } else { "☑" } } else if *radio { "◯" } else { "☐" };
+                // A drawn mark, not a font glyph: the check runs in the card's own face at 16 px.
+                let mark = el()
+                    .size(16.0, 16.0)
+                    .radius(if *radio { 8.0 } else { 4.0 })
+                    .border(1.0, if checked { th.accent } else { th.hairline_strong() })
+                    .center()
+                    .child(el().size(8.0, 8.0).radius(if *radio { 4.0 } else { 2.0 }).fill(if checked { th.accent } else { Color::TRANSPARENT }));
                 column = column.child(
                     row()
                         .key(format!("form-{}-{}", name, option.value))
-                        .role("checkbox")
+                        .role(if *radio { "radio" } else { "checkbox" })
                         .label(format!("{} {}", option.value, option.label))
                         .focusable(true)
                         .w_full()
@@ -348,7 +354,7 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
                         .radius(6.0)
                         .hover(th.hover())
                         .on_press(move |st: &mut State| toggle(st, &id1, &n1, &v1, radio1))
-                        .child(text(mark).font(theme::small()).color(if checked { th.accent } else { th.muted }))
+                        .child(mark)
                         .child(text(if option.label.is_empty() { option.value.clone() } else { option.label.clone() }).font(theme::small()).color(th.text).wrap().grow(1.0)),
                 );
             }

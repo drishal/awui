@@ -257,30 +257,33 @@ pub fn parse_native_form(html: &str) -> NativeForm {
     form
 }
 
-/// The words after `<input>` to its enclosing `</label>`, or its `<label for="…">`/`aria-label`.
-/// Returns that label and where the scan should continue (past the close tag when there was one).
+/// The label's words around a control: `<label>Notes <input…></label>` wraps text *before* the input,
+/// `<label><input…> words</label>` after it. A label referenced by `for`/`id` is found the same way.
 fn wrapping_label(html: &str, after: usize, tag: &Tag) -> (String, usize) {
     if let Some(label) = tag.attr("aria-label") { return (label.to_string(), after); }
+    // Open-label before this control: its opening tag and the input both lie inside the same `<label>`.
+    let start = html[..after].rfind("<label");
     let close = html[after..].find("</label>").map(|i| after + i);
-    if let Some(close) = close {
-        // Only a label that started before this control: `<label>` may contain the input directly.
-        let start = html[..after].rfind("<label").unwrap_or(usize::MAX);
-        if start != usize::MAX && start < after {
-            let words = label_text(&html[after..close]);
-            if !words.is_empty() { return (words, close + "</label>".len()); }
+    if let (Some(start), Some(close)) = (start, close) {
+        let after_open = html[start..].find('>').map(|i| start + i + 1).unwrap_or(start);
+        let before = label_text(&html[after_open..after]);
+        let trailer = label_text(&html[after..close]);
+        // `<label>Notes <input type="text" name="notes" placeholder="Optional"></label>`: the words lead;
+        // `<label><input> words</label>`: the words follow the control.
+        if !before.is_empty() && trailer.is_empty() { return (before, close + "</label>".len()); }
+        if !trailer.is_empty() {
+            let both = if before.is_empty() { trailer } else { format!("{before} {trailer}") };
+            return (both, close + "</label>".len());
         }
+        if !before.is_empty() { return (before, after); }
     }
     if let Some(id) = tag.attr("id") {
         let needle = format!("for=\"{id}\"");
         if let Some(pos) = html.find(needle.as_str()).or_else(|| html.find(&format!("for='{id}'"))) {
-            if let Some(start) = html[..pos].rfind("<label") {
-                if let Some(end) = html[pos..].find("</label>").map(|i| pos + i) {
-                    let body = &html[pos..end];
-                    // Drop the attributes: the text of the label only.
-                    let text_start = body.find('>').map(|i| i + 1).unwrap_or(0);
-                    let _ = start;
-                    return (label_text(&body[text_start..]), after);
-                }
+            if let Some(end) = html[pos..].find("</label>").map(|i| pos + i) {
+                let body = &html[pos..end];
+                let text_start = body.find('>').map(|i| i + 1).unwrap_or(0);
+                return (label_text(&body[text_start..]), after);
             }
         }
     }
@@ -650,11 +653,13 @@ mod tests {
         assert_eq!(options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["mirai", "lfm", "bonsai"]);
         assert_eq!(checked, &["mirai".to_string(), "lfm".to_string()]);
         assert!(options[0].label.contains("qwen3.8-s/") && options[0].label.contains("11.3 GiB"), "{}", options[0].label);
-        let FormControl::Field { name, number, placeholder, value, min, max, .. } = &form.controls[1] else { panic!("expected notes input") };
+        let FormControl::Field { name, number, placeholder, value, min, max, label, .. } = &form.controls[1] else { panic!("expected notes input") };
         assert_eq!((name.as_str(), number, placeholder.as_str(), value.as_str()), ("notes", &false, "Optional", ""));
+        assert_eq!(label, "Notes");
         assert!(min.is_none() && max.is_none());
-        let FormControl::Field { name, number, value, min, max, .. } = &form.controls[2] else { panic!("expected count input") };
+        let FormControl::Field { name, number, value, min, max, label, .. } = &form.controls[2] else { panic!("expected count input") };
         assert_eq!((name.as_str(), number, value.as_str()), ("count", &true, "2"));
+        assert_eq!(label, "Count");
         assert_eq!((*min, *max), (Some(1.0), Some(10.0)));
         // The intro carries the question with the bold markers dropped and their words kept.
         assert_eq!(form.intro, vec!["Which models are safe to delete? Ticked files are the evidence-backed tier.".to_string()]);
@@ -684,6 +689,15 @@ mod tests {
         let data = native_form_data(&form);
         assert_eq!(data["mode"], json!(["fast"]));
         assert_eq!(data["lang"], json!("rust"));
+    }
+
+    #[test]
+    fn a_label_before_the_input_names_the_field_not_its_placeholder() {
+        let form = parse_native_form("<form><label>Notes <input type=\"text\" name=\"notes\" placeholder=\"Optional\"></label><label>Count <input type=\"number\" name=\"count\" min=\"1\" max=\"10\" value=\"2\"></label></form>");
+        let FormControl::Field { label, .. } = &form.controls[0] else { panic!("text") };
+        assert_eq!(label, "Notes");
+        let FormControl::Field { label, .. } = &form.controls[1] else { panic!("number") };
+        assert_eq!(label, "Count");
     }
 
     #[test]
