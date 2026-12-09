@@ -115,5 +115,55 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
         }
         layer.push(m);
     }
+    if s.more_open {
+        let mut m = col()
+            .key("more-menu")
+            .anchored("more".to_string(), Side::Bottom, Align::End, 6.0)
+            .w(240.0)
+            .padding(6.0)
+            .gap(2.0)
+            .radius(14.0)
+            .fill(t.raised())
+            .border(1.0, t.hairline())
+            .shadow(16.0, 28.0, t.bg.alpha(0.55))
+            .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
+            .transition(Transition::scale(0.96).combined(Transition::opacity()))
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        if crate::ui::header_narrow() {
+            m = m
+                .child(tool_item(t, "more-files", icons::FILE, "Files", |s| s.toggle_file()))
+                .child(tool_item(t, "more-terminal", icons::TERMINAL, "Terminal", |s| s.toggle_terminal()))
+                .child(tool_item(t, "more-github", icons::BRANCH, "Pull request", |s| s.toggle_github()))
+                .child(tool_item(t, "more-find", icons::SEARCH, "Find in chat", |s| crate::find_ui::open(s)))
+                .child(el().key("more-rule").w_full().h(1.0).my(4.0).fill(t.hairline()));
+        }
+        m = m
+            .child(tool_item(t, "more-usage", icons::GAUGE, "Usage", |s| s.open_usage()))
+            .child(tool_item(t, "more-shortcuts", icons::MENU, "Shortcuts", |s| crate::shortcuts_ui::open(s)))
+            .child(tool_item(t, "more-settings", icons::SETTINGS, "Settings", |s| s.open_settings()));
+        layer.push(m);
+    }
     el().key("menu-anchor")
+}
+
+/// A header-menu row: a 16 px glyph and the label on `menu-list`'s 36 px row; it runs its action and closes the menu.
+fn tool_item(t: &Theme, key: &str, glyph: Glyph, label: &str, act: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(key.to_string())
+        .role("menuitem")
+        .label(label.to_string())
+        .focusable(true)
+        .w_full()
+        .h(36.0)
+        .px(10.0)
+        .gap(10.0)
+        .radius(8.0)
+        .center_y()
+        .hover(t.hover())
+        .on_press(move |s: &mut State| {
+            s.close_pops();
+            act(s);
+        })
+        .child(icon(&format!("{key}-glyph"), glyph, 16.0, t.muted))
+        .child(text(label.to_string()).font(theme::body_medium_13()).color(t.text))
 }

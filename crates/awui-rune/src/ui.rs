@@ -539,6 +539,16 @@ fn chat_header(s: &State) -> El {
         .child(icon("review-glyph", icons::EDIT, 13.0, t.accent))
         .child(text("Review").font(theme::label()).color(t.accent))
         .child(text(format!("{}", s.turns.iter().map(|t| t.files.len()).sum::<usize>())).font(theme::label()).color(t.accent.alpha(0.8)));
+    let tools: Vec<El> = if header_narrow() {
+        Vec::new()
+    } else {
+        vec![
+            icon_button("files", icons::FILE, "Files", t.muted, t).on_press(|s: &mut State| s.toggle_file()),
+            icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t).on_press(|s: &mut State| s.toggle_terminal()),
+            icon_button("git", icons::BRANCH, "GitHub", t.muted, t).on_press(|s: &mut State| s.toggle_github()),
+            icon_button("find", icons::SEARCH, "Find in chat", t.muted, t).on_press(|s: &mut State| crate::find_ui::open(s)),
+        ]
+    };
     row()
         .key("chat-header")
         .w_full()
@@ -550,12 +560,18 @@ fn chat_header(s: &State) -> El {
         .child(crumb)
         .child(el().grow(1.0))
         .child(review)
-        .child(icon_button("files", icons::FILE, "Files", t.muted, t).on_press(|s: &mut State| s.toggle_file()))
-        .child(icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t).on_press(|s: &mut State| s.toggle_terminal()))
-        .child(icon_button("git", icons::BRANCH, "GitHub", t.muted, t).on_press(|s: &mut State| s.toggle_github()))
-        .child(icon_button("find", icons::SEARCH, "Find in chat", t.muted, t))
-        .child(icon_button("more", icons::MORE, "More", t.muted, t))
+        .children(tools)
+        .child(icon_button("more", icons::MORE, "More", if s.more_open { t.text } else { t.muted }, t).on_press(|s: &mut State| s.pop(3)))
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
+}
+
+/// Under this the chat column cannot hold the title, the status, the Review chip and four tool icons: the icons fold into
+/// the More menu (`menus_ui`), the way the web's header collapses its own row.
+pub(crate) const HEADER_NARROW: f32 = 640.0;
+
+/// Whether the header is narrow, from its last measured width (the first frame has none and draws wide).
+pub(crate) fn header_narrow() -> bool {
+    rune::memo::layout_with("chat-header", |r| r[2]).is_some_and(|w| w < HEADER_NARROW)
 }
 
 /// Only a chat long enough for the rail earns one: the web client's own threshold.

@@ -261,6 +261,8 @@ struct State {
     flown: bool,
     /// The model menu is open.
     menu_open: bool,
+    /// The header's "More" menu: the tools the toolbar folds into it when the chat column is narrow, and the app's own.
+    more_open: bool,
     /// The folded sidebar rail's list of the sessions behind one of its counts (needs you, or working), while it is open.
     rail_peek: Option<feed::RowState>,
     /// The effort and permission popovers, each anchored to its chip (one open at a time).
@@ -418,6 +420,7 @@ impl State {
             approvals: demo_approvals(),
             flown: false,
             menu_open: false,
+            more_open: false,
             rail_peek: None,
             effort_open: false,
             perm_open: false,
@@ -980,22 +983,24 @@ impl State {
 
     /// Open one popover and close the others; opening the open one closes it.
     fn pop(&mut self, which: u8) {
-        let was = [self.menu_open, self.effort_open, self.perm_open];
+        let was = [self.menu_open, self.effort_open, self.perm_open, self.more_open];
         self.menu_open = which == 0 && !was[0];
         self.effort_open = which == 1 && !was[1];
         self.perm_open = which == 2 && !was[2];
+        self.more_open = which == 3 && !was[3];
     }
 
     fn close_pops(&mut self) {
         self.menu_open = false;
         self.effort_open = false;
         self.perm_open = false;
+        self.more_open = false;
         self.rail_peek = None;
     }
 
     /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
     fn any_pop(&self) -> bool {
-        self.menu_open || self.effort_open || self.perm_open || self.rail_peek.is_some()
+        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some()
     }
 
     /// Whether the fold with this key is open.
@@ -2221,6 +2226,12 @@ fn main() {
             ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),
             ("rec-testrun", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")))),
             ("rec-todo", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/todo.json")))),
+            ("more", |s| s.more_open = true),
+            ("more-narrow", |s| {
+                s.load_fixture("showcase");
+                s.open_file("src/theme.rs", include_str!("theme.rs"));
+                s.more_open = true;
+            }),
             ("file", |s| {
                 s.load_fixture("showcase");
                 s.open_file("src/theme.rs", include_str!("theme.rs"));

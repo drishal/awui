@@ -284,14 +284,14 @@ fn default_pane_width(root_w: f32) -> f32 {
 fn pane_bounds(width: f32, root_w: f32) -> awui_view::pane_widths::PaneBounds {
     let main = (root_w - crate::ui::SIDEBAR_W - width) as f64;
     let mut b = awui_view::pane_widths::pane_bounds("side", width as f64, main);
-    // Rune's header (title, status, five tools) and tab strip need about 560 px before they clip, 200 more than the web's
-    // 360 px floor, which collapses its own header instead; so the pane stops where the chat would drop below that.
+    // The chat keeps 460 px, 100 more than the web's 360 floor: under about 640 px the header folds its tools into the More menu,
+    // and below 460 the title, status and Review chip no longer fit on one row.
     b.max = b.max.min((root_w - crate::ui::SIDEBAR_W - CHAT_MIN) as f64).max(b.min);
     b
 }
 
 /// The chat column's floor beside a pane.
-const CHAT_MIN: f32 = 560.0;
+const CHAT_MIN: f32 = 460.0;
 
 /// The pane's outer width: the dragged one, held inside the bounds, else 42 % of what the sidebar leaves (420 to 640 px)
 /// so the chat keeps at least a column.
