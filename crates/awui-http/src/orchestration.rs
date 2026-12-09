@@ -1,0 +1,422 @@
+//! The live ChatHost and one durable orchestrator for this server process.
+//!
+//! Every delegated child is an ordinary chat with harness-enforced access, hidden from user
+//! listings by its internal owner. A wake enters the parent's normal prompt/queue path; the
+//! ledger marks it delivered only after that path accepts it. Catalogues and tokens remain in
+//! the state folder and process memory respectively, never in a snapshot or log.
+
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use awui_core::workspaces::WorkspaceInfo;
+use awui_harness::{chats::{Chat, Chats, Status}, types::Adapter};
+use awui_orchestrate::{
+    lifecycle::{CallContext, ChatHost, ChildHandle, ChildLaunch, ChildSettled, DelegateRequest, Effect, HostFuture, OrchestrationError, Orchestrator},
+    limits::OrchestrationLimits,
+    results::ChildItem,
+    roles::DelegationRole,
+    tools::{self, DispatchContext, OrchCallerKind, ToolCall, ToolOutput, ToolServices},
+    types::{ChatId, HarnessId, SessionId, TaskId},
+};
+use awui_core::orchestration_store::TaskStore;
+use serde_json::{Value, json};
+use tokio::sync::{Mutex as AsyncMutex, watch};
+
+pub const ORCH_TOKEN_HEADER: &str = "x-awui-orch-token";
+const TOKEN_TTL_MS: i64 = 12 * 60 * 60 * 1000;
+const RESERVE_TTL_MS: i64 = 60_000;
+
+type Engine = Orchestrator<ServerChatHost, TaskStore>;
+type Settings = Arc<dyn Fn() -> (OrchestrationLimits, Vec<DelegationRole>) + Send + Sync>;
+
+#[derive(Clone)]
+struct Credential { chat: Option<String>, expires_at: i64 }
+
+/// A host-owned registry subscription; a consumer may be replaced only after it has ended.
+#[derive(Clone)]
+pub struct ServerChatHost {
+    chats: Arc<Chats>,
+    adapters: Vec<Arc<dyn Adapter>>,
+    waiting: Arc<Mutex<HashMap<String, watch::Receiver<Option<ChildSettled>>>>>,
+    observers: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+}
+
+impl ServerChatHost {
+    pub fn new(chats: Arc<Chats>, adapters: Vec<Arc<dyn Adapter>>) -> Self {
+        Self { chats, adapters, waiting: Arc::new(Mutex::new(HashMap::new())), observers: Arc::new(Mutex::new(HashMap::new())) }
+    }
+    fn adapter(&self, id: &str) -> Result<Arc<dyn Adapter>, OrchestrationError> {
+        self.adapters.iter().find(|adapter| adapter.id() == id).cloned().ok_or_else(|| OrchestrationError::new("unknown_harness", format!("No live harness {id}")))
+    }
+    fn get(&self, id: &ChatId) -> Result<Arc<Chat>, OrchestrationError> {
+        self.chats.get(id.as_str()).ok_or_else(|| OrchestrationError::new("chat_not_found", "The child's chat is not live in this server"))
+    }
+    fn watch(&self, service: &OrchestrationService, child: ChatId, receiver: watch::Receiver<Option<ChildSettled>>) {
+        if self.observers.lock().unwrap_or_else(|error| error.into_inner()).contains_key(child.as_str()) { return; }
+        let weak = Arc::downgrade(&service.inner);
+        let host = self.clone();
+        let key = child.to_string();
+        let handle = tokio::spawn({
+            let finished = host.observers.clone();
+            let key = key.clone();
+            async move {
+            let mut settled = receiver;
+            loop {
+                if let Some(outcome) = { *settled.borrow() } {
+                    if let Some(inner) = weak.upgrade() { OrchestrationService { inner }.child_settled(&child, outcome).await; }
+                    if !settled.has_changed().unwrap_or(false) { break; }
+                }
+                if settled.changed().await.is_err() { break; }
+            }
+            finished.lock().unwrap_or_else(|error| error.into_inner()).remove(&key);
+            }
+        });
+        self.observers.lock().unwrap_or_else(|error| error.into_inner()).insert(key, handle);
+    }
+}
+
+impl ChatHost for ServerChatHost {
+    fn supports_read_only_open(&self, harness_id: &HarnessId) -> bool {
+        self.adapter(harness_id.as_str()).is_ok_and(|adapter| adapter.capabilities().supports_read_only_open)
+    }
+
+    fn spawn(&self, launch: ChildLaunch) -> HostFuture<'_, ChildHandle> {
+        Box::pin(async move {
+            let adapter = self.adapter(launch.harness_id.as_str())?;
+            if launch.read_only && !adapter.capabilities().supports_read_only_open {
+                return Err(OrchestrationError::new("read_only_unsupported", "This harness cannot open a child read-only"));
+            }
+            let workspace = self.chats.get(launch.parent_chat_id.chat_id.as_str()).map(|parent| parent.workspace.clone()).unwrap_or_else(|| WorkspaceInfo {
+                id: awui_core::workspaces::workspace_id(Path::new(&launch.workspace_path)),
+                path: launch.workspace_path.clone(),
+                name: Path::new(&launch.workspace_path).file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+                direnv: None,
+            });
+            // The bare explicit open disables inherited credentials and preserves read-only flags.
+            let child = self.chats.create_bare(adapter.as_ref(), workspace, launch.read_only);
+            child.hide();
+            child.set_lineage(json!({"kind":"delegate", "parentChatId":launch.parent_chat_id.chat_id.to_string(), "parentTitle":launch.parent_chat_id.title.clone(), "depth":launch.parent_chat_id.depth + 1}));
+            for (key, selected) in [("model", launch.model.clone()), ("thinkingLevel", launch.thinking_level.clone())] {
+                if let Some(selected) = selected
+                    && let Err((_, code)) = child.set_config(&json!({key:selected})) {
+                    child.dispose("The chosen model or thinking level was refused");
+                    self.chats.remove(&child.chat_id);
+                    return Err(OrchestrationError::new("config_rejected", format!("The child harness refused the {key}: {code}")));
+                }
+            }
+            let session_id = child.session_id().map(SessionId::parse).transpose().map_err(|error| OrchestrationError::new("invalid_session", error.to_string()))?;
+            let chat_id = ChatId::parse(&child.chat_id).map_err(|error| OrchestrationError::new("invalid_chat", error.to_string()))?;
+            let (settle_tx, settle_rx) = watch::channel(None);
+            self.waiting.lock().unwrap_or_else(|error| error.into_inner()).insert(child.chat_id.clone(), settle_rx);
+            // Subscribe before the engine sends. An immediately-settling fake cannot lose its end.
+            let mut events = child.subscribe(None).1;
+            tokio::spawn(async move {
+                loop {
+                    match events.recv().await {
+                        Ok(frame) if frame.event.get("type").and_then(Value::as_str) == Some("status") => match frame.event.get("status").and_then(Value::as_str) {
+                            Some("idle") => { let _ = settle_tx.send(Some(ChildSettled::Done)); },
+                            Some("error") => { let _ = settle_tx.send(Some(ChildSettled::Failed)); },
+                            Some("disposed") => { let _ = settle_tx.send(Some(ChildSettled::Closed)); break; },
+                            _ => {},
+                        },
+                        Ok(_) => {},
+                        Err(_) => break,
+                    }
+                }
+            });
+            Ok(ChildHandle { chat_id, session_id })
+        })
+    }
+
+    fn send(&self, child: &ChatId, prompt: &str) -> HostFuture<'_, ()> {
+        let prompt = prompt.to_string(); let chat = self.get(child);
+        Box::pin(async move { chat?.send(&prompt); Ok(()) })
+    }
+    fn interrupt(&self, child: &ChatId) -> HostFuture<'_, ()> {
+        let chat = self.get(child);
+        Box::pin(async move { chat?.abort(); Ok(()) })
+    }
+    fn items(&self, child: &ChatId) -> HostFuture<'_, Vec<ChildItem>> {
+        let chat = self.get(child);
+        Box::pin(async move {
+            Ok(chat?.items().into_iter().filter_map(|item| {
+                let kind = match item.get("kind").and_then(Value::as_str)? {
+                    "user" => awui_orchestrate::results::ChildItemKind::User,
+                    "assistant" => awui_orchestrate::results::ChildItemKind::Assistant,
+                    "tool" => awui_orchestrate::results::ChildItemKind::Tool,
+                    "notice" => awui_orchestrate::results::ChildItemKind::Notice,
+                    "request" => awui_orchestrate::results::ChildItemKind::Request,
+                    _ => return None,
+                };
+                Some(ChildItem { kind, text: item.get("text").and_then(Value::as_str).unwrap_or("").to_string(), error: item.get("error").and_then(Value::as_str).map(str::to_string) })
+            }).collect())
+        })
+    }
+    fn subscribe_settled(&self, child: &ChatId) -> HostFuture<'_, watch::Receiver<Option<ChildSettled>>> {
+        let receiver = self.waiting.lock().unwrap_or_else(|error| error.into_inner()).get(child.as_str()).cloned();
+        Box::pin(async move { receiver.ok_or_else(|| OrchestrationError::new("subscription_failed", "This child has no settlement subscription")) })
+    }
+}
+
+struct Inner {
+    engine: AsyncMutex<Engine>,
+    credentials: Mutex<HashMap<String, Credential>>,
+    host: ServerChatHost,
+    settings: Settings,
+    base_url: String,
+    catalogue: PathBuf,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+/// The only task writer in the HTTP process. Clones share its engine's exclusive write lock.
+#[derive(Clone)]
+pub struct OrchestrationService { inner: Arc<Inner> }
+
+impl OrchestrationService {
+    pub async fn open(chats: Arc<Chats>, adapters: Vec<Arc<dyn Adapter>>, state_dir: &Path, port: u16, settings: Settings, log: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Self, OrchestrationError> {
+        let host = ServerChatHost::new(chats, adapters);
+        let engine = Engine::open(host.clone(), TaskStore::new(Some(state_dir))).await?;
+        let base_url = std::env::var("AWUI_BASE_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
+        let inner = Arc::new(Inner { engine: AsyncMutex::new(engine), credentials: Mutex::new(HashMap::new()), host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), log });
+        let service = Self { inner };
+        let effects = {
+            let mut engine = service.inner.engine.lock().await;
+            if let Err(error) = engine.recover().await { (service.inner.log)(&format!("orchestration recovery: {error}")); }
+            let _ = engine.flush_wakes();
+            engine.take_effects()
+        };
+        service.dispatch_effects(effects).await;
+        Ok(service)
+    }
+
+    pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) { (self.inner.settings)() }
+    pub fn base_url(&self) -> &str { &self.inner.base_url }
+    pub fn enabled(&self) -> bool { self.settings().0.enabled }
+    pub fn catalogue_file(&self) -> &Path { &self.inner.catalogue }
+    pub fn write_catalogue(&self) -> Result<(), String> {
+        let content = serde_json::to_vec(&tools::catalogue()).map_err(|error| error.to_string())?;
+        let directory = self.inner.catalogue.parent().ok_or_else(|| "catalogue has no folder".to_string())?;
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let tmp = self.inner.catalogue.with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, content).map_err(|error| error.to_string())?;
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?; }
+        std::fs::rename(tmp, &self.inner.catalogue).map_err(|error| error.to_string())
+    }
+
+    pub fn mint(&self) -> (String, String) {
+        let token = awui_harness::chats::uuid_v4().replace('-', "") + &awui_harness::chats::uuid_v4().replace('-', "");
+        self.inner.credentials.lock().unwrap_or_else(|error| error.into_inner()).insert(token.clone(), Credential { chat: None, expires_at: now_ms() + RESERVE_TTL_MS });
+        (token, format!("{}/api/orchestration", self.inner.base_url))
+    }
+    pub fn reserved(&self, token: &str) -> bool {
+        if token.is_empty() { return false; }
+        let mut credentials = self.inner.credentials.lock().unwrap_or_else(|error| error.into_inner());
+        credentials.retain(|_, credential| credential.expires_at > now_ms());
+        credentials.contains_key(token)
+    }
+    pub fn token_expired(&self, token: &str) -> bool {
+        self.inner.credentials.lock().unwrap_or_else(|error| error.into_inner()).get(token).is_some_and(|credential| credential.expires_at <= now_ms())
+    }
+    pub fn caller(&self, token: &str) -> Option<Arc<Chat>> {
+        if token.is_empty() { return None; }
+        let credentials = self.inner.credentials.lock().unwrap_or_else(|error| error.into_inner());
+        let credential = credentials.get(token)?;
+        if credential.expires_at <= now_ms() { return None; }
+        let chat_id = credential.chat.as_ref()?;
+        self.inner.host.chats.get(chat_id).filter(|chat| !chat.is_hidden() && chat.side_id().is_none())
+    }
+    pub fn register_chat(&self, chat_id: &str) {
+        let Some(chat) = self.inner.host.chats.get(chat_id) else { return };
+        let Some(token) = chat.orchestration_token() else { return };
+        if !self.reserved(&token) || chat.is_hidden() || chat.side_id().is_some() { return; }
+        if let Some(mut credentials) = self.inner.credentials.lock().ok()
+            && let Some(credential) = credentials.get_mut(&token) {
+            credential.chat = Some(chat_id.to_string());
+            credential.expires_at = now_ms() + TOKEN_TTL_MS;
+        }
+    }
+    fn caller_kind(&self, chat: &Arc<Chat>) -> OrchCallerKind {
+        if chat.config_json().get("permissionMode").and_then(Value::as_str).is_some_and(|mode| tools::is_read_only_permission_mode(Some(mode))) { OrchCallerKind::ReadOnlyPermission }
+        else { OrchCallerKind::Normal }
+    }
+    pub fn tools_for(&self, token: &str) -> Vec<awui_orchestrate::tools::OrchTool> {
+        self.caller(token).map_or_else(|| tools::tools_for_caller(OrchCallerKind::Normal), |chat| tools::tools_for_caller(self.caller_kind(&chat)))
+    }
+
+    /// The engine's caller identifies a chat and native session, with a graph depth from the
+    /// durable parent task rather than a model-supplied depth or session path.
+    pub async fn context(&self, chat: Arc<Chat>) -> DispatchContext {
+        let harness_id = HarnessId::parse(&chat.harness_id).unwrap_or_else(|_| HarnessId::parse("fake").expect("fake harness id"));
+        let chat_id = ChatId::parse(&chat.chat_id).expect("registry chat id");
+        let depth = {
+            let engine = self.inner.engine.lock().await;
+            engine.ledger.tasks.iter().find(|task| task.child_chat_id.as_ref() == Some(&chat_id)).map_or(0, |task| task.depth)
+        };
+        let kind = self.caller_kind(&chat);
+        let read_only_harnesses = self.inner.host.adapters.iter().filter(|adapter| adapter.capabilities().supports_read_only_open).filter_map(|adapter| HarnessId::parse(adapter.id()).ok()).collect::<Vec<_>>();
+        DispatchContext {
+            caller: CallContext { chat_id, session_id: chat.session_id().and_then(|session| SessionId::parse(session).ok()), harness_id: harness_id.clone(), workspace_path: chat.workspace.path.clone(), title: Some(chat.title()), depth },
+            turn_id: format!("turn-{}", chat.items().iter().filter(|item| item["kind"] == "user").count()),
+            caller_kind: kind,
+            caller_launch: awui_orchestrate::roles::LaunchSpec { role: awui_orchestrate::RoleId::parse("general").expect("general"), brief: String::new(), harness: harness_id, model: None, thinking_level: None, access: awui_orchestrate::Access::Write, isolation: awui_orchestrate::Isolation::None, fallback_harness: None },
+            models: Vec::new(), roles: Vec::new(), limits: Default::default(), primary_harness_available: true, fallback_harness_available: true,
+            read_only_harnesses, now: now_ms(),
+        }
+    }
+
+    pub async fn call(&self, chat: Arc<Chat>, name: String, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
+        let (limits, roles) = self.settings();
+        let mut context = self.context(chat).await;
+        context.limits = limits;
+        context.roles = roles;
+        let mut services = ToolServices::default();
+        let mut engine = self.inner.engine.lock().await;
+        let result = tools::dispatch(ToolCall { name, arguments }, &mut *engine, &context, &mut services).await;
+        let effects = engine.take_effects();
+        let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
+        drop(engine);
+        self.observe_children(children).await;
+        self.announce().await;
+        self.dispatch_effects(effects).await;
+        self.announce().await;
+        result
+    }
+
+    /// The fake's delegate event follows exactly the same engine dispatch as an external tool.
+    pub fn handle_delegate(&self, parent: &Arc<Chat>, request: DelegateRequest) {
+        let parent = parent.clone(); let service = self.clone();
+        tokio::spawn(async move {
+            let brief = request.brief.clone(); let title = request.title.clone();
+            let (limits, roles) = service.settings();
+            let mut context = service.context(parent.clone()).await;
+            let tool = ToolCall::new("delegate_task", serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, peer: None, peer_cwd: None }).unwrap_or(Value::Null));
+            context.limits = limits; context.roles = roles;
+            let mut services = ToolServices::default();
+            let mut engine = service.inner.engine.lock().await;
+            let _ = tools::dispatch(tool, &mut *engine, &context, &mut services).await;
+            let effects = engine.take_effects();
+            let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
+            drop(engine);
+            service.observe_children(children).await;
+            service.announce().await;
+            service.dispatch_effects(effects).await;
+            service.announce().await;
+        });
+    }
+
+    async fn observe_children(&self, children: Vec<ChatId>) {
+        for child in children {
+            let receiver = self.inner.host.waiting.lock().unwrap_or_else(|error| error.into_inner()).get(child.as_str()).cloned();
+            if let Some(receiver) = receiver { self.inner.host.watch(self, child, receiver); }
+        }
+    }
+    async fn child_settled(&self, child: &ChatId, outcome: ChildSettled) {
+        let mut engine = self.inner.engine.lock().await;
+        let Some(id) = engine.task_by_child(child).map(|task| task.id.clone()) else { return };
+        let reason = (outcome != ChildSettled::Done).then(|| "the harness's run did not settle successfully".to_string());
+        if let Err(error) = engine.settle(&id, outcome.outcome(), reason, None).await { (self.inner.log)(&format!("orchestration settle: {error}")); }
+        let _ = engine.flush_wakes();
+        let effects = engine.take_effects();
+        drop(engine);
+        self.announce().await;
+        self.dispatch_effects(effects).await;
+        self.announce().await;
+    }
+
+    async fn dispatch_effects(&self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Wake { parent, text, task_ids } => self.wake_parent(parent, text, task_ids).await,
+                Effect::Interrupt(child) => { let _ = self.inner.host.interrupt(&child).await; },
+            }
+        }
+    }
+
+    async fn wake_parent(&self, parent: CallContext, text: String, ids: Vec<TaskId>) {
+        let Some(chat) = self.inner.host.chats.get(parent.chat_id.as_str()).or_else(|| parent.session_id.as_ref().and_then(|session| self.inner.host.chats.live_for(&parent.harness_id.to_string(), session.as_str().strip_prefix(&format!("{}:", parent.harness_id)).unwrap_or(session.as_str())))) else {
+            // A pending durable group is eligible again after its next ordinary parent registers.
+            let mut engine = self.inner.engine.lock().await;
+            for group in &mut engine.ledger.runtime.groups { if ids.iter().all(|id| group.members.contains_key(id)) { group.dispatched = false; } }
+            return;
+        };
+        let busy = matches!(chat.status(), Status::Running | Status::Starting | Status::Compacting);
+        let capabilities = chat.snapshot().get("capabilities").cloned().unwrap_or(Value::Null);
+        let mode = if busy && capabilities["supportsSteer"] == true { "steer" } else if busy && capabilities["supportsFollowUp"] == true { "followUp" } else { "normal" };
+        match chat.send_mode(&text, mode) {
+            Ok(()) => { let mut engine = self.inner.engine.lock().await; let _ = engine.mark_wake_delivered(&ids, now_ms()).await; },
+            Err((_, message)) => {
+                (self.inner.log)(&format!("orchestration: could not wake parent {}: {message}", parent.chat_id));
+                let mut engine = self.inner.engine.lock().await;
+                for group in &mut engine.ledger.runtime.groups { if ids.iter().all(|id| group.members.contains_key(id)) { group.dispatched = false; } }
+            },
+        }
+    }
+
+    /// Publish the task row, as well as its parent snapshot; there is no second transcript DB.
+    async fn announce(&self) {
+        let tasks = { self.inner.engine.lock().await.ledger.tasks.clone() };
+        for chat in self.inner.host.chats.list() {
+            let session = chat.session_id();
+            let views = tasks.iter().filter(|task| task.parent_chat_id.as_str() == chat.chat_id || session.as_ref().is_some_and(|session| task.parent_session_id.as_ref().is_some_and(|id| id.as_str() == session))).map(|task| serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect::<Vec<_>>();
+            chat.replace_delegated(views.clone(), false);
+            for task in views { if let Some(id) = task["id"].as_str() { chat.update_delegated(id, json!({})); } }
+        }
+    }
+    pub async fn sync_chat(&self, chat: &Arc<Chat>) { self.announce().await; let _ = chat; }
+    pub async fn tasks_json(&self, chat: &Arc<Chat>) -> Vec<Value> {
+        let context = self.context(chat.clone()).await;
+        let engine = self.inner.engine.lock().await;
+        engine.caller_owned_tasks(&context.caller).into_iter().map(|task| serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect()
+    }
+    pub async fn cancel(&self, chat: Arc<Chat>, prefix: &str) -> Result<Value, OrchestrationError> {
+        let caller = self.context(chat).await.caller;
+        let mut engine = self.inner.engine.lock().await;
+        let id = engine.resolve_task_id(&caller, prefix)?;
+        let task = engine.cancel(&caller, &id).await?;
+        let effects = engine.take_effects(); drop(engine);
+        self.dispatch_effects(effects).await; self.announce().await;
+        Ok(serde_json::to_value(task.view()).unwrap_or(Value::Null))
+    }
+    pub fn owned_session(&self, session: &str) -> bool {
+        let Ok(engine) = self.inner.engine.try_lock() else { return false };
+        engine.ledger.tasks.iter().any(|task| task.child_session_id.as_ref().is_some_and(|owned| owned.as_str() == session))
+    }
+}
+
+/// Set on AppState; it forwards the registry's open hook to the service's exact token binding.
+#[derive(Clone, Default)]
+pub struct ChatCredentials(pub Option<OrchestrationService>);
+impl ChatCredentials {
+    pub fn new(service: Option<OrchestrationService>) -> Self { Self(service) }
+    pub fn as_ref(&self) -> Option<&OrchestrationService> { self.0.as_ref() }
+    pub fn register_chat(&self, chat_id: &str) { if let Some(service) = &self.0 { service.register_chat(chat_id); } }
+}
+
+fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_millis() as i64) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use awui_core::workspaces::WorkspaceInfo;
+    use std::time::Duration;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_child_settles_once_and_the_parent_receives_its_report() {
+        let root = std::env::temp_dir().join(format!("awui-o3b-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
+        let adapter: Arc<dyn Adapter> = Arc::new(awui_harness::fake::FakeAdapter::default());
+        let chats = Arc::new(Chats::new()); chats.set_self();
+        let service = OrchestrationService::open(chats.clone(), vec![adapter.clone()], &root, 4977, Arc::new(|| (OrchestrationLimits::default(), Vec::new())), Arc::new(|_|{})).await.unwrap();
+        let parent = chats.create(adapter.as_ref(), WorkspaceInfo { id:"project".into(),path:root.to_string_lossy().into(),name:"root".into(),direnv:None });
+        service.call(parent.clone(), "delegate_task".into(), json!({"brief":"child"})).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            let tasks = service.tasks_json(&parent).await;
+            if tasks.first().is_some_and(|task| task["state"] == "done" || task["state"] == "result_available" && task["result"].is_object()) { break; }
+            assert!(std::time::Instant::now() < deadline, "child did not settle: {tasks:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let wakes = parent.items().iter().filter(|item| item["kind"] == "user" && item["text"].as_str().unwrap_or("").contains("Echo: child")).count();
+        assert_eq!(wakes, 1, "one child report became one ordinary parent prompt: {:?}", parent.items());
+        let saved = std::fs::read_to_string(root.join("orchestration/tasks.json")).unwrap();
+        assert!(saved.contains("Echo: child"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

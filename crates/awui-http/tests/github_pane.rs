@@ -48,7 +48,7 @@ async fn server(t: &Temporary) -> (Server, WorkspaceInfo) {
     let runner = || awui_core::github::Runner::new(t.at("bin/gh"), PathBuf::from("git"));
     let (router, state) = build_app(AppOptions {
         config: config.clone(), web: WebAssets::default(), secret: vec![7; 32], password: None, user_config: None, env: Env::default(), version: "test".into(), terminals: Arc::new(Terminals::new()), workspaces: Arc::new(workspaces), chats,
-        harnesses: vec![adapter.status()], adapters: vec![adapter], github: runner(), trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())), stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("pr-stacks.json"))), log: Arc::new(|_| {}), normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
+        harnesses: vec![adapter.status()], adapters: vec![adapter], orchestration: None, github: runner(), trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())), stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("pr-stacks.json"))), log: Arc::new(|_| {}), normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
     }, InviteStore::open(Some(invites_file_of(&state_dir))), Board::open(None), awui_core::saved_prompts::SavedPrompts::open(None));
     let workspace = state.workspaces().open(t.at("repo").to_str().unwrap()).await.unwrap();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

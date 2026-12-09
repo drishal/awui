@@ -153,6 +153,7 @@ name = "awui-harness"
 version = "0.1.0"
 dependencies = [
  "awui-core",
+ "awui-orchestrate",
  "base64 0.22.1",
  "bytes",
  "rand 0.9.5",
@@ -169,6 +170,7 @@ dependencies = [
  "awui-api",
  "awui-core",
  "awui-harness",
+ "awui-orchestrate",
  "awui-view",
  "axum",
  "base64 0.22.1",

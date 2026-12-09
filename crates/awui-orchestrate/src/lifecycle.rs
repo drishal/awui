@@ -119,6 +119,21 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         let ledger = store.load().await?;
         Ok(Self { host, store, ledger, effects: Vec::new() })
     }
+
+    /// A queued wake is not delivered until the parent's ordinary send path accepts it.
+    /// Retaining the durable group until this acknowledgement also makes a failed send retryable.
+    pub async fn mark_wake_delivered(&mut self, ids: &[TaskId], at: i64) -> Result<(), OrchestrationError> {
+        for id in ids {
+            if let Some(task) = self.ledger.task_mut(id) { task.wake.pending_since = None; task.wake.delivered_at.get_or_insert(at); }
+        }
+        for group in &mut self.ledger.runtime.groups {
+            for member in group.members.values_mut() { if ids.contains(&member.task_id) { member.delivered = true; } }
+            group.members.retain(|_, member| !ids.contains(&member.task_id));
+            if group.members.is_empty() { group.dispatched = true; }
+        }
+        self.ledger.runtime.groups.retain(|group| !group.members.is_empty());
+        self.persist().await
+    }
     pub async fn spawn(&mut self, caller: CallContext, request: &DelegateRequest) -> Result<SpawnResult, OrchestrationError> {
         if request.brief.trim().is_empty() || request.brief.chars().count() > 32_000 { return Err(OrchestrationError::new("invalid_request", "brief must contain 1-32000 characters")); }
         if let Some(request_id) = &request.client_request_id {
@@ -286,11 +301,8 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
                 continue;
             }
             self.effects.push(Effect::Wake { parent: group.parent.clone(), text: report.text, task_ids: tasks.iter().map(|task| task.id.clone()).collect() });
-            for id in &report.delivered {
-                if let Some(task) = self.ledger.task_mut(id) { task.wake.pending_since = None; if task.wake.delivered_at.is_none() { task.wake.delivered_at = Some(now); } }
-                for candidate in &mut self.ledger.runtime.groups {
-                    if let Some(member) = candidate.members.get_mut(id) { member.delivered = true; }
-                }
+            for _ in &report.delivered {
+                // Delivery is adapter-confirmed; calling this pure queue must not consume it.
             }
             if let Some(candidate) = self.ledger.runtime.groups.iter_mut().find(|candidate| candidate.id == group.id) {
                 candidate.sends += 1;
@@ -298,10 +310,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
             }
             count += 1;
         }
-        for group in &mut self.ledger.runtime.groups {
-            group.members.retain(|__, member| member.snapshot.wake.pending_since.is_some());
-        }
-        self.ledger.runtime.groups.retain(|group| !group.members.is_empty());
+        // Queued groups stay durable until the live adapter confirms their ordinary sends.
         Ok(count)
     }
     pub fn take_effects(&mut self) -> Vec<Effect> { std::mem::take(&mut self.effects) }

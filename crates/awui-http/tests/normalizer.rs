@@ -85,6 +85,7 @@ impl TestServer {
             config: config.clone(), web: Default::default(), secret: vec![7; 32], password: None, user_config: None, env, version: "test".into(),
             terminals: Arc::new(awui_http::terminal::Terminals::new()), workspaces: Arc::new(workspaces), chats,
             harnesses: vec![adapter.status()], adapters: vec![adapter], github: runner(),
+orchestration: None,
             trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),
             stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("pr-stacks.json"))),
             normalizer_transport: stub,

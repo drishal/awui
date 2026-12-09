@@ -9,6 +9,12 @@ use tokio::sync::broadcast;
 use awui_core::workspaces::WorkspaceInfo;
 
 use crate::fake::{FAKE_MODEL, FakeAdapter};
+pub use awui_orchestrate::lifecycle::DelegateRequest;
+/// An in-process harness's only delegation transport: the server turns the event into the
+/// same stored task its token-gated endpoint creates, rather than a shadow in-memory row.
+pub type ToolEnvHook = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
+pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 use crate::types::{Adapter, LiveChat};
 use crate::types::{Capabilities,HarnessEvent,NoticeLevel,StepUsage};
 
@@ -180,6 +186,7 @@ pub struct Chat {
     /// Optional late decisions for settled calls. Shared by every chat on this server;
     /// the service's own config switch makes a disabled server inert before any request.
     normalizer: Option<Arc<crate::normalizer::service::NormalizerService>>,
+    orchestration_token: Mutex<Option<String>>,
     /// A late normalizer update needs this chat alive until it applies. Weak, never a cycle.
     self_ref: std::sync::OnceLock<std::sync::Weak<Chat>>,
 }
@@ -795,6 +802,13 @@ impl Chat {
         Some(row)
     }
 
+    /// The task store is the snapshot's owner; events update the existing row in place, not a
+    /// second copy of the transcript. Older saved snapshots keep the creation row they carry.
+    pub fn replace_delegated(&self, tasks: Vec<Value>, publish: bool) {
+        if let Ok(mut state) = self.state.lock() { state.delegated = tasks; }
+        if publish { self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() })); }
+    }
+
     /// The delegated row a task id names.
     pub fn delegated_row(&self, id: &str) -> Option<Value> {
         self.state
@@ -1083,6 +1097,8 @@ impl Chat {
             .unwrap_or_default()
     }
 
+    /// Its own spawn token, shared with no other chat and never serialized in a snapshot.
+    pub fn orchestration_token(&self) -> Option<String> { self.orchestration_token.lock().ok()?.clone() }
     /// Set the model the next run starts on, as the composer's picker does.
     pub fn set_model(&self, model: &str) {
         self.apply(HarnessEvent::Config { config: serde_json::json!({ "model": model }) });
@@ -1096,6 +1112,7 @@ impl Chat {
     pub fn is_hidden(&self) -> bool {
         self.hidden.load(std::sync::atomic::Ordering::Relaxed)
     }
+
 
     /// Mark this chat as a side question asked beside another: hidden from every list, and
     /// labelled by its own pane with this metadata.
@@ -2636,6 +2653,9 @@ pub struct Chats {
     /// The server's own handle, set once it has one: a chat that delegates starts its child
     /// through the same service the orchestration endpoint uses.
     self_ref: std::sync::OnceLock<std::sync::Weak<Chats>>,
+    delegate_hook: std::sync::OnceLock<DelegateHook>,
+    tool_env_hook: std::sync::OnceLock<ToolEnvHook>,
+    chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -2669,6 +2689,9 @@ impl Chats {
                 next: Mutex::new(0),
             }),
             self_ref: std::sync::OnceLock::new(),
+            delegate_hook: std::sync::OnceLock::new(),
+            tool_env_hook: std::sync::OnceLock::new(),
+            chat_open_hook: std::sync::OnceLock::new(),
         }
     }
 
@@ -2697,54 +2720,30 @@ impl Chats {
         let _ = self.normalizer.set(service);
     }
 
-    /// Start a delegated child on the parent's harness and record the task on the parent.
-    pub fn delegate(&self, parent: &Arc<Chat>, title: &str, brief: &str) -> Option<Value> {
-        // The in-process stand-ins are the only adapters a chat can start from inside a run
-        // today; a real harness asks the HTTP orchestration endpoint, which shares this shape.
-        let adapter = crate::fake::FakeAdapter::new(Some(&parent.harness_id), None);
-        let child = self.create(&adapter, parent.workspace.clone());
-        let task_id = uuid_v4();
-        let task = json!({
-            "id": task_id,
-            "parentChatId": parent.chat_id,
-            "childChatId": child.chat_id,
-            "title": title,
-            "harnessId": child.harness_id,
-            "model": Value::Null,
-            "role": "test",
-            "profile": Value::Null,
-            "depth": 1,
-            "state": "working",
-            "outcome": Value::Null,
-            "createdAt": now_ms(),
-            "endedAt": Value::Null,
-            "activity": Value::Null,
-            "result": Value::Null,
-            "asking": Value::Null,
-        });
-        child.set_lineage(json!({
-            "kind": "delegate",
-            "taskId": task_id,
-            "parentChatId": parent.chat_id,
-            "parentTitle": parent.title(),
-            "depth": 1,
-        }));
-        parent.add_delegated(task.clone());
-        parent.publish(json!({ "type": "task", "task": task }));
-        child.send(brief);
-        parent.publish_snapshot();
-        // The orchestrator watches the child, as the reference's task records do: its last
-        // answer line fills the parent's row, and the subscription is one of the child's viewers.
-        let watched = Arc::clone(&child);
-        tokio::spawn(async move {
-            let (_replay, mut rx, _head) = watched.subscribe(None);
-            while rx.recv().await.is_ok() {}
-        });
-        Some(task)
+    /// The server's live ChatHost, installed before the first chat can run a delegate script.
+    pub fn set_delegate_hook(&self, hook: DelegateHook) {
+        let _ = self.delegate_hook.set(hook);
     }
+    /// Mint credentials for an ordinary open; a bare internal open never invokes this hook.
+    pub fn set_tool_env_hook(&self, hook: ToolEnvHook) { let _ = self.tool_env_hook.set(hook); }
+    /// Attach the exact reserved token to its just-created chat, rather than guessing a caller.
+    pub fn set_chat_open_hook(&self, hook: ChatOpenHook) { let _ = self.chat_open_hook.set(hook); }
+    /// Bind the exact reserved token to the registry's own chat id after registration.
+
 
     pub fn create(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo) -> Arc<Chat> {
         self.create_with(adapter, workspace, None, Vec::new())
+    }
+
+    /// An owned agent's internal child: no browser/render/orchestration credentials, and an
+    /// explicitly enforced read-only open when launch.access asks for it.
+    pub fn create_bare(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo, read_only: bool) -> Arc<Chat> {
+        let mut options = adapter.open_options(std::path::Path::new(&workspace.path));
+        options.read_only = read_only;
+        options.tool_env = Some(Vec::new());
+        options.deferred = false;
+        // Every child shares create_with's native-session registration and event pump.
+        self.create_with_options(adapter, workspace, None, Vec::new(), Some(options))
     }
 
     /// Open a chat that already has a record: a session read from the harness's own store.
@@ -2758,11 +2757,33 @@ impl Chats {
         resume: Option<&str>,
         history: Vec<Value>,
     ) -> Arc<Chat> {
-        // A chat's id is a v4-shaped uuid, as the reference's is: stores and routes that
-        // take one validate its shape, and an id that looks like something else would be
-        // refused by a guard written against the reference.
+        self.create_with_options(adapter, workspace, resume, history, None)
+    }
+
+    /// One native-session writer and pump for every kind of open, including a bare owned child.
+    pub fn create_with_options(
+        &self,
+        adapter: &dyn Adapter,
+        workspace: WorkspaceInfo,
+        resume: Option<&str>,
+        history: Vec<Value>,
+        options: Option<crate::types::OpenChat>,
+    ) -> Arc<Chat> {
+        // Explicit open options carry read-only and per-chat tool credentials. Ordinary callers
+        // still use the adapter's defaults; no handler can accidentally turn a child writable.
         let chat_id = crate::chats::uuid_v4();
-        let mut options = adapter.open_options(std::path::Path::new(&workspace.path));
+        let bare_launch = options.is_some();
+        let mut options = options.unwrap_or_else(|| {
+            let mut options = adapter.open_options(std::path::Path::new(&workspace.path));
+            if let Some(hook) = self.tool_env_hook.get().and_then(|hook| hook()) {
+                let env = options.tool_env.get_or_insert_with(Vec::new);
+                for (name, value) in hook {
+                    if let Some(existing) = env.iter_mut().find(|(own, _)| own == &name) { existing.1 = value; } else { env.push((name, value)); }
+                }
+            }
+            options
+        });
+        let orchestration_token = if bare_launch { None } else { options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone())) };
         options.deferred = resume.is_some() && !history.is_empty();
         let (live, mut rx) = adapter.open(resume,std::path::Path::new(&workspace.path),options.clone());
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
@@ -2776,6 +2797,7 @@ impl Chats {
         });
         let chat = Arc::new(Chat {
             normalizer: self.normalizer.get().cloned(),
+            orchestration_token: Mutex::new(orchestration_token.clone()),
             self_ref: std::sync::OnceLock::new(),
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
@@ -2847,13 +2869,17 @@ impl Chats {
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 if let HarnessEvent::Delegate { title, brief } = &event {
-                    if let Some(chats) = chats_ref.as_ref().and_then(std::sync::Weak::upgrade) {
-                        chats.delegate(&pump, title, brief);
+                    if let Some(chats) = chats_ref.as_ref().and_then(std::sync::Weak::upgrade)
+                        && let Some(hook) = chats.delegate_hook.get().cloned()
+                    {
+                        let request = DelegateRequest { brief: brief.clone(), title: Some(title.clone()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: None, completion_group: None, notify: None, now: crate::chats::now_ms() };
+                        hook(&pump, request);
+                    } else {
+                        pump.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: "awui orchestration is not wired on this server".into() });
                     }
                     continue;
                 }
                 if event == HarnessEvent::Settled {
-                    // A disposed chat takes no more work.
                     if pump.status() == Status::Disposed {
                         continue;
                     }
@@ -2865,6 +2891,8 @@ impl Chats {
             chats.push(Arc::clone(&chat));
         }
         self.emit_overview(&chat);
+        if orchestration_token.is_some()
+            && let Some(hook) = self.chat_open_hook.get() { hook(&chat.chat_id); }
         chat
     }
 

@@ -21,6 +21,7 @@ pub mod races;
 pub mod review_threads;
 pub mod route_table;
 pub mod normalizer;
+pub mod orchestration;
 pub mod routines;
 pub mod security;
 pub mod session_marks;

@@ -70,6 +70,8 @@ pub struct AppOptions {
     pub adapters: Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>,
     /// The externally configured tools, so an isolated HTTP test can use its own gh and git.
     pub github: awui_core::github::Runner,
+    /// State-folder backed delegated chat lifecycle, when app initialization supplies one.
+    pub orchestration: Option<crate::orchestration::OrchestrationService>,
     /// Managed project checkouts and PR stacks; both use this same isolated runner.
     pub trees: std::sync::Arc<awui_core::worktrees::ManagedWorktrees>,
     pub stacks: std::sync::Arc<awui_core::stacks::PrStacks>,
@@ -117,6 +119,8 @@ struct Inner {
     races: crate::races::Races,
     /// One decision service shared across app Settings and every chat, with no keys exposed.
     normalizer: Arc<awui_harness::normalizer::service::NormalizerService>,
+    /// One shared lifecycle store and live ChatHost for delegated ordinary chats.
+    orchestration: crate::orchestration::ChatCredentials,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
 }
@@ -223,11 +227,12 @@ impl AppState {
                 Arc::new(awui_harness::normalizer::cache::DecisionCache::system_time),
             ))
         };
-        chats.set_normalizer(normalizer.clone());
+        let orchestration = options.orchestration.clone();
+        let chats = options.chats.clone();
         let state = Self {
-            inner: Arc::new(Inner {
-                options,
+            inner: Arc::new(Inner {                options,
                 normalizer,
+            orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
                 invites,
                 guests,
@@ -255,13 +260,27 @@ impl AppState {
             }),
         };
         state.ensure_pr_watch_polling();
+        state.install_orchestration_hooks();
         state
     }
 
-    /// The build id: a short hash of the served index.html. "dev" when nothing is built.
-    pub fn build(&self) -> &str {
-        &self.inner.build
+    fn install_orchestration_hooks(&self) {
+        let credentials = self.inner.orchestration.clone();
+        self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
+        let Some(service) = self.inner.orchestration.as_ref().cloned() else { return };
+        let launch = service.clone();
+        self.chats().set_tool_env_hook(std::sync::Arc::new(move || {
+            if !launch.enabled() { return None; }
+            if let Err(error) = launch.write_catalogue() { eprintln!("awui orchestration catalogue: {error}"); }
+            let (token, url) = launch.mint();
+            Some(vec![("AWUI_ORCH_TOKEN".into(), token), ("AWUI_ORCH_URL".into(), url)])
+        }));
+        self.chats().set_delegate_hook(std::sync::Arc::new(move |parent, request| service.handle_delegate(parent, request)));
     }
+
+    pub fn build(&self) -> &str { &self.inner.build }
+    pub fn orchestration(&self) -> Option<&crate::orchestration::OrchestrationService> { self.inner.orchestration.as_ref() }
+    /// The build id: a short hash of the served index.html. "dev" when nothing is built.
 
     pub fn web(&self) -> &WebAssets {
         &self.inner.options.web
