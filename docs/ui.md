@@ -633,6 +633,18 @@ it at a glance. Run it inside `devenv shell` on NixOS (Playwright's browsers
 come from nixpkgs). For the full set of reference frames, use
 `AWUI_SCREENSHOTS=<dir> npx playwright test screenshots`.
 
+For the native Rune client, run `python3 scripts/rune-align-check.py` before
+merging any Rune UI change. It lays out every scene with Rune's `--tree`, and
+fails on a nested card or text less than 6 px from its container's inner edge.
+It honours intentional full-bleed diff, divider, clipped-content and image
+regions, with a small commented path allowlist for compact controls. Use
+`--scene NAME` during iteration, `--binary PATH` with an existing debug binary,
+or `--json` for the full report. `--baseline FILE` hides recorded findings;
+`--update-baseline --baseline FILE` records them intentionally. The guard does
+not replace looking at the screenshots, and the Rust build needs the same
+headless graphics environment as other Rune stills (`VK_ICD_FILENAMES` to Mesa
+is supplied automatically on NixOS). `cargo test -p awui-rune` must pass too.
+
 ## 6. Check the fix
 
 - Measure again: the numbers you meant to change changed, and nothing else.
