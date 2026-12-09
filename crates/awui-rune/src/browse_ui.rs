@@ -81,7 +81,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
 pub fn row_actions(s: &State, index: usize) -> El {
     let t = &s.theme;
     let Some(entry) = s.rows.get(index).cloned() else { return el() };
-    let Some(session) = s.sessions.sessions.iter().find(|session| session.id == entry.id).cloned() else { return el() };;
+    let Some(session) = s.sessions.sessions.iter().find(|session| session.id == entry.id).cloned() else { return el() };
     let pinned = session.pinned.unwrap_or(false);
     let settled = session.settled.unwrap_or(false);
     let snoozed = session.snoozed_until.is_some_and(|until| until as f64 > crate::wall_ms());

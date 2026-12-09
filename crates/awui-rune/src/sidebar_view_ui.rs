@@ -29,6 +29,14 @@ fn status(s: &State, r: &Row) -> (String, El) {
     (word.into(), end)
 }
 
+fn selection_checkbox(s: &State, index: usize) -> El {
+    if !s.nav.selecting { return el() };
+    let Some(row) = s.rows.get(index) else { return el() };
+    let checked = s.nav.selection.contains(&row.id);
+    let mark: El = if checked { icon("selection-check", icons::CHECK, 12.0, s.theme.accent) } else { el() };
+    el().key(format!("selection-{index}")).size(16.0, 16.0).mr(6.0).radius(6.0).fill(s.theme.surface).border(1.0, s.theme.accent).center().child(mark)
+}
+
 pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let t = &s.theme;
     let Some(r) = s.rows.get(index) else { return el() };
@@ -63,7 +71,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
             } else { s.open_row(index); }
         })
         .child(col().grow(1.0).min_w(0.0).gap(3.0).justify_center()
-            .child(text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate())
+            .child(row().gap(6.0).center_y().child(selection_checkbox(s, index)).child(text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate()))
             .child(row().w_full().gap(6.0).center_y().child(badge(t, &r.subtitle)).child(text(r.subtitle.as_str()).font(theme::label()).color(t.muted).truncate().grow(1.0)).child(end)));
     if !s.nav.selecting {
         line = line.child(el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).role("button").label("Session actions").focusable(true).radius(8.0).hover(t.active()).motion(theme::SPRING).center()
@@ -74,11 +82,6 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         line = line.fill(t.accent.alpha(0.14)).child(el().key("rule").absolute(0.0, 10.0).w(2.0).h(ROW_H - 22.0).radius(1.0).fill(t.accent));
     }
     let mut housing = col().key(format!("slot-{index}")).w_full().h(ROW_H).child(line);
-    if s.nav.selecting {
-        let checked = s.nav.selection.contains(&r.id);
-        let mark: El = if checked { icon("selection-check", icons::CHECK, 12.0, t.accent) } else { el() };
-        housing = housing.child(el().key(format!("selection-{position}")).absolute(6.0, 4.0).size(16.0, 16.0).radius(4.0).fill(t.surface).border(1.0, t.accent).center().child(mark));
-    }
     housing
 }
 
