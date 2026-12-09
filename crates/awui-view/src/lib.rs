@@ -21,6 +21,7 @@ pub mod export;
 pub mod tabs;
 pub mod tab_order;
 pub mod team;
+pub mod tui_tasks;
 pub mod themes;
 pub mod room_state;
 pub mod room_mentions;
