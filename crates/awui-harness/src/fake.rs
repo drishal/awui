@@ -396,6 +396,29 @@ impl Adapter for FakeAdapter {
         rows.truncate(limit);
         rows
     }
+    /// Copy a prefix of the native transcript into a new session, leaving the source unchanged.
+    fn fork_session(&self, cwd: &std::path::Path, native_id: &str, through_turns: u32) -> Result<String,String> {
+        if !self.meta.lock().map_err(|_|"session lock poisoned".to_string())?.get(native_id).is_some_and(|(folder,_)|std::path::Path::new(folder)==cwd) {
+            return Err("Unknown session".into())
+        }
+        let source = self.sessions.lock().map_err(|_|"session lock poisoned".to_string())?.get(native_id).cloned().ok_or_else(||"Unknown session".to_string())?;
+        let mut turns=0;
+        let mut end=source.len();
+        for (at,item) in source.iter().enumerate() {
+            if item["kind"]=="user" {
+                turns+=1;
+                if turns>through_turns {end=at;break;}
+            }
+        }
+        let mut records=source[..end].to_vec();
+        let id=new_session_id();
+        for (at,item) in records.iter_mut().enumerate() {
+            let kind=item["kind"].as_str().unwrap_or("item");item["id"]=serde_json::Value::String(format!("{kind}-{id}-{at}"));
+        }
+        self.sessions.lock().map_err(|_|"session lock poisoned".to_string())?.insert(id.clone(),records);
+        self.meta.lock().map_err(|_|"session lock poisoned".to_string())?.insert(id.clone(),(cwd.to_string_lossy().to_string(),now_millis()));
+        Ok(id)
+    }
     fn open(
         &self,
         resume: Option<&str>,

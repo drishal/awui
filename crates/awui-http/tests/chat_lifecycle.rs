@@ -92,3 +92,25 @@ async fn restart_and_dispose_resume_a_settled_session_without_staying_starting()
         send(&server,&state,new_id,"after the restart").await;
     }
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn fork_one_finished_turn_into_a_new_native_session() {
+    let t=Temporary::new();let (router,state)=fixture(&t).await;let server=serve(router).await;
+    let source=chat(&server,&t).await;let id=source["chatId"].as_str().unwrap();
+    send(&server,&state,id,"first question").await;
+    send(&server,&state,id,"second question").await;
+    let(status,forked)=http(&server.base,"POST",&format!("/api/chats/{id}/fork"),Some(json!({"through":1}))).await;
+    assert!(status.starts_with("HTTP/1.1 201"),"{forked}");
+    assert_eq!(forked["items"].as_array().unwrap().iter().filter(|item|item["kind"]=="user").map(|item|item["text"].clone()).collect::<Vec<_>>(),vec![json!("first question")]);
+    assert_ne!(forked["sessionId"],source["sessionId"]);
+    let next=forked["chatId"].as_str().unwrap();
+    let deadline=Instant::now()+Duration::from_secs(3);
+    loop {
+        let(_,snapshot)=http(&server.base,"GET",&format!("/api/chats/{next}"),None).await;
+        if snapshot["status"]=="idle"{break;}
+        assert!(Instant::now()<deadline,"fork stayed Starting: {snapshot}");tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let(_,original)=http(&server.base,"GET",&format!("/api/chats/{id}"),None).await;
+    assert_eq!(original["items"].as_array().unwrap().len(),4);
+    send(&server,&state,next,"after the fork").await;
+}

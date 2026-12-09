@@ -4438,13 +4438,13 @@ async fn fork_chat(
             None,
         );
     }
-    if chat.status() == awui_harness::chats::Status::Running { return error_response(StatusCode::CONFLICT,"busy","Stop the run before forking it",None); }
+    if chat.side_id().is_some() { return error_response(StatusCode::CONFLICT,"side_chat_action","Not available in a side chat.",None); }
     let Some(adapter) = state.adapter_for(&chat.harness_id) else { return error_response(StatusCode::NOT_FOUND,"unknown_harness","Unknown harness",None) };
-    if !adapter.capabilities().supports_fork { return error_response(StatusCode::BAD_REQUEST,"unsupported","This harness cannot fork a native session",None) }
-    let Some(native_id) = chat.session_id().and_then(|session| session.strip_prefix(&format!("{}:",chat.harness_id)).map(str::to_string)) else { return error_response(StatusCode::NOT_FOUND,"session_not_found","This chat has no native session yet",None) };
+    if !adapter.capabilities().supports_fork { return error_response(StatusCode::BAD_REQUEST,"unsupported",&format!("{} sessions cannot be forked",adapter.display_name()),None) }
+    let Some(native_id) = chat.session_id().and_then(|session| session.strip_prefix(&format!("{}:",chat.harness_id)).map(str::to_string)) else { return error_response(StatusCode::CONFLICT,"not_started","This chat has no session to fork yet",None) };
     let native_id = match adapter.fork_session(std::path::Path::new(&chat.workspace.path),&native_id,through as u32) {
         Ok(id) => id,
-        Err(message) => return error_response(StatusCode::NOT_FOUND,"session_not_found",&message,None),
+        Err(message) => return error_response(StatusCode::INTERNAL_SERVER_ERROR,"fork_failed",&message,None),
     };
     let history = adapter.history(std::path::Path::new(&chat.workspace.path),&native_id);
     let forked = state.chats().create_with(adapter.as_ref(),chat.workspace.clone(),Some(&native_id),history);
