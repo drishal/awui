@@ -5,6 +5,7 @@ use tokio::sync::watch;
 
 #[derive(Clone, Default)]
 pub struct FakeHost {
+    pub launches: Arc<Mutex<Vec<ChildLaunch>>>,
     pub prompts: Arc<Mutex<Vec<(ChatId, String)>>>,
     pub interrupts: Arc<Mutex<Vec<ChatId>>>,
     pub items: Arc<Mutex<HashMap<ChatId, Vec<ChildItem>>>>,
@@ -20,6 +21,7 @@ impl ChatHost for FakeHost {
         let next = self.prompts.lock().unwrap().len() + 1;
         let id = Self::child(next);
         assert_eq!(launch.harness_id.as_str(), "fake");
+        self.launches.lock().unwrap().push(launch.clone());
         Box::pin(async move { Ok(ChildHandle { chat_id: id.clone(), session_id: Some(SessionId::parse(format!("fake:{id}")).unwrap()) }) })
     }
     fn send(&self, child: &ChatId, prompt: &str) -> HostFuture<'_, ()> {

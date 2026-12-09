@@ -218,7 +218,7 @@ fn resolve_or_direct(
     };
     let mut spec = LaunchSpec {
         role: role.map_or_else(|| caller.role.clone(), |role| role.id.clone()), harness, model, thinking_level,
-        access: role.map_or(caller.access, |role| role.access), isolation: role.map_or(caller.isolation, |role| role.isolation),
+        access: role.map_or_else(|| request.access.unwrap_or(caller.access), |role| role.access), isolation: role.map_or_else(|| request.isolation.unwrap_or(caller.isolation), |role| role.isolation),
         fallback_harness: None,
         brief: String::new(),
     };

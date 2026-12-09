@@ -8,7 +8,7 @@ use tokio::sync::watch;
 
 use std::collections::BTreeMap;
 
-use crate::{results::{AssembledReport, ChildItem}, types::{DelegatedTaskView, ChatId, HarnessId, RequestId, SessionId, StoredTask, TaskId, TaskOutcome}, wait::WaitLedger};
+use crate::{ids::KnownTask, results::{AssembledReport, ChildItem}, types::{DelegatedTaskView, ChatId, HarnessId, RequestId, SessionId, StoredTask, TaskId, TaskOutcome}, wait::WaitLedger};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,7 +33,7 @@ pub type ChildChatId = ChatId;
 pub const MAX_WAKE_MEMBERS_PER_GROUP: usize = 32;
 pub const MAX_WAKE_GROUPS: usize = 2;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct OrchestrationError { pub code: String, pub message: String }
 impl OrchestrationError {
@@ -120,19 +120,34 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         Ok(Self { host, store, ledger, effects: Vec::new() })
     }
     pub async fn spawn(&mut self, caller: CallContext, request: &DelegateRequest) -> Result<SpawnResult, OrchestrationError> {
+        if request.brief.trim().is_empty() || request.brief.chars().count() > 32_000 { return Err(OrchestrationError::new("invalid_request", "brief must contain 1-32000 characters")); }
         if let Some(request_id) = &request.client_request_id {
-            if let Some(task) = self.ledger.tasks.iter().find(|task| task.parent_chat_id == caller.chat_id && task.client_request_id.as_ref() == Some(request_id)) { return Ok(SpawnResult::from_task(task, true)); }
+            if let Some(task) = self.ledger.tasks.iter().find(|task| (task.parent_chat_id == caller.chat_id || (caller.session_id.is_some() && task.parent_session_id == caller.session_id)) && task.client_request_id.as_ref() == Some(request_id)) { return Ok(SpawnResult::from_task(task, true)); }
         }
         let id = crate::ids::generate().map_err(|error| OrchestrationError::new("id_failed", error.to_string()))?;
         let mut launch = ChildLaunch::new(caller.harness_id.clone(), &caller.workspace_path, caller.clone());
+        launch.harness_id = request.harness.clone().unwrap_or_else(|| caller.harness_id.clone());
+        if request.access == Some(crate::Access::ReadOnly) && !self.host.supports_read_only_open(&launch.harness_id) {
+            return Err(OrchestrationError::new("read_only_unsupported", format!("read-only access was requested, but harness {} does not declare supportsReadOnlyOpen", launch.harness_id)));
+        }
+        launch.model = request.model.clone();
+        launch.thinking_level = request.thinking_level.clone();
+        launch.read_only = request.access == Some(crate::Access::ReadOnly);
         launch.client_request_id = request.client_request_id.clone();
         let mut task = StoredTask {
             id: id.clone(), parent_chat_id: caller.chat_id.clone(), child_chat_id: None, model: request.model.clone(),
             title: request.title.clone().or_else(|| crate::first_line(&request.brief, 120)).unwrap_or_else(|| "Delegated task".into()),
-            harness_id: caller.harness_id.clone(), role: request.role.clone().unwrap_or_default(), profile: None, depth: caller.depth + 1, state: crate::TaskState::Working,
+            harness_id: launch.harness_id.clone(), role: request.role.clone().unwrap_or_default(), profile: None, depth: caller.depth + 1, state: crate::TaskState::Working,
             outcome: None, created_at: request.now, ended_at: None, activity: None, result: None, asking: None, workspace_path: caller.workspace_path.clone(), parent_title: caller.title.clone(),
             parent_session_id: caller.session_id.clone(), child_session_id: None, generation: 0, cancel_requested_at: None, completion_group: request.completion_group.clone(),
-            notify: request.notify.unwrap_or_default(), client_request_id: request.client_request_id.clone(), wake: Default::default(), isolation: None, scope: None, peer: None, bot: None, access: None, role_id: None,
+            notify: request.notify.unwrap_or_default(), client_request_id: request.client_request_id.clone(), wake: Default::default(),
+            // Managed checkout allocation belongs to the transport; no placeholder worktree is claimed here.
+            isolation: None,
+            scope: request.write_scope.as_ref().map(|scope| crate::TaskScope {
+                globs: scope.globs.clone(),
+                scratch_dir: Some(crate::scope::scratch_dir_for(&caller.workspace_path, id.as_str()).to_string_lossy().into()),
+                ..scope.clone()
+            }), peer: None, bot: None, access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
         };
         self.ledger.tasks.insert(0, task.clone());
         self.ledger.runtime.launches.insert(id.clone(), launch.clone());
@@ -186,7 +201,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
     }
     pub async fn cancel(&mut self, caller: &CallContext, id: &TaskId) -> Result<StoredTask, OrchestrationError> {
         let existing = self.ledger.task(id).cloned().ok_or_else(|| OrchestrationError::new("unknown_task", id.to_string()))?;
-        if existing.parent_chat_id != caller.chat_id { return Err(OrchestrationError::new("not_your_task", "Task belongs to another chat")); }
+        if existing.parent_chat_id != caller.chat_id && !(caller.session_id.is_some() && existing.parent_session_id == caller.session_id) { return Err(OrchestrationError::new("not_your_task", "Task belongs to another chat")); }
         if existing.state == crate::TaskState::ResultAvailable { return Ok(existing); }
         if let Some(child) = existing.child_chat_id.clone() { self.host.interrupt(&child).await?; }
         let mut report = None;
@@ -195,13 +210,59 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
     }
     pub async fn read(&mut self, caller: &CallContext, id: &TaskId, offset: usize, limit: Option<usize>) -> Result<crate::results::ResultPage, OrchestrationError> {
         let task = self.ledger.task(id).ok_or_else(|| OrchestrationError::new("unknown_task", id.to_string()))?;
-        if task.parent_chat_id != caller.chat_id { return Err(OrchestrationError::new("not_your_task", "Task belongs to another chat")); }
+        if task.parent_chat_id != caller.chat_id && !(caller.session_id.is_some() && task.parent_session_id == caller.session_id) { return Err(OrchestrationError::new("not_your_task", "Task belongs to another chat")); }
         let result = task.result.as_ref().ok_or_else(|| OrchestrationError::new("task_not_finished", "No final result is available yet"))?;
         let page = crate::results::read_result(id, result, offset, limit);
         if page.returned_final_result() { self.mark_read(id).await?; }
         Ok(page)
     }
     pub fn status(&self, caller: &CallContext) -> Vec<DelegatedTaskView> { self.ledger.tasks.iter().filter(|task| task.parent_chat_id == caller.chat_id).map(StoredTask::view).collect() }
+    pub fn wait(&mut self, caller: &CallContext, turn: impl Into<String>, ids: &[TaskId], wait_ms: u64) -> Result<Vec<DelegatedTaskView>, OrchestrationError> {
+        let turn = turn.into();
+        let mut tasks = Vec::with_capacity(ids.len());
+        for id in ids { tasks.push(self.owned_task(caller, id)?.clone()); }
+        let observations = tasks.iter().map(|task| crate::wait::WaitObservation { state: task.state, generation: task.generation, revision: task.ended_at.unwrap_or(task.created_at).max(0) as u64 }).collect::<Vec<_>>();
+        crate::wait::observe_wait(&mut self.ledger.runtime.waits, crate::wait::WaitKey::new(caller, turn, ids.to_vec()), wait_ms, &observations).map_err(|error| OrchestrationError::new(error.code(), error.to_string()))?;
+        Ok(tasks.iter().map(StoredTask::view).collect())
+    }
+    /// Continue the same ordinary child, including a completed generation. No native session
+    /// id is taken from the arguments or matched loosely; the stored child chat is authoritative.
+    pub async fn thread_send(&mut self, caller: &CallContext, id: &TaskId, text: &str, now: i64) -> Result<DelegatedTaskView, OrchestrationError> {
+        let task = self.owned_task(caller, id)?.clone();
+        let Some(child) = task.child_chat_id.clone() else { return Err(OrchestrationError::new("task_not_running", format!("Task {id}'s chat is closed; its session can be resumed as an ordinary chat, but nothing is listening now"))); };
+        self.host.send(&child, text).await.map_err(|error| OrchestrationError::new("cannot_send", format!("Task {id}'s chat refused the message: {}", error.message)))?;
+        if let Some(task) = self.ledger.task_mut(id) {
+            if task.state == crate::TaskState::ResultAvailable {
+                task.generation += 1; task.state = crate::TaskState::Working; task.outcome = None; task.ended_at = None;
+                task.asking = None; task.activity = None; task.result = None; task.cancel_requested_at = None;
+                task.wake = Default::default(); task.created_at = task.created_at.max(now);
+            }
+        }
+        self.persist().await?;
+        Ok(self.owned_task(caller, id)?.view())
+    }
+    /// Read the completed response by character offsets. `before` and `limit` retain the older
+    /// transcript argument names as aliases; when offset is present it wins, with no second read.
+    pub async fn thread_read(&mut self, caller: &CallContext, id: &TaskId, offset: Option<usize>, before: Option<usize>, limit: Option<usize>) -> Result<crate::results::ResultPage, OrchestrationError> {
+        let offset = offset.unwrap_or(before.unwrap_or(0));
+        self.read(caller, id, offset, limit).await
+    }
+    pub fn resolve_task_id(&self, caller: &CallContext, prefix: &str) -> Result<TaskId, OrchestrationError> {
+        let known = self.caller_owned_tasks(caller).iter().map(|task| KnownTask { id: task.id.clone(), title: task.title.clone(), state: task.state }).collect::<Vec<_>>();
+        crate::ids::resolve_for_caller(prefix, &known).map_err(|error| OrchestrationError::new("unknown_task", error.message()))
+    }
+    pub fn owned_task(&self, caller: &CallContext, id: &TaskId) -> Result<&StoredTask, OrchestrationError> {
+        let task = self.ledger.task(id).ok_or_else(|| OrchestrationError::new("unknown_task", format!("Unknown task {id}")))?;
+        if task.parent_chat_id != caller.chat_id && !(caller.session_id.is_some() && task.parent_session_id == caller.session_id) { return Err(OrchestrationError::new("not_your_task", "Task belongs to another chat")); }
+        Ok(task)
+    }
+    pub fn task_by_child(&self, child: &ChatId) -> Option<&StoredTask> {
+        self.ledger.tasks.iter().find(|task| task.child_chat_id.as_ref() == Some(child))
+    }
+    /// Every task this caller may recover, by chat or its native session.
+    pub fn caller_owned_tasks(&self, caller: &CallContext) -> Vec<&StoredTask> {
+        self.ledger.tasks.iter().filter(|task| task.parent_chat_id == caller.chat_id || (task.parent_session_id.is_some() && task.parent_session_id == caller.session_id)).collect()
+    }
     fn queue_wake(&mut self, task: &StoredTask) {
         let key = task.completion_group.clone();
         let parent = CallContext { chat_id: task.parent_chat_id.clone(), session_id: task.parent_session_id.clone(), harness_id: task.harness_id.clone(), workspace_path: task.workspace_path.clone(), title: task.parent_title.clone(), depth: task.depth.saturating_sub(1) };
@@ -251,6 +312,8 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         for group in &mut self.ledger.runtime.groups { if let Some(member) = group.members.get_mut(id) { if !member.delivered { group.members.remove(id); break; } } }
         self.persist().await
     }
+    /// Persist one caller-visible lifecycle mutation. The pure store remains the single writer.
+    pub async fn save(&mut self) -> Result<(), OrchestrationError> { self.persist().await }
     async fn persist(&mut self) -> Result<(), OrchestrationError> {
         let snapshot = crate::store::Snapshot { schema_version: self.ledger.schema_version, revision: self.ledger.revision, tasks: &self.ledger.tasks, runtime: Some(&self.ledger.runtime) };
         self.store.save(snapshot).await.map_err(OrchestrationError::from)
@@ -294,8 +357,13 @@ impl SpawnResult { fn from_task(task: &StoredTask, deduplicated: bool) -> Self {
 pub struct DelegateRequest {
     pub brief: String,
     #[serde(default)] pub title: Option<String>,
+    #[serde(default)] pub harness: Option<HarnessId>,
     #[serde(default)] pub model: Option<String>,
+    #[serde(default)] pub thinking_level: Option<String>,
     #[serde(default)] pub role: Option<String>,
+    #[serde(default)] pub access: Option<crate::Access>,
+    #[serde(default)] pub isolation: Option<crate::Isolation>,
+    #[serde(default)] pub write_scope: Option<crate::TaskScope>,
     #[serde(default)] pub client_request_id: Option<RequestId>,
     #[serde(default)] pub completion_group: Option<String>,
     #[serde(default)] pub notify: Option<crate::Notify>,
@@ -336,6 +404,8 @@ pub struct ChildHandle {
 /// The small chat service needed by the orchestrator. The implementing adapter subscribes
 /// before it prompts, so a fake that settles inside `send` still returns one true result.
 pub trait ChatHost: Send + Sync + 'static {
+    /// The live adapter must never silently downgrade a read-only launch to write access.
+    fn supports_read_only_open(&self, harness_id: &HarnessId) -> bool { let _ = harness_id; true }
     fn spawn(&self, launch: ChildLaunch) -> HostFuture<'_, ChildHandle>;
     fn send(&self, child: &ChildChatId, prompt: &str) -> HostFuture<'_, ()>;
     fn interrupt(&self, child: &ChildChatId) -> HostFuture<'_, ()>;

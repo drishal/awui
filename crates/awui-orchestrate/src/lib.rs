@@ -13,6 +13,7 @@ pub mod results;
 pub mod roles;
 pub mod scope;
 pub mod store;
+pub mod tools;
 pub mod types;
 pub mod wait;
 pub mod wake;
