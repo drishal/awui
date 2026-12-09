@@ -1,0 +1,21 @@
+{"module":"project-icons","cases":[
+{"fn":"mergeProjectIcons","args":[{},{}],"out":{}},
+{"fn":"mergeProjectIcons","args":[{},{"one":null}],"out":{}},
+{"fn":"mergeProjectIcons","args":[{},{"missing":null}],"out":{}},
+{"fn":"mergeProjectIcons","args":[{},{"one":{"kind":"nix","pick":{"text":"🦀","hue":2}},"two":{"pick":{"glyph":"flask"}}}],"out":{"one":{"kind":"nix","pick":{"text":"🦀","hue":2}},"two":{"pick":{"glyph":"flask"}}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"nix","pick":{"text":"N","hue":1}},"two":{"kind":"braces"}},{}],"out":{"one":{"kind":"nix","pick":{"text":"N","hue":1}},"two":{"kind":"braces"}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"nix","pick":{"text":"N","hue":1}},"two":{"kind":"braces"}},{"one":null}],"out":{"two":{"kind":"braces"}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"nix","pick":{"text":"N","hue":1}},"two":{"kind":"braces"}},{"missing":null}],"out":{"one":{"kind":"nix","pick":{"text":"N","hue":1}},"two":{"kind":"braces"}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"nix","pick":{"text":"N","hue":1}},"two":{"kind":"braces"}},{"one":{"kind":"nix","pick":{"text":"🦀","hue":2}},"two":{"pick":{"glyph":"flask"}}}],"out":{"one":{"kind":"nix","pick":{"text":"🦀","hue":2}},"two":{"pick":{"glyph":"flask"}}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"home","logo":true},"日本":{"pick":{"glyph":"pi","hue":6}}},{}],"out":{"one":{"kind":"home","logo":true},"日本":{"pick":{"glyph":"pi","hue":6}}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"home","logo":true},"日本":{"pick":{"glyph":"pi","hue":6}}},{"one":null}],"out":{"日本":{"pick":{"glyph":"pi","hue":6}}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"home","logo":true},"日本":{"pick":{"glyph":"pi","hue":6}}},{"missing":null}],"out":{"one":{"kind":"home","logo":true},"日本":{"pick":{"glyph":"pi","hue":6}}}},
+{"fn":"mergeProjectIcons","args":[{"one":{"kind":"home","logo":true},"日本":{"pick":{"glyph":"pi","hue":6}}},{"one":{"kind":"nix","pick":{"text":"🦀","hue":2}},"two":{"pick":{"glyph":"flask"}}}],"out":{"one":{"kind":"nix","pick":{"text":"🦀","hue":2}},"日本":{"pick":{"glyph":"pi","hue":6}},"two":{"pick":{"glyph":"flask"}}}},
+{"fn":"legacyIconMigrations","args":[{},{}],"out":[]},
+{"fn":"legacyIconMigrations","args":[{"one":" Text "},{}],"out":[{"id":"one","text":"Text"}]},
+{"fn":"legacyIconMigrations","args":[{"one":"  "},{}],"out":[]},
+{"fn":"legacyIconMigrations","args":[{"one":"﻿\n"},{}],"out":[]},
+{"fn":"legacyIconMigrations","args":[{"one":"Old"},{"one":{"kind":"nix","pick":{"text":"Server"}}}],"out":[]},
+{"fn":"legacyIconMigrations","args":[{"one":"Old"},{"one":{"kind":"nix","pick":{}}}],"out":[]},
+{"fn":"legacyIconMigrations","args":[{"one":"Old","two":"✨"},{"two":{"kind":"braces"}}],"out":[{"id":"one","text":"Old"},{"id":"two","text":"✨"}]}
+]}
