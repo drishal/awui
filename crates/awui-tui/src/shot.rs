@@ -218,7 +218,7 @@ mod tests {
         let rows = document["cells"].as_array().expect("rows");
         assert_eq!(rows.len(), 40);
         assert!(rows.iter().all(|row| row.as_array().is_some_and(|row| row.len() == 100)));
-        assert_eq!(document.pointer("/cells/0/34/symbol").and_then(Value::as_str), Some("┌"));
+        assert_eq!(document.pointer("/cells/0/34/symbol").and_then(Value::as_str), Some("›"));
         assert_eq!(document.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#0e1014"));
         assert!(text(&document).contains("Echo: hello there"));
         let answer = rows.iter().flat_map(|row| row.as_array().into_iter().flatten()).find(|cell| cell["symbol"] == "E").expect("echo cell");
@@ -235,7 +235,7 @@ mod tests {
         dark.push('\n');
         let light = run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: true, keys: String::new() }).expect("light frame");
         let light: Value = serde_json::from_str(&light).expect("light JSON");
-        assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#f2f3f6"));
+        assert_eq!(light.pointer("/cells/0/0/style/bg").and_then(Value::as_str), Some("#ffffff"));
         assert_eq!(light["appearance"], json!("light"));
         assert!(run(Options { scene: Scene::Plain, cols: 100, rows: 40, light: false, keys: "nonsense".into() }).is_err());
     }

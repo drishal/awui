@@ -5,14 +5,13 @@ use awui_view::session_groups::{GroupOptions, ProjectSession, SessionsOverview a
 use awui_view::sidebar_nav::SidebarRow;
 use std::collections::HashSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark { Working, Asking, None }
 
 pub fn options(app: &crate::app::App) -> GroupOptions {
     let active = app.session.as_ref().and_then(|session| session.value.get("sessionId").and_then(serde_json::Value::as_str)).map(str::to_string);
     let harness = app.boot.as_ref().and_then(|boot| boot.start_harness.clone()).or_else(|| app.overview.sessions.first().map(|session| session.harness_id.clone()));
     GroupOptions { current_id: app.workspace_id.clone(), query: String::new(), harness_id: harness, now: Some(crate::app::now_ms() as f64), active_ids: active.map(|id| vec![id]), ..Default::default() }
 }
+pub fn project_open(folded: &HashSet<String>, workspace_id: &str, current: bool) -> bool { awui_view::sidebar_nav::project_open(folded, workspace_id, current) }
 
 pub fn rows(overview: &SessionsOverview, opts: &GroupOptions, folded: &HashSet<String>) -> Vec<SidebarRow> {
     let sessions = overview.sessions.iter().map(project_session).collect::<Vec<_>>();
@@ -35,12 +34,6 @@ pub fn fold(rows: &[SidebarRow], index: usize, folded: &HashSet<String>, current
     awui_view::sidebar_nav::sidebar_folded(folded, row, current_id)
 }
 
-pub fn mark(row: &SidebarRow) -> Mark {
-    let Some(session) = row.session() else { return Mark::None };
-    if session.asking == Some(true) { Mark::Asking }
-    else if awui_view::session_groups::is_busy(session.status.as_ref()) { Mark::Working }
-    else { Mark::None }
-}
 
 
 pub fn project_of(session: &ProjectSession, overview: &SessionsOverview) -> String {

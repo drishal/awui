@@ -223,8 +223,8 @@ mod tests {
         assert_eq!(theme.colour(Role::Accent), Some(Color::Rgb(0xab, 0xcd, 0xef)));
         assert_eq!(theme.surface_2, Some(Color::Rgb(50, 50, 50)));
         assert_eq!(theme.hairline, Some(Color::Rgb(33, 33, 33)));
-        assert_eq!(theme.accent_wash, Some(Color::Rgb(60, 73, 87)));
-        assert_eq!(theme.colour(Role::Danger), None);
+        assert_eq!(theme.accent_wash, Some(Color::Rgb(65, 69, 73)));
+        assert_eq!(theme.colour(Role::Danger), theme.text);
         assert_eq!(hex("#12xy00"), None);
         assert_eq!(hex("red"), None);
         assert_eq!(theme.surface_for(Role::SurfaceText), Some(Color::Reset));

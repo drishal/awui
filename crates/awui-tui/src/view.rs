@@ -4,15 +4,14 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 use crate::app::App;
 use crate::config::status;
-use crate::input::Focus;
-use awui_view::sidebar_nav::SidebarRow;
 use crate::text::{Cell, bold, clip, span, style, width as text_width};
 use crate::theme::{Role, Theme};
 use crate::transcript::request_rows;
 
+pub use crate::sidebar::{lines as session_lines, mouse_row, row_before};
 #[derive(Clone, Copy)]
 pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub composer: Rect }
 
@@ -20,34 +19,13 @@ pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub composer: Rect }
 pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, false) }
 
 pub fn areas_for(width: u16, height: u16, show_sidebar: bool, show_tabs: bool) -> Areas {
-    let sidebar_width = if show_sidebar { if width >= 80 { width.clamp(25, 34) } else { width.min(20) } } else { 0 };
+    let sidebar_width = if show_sidebar && width >= 100 { width.clamp(28, 32) } else if show_sidebar { width.min(28) } else { 0 };
     let columns = Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(1)]).split(Rect::new(0, 0, width, height));
     let chat_height = height.saturating_sub(if show_tabs { 9 } else { 8 });
     let composer_height = height.saturating_sub(chat_height + 1).clamp(3, 7);
     let rows = Layout::vertical([Constraint::Min(2), Constraint::Length(composer_height), Constraint::Length(1)]);
     let chat_rows = rows.split(columns[1]);
     Areas { sidebar: columns[0], chat: chat_rows[0], composer: chat_rows[1] }
-}
-
-pub enum SessionLine { New, Row(usize) }
-
-/// One shared row per terminal line. Mouse targets use this same list.
-pub fn session_lines(app: &App) -> Vec<SessionLine> {
-    [SessionLine::New].into_iter().chain((0..app.rows.len()).map(SessionLine::Row)).collect()
-}
-
-pub fn row_before(lines: &[SessionLine], selected: usize) -> usize {
-    lines.iter().take_while(|line| !matches!(line, SessionLine::Row(index) if *index == selected)).count()
-}
-
-pub fn mouse_row(app: &App, scroll: u16, row: u16) -> Option<usize> {
-    let mut target = scroll as usize + row as usize;
-    for line in session_lines(app) {
-        let height = 1;
-        if target < height { if let SessionLine::Row(index) = line { return Some(index); } else { return None; } }
-        target -= height;
-    }
-    None
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -62,10 +40,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     if let Some(background) = app.theme.background { frame.render_widget(Block::default().style(Style::default().bg(background)), frame.area()); }
-    if app.sidebar_visible { sidebar(frame, app, areas.sidebar); }
+    if app.sidebar_visible { crate::sidebar::draw(frame, app, areas.sidebar, crate::app::now_ms()); }
     let body = pane("Chat", &app.theme, false);
     let inner = body.inner(areas.chat);
-    app.viewport = (inner.width.saturating_sub(2) as usize, inner.height, sidebar_inner_height(areas.sidebar));
+    app.viewport = (inner.width.saturating_sub(2) as usize, inner.height, areas.sidebar.height.saturating_sub(8));
     app.ensure_process_visible();
     frame.render_widget(body, areas.chat);
     let lines = app.transcript(inner.width.saturating_sub(2) as usize);
@@ -102,47 +80,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let note = if app.notice.is_empty() { status(app.session.as_ref()) } else { app.notice.clone() };
     frame.render_widget(Paragraph::new(Line::from(Span::styled(clip(&note, areas.chat.width.saturating_sub(2) as usize), style(&app.theme, Role::Muted, false)))), Rect::new(areas.sidebar.width + 1, frame.area().height.saturating_sub(1), areas.chat.width.saturating_sub(2), 1));
 }
-/// The sidebar has only a right border, not the full `Block::bordered` default.
-fn sidebar_inner_height(area: Rect) -> u16 { area.height }
 
-
-fn sidebar(frame: &mut Frame, app: &App, area: Rect) {
-    let block = Block::default().title("awui · Sessions").borders(Borders::RIGHT).border_style(style(&app.theme, Role::Muted, false));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let mut lines = Vec::new();
-    for item in session_lines(app) {
-        match item {
-            SessionLine::New => lines.push(Line::from(Span::styled(" n  New chat", style(&app.theme, Role::Accent, app.focus == Focus::Sessions)))),
-            SessionLine::Row(index) => {
-                let Some(row) = app.rows.get(index) else { continue };
-                let selected = index == app.selected;
-                let marker = if selected { if app.focus == Focus::Sessions { "› " } else { "• " } } else { "  " };
-                let (label, indent, role) = match row {
-                    SidebarRow::Section { label, .. } => {
-                        let key = awui_view::sidebar_nav::sidebar_key(Some(row), index, &app.rows).unwrap_or_default();
-                        let closed = app.sidebar_folds.contains(&format!("shut:{key}")) && !app.sidebar_folds.contains(&format!("open:{key}"));
-                        (format!("{marker}{} {label}", if closed { "▸" } else { "▾" }), 0usize, crate::theme::Role::Muted)
-                    }
-                    SidebarRow::Project { workspace, current, .. } => {
-                        let open = awui_view::sidebar_nav::project_open(&app.sidebar_folds, &workspace.id, *current);
-                        (format!("{marker}{} {}", if open { "▾" } else { "▸" }, workspace.name), 0usize, crate::theme::Role::Muted)
-                    }
-                    SidebarRow::Session { s, child, project, .. } => {
-                        let state = crate::sidebar::state(row, crate::app::now_ms());
-                        let project = project.clone().unwrap_or_else(|| crate::sidebar_nav::project_of(s, &app.overview));
-                        (format!("{marker}{}{} · {project} · {state}", s.title, if child == &Some(true) { "  ↳ " } else { "" }), 1usize, crate::theme::Role::Text)
-                    }
-                };
-                let label = format!("{}{}", "  ".repeat(indent), label);
-                let mut title_line = line(&app.theme, &[span(&clip(&label, inner.width.saturating_sub(1) as usize), if selected { Role::Accent } else { role })]);
-                if app.focus == Focus::Sessions && selected { title_line = title_line.style(Style::default().add_modifier(ratatui::style::Modifier::BOLD)); }
-                lines.push(title_line);
-            }
-        }
-    }
-    frame.render_widget(Paragraph::new(lines).scroll((app.sidebar_scroll, 0)).block(Block::default().padding(Padding::left(1))), inner);
-}
 
 fn request(frame: &mut Frame, app: &App, areas: Areas) {
     let Some(request) = app.folded.as_ref().and_then(|folded| folded.requests.first()) else { return };
@@ -307,7 +245,7 @@ mod tests {
 
     #[test]
     fn fenced_code_uses_the_server_surface_not_an_invented_colour() {
-        let theme = Theme::from_server(Some(&awui_client::ServerTheme { vars: [("--surface".into(), "#010203".into()), ("--link".into(), "#abcdef".into())].into(), ..Default::default() }));
+        let theme = Theme::from_server_at(Some(&awui_client::ServerTheme { vars: [("--surface".into(), "#010203".into()), ("--link".into(), "#abcdef".into())].into(), ..Default::default() }), crate::theme::Depth::Truecolor);
         let rows = line(&theme, &[crate::text::code("let x = 1;", Role::CodeKeyword)]);
         assert_eq!(rows.spans[0].style.bg, Some(ratatui::style::Color::Rgb(1, 2, 3)));
         assert_eq!(theme.colour(Role::Link), Some(ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)));
