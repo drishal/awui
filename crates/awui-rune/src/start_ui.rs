@@ -139,14 +139,14 @@ fn start_text_style(width: f32, base: f32, weight: f32) -> TextStyle {
     TextStyle::new(base * start_font(width), weight).lh((base * 1.34 * start_font(width)).round())
 }
 
-fn start_choice(s: &State, key: &str, label: String, menu: &str, ink: Color) -> El {
+fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) -> El {
     let open = s.start.menu.as_deref() == Some(menu);
     let menu_owned = menu.to_string();
     pill(format!("start-{key}"), &label, &label, true, open, &s.theme).max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 }).on_press(move |s: &mut State| {
 
         s.start.menu = if s.start.menu.as_deref() == Some(menu_owned.as_str()) { None } else { Some(menu_owned.clone()) };
         s.close_pops();
-    }).child(if ink == s.theme.text { el() } else { el().absolute(5.0, 5.0).size(4.0, 4.0).radius(2.0).fill(ink) })
+    })
 }
 
 /// A menu of the real server-provided options; no extra harness, level or permission is invented offline.
