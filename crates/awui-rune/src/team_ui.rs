@@ -345,7 +345,7 @@ fn room_row(s: &State, room: &RoomSummary) -> El {
     let ink = match room.status.as_str() { "running" | "queued" => t.accent, "waiting" => t.warn, _ => t.muted };
     let selected = s.team.active_room.as_deref() == Some(&room.id);
     let detail = format!("{} · {} bot{}", room.lead_name.as_deref().map(|name| format!("Lead: {name}")).unwrap_or_else(|| "No lead".into()), room.member_count, if room.member_count == 1.0 { "" } else { "s" });
-    let mut line = col().key(format!("room-{}", room.id)).w_full().px(8.0).py(4.0).gap(2.0).radius(8.0).role("button").label(format!("Open room {}", room.name)).focusable(true).focus_fill(t.active()).no_focus_ring().hover(t.hover())
+    let mut line = col().key(format!("room-{}", room.id)).w_full().px(8.0).pt(4.0).pb(7.0).gap(2.0).radius(8.0).role("button").label(format!("Open room {}", room.name)).focusable(true).focus_fill(t.active()).no_focus_ring().hover(t.hover())
         .on_press({ let id = room.id.clone(); move |s: &mut State| crate::room_ui::open(s, &id) });
     if selected { line = line.fill(t.accent.alpha(0.12)); }
     let mut head = row().w_full().min_h(28.0).gap(8.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(ink)).child(text(room.name.clone()).font(theme::row_title()).color(if room.archived { t.muted } else { t.text }).truncate().grow(1.0).min_w(0.0));
