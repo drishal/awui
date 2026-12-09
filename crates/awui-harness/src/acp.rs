@@ -234,11 +234,15 @@ impl Adapter for AcpAdapter {
     fn replays_on_open(&self) -> bool {
         true
     }
-    fn open(&self, resume: Option<&str>, cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let env=options.tool_env.unwrap_or_default();
+        let mut env_native=crate::launch::child_env(&self.env);
+        env_native.extend(env);
+        let configured=crate::tool_launch::Tools::from_env(&env_native);
         let cwd_owned = cwd.to_string_lossy().to_string();
         let resume_owned = resume.map(str::to_string);
-        match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &crate::launch::child_env(&self.env)) {
+        match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &env_native) {
             Ok((client, mut updates)) => {
                 let chat = AcpChat {
                     client: Arc::clone(&client),
@@ -268,12 +272,10 @@ impl Adapter for AcpAdapter {
                     }
                     // A named session is loaded, and the agent replays its own conversation
                     // before it answers; a new chat starts one.
+                    let mcp_servers=crate::tool_launch::acp_servers(configured.as_ref(),&crate::tool_launch::awui_program());
                     let (method, params) = match resume_owned.as_deref() {
-                        Some(id) => (
-                            "session/load",
-                            serde_json::json!({ "sessionId": id, "cwd": cwd_owned, "mcpServers": [] }),
-                        ),
-                        None => ("session/new", serde_json::json!({ "cwd": cwd_owned, "mcpServers": [] })),
+                        Some(id) => ("session/load", serde_json::json!({ "sessionId": id, "cwd": cwd_owned, "mcpServers": mcp_servers })),
+                        None => ("session/new", serde_json::json!({ "cwd": cwd_owned, "mcpServers": mcp_servers })),
                     };
                     match client_for_task.call(method, params).await {
                         Ok(result) => {

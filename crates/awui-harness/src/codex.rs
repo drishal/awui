@@ -159,10 +159,16 @@ impl Adapter for CodexAdapter {
     fn recent_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> {
         Vec::new()
     }
-    fn open(&self, _resume: Option<&str>, cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, _resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+        let tool_env=options.tool_env.unwrap_or_default();
+        let configured=crate::tool_launch::Tools::from_env(&tool_env);
+        let mut args=self.args.clone();
+        args.extend(crate::tool_launch::codex_args(configured.as_ref(), &crate::tool_launch::awui_program()));
+        let mut env=crate::launch::child_env(&self.env.0);
+        env.extend(tool_env);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cwd_owned = cwd.to_string_lossy().to_string();
-        match RpcClient::spawn_with_env(&self.program, &self.args, cwd, &crate::launch::child_env(&self.env.0)) {
+        match RpcClient::spawn_with_env(&self.program, &args, cwd, &env) {
             Ok((client, mut incoming)) => {
                 let chat = CodexChat {
                     client: Arc::clone(&client),

@@ -149,9 +149,14 @@ impl Adapter for ClaudeAdapter {
         &self,
         resume: Option<&str>,
         cwd: &std::path::Path,
-        _options: crate::types::OpenChat,
+        options: crate::types::OpenChat,
     ) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let credentials=options.tool_env.clone().unwrap_or_default();
+        let configured = crate::tool_launch::Tools::from_env(&credentials);
+        let mut env=crate::launch::child_env(&self.env.0);
+        for (key,value) in credentials.iter().cloned() {
+            if matches!(key.as_str(),"AWUI_RENDER_TOKEN"|"AWUI_RENDER_URL"|"AWUI_ORCH_TOKEN"|"AWUI_ORCH_URL"|"AWUI_ORCH_TOOLS_FILE") {env.push((key,value));}
+        }
         // A resumed session keeps the CLI's own id; a new one is named here so the chat has an
         // id before the first frame, exactly as the reference does with `--session-id`.
         let session = resume.map(str::to_string).unwrap_or_else(crate::chats::uuid_v4);
@@ -161,13 +166,14 @@ impl Adapter for ClaudeAdapter {
         } else {
             argv.extend(args(&session, "default"));
         }
-        let mut env = crate::launch::child_env(&self.env.0);
+        argv.extend(crate::tool_launch::claude_args(configured.as_ref(), &crate::tool_launch::awui_program()));
         // A parent Claude session's markers are not this child's identity. Own variables still win.
         env.retain(|(name, _)| !matches!(name.as_str(), "CLAUDECODE" | "CLAUDE_CODE_ENTRYPOINT"));
         env.push(("CLAUDE_CODE_ENTRYPOINT".to_string(), "awui".to_string()));
         if !env.iter().any(|(name, value)| name == "ENABLE_TOOL_SEARCH" && !value.trim().is_empty()) {
             env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
         }
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         match ClaudeChild::spawn_with_env(&self.program, &argv, cwd, &env) {
             Ok(child) => {
                 let (io, lines) = child.split();

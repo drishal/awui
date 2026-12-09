@@ -29,6 +29,7 @@ pub mod jsonrpc;
 pub mod todos;
 pub mod tool_diff;
 pub mod tool_kind;
+pub mod tool_launch;
 pub mod types;
 pub mod claude;
 pub mod codex;

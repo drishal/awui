@@ -1,0 +1,64 @@
+//! Native registration shapes for awui's per-chat tools. These functions only
+//! declare configuration; they never spawn or grant anything beyond the per-chat token.
+//! An absent tool pair stays inert. An inherited AWUI_* pair must never override it.
+
+use serde_json::{Value,json};
+
+/// The binary that implements `awui mcp`. A test does not need to start one from PATH.
+pub fn awui_program() -> String {
+    std::env::current_exe().map_or_else(|_|"awui".into(),|path|path.to_string_lossy().into_owned())
+}
+
+fn env_pair(env:&[(String,String)], name:&str) -> Option<String> {
+    env.iter().find(|(key,_)|key==name).map(|(_,value)|value.clone()).filter(|value|!value.is_empty())
+}
+
+pub struct Tools {
+    pub token:String,pub url:String,pub catalogue:Option<std::path::PathBuf>,
+}
+impl Tools {
+    pub fn from_env(env:&[(String,String)]) -> Option<Self> {
+        let token=env_pair(env,"AWUI_ORCH_TOKEN")?;
+        let url=env_pair(env,"AWUI_ORCH_URL")?;
+        let catalogue=env_pair(env,"AWUI_ORCH_TOOLS_FILE").map(std::path::PathBuf::from);
+        Some(Self {token,url,catalogue})
+    }
+}
+
+pub fn codex_args(tools:Option<&Tools>, program:&str) -> Vec<String> {
+    let Some(tools)=tools else{return Vec::new()};
+    vec![
+        "-c".into(),format!("mcp_servers.awui-orchestrate.command={}",json_literal(program)),
+        "-c".into(),"mcp_servers.awui-orchestrate.args=[\"mcp\"]".into(),
+        "-c".into(),format!("mcp_servers.awui-orchestrate.env.AWUI_ORCH_TOKEN={}",json_literal(&tools.token)),
+        "-c".into(),format!("mcp_servers.awui-orchestrate.env.AWUI_ORCH_URL={}",json_literal(&tools.url)),
+    ]
+}
+
+pub fn claude_args(tools:Option<&Tools>, program:&str) -> Vec<String> {
+    let Some(tools)=tools else{return Vec::new()};
+    let config=json!({"mcpServers":{"awui-orchestrate":{"type":"stdio","command":program,"args":["mcp"],"env":{"AWUI_ORCH_TOKEN":tools.token,"AWUI_ORCH_URL":tools.url}}}});
+    let names=awui_orchestrate::tools::orchestration_mcp_tool_names().join(",");
+    vec!["--mcp-config".into(),config.to_string(),"--allowedTools".into(),names]
+}
+
+pub fn acp_servers(tools:Option<&Tools>, program:&str) -> Vec<Value> {
+    let Some(tools)=tools else{return Vec::new()};
+    vec![json!({"name":"awui-orchestrate","command":program,"args":["mcp"],"env":{"AWUI_ORCH_TOKEN":tools.token,"AWUI_ORCH_URL":tools.url}})]
+}
+
+fn json_literal(text:&str)->String{serde_json::to_string(text).unwrap_or_default()}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]fn empty_options_do_not_change_the_harness(){assert!(!has_orchestrator(&crate::types::OpenChat::default()));assert!(codex_args(None,"awui").is_empty());assert!(claude_args(None,"awui").is_empty());assert!(acp_servers(None,"awui").is_empty());}
+    #[test]fn native_programs_use_own_executable_and_their_own_tokens(){
+        let tools=Tools {token:"not on argv",url:"http://localhost:4800/api/orchestration",catalogue:None};
+        let argv=codex_args(Some(&tools),"awui");
+        assert!(argv.join(" ").contains("awui"));
+        assert!(argv.join(" ").contains("[\"mcp\"]"));
+        assert!(claude_args(Some(&tools),"awui").join(" ").contains("mcp__awui-orchestrate__delegate_task"));
+        assert_eq!(acp_servers(Some(&tools),"awui")[0]["env"]["AWUI_ORCH_TOKEN"],tools.token);
+    }
+}
