@@ -1,0 +1,7 @@
+[
+  {"t": 0.3, "focus_key": "composer-input", "wait_s": 10.0},
+  {"t": 0.4, "type": "type", "text": "showcase slow", "every": 0.03},
+  {"t": 1.6, "type": "paste", "paste": {"png": "/tmp/p2d-red.png"}},
+  {"t": 1.9, "type": "key", "name": "Enter"},
+  {"t": 5.0}
+]

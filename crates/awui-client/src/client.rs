@@ -552,6 +552,12 @@ impl Client {
     /// The receipt keys come from the create body and the message route/body, so uncertain retries reuse
     /// them against this one client rather than making a second chat on a double press.
     pub fn create_chat_with_message(&self, workspace_path: &str, choices: &Value, text: &str) -> Result<ChatSnapshot, StartChatError> {
+        let init = api::endpoints::SendBody { text, mode: "normal", images: &[], attachments: &[], compact_first: false };
+        self.create_chat_with_body(workspace_path, choices, &init)
+    }
+
+    /// Same first-send, honouring images and parked pastes the composer prepared.
+    pub fn create_chat_with_body(&self, workspace_path: &str, choices: &Value, first: &api::endpoints::SendBody<'_>) -> Result<ChatSnapshot, StartChatError> {
         let workspace = self.open_workspace(workspace_path)?;
         let mut body = choices.as_object().cloned().unwrap_or_default();
         body.insert("workspaceId".to_string(), Value::String(workspace.id));
@@ -564,7 +570,7 @@ impl Client {
             // The harness's own mode remains in force if it declines an offered pre-chat override.
             let _ = self.patch_config(&chat.chat_id, &serde_json::json!({"permissionMode": mode}));
         }
-        self.send_message_receipt(&chat.chat_id, text).map_err(|error| StartChatError { chat: Some(chat.clone()), error })?;
+        self.send_message_body_receipt(&chat.chat_id, first).map_err(|error| StartChatError { chat: Some(chat.clone()), error })?;
         Ok(chat)
     }
     /// Accept a normal message with the same receipt for a lost-answer retry, never a repeated prompt.
@@ -572,6 +578,17 @@ impl Client {
         let body = serde_json::json!({"text": text});
         let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/messages"), &body)?;
         self.send_message_with_key(chat_id, text, Some(&key))
+    }
+    /// Start prompt with images and pastes, same keying so retry never duplicates. The start screen's
+    /// first send carries the draft the user pasted or picked.
+    pub fn send_message_body_receipt(&self, chat_id: &str, body: &api::endpoints::SendBody<'_>) -> Result<(), ClientError> {
+        let value = serde_json::json!({
+            "text": body.text,
+            "images": body.images,
+            "attachments": body.attachments,
+        });
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/messages"), &value)?;
+        self.send_message_body(chat_id, body, Some(&key))
     }
     /// Open a project under the server's own roots; this starts no harness.
     pub fn open_workspace(&self, path: &str) -> Result<Workspace, ClientError> {

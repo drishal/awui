@@ -248,7 +248,16 @@ fn folder_chip(s: &State) -> El {
 /// The first prompt box and its configuration. A 20 px radius echoes the browser's composer face.
 fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
-    let input = rune_kit::TextInput::new(&s.draft).label("Message").plain().width(None).placeholder(format!("Ask {} to…", s.start_harness_name())).on_edit(|s: &mut State| &mut s.draft).on_submit(|s: &mut State, _tx| s.submit_start()).build(&s.kit).key("composer-input");
+    let input = rune_kit::TextInput::new(&s.draft)
+        .label("Message")
+        .plain()
+        .width(None)
+        .placeholder(format!("Ask {} to…", s.start_harness_name()))
+        .on_edit(|s: &mut State| &mut s.draft)
+        .on_submit(|s: &mut State, _tx| s.submit_start())
+        .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _tx| crate::composer_images::handle_start_paste(s, content))
+        .build(&s.kit)
+        .key("composer-input");
     let mut blocked = start_send_blocked(&setup(s));
     if s.start.busy { blocked = Some("Starting the chat…".into()); }
     let mut send = el().key("composer-send").role("button").label(if s.start.busy { "Starting chat" } else { "Send" }).focusable(true).size(40.0, 40.0).radius(20.0).center().motion(theme::PRESS).press_scale(0.94).opacity(if blocked.is_some() { 0.45 } else { 1.0 }).on_press(|s: &mut State| { if !s.start.busy { s.submit_start(); } }).child(if s.start.busy { icon("sending", icons::RAYS, 16.0, t.accent_fg).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg) });
@@ -271,7 +280,11 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     }
     if s.start_project_scoped() { controls = controls.child(folder_chip(s)); }
     let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(8.0).px(16.0).pt(14.0).pb(10.0).radius(20.0).fill(t.dock()).border(1.0, if s.draft.focused { t.accent.alpha(0.32) } else { t.hairline() }).shadow(10.0, 30.0, t.bg.alpha(0.50)).child(input).child(row().w_full().min_h(40.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)).child(menus(s, layer));
+    if let Some(chips) = crate::composer_images::composer_chips(s) {
+        card = card.child(chips);
+    }
     if let Some(error) = &s.start.error { card = card.child(text(error.clone()).font(theme::label()).color(t.danger).wrap()); }
+    if let Some(error) = crate::composer_images::error_line(s) { card = card.child(error); }
     card
 }
 
@@ -483,7 +496,11 @@ impl State {
                 if self.session.is_some() { return false; }
                 self.opening = None;
                 match result {
-                    Ok(chat) => self.open_started_chat(&base, &chat, None),
+                    Ok(chat) => {
+                        // The first send went through: drop the staged images so they don't re-attach on retry.
+                        crate::composer_send::clear_after_send(&mut self.composer);
+                        self.open_started_chat(&base, &chat, None);
+                    }
                     Err((Some(snapshot), error)) => {
                         let draft = self.start.pending.clone().unwrap_or_default();
                         self.open_started_chat(&base, &snapshot.chat_id, Some((draft, error)));
@@ -574,10 +591,14 @@ impl State {
         self.start.error = None;
         self.start.menu = None;
         self.folders.open = false;
+        // Prepared images and parked pastes travel with the first prompt exactly as a chat's send carries them.
+        let prepared_images = crate::composer_send::outgoing(&self.composer.images);
+        let attachment_ids = crate::composer_send::attachments_of(&self.composer.pastes);
         let (tx, rx) = std::sync::mpsc::channel();
         self.start_rx = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(StartReply::Created { base, result: client.create_chat_with_message(&workspace.path, &choices, &draft).map(|chat| chat.chat_id).map_err(|error| (error.chat, error.error.to_string())) });
+            let send_body = crate::composer_send::body_for(&draft, crate::composer_send::SendMode::Normal, &prepared_images, &attachment_ids, false);
+            let _ = tx.send(StartReply::Created { base, result: client.create_chat_with_body(&workspace.path, &choices, &send_body).map(|chat| chat.chat_id).map_err(|error| (error.chat, error.error.to_string())) });
         });
     }
     pub(crate) fn choose_workspace(&mut self, workspace: awui_client::Workspace) {

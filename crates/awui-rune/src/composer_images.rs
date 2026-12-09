@@ -18,6 +18,35 @@ use crate::State;
 /// Process a clipboard paste against the composer: an image lands as an attachment, a blob past
 /// PASTE_FILE_OFFER asks whether to inline or park as a file (web: `onPaste`). Returns true when
 /// the paste was consumed and the editor should not insert the text itself.
+/// Start-screen paste: only image attachments and long-paste inline chips (StartScreen.tsx:113-241) —
+/// there is no chat id yet to park a paste file against, so a big blob always lands in the draft,
+/// tracked as a chip range so an edit through it drops the chip (paste-ranges.ts).
+pub fn handle_start_paste(s: &mut State, content: &rune::ClipboardContent) -> bool {
+    if content.text().is_empty()
+        && let Some(image) = content.image() {
+        let (w, h) = image.size();
+        add_image_from_bytes(s, "image/png", image.png(), Some(w as f64), Some(h as f64));
+        return true;
+    }
+    let blob = content.text();
+    if awui_view::paste_ranges::is_long_paste(blob) {
+        let start_utf16 = awui_view::strings::utf16_len(&s.draft.text) as i64;
+        let next = format!("{}{}", s.draft.text, blob);
+        let focused = s.draft.focused;
+        let mut draft = TextEdit::new(&next);
+        draft.focused = focused;
+        draft.set_caret(next.len());
+        s.draft = draft;
+        let id = s.composer.ids.take() as i64;
+        s.composer.paste_ranges = awui_view::paste_ranges::add_range(
+            &s.composer.paste_ranges,
+            awui_view::paste_ranges::PasteRange { id, start: start_utf16, length: awui_view::strings::utf16_len(blob) as i64 },
+        );
+        return true;
+    }
+    false
+}
+
 pub fn handle_paste(s: &mut State, content: &rune::ClipboardContent) -> bool {
     // Spreadsheets copy a rendering beside their text; then the text wins. An image with no text
     // beside it (a screenshot) is the only clipboard case we take as an image.

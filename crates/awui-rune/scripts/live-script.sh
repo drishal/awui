@@ -19,6 +19,9 @@ SCRIPT="${HERE}/${SCENARIO}.json"
 STATE_DIR="$(mktemp -d /tmp/awui-p2d-state.XXXXXX)"
 SERVE_PID=""
 RUNE_PID=""
+# Make the script-local PNGs reachable by the absolute paths the .json scenarios reference.
+cp -f "$HERE/composer-red.png" /tmp/p2d-red.png 2>/dev/null || true
+cp -f "$HERE/composer-paste-big.txt" /tmp/p2d-paste-big.txt 2>/dev/null || true
 
 cleanup() {
   [ -n "$RUNE_PID" ] && kill "$RUNE_PID" 2>/dev/null || true
