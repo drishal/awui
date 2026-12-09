@@ -2,15 +2,31 @@
 //! module only chooses labels, widths, glyphs and the process ids a key can toggle.
 use std::collections::HashSet;
 use awui_view::model::{FileChange, Kind, Plan, Request, RequestKind, Step, ToolCall, Turn};
-use crate::text::{Cell, bold, markdown, span, wrap, wrap_indented};
+use crate::text::{Cell, bold, span, wrap};
 use crate::theme::Role;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Visible {
     pub cells: Vec<Cell>,
     pub process: Option<String>,
+    pub turn_index: Option<usize>,
+}
+impl Visible {
+    fn new(cells: Vec<Cell>, process: Option<String>) -> Self { Self { cells, process, turn_index: None } }
+    pub fn plain(cells: Cell) -> Self { Self { cells: vec![cells], process: None, turn_index: None } }
 }
 
+
+/// The app supplies every turn in order. Each visible row remembers the turn
+/// that owns it, so the minimap remains exact across wrapped and expanded rows.
+pub fn flat(turns: &[Turn], open: &HashSet<String>, width: usize, selected: Option<&str>) -> Vec<Visible> {
+    let mut out = Vec::new();
+    for (index, source) in turns.iter().enumerate() {
+        if index > 0 { out.push(Visible::new(Vec::new(), None)); }
+        out.extend(turn(source, open, width, selected).rows.into_iter().map(|row| Visible { turn_index: Some(index), ..row }));
+    }
+    out
+}
 #[derive(Clone, Debug, Default)]
 pub struct Layout { pub rows: Vec<Visible> }
 
@@ -18,7 +34,7 @@ pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_proces
     let mut rows = Vec::new();
     push(&mut rows, &[bold("❯ ", Role::Accent), span(&source.prompt, Role::Text)], width);
     if !source.time.is_empty() { push(&mut rows, &[span(&format!("  {}", source.time), Role::Muted)], width); }
-    rows.push(Visible { cells: Vec::new(), process: None });
+    rows.push(Visible::new(Vec::new(), None));
     if let Some(process) = &source.process {
         let count = process.tool_count();
         let count_label = if count == 1 { "1 tool".to_string() } else { format!("{count} tools") };
@@ -40,7 +56,7 @@ pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_proces
                     Step::Thought { id, text, secs } => {
                         let expanded = open.contains(id);
                         push_process(&mut rows, vec![span(if expanded { "  ▾ " } else { "  ▸ " }, Role::Muted), selected(id, &format!("Thought for {secs:.1}s"))], width, id);
-                        if expanded { for cell in wrap(&markdown(text, Role::Muted), width.saturating_sub(2)) { rows.push(Visible { cells: indent(cell), process: None }); } }
+                        if expanded { for cell in crate::markdown::rows(text, width.saturating_sub(2), Role::Muted) { rows.push(Visible::new(indent(cell), None)); } }
                     }
                     Step::Waiting { text, .. } => push(&mut rows, &[span(&format!("  ◆ {text}"), Role::Warn)], width),
                     Step::Settled { text, approved, .. } => push(&mut rows, &[span(&format!("  {} {text}", if *approved { "✓" } else { "·" }), if *approved { Role::Ok } else { Role::Muted })], width),
@@ -50,7 +66,7 @@ pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_proces
     }
     if let Some(plan) = &source.plan { plan_rows(&mut rows, plan, width); }
     if !source.answer.is_empty() {
-        rows.push(Visible { cells: Vec::new(), process: None });
+        rows.push(Visible::new(Vec::new(), None));
         answer_rows(&mut rows, &source.answer, width);
     }
     if !source.files.is_empty() { file_rows(&mut rows, &source.files, width); }
@@ -58,19 +74,12 @@ pub fn turn(source: &Turn, open: &HashSet<String>, width: usize, selected_proces
 }
 
 fn answer_rows(rows: &mut Vec<Visible>, answer: &str, width: usize) {
-    for text in answer.split('\n') {
-        let trimmed = text.trim_start();
-        let spaces = text.len().saturating_sub(trimmed.len());
-        let marker = trimmed.starts_with(['-', '*', '•']) && trimmed.chars().nth(1).is_some_and(|ch| ch.is_whitespace());
-        let content = if marker { &trimmed[trimmed.chars().next().map_or(1, char::len_utf8) + 1..] } else { trimmed };
-        let mut cells = if marker { vec![bold(&trimmed[..trimmed.chars().next().map_or(1, char::len_utf8) + 1], Role::Text)] } else { Vec::new() };
-        if spaces > 0 { cells.push(span(&" ".repeat(spaces), Role::Text)); }
-        cells.extend(markdown(content.trim_start(), Role::Text));
-        let indent = spaces + 2;
-        for cells in wrap_indented(&cells, width, indent) {
-            rows.push(Visible { cells, process: None });
-        }
-    }
+    // The answer starts with ● without taking two cells out of a full last row.
+    rows.extend(crate::markdown::rows(answer, width.saturating_sub(2), Role::Text).into_iter().enumerate().map(|(at, mut cells)| {
+        if at == 0 { cells.insert(0, bold("● ", Role::Accent)); }
+        else if !cells.is_empty() { cells.insert(0, span("  ", Role::Muted)); }
+        Visible::new(cells, None)
+    }));
 }
 fn call_rows(rows: &mut Vec<Visible>, call: &ToolCall, open: &HashSet<String>, width: usize, selected: Option<&str>) {
     let role = |role: Role| if selected == Some(&call.id) { Role::Accent } else { role };
@@ -83,19 +92,19 @@ fn call_rows(rows: &mut Vec<Visible>, call: &ToolCall, open: &HashSet<String>, w
     if call.has_body() { cells.push(span(if open.contains(&call.id) { " ▾" } else { " ▸" }, role(Role::Muted))); }
     push_process(rows, cells, width, &call.id);
     if !open.contains(&call.id) { return; }
-    for diff in &call.diff { push(rows, &[span(&format!("    {}", diff.text), Role::Muted)], width); }
+    for cells in crate::diff_words::rows(&call.diff, width) { rows.push(Visible::new(cells, None)); }
     if !call.output.is_empty() { push(rows, &[span(&call.output, Role::Muted)], width); }
     if !call.error.is_empty() { push(rows, &[span(&call.error, Role::Danger)], width); }
 }
 
 fn plan_rows(rows: &mut Vec<Visible>, plan: &Plan, width: usize) {
-    rows.push(Visible { cells: Vec::new(), process: None });
+    rows.push(Visible::new(Vec::new(), None));
     push(rows, &[bold(&format!("≡ {}", plan.title), Role::Accent)], width);
     for item in &plan.items { push(rows, &[span(item, Role::Text)], width); }
 }
 
 fn file_rows(rows: &mut Vec<Visible>, files: &[FileChange], width: usize) {
-    rows.push(Visible { cells: Vec::new(), process: None });
+    rows.push(Visible::new(Vec::new(), None));
     push(rows, &[bold(&format!("Changed {} {}", files.len(), if files.len() == 1 { "file" } else { "files" }), Role::Muted)], width);
     for file in files {
         let path = format!("{}{}", file.dir, file.name);
@@ -130,8 +139,8 @@ fn kind_role(kind: Kind) -> Role {
 }
 
 fn indent(cells: Vec<Cell>) -> Vec<Cell> { let mut cells = cells; cells.insert(0, span("  ", Role::Muted)); cells }
-fn push(rows: &mut Vec<Visible>, cells: &[Cell], width: usize) { rows.extend(wrap(cells, width).into_iter().map(|cells| Visible { cells, process: None })); }
-fn push_process(rows: &mut Vec<Visible>, cells: Vec<Cell>, width: usize, id: &str) { rows.extend(wrap(&cells, width).into_iter().map(|cells| Visible { cells, process: Some(id.into()) })); }
+fn push(rows: &mut Vec<Visible>, cells: &[Cell], width: usize) { rows.extend(wrap(cells, width).into_iter().map(|cells| Visible::new(cells, None))); }
+fn push_process(rows: &mut Vec<Visible>, cells: Vec<Cell>, width: usize, id: &str) { rows.extend(wrap(&cells, width).into_iter().map(|cells| Visible::new(cells, Some(id.into())))); }
 
 #[cfg(test)]
 mod tests {
@@ -159,6 +168,15 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_marker_does_not_clip_a_wide_markdown_document() {
+        let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false };
+        let text = visible(&turn(&source, &HashSet::new(), 32, None).rows);
+        assert!(text.contains("● Heading"), "{text}");
+        assert!(text.lines().all(|line| crate::text::width(line) <= 32), "{text}");
+        assert!(text.contains("docs (https://example.test)"), "{text}");
+    }
+
+    #[test]
     fn process_rows_expose_kinds_and_a_failed_call_reason() {
         let source = Turn {
             id: "turn".into(), prompt: "check the workspace".into(), time: String::new(), files: Vec::new(), plan: None, answer: String::new(), running: false,
@@ -178,6 +196,7 @@ mod tests {
         let text = visible(&rows);
         for glyph in ["▤", "✎", "›", "✓", "⌕"] { assert!(text.contains(glyph), "{text}"); }
         for path in ["a.txt", "b.rs", "TODO", "cargo test", "make build"] { assert!(text.contains(path), "{text}"); }
+        assert!(text.contains("Read a.txt") && text.contains("Searched for TODO"), "{text}");
         assert!(text.contains("compiler unavailable"), "reason must be on the closed call row {text}");
         assert!(!open.contains("command"));
         let text = visible(&rows);

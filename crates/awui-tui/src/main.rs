@@ -5,11 +5,14 @@ mod app;
 mod config;
 mod endpoint;
 mod input;
+mod diff_words;
 mod picker;
 mod sidebar;
 mod text;
+mod markdown;
 mod theme;
 mod transcript;
+mod minimap;
 mod view;
 
 use std::io::{self, IsTerminal};
@@ -97,6 +100,7 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
                 Event::Mouse(mouse) => match mouse.kind {
                     MouseEventKind::ScrollUp => app.action(Action::Scroll(-3), areas.chat.height as usize),
                     MouseEventKind::ScrollDown => app.action(Action::Scroll(3), areas.chat.height as usize),
+                    MouseEventKind::Down(_) if minimap::hit(areas.chat, mouse.column, mouse.row) => minimap::jump(app, areas.chat, mouse.row),
                     MouseEventKind::Down(_) => app.action(Action::Space, areas.chat.height as usize),
                     _ => {}
                 },

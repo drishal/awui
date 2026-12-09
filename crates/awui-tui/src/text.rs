@@ -14,6 +14,8 @@ pub struct Cell {
 
 pub fn span(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false } }
 pub fn bold(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: true } }
+/// A fenced-code span. `view::line` gives these the theme's surface tint.
+pub fn code(text: &str, role: Role) -> Cell { Cell { text: text.into(), role, bold: false } }
 
 pub fn style(theme: &Theme, role: Role, bold: bool) -> Style {
     let mut style = Style::default();
@@ -106,29 +108,6 @@ pub fn wrap_indented(parts: &[Cell], limit: usize, indent: usize) -> Vec<Vec<Cel
     lines
 }
 
-/// Minimal Markdown for the plain-text answer: emphasis becomes a text style.
-/// Tables, links, images and syntax highlighting stay plain, intentionally.
-pub fn markdown(text: &str, role: Role) -> Vec<Cell> {
-    let mut cells = Vec::new();
-    let mut remainder = text;
-    while !remainder.is_empty() {
-        let marker = remainder.find(['*', '_', '`']);
-        let Some(at) = marker else { cells.push(span(remainder, role)); break };
-        if at > 0 { cells.push(span(&remainder[..at], role)); }
-        let is_bold = remainder[at..].starts_with("**") || remainder[at..].starts_with("__");
-        let delimiter = if is_bold { &remainder[at..at + 2] } else { &remainder[at..at + 1] };
-        let after = at + delimiter.len();
-        if let Some(end) = remainder[after..].find(delimiter) {
-            cells.push(Cell { text: remainder[after..after + end].into(), role, bold: true });
-            remainder = &remainder[after + end + delimiter.len()..];
-        } else {
-            cells.push(span(&remainder[at..after], role));
-            remainder = &remainder[after..];
-        }
-    }
-    cells
-}
-
 pub fn clip(text: &str, limit: usize) -> String {
     if width(text) <= limit { return text.into(); }
     if limit == 0 { return String::new(); }
@@ -154,7 +133,6 @@ mod tests {
         assert_eq!(wide.len(), 2);
         assert_eq!(wide[0].iter().map(|cell| width(&cell.text)).sum::<usize>(), 4);
         assert!(!lines.iter().flatten().any(|cell| cell.text.contains('\0')));
-        assert_eq!(markdown("normal **bold**", Role::Text)[1].text, "bold");
         assert_eq!(clip("ééé", 3), "ééé");
         assert_eq!(clip("éééé", 3), "éé…");
     }

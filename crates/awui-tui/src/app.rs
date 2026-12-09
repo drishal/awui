@@ -14,7 +14,7 @@ use crate::config::{Draft, request_status};
 use crate::input::{Action, Focus, Status};
 use crate::sidebar::{Row, rows as sidebar_rows};
 use crate::theme::Theme;
-use crate::transcript::{Visible, turn};
+use crate::transcript::{Visible, flat};
 
 pub struct App {
     pub base: String,
@@ -180,15 +180,10 @@ impl App {
     }
 
     pub fn transcript(&self, width: usize) -> Vec<Visible> {
-        let Some(folded) = &self.folded else { return vec![Visible { cells: vec![crate::text::span("Choose a session with Tab, ↑/↓ and Enter. Or create a chat there.", crate::theme::Role::Muted)], process: None }] };
-        let mut output = Vec::new();
-        if folded.title.is_empty() && folded.turns.is_empty() { output.push(Visible { cells: vec![crate::text::span("What should the agent do? Type a prompt and press Enter.", crate::theme::Role::Muted)], process: None }); }
-        for (index, turn_model) in folded.turns.iter().enumerate() {
-            if index > 0 { output.push(Visible { cells: Vec::new(), process: None }); }
-            let selected = if self.focus == Focus::Processes { self.selected_process_id() } else { None };
-            output.extend(turn(turn_model, &self.open, width, selected.as_deref()).rows);
-        }
-        output
+        let Some(folded) = &self.folded else { return vec![Visible::plain(crate::text::span("Choose a session with Tab, ↑/↓ and Enter. Or create a chat there.", crate::theme::Role::Muted))] };
+        if folded.title.is_empty() && folded.turns.is_empty() { return vec![Visible::plain(crate::text::span("What should the agent do? Type a prompt and press Enter.", crate::theme::Role::Muted))]; }
+        let selected = if self.focus == Focus::Processes { self.selected_process_id() } else { None };
+        flat(&folded.turns, &self.open, width, selected.as_deref())
     }
     pub fn visible_scroll(&self, height: usize, width: usize) -> u16 {
         let total = self.transcript(width).len();

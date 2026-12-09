@@ -12,6 +12,15 @@ pub enum Role {
     Ok,
     Danger,
     Warn,
+    Thinking,
+    Link,
+    Rare,
+    CodeComment,
+    CodeString,
+    CodeNumber,
+    CodeKeyword,
+    CodeType,
+    CodePlain,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -24,6 +33,10 @@ pub struct Theme {
     pub ok: Option<Color>,
     pub danger: Option<Color>,
     pub warn: Option<Color>,
+    pub thinking: Option<Color>,
+    pub link: Option<Color>,
+    pub orange: Option<Color>,
+    pub rare: Option<Color>,
 }
 
 impl Theme {
@@ -39,6 +52,10 @@ impl Theme {
             ok: colour("--ok"),
             danger: colour("--danger"),
             warn: colour("--warn"),
+            thinking: colour("--thinking").or_else(|| colour("--accent")),
+            link: colour("--link"),
+            orange: colour("--orange"),
+            rare: colour("--rare").or_else(|| colour("--accent")),
         }
     }
 
@@ -50,6 +67,15 @@ impl Theme {
             Role::Ok => self.ok.or(self.text),
             Role::Danger => self.danger.or(self.text),
             Role::Warn => self.warn.or(self.text),
+            Role::Thinking => self.thinking.or(self.accent).or(self.text),
+            Role::Link => self.link.or(self.accent).or(self.text),
+            Role::Rare => self.rare.or(self.accent).or(self.text),
+            Role::CodeComment => self.muted.or(self.text),
+            Role::CodeString => self.ok.or(self.text),
+            Role::CodeNumber => self.orange.or(self.warn).or(self.text),
+            Role::CodeKeyword => self.thinking.or(self.accent).or(self.text),
+            Role::CodeType => self.rare.or(self.accent).or(self.text),
+            Role::CodePlain => None,
         }
     }
 }

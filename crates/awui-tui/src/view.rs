@@ -68,8 +68,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(body, areas.chat);
     let lines = app.transcript(inner.width.saturating_sub(2) as usize);
     let scroll = app.visible_scroll(inner.height as usize, inner.width.saturating_sub(2) as usize);
+    let minimap = crate::minimap::draw(app, &lines, inner, scroll);
     frame.render_widget(Paragraph::new(lines.into_iter().map(|visible| line(&app.theme, &visible.cells)).collect::<Vec<_>>()).scroll((scroll, 0)).block(Block::default().padding(Padding::horizontal(1))), inner);
     request(frame, app, areas);
+    frame.render_widget(Paragraph::new(minimap), Rect { x: inner.right().saturating_sub(1), y: inner.y, width: 1, height: inner.height });
     picker(frame, app, areas);
     composer(frame, app, areas.composer);
     help(frame, app, areas);
@@ -188,7 +190,11 @@ fn pane<'a>(title: &'a str, theme: &Theme, focused: bool) -> Block<'a> {
 }
 
 pub fn line(theme: &Theme, cells: &[Cell]) -> Line<'static> {
-    Line::from(cells.iter().map(|cell| Span::styled(cell.text.clone(), style(theme, cell.role, cell.bold))).collect::<Vec<_>>())
+    Line::from(cells.iter().map(|cell| {
+        let mut style = style(theme, cell.role, cell.bold);
+        if let Some(surface) = theme.surface.filter(|_| matches!(cell.role, Role::CodeComment | Role::CodeString | Role::CodeNumber | Role::CodeKeyword | Role::CodeType | Role::CodePlain)) { style = style.bg(surface); }
+        Span::styled(cell.text.clone(), style)
+    }).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
@@ -199,6 +205,42 @@ mod tests {
     fn screen(terminal: &Terminal<TestBackend>) -> String {
         let buffer = terminal.backend().buffer();
         (0..buffer.area.height).map(|row| (0..buffer.area.width).map(|col| buffer.cell((col, row)).map(|cell| cell.symbol()).unwrap_or(" ")).collect::<String>()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn fenced_code_uses_the_server_surface_not_an_invented_colour() {
+        let theme = Theme::from_server(Some(&awui_client::ServerTheme { vars: [("--surface".into(), "#010203".into()), ("--link".into(), "#abcdef".into())].into(), ..Default::default() }));
+        let rows = line(&theme, &[crate::text::code("let x = 1;", Role::CodeKeyword)]);
+        assert_eq!(rows.spans[0].style.bg, Some(ratatui::style::Color::Rgb(1, 2, 3)));
+        assert_eq!(theme.colour(Role::Link), Some(ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)));
+        let rows = line(&Theme::default(), &[crate::text::code("plain", Role::CodePlain)]);
+        assert_eq!(rows.spans[0].style.bg, None);
+    }
+
+    #[test]
+    fn markdown_changes_word_diffs_and_the_gutter_are_drawn_in_real_cells() {
+        let value = serde_json::json!({
+            "title":"Rich answer", "status":"idle", "items":[
+                {"kind":"user", "id":"u", "text":"show rich output", "at":1},
+                {"kind":"assistant", "id":"a", "text":"## Done\n\n- [x] Test\n\nUse `cargo test`.\n\n```rust\nlet answer = 42;\n```\n"},
+                {"kind":"tool", "id":"edit", "name":"edit", "category":"edit", "args":"{\"path\":\"src/main.rs\"}", "status":"done", "paths":["src/main.rs"],
+                 "diff":{"added":1,"removed":1,"lines":[{"kind":"del","line":1,"text":"let answer = 1;"},{"kind":"add","line":1,"text":"let answer = 2;"}]}}
+            ]
+        });
+        let mut app = App::recorded(value);
+        let process = app.latest_process().expect("edit process");
+        app.open.insert(process);
+        let mut terminal = Terminal::new(TestBackend::new(100, 50)).expect("test terminal");
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw rich answer");
+        assert!(screen(&terminal).contains("Done"));
+        assert!(screen(&terminal).contains("☑ Test"));
+        assert!(screen(&terminal).contains("let answer = 42;"));
+        assert!(screen(&terminal).contains("│"));
+        app.viewport = (80, 12, 20);
+        crate::minimap::jump(&mut app, ratatui::layout::Rect::new(0, 0, 82, 12), 10);
+        assert!(!app.follow);
+        terminal.draw(|frame| draw(frame, &mut app)).expect("diff only redraw");
+        assert!(screen(&terminal).contains("Done"));
     }
 
     #[test]

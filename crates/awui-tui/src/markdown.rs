@@ -1,0 +1,398 @@
+//! CommonMark as measured terminal rows. The parser gives answers their real block
+//! structure; `awui-view` supplies code colours, and this module only turns them
+//! into the client's small set of theme roles. HTML stays inert text, and links
+//! keep their destination visible in a terminal without hyperlink support.
+use awui_view::highlight::{TokenKind, highlight_lines};
+use crate::text::{Cell, bold, span, width as cell_width, wrap, wrap_indented};
+use crate::theme::Role;
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+/// Render answers and opened thoughts with the same block rules. A quiet role
+/// keeps reasoning subdued; code and headings retain their useful distinction.
+pub fn rows(text: &str, width: usize, role: Role) -> Vec<Vec<Cell>> { Renderer::new(width, role).render(text) }
+
+struct List { ordered: Option<u64>, marker_width: usize }
+struct Code { language: Option<String>, source: String }
+struct Table { aligns: Vec<Alignment>, rows: Vec<Vec<Vec<Cell>>>, current: Vec<Vec<Cell>> }
+struct Link { destination: String, text: String }
+
+struct Renderer {
+    width: usize,
+    role: Role,
+    rows: Vec<Vec<Cell>>,
+    line: Vec<Cell>,
+    break_before_block: bool,
+    paragraph_pending: bool,
+    item_pending: bool,
+    list_indents: Vec<usize>,
+    lists: Vec<List>,
+    bullet: Option<Cell>,
+    quotes: usize,
+    strong: usize,
+    emphasis: usize,
+    heading: bool,
+    links: Vec<Link>,
+    code: Option<Code>,
+    tables: Vec<Table>,
+}
+
+impl Renderer {
+    fn new(width: usize, role: Role) -> Self {
+        Self { width, role, rows: Vec::new(), line: Vec::new(), break_before_block: false, paragraph_pending: false, item_pending: false, list_indents: Vec::new(), lists: Vec::new(), bullet: None, quotes: 0, strong: 0, emphasis: 0, heading: false, links: Vec::new(), code: None, tables: Vec::new() }
+    }
+
+    fn render(mut self, text: &str) -> Vec<Vec<Cell>> {
+        let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
+        for (event, _) in Parser::new_ext(text, options).into_offset_iter() {
+            match event {
+                Event::Start(tag) => self.start(tag),
+                Event::End(tag) => self.end(tag),
+                Event::Text(text) => {
+                    if let Some(code) = self.code.as_mut() { code.source.push_str(&text); } else { self.text(&text); }
+                }
+                Event::Code(text) => self.code_span(&text),
+                Event::InlineMath(text) | Event::DisplayMath(text) => self.code_span(&text),
+                Event::Html(html) | Event::InlineHtml(html) => self.raw(&html),
+                Event::FootnoteReference(name) => self.text(&format!("[^{name}]")),
+                Event::SoftBreak => {
+                    if let Some(code) = self.code.as_mut() { code.source.push('\n'); }
+                    else if self.tables.is_empty() { self.finish_line(); }
+                    else { self.text(" "); }
+                }
+                Event::Rule => {
+                    self.finish_line();
+                    self.paragraph_pending = false;
+                    let rule = "─".repeat(self.width.saturating_sub(self.quotes.saturating_mul(2)));
+                    self.plain_row(vec![span(&rule, Role::Muted)]);
+                }
+                Event::HardBreak => self.finish_line(),
+                Event::TaskListMarker(done) => {
+                    // Unlike a bullet, a task box gives the list's state at a glance.
+                    let marker = if done { "☑ " } else { "☐ " };
+                    if let Some(bullet) = self.bullet.as_mut() { bullet.text.push_str(marker); } else { self.bullet = Some(span(marker, Role::Muted)); }
+                }
+            }
+        }
+        self.finish_line();
+        self.rows
+    }
+
+    fn start(&mut self, tag: Tag<'_>) {
+        match tag {
+            Tag::Paragraph => {
+                self.finish_line();
+                if std::mem::take(&mut self.paragraph_pending) && self.lists.is_empty() && !self.rows.is_empty() { self.rows.push(Vec::new()); }
+            }
+            Tag::HtmlBlock => self.block(),
+            Tag::Heading { .. } => {
+                self.block();
+                self.heading = true;
+            }
+            Tag::BlockQuote(_) => {
+                self.finish_line();
+                self.quotes += 1;
+            }
+            Tag::CodeBlock(kind) => {
+                self.block();
+                let language = match kind { CodeBlockKind::Indented => None, CodeBlockKind::Fenced(info) => language(info.split_whitespace().next().unwrap_or("")) };
+                self.code = Some(Code { language, source: String::new() });
+            }
+            Tag::List(first) => {
+                if let Some(indent) = self.list_indents.last_mut().filter(|indent| **indent == 0) { *indent = self.lists.last().map_or(2, |list| list.marker_width); }
+                self.lists.push(List { ordered: first, marker_width: 0 });
+                self.list_indents.push(0);
+            }
+            Tag::Item => {
+                self.finish_line();
+                self.list_indents.truncate(self.lists.len());
+                if let Some(indent) = self.list_indents.last_mut() { *indent = 0; }
+                if let Some(list) = self.lists.last_mut() { list.marker_width = 2; }
+                let marker = match self.lists.last_mut() {
+                    Some(List { ordered: Some(number), .. }) => { let marker = format!("{number}. "); *number = number.saturating_add(1); marker }
+                    _ => "• ".into(),
+                };
+                if let Some(list) = self.lists.last_mut() { list.marker_width = cell_width(&marker); }
+                self.bullet = Some(span(&marker, Role::Muted));
+                self.item_pending = true;
+            }
+            Tag::FootnoteDefinition(name) => {
+                self.block();
+                self.bullet = Some(span(&format!("[^{name}] "), Role::Muted));
+            }
+            Tag::Table(aligns) => {
+                self.block();
+                self.tables.push(Table { aligns, rows: Vec::new(), current: Vec::new() });
+            }
+            Tag::TableHead | Tag::TableRow | Tag::TableCell | Tag::DefinitionList | Tag::DefinitionListTitle | Tag::DefinitionListDefinition => {}
+            Tag::Strong => self.strong += 1,
+            Tag::Emphasis | Tag::Superscript | Tag::Subscript => self.emphasis += 1,
+            Tag::Strikethrough => {}
+            Tag::Link { dest_url, .. } => self.links.push(Link { destination: dest_url.into_string(), text: String::new() }),
+            Tag::Image { dest_url, .. } => self.text(&format!("(image: {dest_url})")),
+            Tag::MetadataBlock(_) => {}
+        }
+    }
+
+    fn end(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Paragraph | TagEnd::HtmlBlock => {
+                self.finish_line();
+                if self.lists.is_empty() && self.tables.is_empty() { self.break_before_block = true; }
+            }
+            TagEnd::Heading(level) => {
+                self.finish_line();
+                if matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
+                    let rule = "─".repeat(self.width.saturating_sub(self.quotes.saturating_mul(2)));
+                    self.plain_row(vec![span(&rule, Role::Accent)]);
+                }
+                self.heading = false;
+                self.break_before_block = true;
+            }
+            TagEnd::BlockQuote(_) => {
+                self.finish_line();
+                self.quotes = self.quotes.saturating_sub(1);
+            }
+            TagEnd::CodeBlock => {
+                if let Some(code) = self.code.take() { self.code_rows(code); }
+                self.break_before_block = true;
+            }
+            TagEnd::List(_) => {
+                self.finish_line();
+                self.lists.pop();
+                self.list_indents.pop();
+            }
+            TagEnd::Item => self.finish_line(),
+            TagEnd::FootnoteDefinition => self.finish_line(),
+            TagEnd::Table => {
+                if let Some(table) = self.tables.pop() { self.table_rows(table); }
+                self.break_before_block = true;
+            }
+            TagEnd::TableHead | TagEnd::TableRow => {
+                if let Some(table) = self.tables.last_mut() {
+                    let row = std::mem::take(&mut table.current);
+                    if !row.is_empty() { table.rows.push(row); }
+                }
+            }
+            TagEnd::TableCell => {
+                let cell = std::mem::take(&mut self.line);
+                self.bullet = None;
+                if let Some(table) = self.tables.last_mut() { table.current.push(cell); }
+            }
+            TagEnd::Strong => self.strong = self.strong.saturating_sub(1),
+            TagEnd::Emphasis | TagEnd::Superscript | TagEnd::Subscript => self.emphasis = self.emphasis.saturating_sub(1),
+            TagEnd::Strikethrough => {}
+            TagEnd::Link => {
+                if let Some(link) = self.links.pop() {
+                    let text = if link.text == link.destination || link.destination.strip_prefix("mailto:") == Some(link.text.as_str()) { format!(" <{}>", link.destination) } else { format!(" ({})", link.destination) };
+                    if self.line.is_empty() { self.prefix(); }
+                    self.line.push(span(&text, Role::Muted));
+                }
+            }
+            TagEnd::Image | TagEnd::MetadataBlock(_) | TagEnd::DefinitionList | TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition => {}
+        }
+    }
+
+    fn block(&mut self) {
+        self.finish_line();
+        if self.break_before_block && !self.rows.is_empty() { self.rows.push(Vec::new()); }
+        self.break_before_block = false;
+    }
+
+    fn prefix(&mut self) -> usize {
+        let mut prefix = Vec::new();
+        for _ in 0..self.quotes { prefix.push(span("│ ", Role::Muted)); }
+        for indent in &self.list_indents { prefix.push(span(&" ".repeat(*indent), Role::Muted)); }
+        if self.list_indents.last().is_some_and(|indent| *indent == 0)
+            && std::mem::take(&mut self.item_pending)
+            && let Some(bullet) = self.bullet.take() { prefix.push(bullet); }
+        let width = prefix.iter().map(|cell| cell_width(&cell.text)).sum();
+        self.line.extend(prefix);
+        width
+    }
+
+    fn text(&mut self, text: &str) {
+        for (at, part) in text.split('\n').enumerate() {
+            if at > 0 { self.finish_line(); }
+            if part.is_empty() { continue; }
+            if self.line.is_empty() { self.prefix(); }
+            let role = if self.heading { Role::Accent } else if !self.links.is_empty() { Role::Link } else { self.role };
+            let cell = if self.heading || self.strong > 0 || self.emphasis > 0 { bold(part, role) } else { span(part, role) };
+            if let Some(link) = self.links.last_mut() { link.text.push_str(part); }
+            self.line.push(cell);
+        }
+    }
+
+    fn code_span(&mut self, text: &str) {
+        if self.line.is_empty() { self.prefix(); }
+        self.line.push(span(text, Role::Rare));
+    }
+
+    fn raw(&mut self, html: &str) {
+        // HTML is displayed, never admitted to the terminal as a control sequence.
+        self.text(html);
+    }
+
+    fn finish_line(&mut self) {
+        if self.line.is_empty() { return; }
+        let line = std::mem::take(&mut self.line);
+        // Wrap the content within the remaining width, then restore the syntax
+        // indentation on every row. The wrap helper prefixes plain text only.
+        let prefix: Vec<Cell> = line.iter().take_while(|cell| cell.text.trim().is_empty()).cloned().collect();
+        let indent = prefix.iter().map(|cell| cell_width(&cell.text)).sum();
+        let mut first = true;
+        for wrapped in wrap_indented(&line[prefix.len()..], self.width.saturating_sub(indent), 0) {
+            let mut padded = if first { prefix.clone() } else { vec![span(&" ".repeat(indent), Role::Muted)] };
+            padded.extend(wrapped);
+            self.rows.push(padded);
+            first = false;
+        }
+    }
+
+    fn plain_row(&mut self, cells: Vec<Cell>) {
+        let indent = self.quote_indent();
+        let mut line = Vec::new();
+        for _ in 0..self.quotes { line.push(span("│ ", Role::Muted)); }
+        line.extend(cells);
+        self.rows.extend(wrap_indented(&line, self.width, indent));
+    }
+
+    fn quote_indent(&self) -> usize { self.quotes.saturating_mul(2) }
+
+    fn code_rows(&mut self, code: Code) {
+        let marked = highlight_lines(&code.source, code.language.as_deref());
+        let marked_count = marked.len();
+        for (number, line) in marked.into_iter().enumerate() {
+            if number + 1 == marked_count && line.first().is_some_and(|token| token.text.is_empty()) { continue; }
+            let mut cells = Vec::new();
+            for _ in 0..self.quotes { cells.push(span("│ ", Role::Muted)); }
+            for _ in 0..=self.lists.len() { cells.push(crate::text::code("  ", Role::CodePlain)); }
+            cells.extend(line.into_iter().map(|token| {
+                let role = match token.kind { TokenKind::Comment => Role::CodeComment, TokenKind::String => Role::CodeString, TokenKind::Number | TokenKind::Literal => Role::CodeNumber, TokenKind::Keyword => Role::CodeKeyword, TokenKind::Type | TokenKind::Key | TokenKind::Heading => Role::CodeType, TokenKind::Plain => Role::CodePlain };
+                crate::text::code(&token.text, role)
+            }));
+            self.rows.extend(wrap(&cells, self.width));
+        }
+    }
+
+    fn table_rows(&mut self, table: Table) {
+        let columns = table.aligns.len().max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
+        if columns == 0 { return; }
+        let available = self.width.saturating_sub(self.quote_indent() + columns.saturating_mul(3) + 1);
+        if available < columns { return; }
+        let widths = measured_columns(&table.rows, columns, available);
+        self.table_rule("╭", "┬", "╮", &widths);
+        for (index, row) in table.rows.iter().enumerate() {
+            let wrapped = (0..columns).map(|column| wrap(row.get(column).map_or(&[], Vec::as_slice), widths[column])).collect::<Vec<_>>();
+            for line in 0..wrapped.iter().map(Vec::len).max().unwrap_or(1) {
+                let mut cells = Vec::new();
+                for _ in 0..self.quotes { cells.push(span("│ ", Role::Muted)); }
+                for (column, &width) in widths.iter().enumerate() {
+                    cells.push(span("│ ", Role::Muted));
+                    let cells_in_column = wrapped.get(column).and_then(|lines| lines.get(line)).map_or(&[][..], Vec::as_slice);
+                    let used: usize = cells_in_column.iter().map(|cell| cell_width(&cell.text)).sum();
+                    let remaining = width.saturating_sub(used);
+                    let (left, right) = match table.aligns.get(column).unwrap_or(&Alignment::None) { Alignment::Right => (remaining, 1), Alignment::Center => (remaining / 2, remaining - remaining / 2 + 1), _ => (0, remaining + 1) };
+                    cells.push(span(&" ".repeat(left), Role::Muted));
+                    cells.extend_from_slice(cells_in_column);
+                    cells.push(span(&" ".repeat(right), Role::Muted));
+                }
+                cells.push(span("│", Role::Muted));
+                self.rows.extend(wrap(&cells, self.width));
+            }
+            if index == 0 { self.table_rule("├", "┼", "┤", &widths); }
+        }
+        self.table_rule("╰", "┴", "╯", &widths);
+    }
+
+    fn table_rule(&mut self, left: &str, middle: &str, right: &str, widths: &[usize]) {
+        let mut line = left.to_string();
+        for (at, width) in widths.iter().enumerate() {
+            line.push_str(&"─".repeat(width + 2));
+            line.push_str(if at + 1 == widths.len() { right } else { middle });
+        }
+        self.plain_row(vec![span(&line, Role::Muted)]);
+    }
+}
+
+/// Evenly narrow oversized columns, preserving a cell for every field.
+fn measured_columns(rows: &[Vec<Vec<Cell>>], columns: usize, available: usize) -> Vec<usize> {
+    let mut widths = (0..columns).map(|column| rows.iter().filter_map(|row| row.get(column)).flat_map(|row| row.iter()).map(|cell| cell_width(&cell.text)).max().unwrap_or(1).max(1)).collect::<Vec<_>>();
+    while widths.iter().sum::<usize>() > available {
+        let Some((at, longest)) = widths.iter().copied().enumerate().max_by_key(|(index, width)| (*width, std::cmp::Reverse(*index))) else { break };
+        if longest <= 1 { break; }
+        widths[at] -= 1;
+    }
+    widths
+}
+
+/// The highlighter uses its file-language names; code fences do not need the
+/// extra extensions that its file name mapper also knows.
+fn language(name: &str) -> Option<String> {
+    let name = match name.to_ascii_lowercase().as_str() {
+        "ts" | "tsx" | "js" | "jsx" | "javascript" | "typescript" | "mjs" | "cjs" | "mts" | "cts" => "js",
+        "rs" | "rust" => "rs", "py" | "python" => "py", "sh" | "bash" | "zsh" | "shell" => "sh",
+        "yml" | "yaml" => "yaml", "md" | "markdown" => "md", "go" | "golang" => "go",
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "java" | "zig" => "c",
+        "json" | "nix" | "toml" | "css" | "html" | "sql" | "lua" | "rb" | "ruby" => name,
+        _ => return None,
+    };
+    Some(name.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn text(rows: &[Vec<Cell>]) -> String { rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n") }
+
+    #[test]
+    fn ordered_items_keep_their_numbers_and_following_task_markers() {
+        let text = text(&rows("3. Alpha [site](https://example.test)\n4. **Beta**\n   - [x] child\n", 90, Role::Text));
+        assert_eq!(text, "3. Alpha site (https://example.test)\n4. Beta\n   • ☑ child");
+        let cells = rows("**strong**", 20, Role::Text);
+        assert!(cells.iter().flatten().any(|cell| cell.text == "strong" && cell.bold));
+    }
+
+    #[test]
+    fn answers_draw_blocks_tasks_links_and_highlighted_code() {
+        let rows = rows("# Result\n\nUse **strong** and `inline()` with [docs](https://example.test).\n\n- [ ] Write\n- [x] Test\n  - nested item\n\n```rust\n// Explain\nlet answer: Answer = \"yes\";\n```\n", 80, Role::Text);
+        let text = text(&rows);
+        assert!(text.contains("Result\n──"), "{text}");
+        assert!(text.contains("Use strong and inline() with docs (https://example.test)."), "{text}");
+        assert!(text.contains("• ☐ Write\n• ☑ Test\n  • nested item"), "{text}");
+        assert!(text.contains("// Explain\n  let answer: Answer = \"yes\";"), "{text}");
+        assert!(!text.contains("# Result"), "{text}");
+        assert!(!text.contains("```"), "{text}");
+        assert!(rows.iter().flatten().any(|cell| cell.text.contains("let") && cell.role == Role::CodeKeyword));
+        assert!(rows.iter().flatten().any(|cell| cell.text.contains("strong") && cell.bold));
+    }
+
+    #[test]
+    fn a_marked_line_inside_a_code_fence_stays_literal() {
+        let text = text(&rows("```\n- [ ] not a task\n# not a heading\n```", 40, Role::Text));
+        assert_eq!(text, "  - [ ] not a task\n  # not a heading");
+    }
+
+    #[test]
+    fn tables_and_narrow_text_keep_their_shape() {
+        let rendered = rows("Name | State\n:--- | ---:\nApp | Ready\n", 31, Role::Text);
+        let rendered_text = text(&rendered);
+        assert!(rendered_text.contains("╭"), "{rendered_text}");
+        assert!(rendered_text.contains("Name"), "{rendered_text}");
+        assert!(rendered_text.contains("Ready"), "{rendered_text}");
+        assert!(rendered.iter().all(|row| row.iter().map(|cell| cell_width(&cell.text)).sum::<usize>() <= 31));
+        let rendered = rows("1. first item\n2. second item with **bold** and a [link](https://example.test)\n\n   continued paragraph\n", 60, Role::Text);
+        assert!(text(&rendered).contains("1. first item\n2. second item with bold and a link (https://example.test)"));
+        let rendered = rows("| A very long header | Short |\n| --- | ---: |\n| one two three four | x |\n", 18, Role::Text);
+        assert!(rendered.iter().all(|row| row.iter().map(|cell| cell_width(&cell.text)).sum::<usize>() <= 18));
+        for width in [0, 1, 2, 3, 4, 8, 15] {
+            let text = text(&rows("# Heading\n\nA [link](https://example.test)\n\n- [x] long item\n", width, Role::Text));
+            assert!(!text.contains('\0'));
+        }
+    }
+
+    #[test]
+    fn quotes_and_soft_breaks_do_not_leave_markdown_delimiters_behind() {
+        let text = text(&rows("> quoted line\n> continued\n\n***\n\nsite", 40, Role::Muted));
+        assert_eq!(text, "│ quoted line\n│ continued\n────────────────────────────────────────\nsite");
+    }
+}
