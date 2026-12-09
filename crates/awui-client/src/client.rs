@@ -624,6 +624,18 @@ impl Client {
         self.discard(self.execute(api::endpoints::stop(chat_id)?, None))
     }
 
+    /// Send through the server's named run transition (`stopAndSend` only when the queue explicitly asks for it).
+    pub fn send_message_mode(&self, chat_id: &str, text: &str, mode: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::send_message_mode(chat_id, text, mode)?, None))
+    }
+
+    /// Replace a running chat's queue. The server's queue event confirms these rows before the client draws new ones.
+    pub fn replace_queue(&self, chat_id: &str, queue: &api::QueueState) -> Result<(), ClientError> {
+        let body = serde_json::to_value(queue).map_err(|error| ClientError::Decode(format!("queue request could not be encoded: {error}")))?;
+        let key = self.idempotency_key("PUT", &format!("/api/chats/{chat_id}/queue"), &body)?;
+        self.discard(self.execute_at_with_body(api::endpoints::replace_queue(chat_id, queue)?, &self.inner.base, Some(&key), &body))
+    }
+
     /// Answer an approval, question, form, or editor using its protocol answer object.
     pub fn answer_request(&self, chat_id: &str, request_id: &str, answer: &InteractionAnswer) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::answer_request(chat_id, request_id, answer)?, None))

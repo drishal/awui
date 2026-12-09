@@ -8,8 +8,10 @@
 
 use std::sync::mpsc::Receiver;
 
-use awui_client::{ChatEvent, Client, InteractionAnswer, StopHandle, StreamEvent, spawn_chat_stream};
-use serde_json::{Value, json};
+use awui_client::{ChatEvent, Client, InteractionAnswer, QueueState, StopHandle, StreamEvent, spawn_chat_stream};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 pub struct Session {
     pub base: String,
@@ -92,6 +94,21 @@ impl Session {
         self.client.send_message(&self.chat_id, text).map_err(|e| e.to_string())
     }
 
+    /// Replace only the server queue, retaining steering-before-follow-up order. The queue event is authoritative.
+    pub fn replace_queue(&self, queue: &QueueState) -> Result<(), String> {
+        self.client.replace_queue(&self.chat_id, queue).map_err(|e| e.to_string())
+    }
+
+    /// Send now uses the server's stop-and-send transition rather than starting another writer.
+    pub fn send_now(&self, text: &str) -> Result<(), String> {
+        self.client.send_message_mode(&self.chat_id, text, "stopAndSend").map_err(|e| e.to_string())
+    }
+
+    /// The harness's declared queue-edit capability; an unsupported change keeps its current rows and reports the refusal.
+    pub fn supports_queue_edit(&self) -> bool {
+        self.value.get("capabilities").and_then(|caps| caps.get("supportsQueueEdit")).and_then(Value::as_bool).unwrap_or(false)
+    }
+
     /// Change the chat's model, thinking level or permission mode; the config event echoes the result back.
     pub fn patch_config(&self, patch: Value) -> Result<(), String> {
         self.client.patch_config(&self.chat_id, &patch).map(|_| ()).map_err(|e| e.to_string())
@@ -162,77 +179,13 @@ pub enum Answer {
 /// Fold one event into the record; true when it changed something. Unknown events are not an error: a newer server
 /// may send kinds this client has not learned, and they leave the record as it was.
 pub fn apply(value: &mut Value, event: &ChatEvent) -> bool {
-    let Ok(Value::Object(ev)) = serde_json::to_value(event) else { return false };
-    let Some(root) = value.as_object_mut() else { return false };
-    match ev.get("type").and_then(Value::as_str).unwrap_or("") {
-        "snapshot" => {
-            if let Some(snap) = ev.get("snapshot") {
-                *value = snap.clone();
-                return true;
-            }
-            false
-        }
-        "item" => {
-            let Some(item) = ev.get("item") else { return false };
-            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-            let items = root.entry("items").or_insert_with(|| json!([]));
-            let Some(list) = items.as_array_mut() else { return false };
-            match list.iter_mut().find(|i| i.get("id").and_then(Value::as_str) == Some(id)) {
-                Some(slot) => *slot = item.clone(),
-                None => list.push(item.clone()),
-            }
-            true
-        }
-        "delta" => {
-            let (Some(id), Some(field), Some(add)) = (ev.get("itemId").or_else(|| ev.get("item_id")).and_then(Value::as_str), ev.get("field").and_then(Value::as_str), ev.get("append").and_then(Value::as_str)) else {
-                return false;
-            };
-            let Some(item) = root.get_mut("items").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|i| i.get("id").and_then(Value::as_str) == Some(id))) else {
-                return false;
-            };
-            let current = item.get(field).and_then(Value::as_str).unwrap_or("").to_string();
-            item[field] = Value::String(current + add);
-            true
-        }
-        "status" => {
-            if let Some(s) = ev.get("status") {
-                root.insert("status".into(), s.clone());
-            }
-            if let Some(started) = ev.get("runStartedAt").or_else(|| ev.get("run_started_at")) {
-                root.insert("runStartedAt".into(), started.clone());
-            }
-            if let Some(p) = ev.get("pending").filter(|p| p.is_array()) {
-                root.insert("pending".into(), p.clone());
-            }
-            true
-        }
-        "queue" | "config" | "title" => {
-            for key in ["queue", "config", "title"] {
-                if let Some(v) = ev.get(key) {
-                    root.insert(key.into(), v.clone());
-                }
-            }
-            true
-        }
-        "request" => {
-            let Some(request) = ev.get("request") else { return false };
-            let pending = root.entry("pending").or_insert_with(|| json!([]));
-            if let Some(list) = pending.as_array_mut() {
-                let id = request.get("id").and_then(Value::as_str).unwrap_or("");
-                list.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
-                list.push(request.clone());
-            }
-            true
-        }
-        "request_resolved" => {
-            let id = ev.get("requestId").or_else(|| ev.get("request_id")).and_then(Value::as_str).unwrap_or("");
-            if let Some(list) = root.get_mut("pending").and_then(Value::as_array_mut) {
-                list.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
-            }
-            true
-        }
-        _ => false,
-    }
+    let Ok(wire) = serde_json::to_value(event) else { return false };
+    // The golden-tested port owns every event rule: item ids, task bounds, context history and disposal.
+    // Keeping a second partial switch here would make a live session older than its own stream.
+    let next = crate::chat_state::apply_events(value.clone(), std::slice::from_ref(&wire));
+    if next == *value { return false; }
+    *value = next;
+    true
 }
 
 #[cfg(test)]
@@ -241,6 +194,12 @@ mod tests {
 
     fn ev(v: Value) -> ChatEvent {
         serde_json::from_value(v).expect("a chat event")
+    }
+
+    fn event(kind: &str, data: Value) -> ChatEvent {
+        let mut value = json!({"type":kind});
+        value.as_object_mut().unwrap().extend(data.as_object().unwrap().clone());
+        ev(value)
     }
 
     #[test]
@@ -261,5 +220,85 @@ mod tests {
         assert_eq!(v["pending"].as_array().unwrap().len(), 1);
         apply(&mut v, &ev(json!({"type": "request_resolved", "requestId": "q1", "outcome": "approved"})));
         assert!(v["pending"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn live_metadata_matches_the_golden_chat_reducer() {
+        let mut v = json!({"items":[],"pending":[],"status":"idle","contextHistory":[],"delegated":[]});
+        let events = [
+            event("context", json!({"context":{"window":200000,"tokens":48000,"percent":24}})),
+            event("usage", json!({"usage":{"turns":1,"steps":2,"input":12,"output":4,"cost":0.01}})),
+            event("todos", json!({"todos":[{"phase":"Plan","text":"check live data","status":"in_progress"}]})),
+            event("checkpoints", json!({"turns":[1,2]})),
+            event("chain", json!({"chain":[{"id":"next","kind":"send","text":"next"}],"paused":"Stopped"})),
+            event("plan", json!({"plan":{"id":"p","title":"Current plan"}})),
+            event("task", json!({"task":{"id":"worker","state":"working"}})),
+            event("side_chats", json!({"sideChats":[{"id":"side","title":"Aside"}]})),
+            event("queue", json!({"queue":{"steering":["steer"],"followUp":["then"]}})),
+            event("title", json!({"title":"Live title","sessionId":"fake:one"})),
+        ];
+        for event in events { assert!(apply(&mut v, &event)); }
+        assert_eq!(v["context"]["percent"].as_f64(), Some(24.0));
+        assert_eq!(v["contextHistory"][0]["tokens"].as_f64(), Some(48000.0));
+        assert_eq!(v["usage"]["steps"].as_f64(), Some(2.0));
+        assert_eq!(v["todos"][0]["status"], "in_progress");
+        assert_eq!(v["checkpoints"], json!([1,2]));
+        assert_eq!(v["chainPaused"], "Stopped");
+        assert_eq!(v["plan"]["title"], "Current plan");
+        assert_eq!(v["delegated"][0]["id"], "worker");
+        assert_eq!(v["sideChats"][0]["id"], "side");
+        assert_eq!(v["queue"]["followUp"][0], "then");
+        assert_eq!(v["sessionId"], "fake:one");
+        assert_eq!(v["title"], "Live title");
+        assert!(apply(&mut v, &event("disposed", json!({"reason":"closed"}))));
+        assert_eq!(v["status"], "disposed");
+        assert_eq!(v["gone"], "closed");
+    }
+
+    #[test]
+    fn null_context_changes_the_figure_but_not_history() {
+        let mut v = json!({"items":[],"pending":[],"context":{"window":1000,"tokens":100,"percent":10},"contextHistory":[]});
+        assert!(apply(&mut v, &event("context", json!({"context":null}))));
+        assert!(v["context"].is_null());
+        assert!(v["contextHistory"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn transport_can_change_an_entire_queue_and_send_now() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let address = listener.local_addr().expect("address");
+        let actual = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = actual.clone();
+        let requests = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().expect("connection");
+                socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8;4096];
+                let expected = loop {
+                    let n = socket.read(&mut chunk).expect("request");
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&chunk[..n]);
+                    let Some(split) = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at+4) else { continue };
+                    let length = String::from_utf8_lossy(&bytes[..split]).lines().find_map(|line| line.split_once(':').filter(|(key,_)| key.eq_ignore_ascii_case("content-length")).map(|(_,value)| value.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    break split+length;
+                };
+                while bytes.len() < expected { let n = socket.read(&mut chunk).expect("body"); bytes.extend_from_slice(&chunk[..n]); }
+                let text = String::from_utf8_lossy(&bytes[..expected]).to_string();
+                captured.lock().unwrap().push(text);
+                socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"accepted\":true}").expect("accepted");
+            }
+        });
+        let session = Session::recorded(&format!("http://{address}"), "chat/one", json!({"capabilities":{"supportsQueueEdit":true}}));
+        assert!(session.supports_queue_edit());
+        session.replace_queue(&QueueState { steering: vec!["steer".into()], follow_up: vec!["after".into()] }).expect("replace");
+        session.send_now("and now").expect("send now");
+        requests.join().expect("requests");
+        let requests = actual.lock().unwrap();
+        assert!(requests[0].starts_with("PUT /api/chats/chat%2Fone/queue "), "{}", requests[0]);
+        assert!(requests[0].ends_with(r#"{"steering":["steer"],"followUp":["after"]}"#), "{}", requests[0]);
+        assert!(requests[1].starts_with("POST /api/chats/chat%2Fone/messages "), "{}", requests[1]);
+        assert!(requests[1].ends_with(r#"{"text":"and now","mode":"stopAndSend"}"#), "{}", requests[1]);
     }
 }

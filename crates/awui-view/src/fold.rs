@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::turns::{self, ChatItem, ChatStatus};
 use crate::model::{AgentRun, BackgroundJob, DiffKind, DiffRow, FileChange, JobKind, JobStatus, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
+use awui_client::QueueState;
 
 const MAX_ITEMS: usize = 400;
 const MAX_OUTPUT: usize = 16 * 1024;
@@ -26,6 +27,8 @@ const MAX_TITLE: usize = 80;
 /// Everything a chat screen needs from one snapshot.
 #[derive(Clone, Debug)]
 pub struct Folded {
+    /// The server's queue is not transcript history: it keeps steering first and disappears while a run is idle.
+    pub queue: QueueState,
     pub turns: Vec<Turn>,
     pub requests: Vec<Request>,
     pub todos: Vec<Todo>,
@@ -43,6 +46,8 @@ pub struct Folded {
 pub fn fold(snapshot: &Value) -> Folded {
     let status = string_at(snapshot, "status");
     let working = matches!(status, "starting" | "running" | "stopping" | "compacting");
+    // Nothing waits after a busy state settles; the web hides the queue even if its last server record was stopped.
+    let queue = if working { snapshot.get("queue").cloned().and_then(|queue| serde_json::from_value(queue).ok()).unwrap_or_default() } else { QueueState::default() };
     let empty = Vec::new();
     let items = snapshot.get("items").and_then(Value::as_array).unwrap_or(&empty);
     let mut groups: Vec<&[Value]> = Vec::new();
@@ -103,7 +108,7 @@ pub fn fold(snapshot: &Value) -> Folded {
         .map(pending_request)
         .collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
-    Folded { turns, requests, todos, working, title, source, items: typed }
+    Folded { turns, requests, todos, working, title, source, queue, items: typed }
 }
 
 /// The snapshot's items as the web groups them. Items are read one by one, so one the typed protocol does not know
@@ -1082,6 +1087,18 @@ mod tests {
         assert!(!todos.todos[1].done);
         // The recorded todo fixture ends in an assistant answer and carries no list of its own.
         assert!(todo().todos.is_empty());
+    }
+
+    #[test]
+    fn queue_keeps_steering_first_but_stops_waiting_after_the_run() {
+        let queue = json!({"steering":["correct this"],"followUp":["next","last"]});
+        let busy = fold(&json!({"items":[],"pending":[],"status":"running","queue":queue}));
+        assert_eq!(busy.queue.steering, ["correct this"]);
+        assert_eq!(busy.queue.follow_up, ["next","last"]);
+        for status in ["idle","error","disposed"] {
+            let settled = fold(&json!({"items":[],"pending":[],"status":status,"queue":queue}));
+            assert!(settled.queue.steering.is_empty() && settled.queue.follow_up.is_empty(), "{status}");
+        }
     }
 
     #[test]
