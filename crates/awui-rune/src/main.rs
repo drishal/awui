@@ -60,6 +60,7 @@ mod handoff_ui;
 mod r2;
 mod timeline_ui;
 mod turn_actions;
+mod prompt_actions;
 mod restore_notice;
 
 use awui_view::settings::SettingsDraft;
@@ -290,6 +291,8 @@ struct State {
     side: side_ui::SideState,
     sessions: awui_view::session_groups::SessionsOverview,
     side_question: side_ui::Question,
+    /// Retry/edit/copy state for the transcript's own prompt and answer actions.
+    transcript: prompt_actions::TranscriptActions,
     turn_menu: Option<(bool, String)>,
     pub(crate) timeline: timeline_ui::Timeline,
     handoff: handoff_ui::Handoff,
@@ -525,7 +528,7 @@ impl State {
             term_rx: None,
             usage_rx: None,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
-            side_question: Default::default(), turn_menu: None,
+            side_question: Default::default(), transcript: Default::default(), turn_menu: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
@@ -2129,6 +2132,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= session_nav::poll(s, t, tx);
     let dt = (t - s.now).max(0.0).min(0.25);
     s.now = t;
+    changed |= s.tick_transcript_actions();
+    changed |= s.receive_rerun();
+    if s.transcript.prompt_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    if s.transcript.copied.is_some() || s.transcript.copy_failed.is_some() {
+        tx.wake_after(Duration::from_millis(25));
+    }
     s.scale_hint = tx.scale();
     let mut changed = false;
     if let Some(rx) = &s.bot_rx {
@@ -2945,6 +2954,21 @@ fn main() {
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),
+            ("prompt-actions", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
+                // The copied state is explicit fixture input: the headless clipboard need not own an OS selection.
+                s.acknowledge_copy(format!("copy-{}", s.turns[0].id), true);
+            }),
+            ("plan-implement", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
+                s.prefs = prefs::Prefs::memory();
+                s.session = Some(session::Session::recorded("http://127.0.0.1:9", "plan-fixture", serde_json::json!({
+                    "chatId":"plan-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},
+                    "items":[],"pending":[],"capabilities":{"supportsRewind":true,"supportsFork":true}
+                })));
+                s.turns[0].id = s.source[0].id.clone();
+                s.acknowledge_copy(format!("am-{}", s.turns[0].id), true);
+            }),
             ("jobs", |s| {
                 // Two delegated agents still running and one done, as the status stack's job row draws them.
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));

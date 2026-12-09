@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 
 
 use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Side, TextEdit, TextStyle, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Markdown};
 
 use crate::effort;
 use crate::model::RunState;

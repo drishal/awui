@@ -10,8 +10,8 @@
 //! round its edge.
 
 use crate::icons::Glyph;
-use rune::{Color, El, GrowthSpec, LineCap, LoopSpec, Shape, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune::{Color, El, GrowthSpec, LoopSpec, Transition, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 
 use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, ToolCall, Turn};
 use crate::theme::{self, Theme};
@@ -89,7 +89,9 @@ fn turn(s: &State, t: &Turn) -> El {
 /// do with it (retry, edit, copy, link). The actions sit on the quiet ink and brighten on hover.
 fn prompt(s: &State, t: &Turn) -> El {
     let th = &s.theme;
-    let bubble = row().w_full().justify_end().child(
+    let branch = s.can_branch(t);
+    let can_edit = branch && s.transcript.editing.is_none();
+    let bubble = row().key(format!("prompt-bubble-row-{}", t.id)).w_full().justify_end().child(
         col()
             .key(format!("bubble-{}", t.id))
             .max_w(640.0)
@@ -108,10 +110,17 @@ fn prompt(s: &State, t: &Turn) -> El {
         .gap(2.0)
         .child(text(t.time.as_str()).font(theme::label()).color(th.muted))
         .child(el().w(8.0))
-        .child(ghost_icon(format!("retry-{}", t.id), icons::UNDO, "Retry", th))
-        .child(ghost_icon(format!("edit-{}", t.id), icons::EDIT, "Edit", th))
-        .child(ghost_icon(format!("copy-{}", t.id), icons::COPY, "Copy message", th))
-        .child(ghost_icon(format!("link-{}", t.id), icons::LINK, "Copy prompt link", th));
+        .children(branch.then(|| ghost_icon(format!("retry-{}", t.id), icons::UNDO, "Retry", th)
+            .key(format!("retry-{}-handle-{}", t.id, s.retry_count(&t.id)))
+            .rotate(if s.retry_count(&t.id) > 0 { -std::f32::consts::PI } else { 0.0 })
+            .motion(theme::PRESS)
+            .on_press({ let id = t.id.clone(); move |s: &mut State| s.retry_prompt(&id) })))
+        .children(can_edit.then(|| ghost_icon(format!("edit-{}", t.id), icons::EDIT, "Edit", th).on_press({ let t = t.clone(); move |s: &mut State| s.start_prompt_edit(&t) })))
+        .child(copy_icon(s, format!("copy-{}", t.id), icons::COPY, "Copy message", "Copied", t.prompt.clone()))
+        .child(copy_icon(s, format!("link-{}", t.id), icons::LINK, "Copy prompt link", "Link copied", s.copy_prompt_link(t)));
+    if let Some(edit) = s.transcript.editing.as_ref().filter(|edit| edit.id == t.id) {
+        return col().w_full().gap(4.0).child(bubble).child(prompt_editor(s, edit));
+    }
     col().w_full().gap(2.0).child(bubble).child(meta)
 }
 
@@ -127,6 +136,59 @@ fn ghost_icon(key: String, path: Glyph, label: &str, t: &Theme) -> El {
         .hover(t.hover())
         .center()
         .child(icon("glyph", path, 16.0, t.muted))
+}
+
+/// A CopyButton's native equivalent: the clipboard's acceptance swaps the glyph and accessible name
+/// for 1.5 s, then it returns. Another copy supersedes the last one; the OS failure is not called Copied.
+fn copy_icon(s: &State, key: String, path: Glyph, label: &str, done: &str, content: String) -> El {
+    let t = &s.theme;
+    let feedback = s.copy_state(&key);
+    let name = s.copy_button_label(&key, label, done);
+    let control = ghost_icon(key.clone(), if feedback == Some(false) { icons::X } else if feedback == Some(true) { icons::CHECK } else { path }, &name, t)
+        .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| {
+            let key = key.clone();
+            tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
+        });
+    match feedback {
+        // The icon checks in with the same entrance spring; reduced motion leaves a plain semantic swap.
+        Some(_) => control.transition(Transition::scale(0.85).combined(Transition::opacity())).transition_motion(theme::ENTER, theme::LEAVE),
+        None => control,
+    }
+}
+
+/// The prompt editor replaces only the bubble's actions, not its already-recorded message.
+fn prompt_editor(s: &State, edit: &crate::prompt_actions::PromptEdit) -> El {
+    let th = &s.theme;
+    let editing = edit.id.clone();
+    let field = TextInput::new(&edit.draft)
+        .label("Edit message")
+        .on_edit(|s: &mut State| {
+            let Some(edit) = s.transcript.editing.as_mut() else { return &mut s.draft };
+            &mut edit.draft
+        })
+        .on_submit(|s: &mut State, _tx: &mut rune::Tx| {
+            s.submit_prompt_edit();
+        })
+        .build(&s.kit)
+        .key(format!("prompt-editor-{editing}"))
+        .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.cancel_prompt_edit());
+    let mut foot = row().w_full().gap(8.0).center_y();
+    if s.session.is_some() {
+        foot = foot.child(crate::controls::switch(s, format!("undo-files-{editing}"), edit.undo_files, "Undo file changes from here too", |s: &mut State| {
+            if let Some(edit) = s.transcript.editing.as_mut() { edit.undo_files = !edit.undo_files; }
+        })).child(text("Undo file changes from here too").font(theme::label()).color(th.muted));
+    }
+    let note = if s.session.as_ref().is_some_and(|session| session.capability("supportsRewind")) {
+        "Replaces this message and everything after it"
+    } else {
+        "Sends as a new branch; this chat stays as it is"
+    };
+    col().key(format!("prompt-edit-wrap-{editing}")).w_full().px(12.0).py(10.0).radius(14.0).fill(th.card()).border(1.0, th.hairline_strong()).gap(8.0)
+        .child(field)
+        .child(foot.child(el().grow(1.0))
+            .children(s.session.is_none().then(|| text(note).font(theme::label()).color(th.muted)))
+            .child(button(th, "cancel-edit", "Cancel", Tone::Quiet, |s: &mut State| s.cancel_prompt_edit()))
+            .child(button(th, "send-edit", if edit.busy { "Sending…" } else { "Send" }, Tone::Primary, |s: &mut State| s.submit_prompt_edit())))
 }
 
 // --------------------------------------------------------------------- process
@@ -612,8 +674,8 @@ fn answer(s: &State, t: &Turn) -> El {
             row()
                 .key("answer-actions")
                 .gap(2.0)
-                .child(ghost_icon(format!("ac-{}", t.id), icons::COPY, "Copy reply", th))
-                .child(ghost_icon(format!("am-{}", t.id), icons::FILE, "Copy turn as Markdown", th))
+                .child(copy_icon(s, format!("ac-{}", t.id), icons::COPY, "Copy reply", "Copied", t.answer.clone()))
+                .children(s.copy_turn_markdown(&t.id).map(|markdown| copy_icon(s, format!("am-{}", t.id), icons::FILE, "Copy turn as Markdown", "Turn copied", markdown)))
                 .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) })),
         );
     }
@@ -654,15 +716,19 @@ fn plan_card(s: &State, t: &Turn, p: &Plan) -> El {
         )
         .child(text(p.title.as_str()).font(rune::TextStyle::new(22.0, 700.0).lh(28.0)).color(th.text))
         .child(list)
-        .child(
+        .children((!s.working && s.requests.is_empty() && s.transcript.busy.is_none() && s.turns.last().is_some_and(|last| last.id == t.id)).then(|| {
             row()
                 .w_full()
                 .gap(8.0)
                 .pt(6.0)
                 .justify_end()
-                .child(button(th, "revise", "Revise", Tone::Outline, |_: &mut State| {}))
-                .child(button(th, "implement", "Implement", Tone::Primary, |_: &mut State| {})),
-        )
+                .child(button(th, "revise", "Revise", Tone::Outline, |s: &mut State| s.add_to_draft("About the plan: ")))
+                .child(button_tx(th, "implement", "Implement", Tone::Primary, |s: &mut State, tx: &mut rune::Tx| {
+                    s.draft = rune::TextEdit::new(crate::prompt_actions::IMPLEMENT_TEXT);
+                    s.draft.focused = true;
+                    s.send_mode(crate::composer_send::SendMode::Normal, tx);
+                }))
+        }))
 }
 
 /// "Edited 2 files +7 −2" with a Review button and one row per file: the directory dim, the name firm.
@@ -961,6 +1027,31 @@ fn button(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&mut 
         .motion(theme::PRESS)
         .press_scale(0.97)
         .on_press(on_press)
+        .child(text(label).font(rune::TextStyle::new(13.5, 600.0).lh(18.0)).color(ink))
+}
+
+/// The same button with a transaction: Implement must use the ordinary send path, not a second sender.
+fn button_tx(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+    let (fill, hover, ink, edge) = match tone {
+        Tone::Primary => (t.accent, t.accent_hover, t.accent_fg, Color::TRANSPARENT),
+        Tone::Outline => (Color::TRANSPARENT, t.hover(), t.text, t.hairline_strong()),
+        Tone::Quiet => (Color::TRANSPARENT, t.hover(), t.text_2, t.hairline_strong()),
+    };
+    el()
+        .key(format!("btn-{key}"))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(38.0)
+        .px(16.0)
+        .radius(10.0)
+        .center()
+        .fill(fill)
+        .hover(hover)
+        .border(1.0, edge)
+        .motion(theme::PRESS)
+        .press_scale(0.97)
+        .on_press_tx(on_press)
         .child(text(label).font(rune::TextStyle::new(13.5, 600.0).lh(18.0)).color(ink))
 }
 

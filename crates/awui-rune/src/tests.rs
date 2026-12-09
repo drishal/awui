@@ -144,6 +144,97 @@ fn context_ring_reads_the_same_server_figure_after_poll_ticks() {
 }
 
 #[test]
+fn copies_hold_then_clear_and_revision_focus_stays_in_the_composer() {
+    let mut s = fixture("copy", Default::default());
+    s.acknowledge_copy("copy-u1".into(), true);
+    assert_eq!(s.copy_state("copy-u1"), Some(true));
+    s.now = 2.0;
+    assert!(s.tick_transcript_actions());
+    assert_eq!(s.copy_state("copy-u1"), None);
+    s.add_to_draft("About the plan: ");
+    assert_eq!(s.draft.text, "About the plan: ");
+    assert!(s.draft.focused);
+}
+
+fn snapshot_request(socket: &mut std::net::TcpStream, body: &str) {
+    std::io::Write::write_all(socket, format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+}
+
+#[test]
+fn rewind_reruns_the_recorded_prompt_without_a_second_prompt() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut s = fixture_at(&base, "chat/one", Default::default());
+    s.session.as_mut().unwrap().value["status"] = serde_json::json!("idle");
+    s.session.as_mut().unwrap().value["items"] = serde_json::json!([
+        {"kind":"user","id":"u1","at":1,"text":"try again"},
+        {"kind":"assistant","id":"a1","at":2,"endedAt":3,"text":"first answer","thinking":"","streaming":false}
+    ]);
+    s.session.as_mut().unwrap().value["capabilities"]["supportsRewind"] = serde_json::json!(true);
+    s.apply_session();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let text = request(&mut socket);
+        assert!(text.starts_with("POST /api/chats/chat%2Fone/rewind "), "{text}");
+        assert!(text.trim_end().ends_with(r#"{"turn":1,"text":"try again"}"#), "{text}");
+        reply(&mut socket);
+    });
+    s.retry_prompt("u1");
+    assert_eq!(s.turns.iter().map(|t| t.prompt.clone()).collect::<Vec<_>>(), ["try again"]);
+    for _ in 0..1000 {
+        if s.receive_rerun() { break }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    server.join().unwrap();
+    assert!(s.transcript.prompt_rx.is_none());
+    assert_eq!(s.turns.iter().map(|t| t.prompt.clone()).collect::<Vec<_>>(), ["try again"]);
+    assert!(s.transcript.busy.is_none());
+}
+
+#[test]
+fn a_branch_opens_only_the_server_created_fork() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut s = fixture_at(&base, "chat/one", Default::default());
+    s.session.as_mut().unwrap().value["status"] = serde_json::json!("idle");
+    s.session.as_mut().unwrap().value["items"] = serde_json::json!([
+        {"kind":"user","id":"u1","at":1,"text":"try again"},
+        {"kind":"assistant","id":"a1","at":2,"endedAt":3,"text":"first answer","thinking":"","streaming":false}
+    ]);
+    // No rewind, no fork: the first prompt's retry makes a fresh chat, as `App.rerun` does.
+    s.session.as_mut().unwrap().value["capabilities"] = serde_json::json!({});
+    s.apply_session();
+    let task = std::thread::spawn(move || {
+        let (mut fork, _) = listener.accept().unwrap();
+        let body = request(&mut fork);
+        assert!(body.starts_with("POST /api/chats "), "{body}");
+        assert!(body.trim_end().ends_with(r#"{"harnessId":"fake","workspaceId":"ws"}"#), "{body}");
+        snapshot_request(&mut fork, r#"{"chatId":"chat/fork","harnessId":"fake","sessionId":"fake:one","title":"branch","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"config":{},"capabilities":{},"items":[],"pending":[]}"#);
+        let (mut send, _) = listener.accept().unwrap();
+        let body = request(&mut send);
+        assert!(body.starts_with("POST /api/chats/chat%2Ffork/messages "), "{body}");
+        assert!(body.trim_end().ends_with(r#"{"text":"try again"}"#), "{body}");
+        reply(&mut send);
+        let (mut opened, _) = listener.accept().unwrap();
+        let body = request(&mut opened);
+        assert!(body.starts_with("GET /api/chats/chat%2Ffork "), "{body}");
+        snapshot_request(&mut opened, r#"{"chatId":"chat/fork","harnessId":"fake","sessionId":"fake:one","title":"branch","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"config":{},"capabilities":{},"items":[],"pending":[]}"#);
+        let (mut event_stream, _) = listener.accept().unwrap();
+        let body = request(&mut event_stream);
+        assert!(body.starts_with("GET /api/chats/chat%2Ffork/events "), "{body}");
+        event_stream.set_read_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
+    });
+    s.retry_prompt("u1");
+    for _ in 0..1000 {
+        if s.receive_rerun() { break }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    task.join().unwrap();
+    assert_eq!(s.session.as_ref().map(|session| session.chat_id.as_str()), Some("chat/fork"));
+    assert_eq!(s.transcript.busy, None);
+}
+
+#[test]
 fn base16_scenes_use_a_server_palette_without_changing_session_facts() {
     let context = context_details::ContextData::from_value(&serde_json::json!({"context":{"window":10000,"tokens":2400,"percent":24}}),"",0.0);
     assert_eq!(context.context.window,10000.0);
