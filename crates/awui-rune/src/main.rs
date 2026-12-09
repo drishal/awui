@@ -16,6 +16,9 @@ mod effort;
 mod fixture;
 mod menus_ui;
 mod palette_ui;
+mod browse_ui;
+mod project_search_ui;
+mod session_nav;
 mod controls;
 mod find_ui;
 mod team_ui;
@@ -284,6 +287,9 @@ struct State {
     race_rx: Option<std::sync::mpsc::Receiver<race_ui::Reply>>,
     palette: TextEdit,
     palette_sel: usize,
+    nav: session_nav::SessionNav,
+    nav_reply: Option<std::sync::mpsc::Receiver<session_nav::Reply>>,
+    pending_copy: Option<String>,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
     usage: usage_ui::UsageState,
@@ -482,6 +488,9 @@ impl State {
             race_rx: None,
             palette: TextEdit::new(""),
             palette_sel: 0,
+            nav: session_nav::SessionNav::default(),
+            nav_reply: None,
+                    pending_copy: None,
             settings: settings_ui::SettingsState::default(),
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
             settings_rx: None,
@@ -1585,7 +1594,8 @@ impl State {
     /// again by id, so a list that reorders under the pointer never moves what is open.
     fn apply_listing(&mut self, overview: &awui_view::session_groups::SessionsOverview) {
         self.sessions = overview.clone();
-        let listed = inbox::inbox(overview, wall_ms());
+        let shown = session_nav::filtered(self);
+        let listed = inbox::inbox(&shown, wall_ms());
         let rows = listed.rows.clone();
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
         let open_id = self.open_row.and_then(|i| self.rows.get(i)).map(|r| r.id.clone());
@@ -1686,6 +1696,12 @@ impl State {
                 self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
             }
         }
+    }
+
+    /// Force the next authoritative server snapshot after a confirmed session write.
+    fn refresh_listing(&mut self) {
+        let Some(base) = self.base.clone() else { return };
+        if let Ok(overview) = inbox::fetch(&base) { self.apply_listing(&overview); }
     }
 
     /// Open a chat the Active work panel names (a delegated child, a second opinion's chat): its sidebar row when there is one,
@@ -1937,6 +1953,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         for reply in replies { changed |= picker_ui::receive_refresh(s, reply); }
         if s.picker.as_ref().is_some_and(|p| p.refreshing) { tx.wake_after(Duration::from_millis(16)); } else { s.refresh_rx = None; }
     }
+    changed |= session_nav::poll(s, t, tx);
     let dt = (t - s.now).max(0.0).min(0.25);
     s.now = t;
     s.scale_hint = tx.scale();
@@ -2484,6 +2501,19 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 find_ui::open(s);
                 return true;
             }
+            if key.is_command('h') && key.mods.shift {
+                crate::browse_ui::open(s);
+                return true;
+            }
+            if key.is_command('f') && key.mods.shift {
+                crate::project_search_ui::open(s);
+                return true;
+            }
+            if key.mods.shift && key.key == Key::Function(10) {
+                if let Some(row) = s.open_row { s.nav.row_menu = Some(row); }
+                return true;
+            }
+            s.nav.row_menu = None;
             if key.is_command('n') {
                 s.show_start();
                 return true;
@@ -2498,10 +2528,6 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if key.is_command('/') {
                 s.shortcuts_open = !s.shortcuts_open;
-                return true;
-            }
-            if key.is_command('f') && key.mods.shift {
-                s.overlay = !s.overlay;
                 return true;
             }
             false
@@ -2558,6 +2584,46 @@ fn scene_handover(s: &mut State) {
     s.handover.command = Some("pi --session '/workspace/project/session.jsonl'".into());
     s.handover.held = true;
 }
+fn scene_session_nav(s: &mut State, scene: &str) {
+    s.load_fixture("showcase");
+    s.sessions = inbox::demo_overview(&crate::feed::inbox(300), wall_ms());
+    s.inbox = inbox::inbox(&s.sessions, wall_ms());
+    s.rows = s.inbox.rows.clone();
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    let first = s.rows.first().cloned().map(|row| row.id).unwrap_or_else(|| "demo-0".into());
+    let last = s.rows.get(1).cloned().map(|row| row.id).unwrap_or_else(|| "demo-1".into());
+    match scene {
+        "browse" => {
+            browse_ui::open(s);
+            s.nav.text = TextEdit::new("sidebar");
+            s.nav.mode = session_nav::SearchMode::Messages;
+            session_nav::edit(s);
+            s.nav.sent_seq = s.nav.seq;
+            s.nav.results = s.sessions.sessions.iter().take(3).cloned().collect();
+            s.nav.hits = vec![vec![awui_api::ChatSearchHit { kind: "answer".into(), turn: Some(1), snippet: "The stale result was rejected and this answer opened the right session.".into(), ranges: vec![] }], Default::default()];
+            s.nav.answered_seq = s.nav.seq;
+        }
+        "browse-search" | "project-focus" | "filter-focus" => {
+            s.nav.view = awui_view::sidebar_view::SidebarView::Projects;
+            s.nav.project_focus = s.sessions.workspaces.first().map(|workspace| workspace.id.clone());
+            if scene == "project-focus" { project_search_ui::open(s); s.nav.text = TextEdit::new("session_nav"); s.nav.matches = vec![awui_api::ProjectSearchMatch { path: "crates/awui-rune/src/sidebar_ui.rs".into(), line: 38, text: "Let the current project keep its focus".into() }]; }
+            if scene == "filter-focus" { s.nav.filters_open = true; }
+        }
+        "sidebar-filters" => { s.nav.filters_open = true; s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Running); session_nav::rebuild(s); }
+        "sidebar-projects" => s.nav.view = awui_view::sidebar_view::SidebarView::Projects,
+        "row-actions" => s.nav.row_menu = Some(s.rows.iter().position(|row| row.id == first).unwrap_or(0)),
+        "row-snoozed" => { if let Some(session) = s.sessions.sessions.iter_mut().find(|session| session.id == last) { session.snoozed_until = Some((wall_ms() + 86_400_000.0) as i64); } s.folded[5] = false; session_nav::rebuild(s); },
+        "row-selection" => { s.nav.selecting = true; s.nav.selection.insert(first); s.nav.selection.insert(last); },
+        "row-hover" => {
+            s.nav.hover = Some(0);
+            let key = awui_view::session_preview::preview_key(&s.sessions.sessions.first().map(|session| session.id.clone()).unwrap_or(first), s.sessions.sessions.first().and_then(|session| session.updated_at.as_deref()));
+            s.nav.previews.push((key, Some(awui_view::session_preview::SessionPreview { prompt: Some("Inspect the native sidebar's focus rules".into()), answer: Some("The row now opens its menu and keeps the current project selected.".into()), turns: 6.0, model: Some("fake/cheap".into()), files: vec!["crates/awui-rune/src/sidebar_view_ui.rs".into()] })));
+        }
+        _ => {}
+    }
+}
+
 fn scene_question(s: &mut State) {
     s.side_question.turn = Some(1);
 }
@@ -2656,6 +2722,16 @@ fn main() {
         fonts: FONTS,
         families: ("Inter", "JetBrains Mono"),
         scenes: &[
+            ("browse", |s| scene_session_nav(s, "browse")),
+            ("browse-search", |s| scene_session_nav(s, "browse-search")),
+            ("project-focus", |s| scene_session_nav(s, "project-focus")),
+            ("filter-focus", |s| scene_session_nav(s, "filter-focus")),
+            ("sidebar-filters", |s| scene_session_nav(s, "sidebar-filters")),
+            ("sidebar-projects", |s| scene_session_nav(s, "sidebar-projects")),
+            ("row-actions", |s| scene_session_nav(s, "row-actions")),
+            ("row-snoozed", |s| scene_session_nav(s, "row-snoozed")),
+            ("row-selection", |s| scene_session_nav(s, "row-selection")),
+            ("row-hover", |s| scene_session_nav(s, "row-hover")),
             ("r1-start", start_ui::scene),
             ("r1-start-folderless", start_ui::folderless),
             ("r1-start-picker", |s| { start_ui::scene(s); workspace_ui::open(s); }),
@@ -3188,6 +3264,11 @@ fn local_utc_offset() -> i64 {
 fn start_state() -> State {
     fold::UTC_OFFSET_SECS.store(local_utc_offset(), Ordering::Relaxed);
     let mut s = State::new();
+    s.nav.quick = awui_view::sidebar_filter::as_quick_filter(s.prefs.value(session_nav::FILTER_KEY));
+    s.nav.hide = awui_view::sidebar_filter::as_hide_groups(s.prefs.value(session_nav::HIDE_KEY));
+    s.nav.view = awui_view::sidebar_view::read_sidebar_view(s.prefs.value(session_nav::VIEW_KEY).as_str().filter(|raw| raw.starts_with('"')));
+    s.nav.project_focus = session_nav::saved_project(&s.prefs);
+    s.nav.search_at = f64::INFINITY;
     code_ui::restore_pane_width(&s.prefs);
     s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
     s.reduced = REDUCED.load(Ordering::Relaxed);

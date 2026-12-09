@@ -79,6 +79,21 @@ impl Prefs {
         let _ = self.save();
     }
 
+    /// A JSON choice such as the sidebar view or its filter list. Values come from `awui-view`'s lenient readers.
+    pub fn value(&self, key: &str) -> &Value {
+        self.values.get(key).unwrap_or(&Value::Null)
+    }
+
+    pub fn set_value(&mut self, key: &str, value: Value) {
+        self.values.insert(key.to_string(), value);
+        let _ = self.save();
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.values.remove(key);
+        let _ = self.save();
+    }
+
     fn save(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
         let dir = path.parent().unwrap_or(path);

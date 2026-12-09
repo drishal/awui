@@ -7,12 +7,15 @@
 //! and "Working", or the amber dot of "needs you". The open row takes a wash and a 2 px accent rule on
 //! its left edge. The list is one roving focus group, so 300 rows are one Tab stop.
 
-use crate::icons::Glyph;
 use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
-use crate::feed::RowState;
-use crate::inbox::{SECTIONS, Section, SidebarItem};
+use crate::inbox::{SECTIONS, Section};
+use crate::session_nav::ListItem;
 use crate::theme::{self, Theme};
+#[path = "sidebar_view_ui.rs"]
+mod views;
+pub(crate) use views::session_row;
+use views::{project_head, show_more};
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
 use crate::State;
 
@@ -35,47 +38,50 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .child(agent_chip(t))
         .child(el().grow(1.0))
         .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
-        .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse the sidebar", t.muted, t));
+        .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse the sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()));
 
-    let search = row()
-        .key("search-sessions")
-        .w_full()
-        .h(36.0)
-        .pl(10.0)
-        .pr(4.0)
-        .gap(8.0)
-        .radius(10.0)
-        .center_y()
-        .role("button")
-        .label("Search sessions")
-        .focusable(true)
-        .fill(t.hover())
-        .hover(t.active())
-        .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
-        .child(text("Search sessions").font(theme::small()).color(t.muted))
-        .child(el().grow(1.0))
-        .child(
-            row()
+    let search = col().w_full().gap(4.0)
+        .child(row()
+            .key("search-sessions")
+            .w_full()
+            .h(36.0)
+            .pl(10.0)
+            .gap(8.0)
+            .radius(10.0)
+            .center_y()
+            .role("button")
+            .label("Search sessions")
+            .description("Browse titles and messages. Ctrl Shift F searches this project.")
+            .focusable(true)
+            .fill(t.hover())
+            .hover(t.active())
+            .motion(theme::SPRING)
+            .on_press(crate::browse_ui::open)
+            .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
+            .child(text("Search sessions").font(theme::small()).color(t.muted)))
+        .child(row().key("sidebar-tools").w_full().gap(4.0).center_y()
+            .child(row()
                 .key("view-menu")
                 .h(28.0)
                 .px(6.0)
                 .gap(4.0)
-                .radius(7.0)
+                .radius(8.0)
                 .center_y()
                 .role("button")
-                .label("Sidebar view: Recent or Team")
+                .label("Sidebar view: Recent, Projects, or Team")
                 .focusable(true)
                 .hover(t.active())
-                .on_press(|s: &mut State| { if s.team.sidebar { s.team.sidebar = false; } else { crate::team_ui::open_sidebar(s); } })
-                .child(text(if s.team.sidebar { "Team" } else { "Recent" }).font(theme::body_medium_13()).color(t.text_2))
-                .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)),
-        )
-        .child(icon_button("filter", icons::FILTER, "Filter sessions", t.muted, t));
+                .on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open)
+                .child(text(crate::session_nav::view_name(s)).font(theme::body_medium_13()).color(t.text_2))
+                .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)))
+            .child(el().grow(1.0))
+            .child(icon_button("filter", icons::FILTER, "Filters", t.muted, t).on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open))
+            .child(icon_button("select-sessions", icons::CHECK_SQUARE, if s.nav.selecting { "Finish selecting sessions" } else { "Select sessions for bulk actions" }, t.muted, t).on_press(|s: &mut State| { s.nav.selecting = !s.nav.selecting; if !s.nav.selecting { s.nav.selection.clear(); } })));
 
     // One virtual list holds the heads and the rows together, so a folded section keeps its head. It is one
     // roving focus group (`focus_group`): Tab lands on the list once and the arrows walk it, which is what keeps
     // 300 rows from being 300 Tab stops.
-    let count = s.items.len();
+    let count = crate::session_nav::items(s).len();
     let list = if s.team.sidebar { crate::team_ui::sidebar(s) } else {
         col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
             col()
@@ -88,14 +94,20 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                 .virtual_rows(
                     count,
                     ROW_H,
-                    |s: &State, i| match s.items.get(i) {
-                        Some(SidebarItem::GroupHead { group, .. }) => format!("head-{group}").into(),
-                        Some(SidebarItem::Session(row)) => format!("session-{row}").into(),
+                    |s: &State, i| match crate::session_nav::items(s).get(i) {
+                        Some(ListItem::Group(group, _)) => format!("head-{group}").into(),
+                        Some(ListItem::Session(row)) => format!("session-{row}").into(),
+                        Some(ListItem::Project(id, ..)) => format!("project-{id}").into(),
+                        Some(ListItem::RecentDivider(label, _)) => format!("date-{label}").into(),
+                        Some(ListItem::ShowMore(at)) => format!("more-{at}").into(),
                         None => format!("none-{i}").into(),
                     },
-                    |s: &State, i| match s.items.get(i).copied() {
-                        Some(SidebarItem::GroupHead { group, count }) => section_head(s, i, group, count),
-                        Some(SidebarItem::Session(row)) => session_row(s, i, row),
+                    |s: &State, i| match crate::session_nav::items(s).get(i).cloned() {
+                        Some(ListItem::Group(group, count)) => section_head(s, i, group, count),
+                        Some(ListItem::Session(row)) => session_row(s, i, row),
+                        Some(ListItem::Project(id, count, current)) => project_head(s, &id, count, current),
+                        Some(ListItem::RecentDivider(label, count)) => row().key(format!("date-{label}")).w_full().h(HEAD_H).px(10.0).center_y().child(text(format!("{label} · {count}")).font(theme::label()).color(s.theme.muted)),
+                        Some(ListItem::ShowMore(_)) => show_more(s),
                         None => el(),
                     },
                 ),
@@ -124,7 +136,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                 .child(text("Usage").font(theme::small()).color(t.muted)),
         )
         .child(el().grow(1.0))
-        .child(icon_button("themes", icons::PALETTE, "Theme", t.muted, t))
+        .child(icon_button("themes", icons::PALETTE, "Theme: switch light or dark", t.muted, t).on_press(|s: &mut State| { let light = !s.settings.light; s.settings.light = light; s.set_scheme(light); s.prefs.set_flag("lightTheme", light); }))
         .child(icon_button("settings", icons::SETTINGS, "Settings", t.muted, t).on_press(|s: &mut State| s.open_settings()));
 
     col()
@@ -138,6 +150,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .gap(8.0)
         .child(head)
         .child(search)
+        .child(if let Some(bar) = crate::browse_ui::bulk_bar(s) { bar } else { el() })
         .child(list)
         .child(hairline(t))
         .child(footer)
@@ -148,7 +161,7 @@ fn agent_chip(t: &Theme) -> El {
     row()
         .key("agent-switch")
         .role("button")
-        .label("Agent")
+        .label("Choose agent: opens Settings, Agents")
         .focusable(true)
         .h(32.0)
         .px(8.0)
@@ -156,6 +169,7 @@ fn agent_chip(t: &Theme) -> El {
         .radius(8.0)
         .center_y()
         .hover(t.hover())
+        .on_press(|s: &mut State| { s.open_settings(); s.settings.section = 2; })
         .child(icon("agent-mark", icons::SPARK, 16.0, t.accent))
         .child(text("awui").font(theme::title()).color(t.text))
         .child(icon("agent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
@@ -212,70 +226,6 @@ fn badge(t: &Theme, name: &str) -> El {
         .center()
         .fill(hue.alpha(0.22))
         .child(text(letter).font(theme::monogram()).color(hue))
-}
-
-fn session_row(s: &State, i: usize, index: usize) -> El {
-    let t = &s.theme;
-    let Some(r) = s.rows.get(index) else {
-        return el();
-    };
-    let open = index == s.active_tab_row();
-    let end: El = match r.state {
-        RowState::Working => row()
-            .key("end")
-            .gap(5.0)
-            .center_y()
-            .child(icon("rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6)))
-            .child(text("Working").font(theme::label()).color(t.accent)),
-        RowState::Asking => row()
-            .key("end")
-            .gap(6.0)
-            .center_y()
-            .child(el().size(7.0, 7.0).radius(3.5).fill(t.warn).looping(crate::pulse()))
-            .child(text(r.time.as_str()).font(theme::label()).color(t.muted)),
-        _ => text(r.time.as_str()).font(theme::label()).color(t.muted),
-    };
-    let status = match r.state {
-        RowState::Working => "working",
-        RowState::Asking => "needs you",
-        RowState::Done => "done",
-        RowState::Idle => "idle",
-    };
-    let mut line = row()
-        .key(format!("session-{i}"))
-        .w_full()
-        .h(ROW_H - 2.0)
-        .px(10.0)
-        .radius(10.0)
-        .role("button")
-        .label(format!("{} — {}, {}", r.title, r.subtitle, status))
-        .focusable(true)
-        .hover(t.hover())
-        .focus_fill(t.active())
-        .no_focus_ring()
-        .on_press(move |s: &mut State| s.open_row(index))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .justify_center()
-                .child(text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate())
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(badge(t, &r.subtitle))
-                        .child(text(r.subtitle.as_str()).font(theme::label()).color(t.muted).truncate().grow(1.0))
-                        .child(end),
-                ),
-        );
-    if open {
-        line = line.fill(t.accent.alpha(0.14)).child(el().key("rule").absolute(0.0, 10.0).w(2.0).h(ROW_H - 22.0).radius(1.0).fill(t.accent));
-    }
-    // The row's slot is the full pitch; the row inside leaves a 2 px seam so neighbours never touch.
-    col().key(format!("slot-{i}")).w_full().h(ROW_H).child(line)
 }
 
 #[allow(dead_code)]

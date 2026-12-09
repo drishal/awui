@@ -128,6 +128,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.palette_open {
         frame = frame.child(crate::palette_ui::palette(s, cx.window_size()));
     }
+    if s.nav.browse {
+        frame = frame.child(match s.nav.scope { crate::session_nav::Scope::Sessions => crate::browse_ui::dialog(s, cx.window_size()), crate::session_nav::Scope::Project => crate::project_search_ui::dialog(s, cx.window_size()) });
+    }
+    if s.nav.filters_open { layer.push(crate::browse_ui::filters(s)); }
+    if let Some(index) = s.nav.row_menu { layer.push(crate::browse_ui::row_actions(s, index)); }
+    if let Some(card) = crate::browse_ui::preview(s) { layer.push(card); }
     crate::toasts::stack(s, &mut layer);
     // Under every open popover, a clear sheet the size of the window: a press anywhere outside the popover closes it.
     if s.start.menu.is_some() {

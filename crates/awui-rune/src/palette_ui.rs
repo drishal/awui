@@ -70,6 +70,15 @@ pub const ITEMS: &[Item] = &[
 /// The items a query keeps, best first, by the web's own ranking (`palette.ts`, ported: label start, word start, label
 /// contains, detail, then every word anywhere), keeping `ITEMS` order within a rank. Empty keeps them all in their
 /// sections' order. Returns indices into `ITEMS`; each item's id for the ranker is its index.
+/// Session results stay beside the commands in the same one-line search field.
+pub fn session_matches(s: &State) -> Vec<usize> {
+    let query = s.palette.text.trim().to_lowercase();
+    if query.is_empty() { return Vec::new(); }
+    s.rows.iter().enumerate().filter(|(_, row)| format!("{} {} {}", row.title, row.subtitle, row.harness).to_lowercase().contains(&query)).take(12).map(|(index, _)| index).collect()
+}
+
+pub fn len(s: &State) -> usize { matches(&s.palette.text).len() + session_matches(s).len() }
+
 pub fn matches(query: &str) -> Vec<usize> {
     let items = ITEMS
         .iter()
@@ -80,7 +89,21 @@ pub fn matches(query: &str) -> Vec<usize> {
 }
 
 /// Run the row at `index` of the current matches, then close.
+fn choice(s: &State, position: usize) -> Option<Result<usize, usize>> {
+    let commands = matches(&s.palette.text);
+    if position < commands.len() { Some(Ok(commands[position])) } else { session_matches(s).get(position - commands.len()).copied().map(Err) }
+}
+
 pub fn run(s: &mut State, index: usize) {
+    let Some(choice) = choice(s, index) else { return };
+    let Err(row) = choice else { run_command(s, index); return };
+    if let Some(row) = s.rows.get(row).map(|row| row.id.clone()) {
+        if let Some(index) = s.rows.iter().position(|candidate| candidate.id == row) { s.open_row(index); }
+    }
+    close(s);
+}
+
+fn run_command(s: &mut State, index: usize) {
     let found = matches(&s.palette.text);
     if let Some(&i) = found.get(index.min(found.len().saturating_sub(1))) {
         match ITEMS[i].act {
@@ -126,7 +149,7 @@ pub fn close(s: &mut State) {
 
 /// Up/Down while the palette is open (Enter is the field's own submit). Returns whether the key was used.
 pub fn key(s: &mut State, key: &rune::Key) -> bool {
-    let count = matches(&s.palette.text).len();
+    let count = len(s);
     match key {
         rune::Key::Down if count > 0 => s.palette_sel = (s.palette_sel + 1) % count,
         rune::Key::Up if count > 0 => s.palette_sel = (s.palette_sel + count - 1) % count,
@@ -194,7 +217,7 @@ fn section_head(label: &str, t: &Theme, first: bool) -> El {
 pub fn palette(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
     let found = matches(&s.palette.text);
-    let sel = s.palette_sel.min(found.len().saturating_sub(1));
+    let sel = s.palette_sel.min((found.len() + len(s)).saturating_sub(1));
 
     let field = TextInput::new(&s.palette)
         .label("Search commands")
@@ -221,7 +244,7 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         .child(el().grow(1.0).child(field));
 
     let mut list = col().key("palette-list").w_full().px(6.0).pb(28.0).max_h(440.0).scroll(ScrollSpec { stick_bottom: false });
-    if found.is_empty() {
+    if len(s) == 0 {
         list = list.child(row().w_full().h(40.0).px(10.0).center_y().child(text("Nothing matches").font(TextStyle::new(13.0, 400.0).lh(18.0)).color(t.muted)));
     }
     let mut last: Option<&str> = None;
@@ -233,6 +256,18 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
             last = Some(section);
         }
         list = list.child(option(s, pos, i, pos == sel));
+    }
+    let sessions = session_matches(s);
+    if !sessions.is_empty() {
+        for (offset, row_index) in sessions.iter().copied().enumerate() {
+            let position = found.len() + offset;
+            let Some(entry) = s.rows.get(row_index) else { continue };
+            list = list.child(row().key(format!("palette-session-{row_index}")).w_full().h(40.0).px(10.0).gap(10.0).radius(8.0).center_y().role("option").label(format!("{}, {}", entry.title, entry.subtitle)).a11y_selected(position == sel).focusable(false).fill(if position == sel { t.active() } else { t.card() }).hover(t.hover())
+                .on_press(move |s: &mut State| crate::palette_ui::run(s, position))
+                .child(icon("session", icons::CHAT, 16.0, t.muted))
+                .child(text(entry.title.clone()).font(TextStyle::new(14.0, 400.0).lh(20.0)).color(t.text).truncate().grow(1.0))
+                .child(text(entry.subtitle.clone()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate()));
+        }
     }
 
     let card = col()
