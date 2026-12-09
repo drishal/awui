@@ -26,6 +26,7 @@ use awui_harness::chats::{Chat, Chats};
 use awui_harness::fake::FakeAdapter;
 use awui_harness::types::HarnessStatus;
 
+use crate::orchestration::OrchestrationService;
 use crate::assets::{WebAssets, build_id_of};
 use crate::boards::{Board, BoardError, MemberRecord};
 use crate::compress::{CompressionCache, compressible, negotiate};
@@ -93,6 +94,7 @@ struct Inner {
     pressure: SharedPressure,
     idempotency: Idempotency,
     session_marks: crate::session_marks::SessionMarks,
+    agent_statuses: crate::agent_status::AgentStatuses,
     review_threads: crate::review_threads::ReviewThreads,
     /// Saved review guides: navigation reads only the current PR head.
     pr_tours: awui_core::pr_tour::PrTours,
@@ -164,6 +166,7 @@ impl AppState {
         let build = build_id_of(shell.as_deref());
         let guests = GuestStore::open(Some(guests_file_of(&options.config.state_dir)));
         let session_marks = crate::session_marks::SessionMarks::open(&options.config.state_dir);
+        let agent_statuses = crate::agent_status::AgentStatuses::open(&options.config.state_dir);
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
         let side_chats = crate::side_chats::SideChats::open(&options.config.state_dir);
@@ -245,6 +248,7 @@ impl AppState {
                 pressure: SharedPressure::new(),
                 idempotency: Idempotency::new(),
                 session_marks,
+                agent_statuses,
                 review_threads,
                 pr_tours,
                 pr_watches,
@@ -374,6 +378,9 @@ impl AppState {
     pub fn session_marks(&self) -> &crate::session_marks::SessionMarks {
         &self.inner.session_marks
     }
+
+    /// The bounded status line an agent sets for its own native session.
+    pub fn agent_statuses(&self)->&crate::agent_status::AgentStatuses {&self.inner.agent_statuses}
 
     /// Comments pinned to a chat's diff lines, kept for every device.
     pub fn review_threads(&self) -> &crate::review_threads::ReviewThreads {
@@ -2282,6 +2289,14 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
                 sessions.push(row);
             }
         }
+    }
+    let agent_lines: std::collections::HashMap<String, Value> = state.orchestration()
+        .map(OrchestrationService::status_lines)
+        .unwrap_or_default()
+        .into_iter().collect();
+    for row in sessions.iter_mut() {
+        if let Some(line)=agent_lines.get(row["id"].as_str().unwrap_or("")) {state.agent_statuses().set(row["id"].as_str().unwrap_or(""),line.clone());}
+        if let Some(line)=state.agent_statuses().get(row["id"].as_str().unwrap_or("")){row["agentStatus"]=line;}
     }
     sessions.sort_by(|a, b| {
         b["updatedAt"]

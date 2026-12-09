@@ -3,6 +3,7 @@
 //! `awui-proto`'s wire types and `awui-core`'s state.
 #![recursion_limit = "512"]
 pub mod app;
+pub mod agent_status;
 pub mod awui_settings;
 pub mod acp_registry;
 pub mod assets;
@@ -30,6 +31,7 @@ mod orchestration_routes;
 pub mod routines;
 pub mod security;
 pub mod session_marks;
+pub mod session_order;
 pub mod side_chats;
 pub mod static_web;
 pub mod terminal;

@@ -41,13 +41,17 @@ async fn http(base: &str, method: &str, route: &str, body: Option<Value>) -> (St
     }).await.unwrap()
 }
 async fn fixture(t: &Temporary) -> (Router, AppState) {
+    fixture_with_service(t,false).await
+}
+async fn fixture_with_service(t: &Temporary, orchestration: bool) -> (Router, AppState) {
     let env = Env::from_pairs(&[("HOST","127.0.0.1"),("HOME",t.0.join("project").to_str().unwrap()),("AWUI_CONFIG_DIR",""),("AWUI_STATE_DIR",t.0.join("state").to_str().unwrap()),("WORKSPACE_ROOTS",t.0.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0")]);
     let config=load_config(&env,None).unwrap();
     let chats=Arc::new(Chats::new());chats.set_self();
     let adapter:Arc<dyn Adapter>=Arc::new(FakeAdapter::default());
+    let orchestration = if orchestration {Some(awui_http::orchestration::OrchestrationService::open(chats.clone(),vec![adapter.clone()],&config.state_dir,5099,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap())}else{None};
     let (workspaces,warnings)=Workspaces::create(&[t.0.clone()],t.0.join("project")).await;assert!(warnings.is_empty(),"{warnings:?}");
     let runner=||awui_core::github::Runner::new("gh","git");
-    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![7;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(awui_http::terminal::Terminals::new()),workspaces:Arc::new(workspaces),chats,harnesses:vec![adapter.status()],adapters:vec![adapter],orchestration:None,trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("pr-stacks.json"))),github:runner(),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
+    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![7;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(awui_http::terminal::Terminals::new()),workspaces:Arc::new(workspaces),chats,harnesses:vec![adapter.status()],adapters:vec![adapter],orchestration,trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("pr-stacks.json"))),github:runner(),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
     build_app(options,InviteStore::open(None),Board::open(None),awui_core::saved_prompts::SavedPrompts::open(None))
 }
 async fn chat(server: &Server, t: &Temporary) -> Value {
@@ -113,4 +117,17 @@ async fn fork_one_finished_turn_into_a_new_native_session() {
     let(_,original)=http(&server.base,"GET",&format!("/api/chats/{id}"),None).await;
     assert_eq!(original["items"].as_array().unwrap().len(),4);
     send(&server,&state,next,"after the fork").await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn returned_session_row_carries_the_agent_status() {
+    let t=Temporary::new();let(router,state)=fixture_with_service(&t,true).await;let server=serve(router).await;
+    let parent=chat(&server,&t).await;
+    send(&server,&state,parent["chatId"].as_str().unwrap(),"delegate a slow task to another agent").await;
+    let session=state.chats().list().iter().find_map(|chat|chat.session_id().filter(|session|session.starts_with("fake:")&&session==parent["sessionId"].as_str().unwrap())).unwrap();
+    state.agent_statuses().set(session.as_str(),json!({"state":"review","comment":"Reviewing the diff","at":1}));
+    let (_,listed)=http(&server.base,"GET",&format!("/api/sessions?path={}",t.0.join("project").display()),None).await;
+    let row=listed["sessions"].as_array().unwrap().iter().find(|row|row["id"]==session).unwrap();
+    assert_eq!(row["liveChatId"],parent["chatId"]);
+    assert_eq!(row["agentStatus"]["state"],"review");
 }

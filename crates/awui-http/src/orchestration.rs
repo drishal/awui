@@ -180,6 +180,7 @@ struct Inner {
     review: OnceLock<crate::review_tools::ReviewTools>,
     base_url: String,
     catalogue: PathBuf,
+    statuses: Arc<Mutex<std::collections::BTreeMap<awui_orchestrate::types::SessionId, awui_orchestrate::tools::AgentStatusLine>>>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -200,7 +201,7 @@ impl OrchestrationService {
             review: OnceLock::new(),
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
-            host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), log,
+            host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), log,
         });
         let service = Self { inner };
         let effects = {
@@ -315,13 +316,14 @@ impl OrchestrationService {
         context.roles = roles;
         let mut decisions=self.inner.decisions.lock().await;
         let mut plans=self.inner.plans.lock().await;
-        let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),..Default::default()};
+        let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),statuses:self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner()).clone(),..Default::default()};
         let mut engine = self.inner.engine.lock().await;
         let result = tools::dispatch(ToolCall { name, arguments }, &mut *engine, &context, &mut services).await;
         let effects = engine.take_effects();
         if result.is_ok() { let output=std::mem::take(&mut services.plans); *plans=output;plans.persist(&context.caller).await?; }
         drop(plans);
         if let Some(store)=services.decisions {*decisions=store;}
+        *self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner())=services.statuses;
         drop(decisions);
         let children = engine.ledger.tasks.iter().filter(|task| task.state.is_live()).filter_map(|task| task.child_chat_id.clone()).collect::<Vec<_>>();
         drop(engine);
@@ -510,6 +512,13 @@ impl OrchestrationService {
         let effects = engine.take_effects(); drop(engine);
         self.dispatch_effects(effects).await; self.announce().await;
         Ok(serde_json::to_value(task.view()).unwrap_or(Value::Null))
+    }
+    pub fn status_lines(&self)->Vec<(String,Value)> {
+        self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner()).iter()
+            .filter_map(|(session,line)|serde_json::to_value(line).ok().map(|mut value|{
+                value["at"]=line.updated_at.into();
+                (session.to_string(),value)
+            })).collect()
     }
     pub fn owned_session(&self, session: &str) -> bool {
         let Ok(engine) = self.inner.engine.try_lock() else { return false };
