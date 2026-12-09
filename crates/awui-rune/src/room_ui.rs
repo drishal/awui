@@ -250,7 +250,7 @@ fn consultation(s: &State, record: &serde_json::Value, room: &RoomState) -> El {
         .child(row().w_full().h(36.0).px(10.0).gap(8.0).center_y().role("button").label(format!("{} asked {}",value(&from,"name"),value(&to,"name"))).expanded(open).focusable(true).hover(t.hover()).on_press(move |s: &mut State| { if !s.room_ui.open_consults.remove(&id) { s.room_ui.open_consults.insert(id.clone()); } }).child(icon("consult-chevron",icons::CHEVRON_DOWN,12.0,t.muted).rotate(if open { 0.0 } else { -90f32.to_radians() }).motion(theme::SPRING)).child(text(format!("{} asked {}",value(&from,"name"),value(&to,"name"))).font(theme::small()).color(t.text_2).grow(1.0).truncate()).child(text(status).font(theme::label()).color(if status == "answered" { t.ok } else { t.accent })));
     if open {
         body = body.child(col().w_full().px(12.0).pb(10.0).gap(8.0).child(text(value(record,"question").to_string()).font(theme::small()).color(t.muted).wrap()).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE));
-        for run in room.records.iter().filter(|run| run["consultOf"].as_str() == Some(value(record,"id"))) { body = body.child(run_card(s, run, room)); }
+        for run in room.records.iter().filter(|run| run["consultOf"].as_str() == Some(value(record,"id"))) { body = body.child(col().w_full().px(12.0).pb(10.0).child(run_card(s, run, room))); }
     }
     body
 }
