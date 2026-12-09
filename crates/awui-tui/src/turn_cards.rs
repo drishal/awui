@@ -23,7 +23,7 @@ pub fn fit(cells: Vec<Cell>, fact: &str, width: usize) -> Vec<Cell> {
         break;
     }
     let used = width_of(&kept);
-    if !fact.is_empty() { kept.push(span(&" ".repeat(width.saturating_sub(used + cell_width(fact))), Role::SurfaceMuted)); }
+    kept.push(span(&" ".repeat(width.saturating_sub(used + cell_width(fact))), Role::SurfaceMuted));
     if !fact.is_empty() { kept.push(span(fact, Role::SurfaceMuted)); }
     kept
 }

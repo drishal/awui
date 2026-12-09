@@ -30,6 +30,7 @@ mod transcript;
 mod turn_surfaces;
 mod minimap;
 mod turn_cards;
+mod turn_changes;
 mod view;
 mod shot;
 

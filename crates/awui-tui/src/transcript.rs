@@ -1,7 +1,7 @@
 //! A folded chat as visible rows. `awui-view` owns the transcript semantics; this
 //! module only chooses labels, widths, glyphs and the process ids a key can toggle.
 use std::collections::HashSet;
-use awui_view::model::{FileChange, Kind, Plan, Request, RequestKind, Step, ToolCall, Turn};
+use awui_view::model::{Kind, Plan, Request, RequestKind, Step, ToolCall, Turn};
 use crate::text::{Cell, bold, span, wrap};
 use crate::theme::Role;
 
@@ -78,7 +78,7 @@ pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, sel
             push(&mut rows, &[span(&text, Role::Muted)], crate::turn_cards::size(width));
         }
     }
-    if !source.files.is_empty() { file_rows(&mut rows, &source.files, width); }
+    if !source.files.is_empty() { file_rows(&mut rows, source, open, width); }
     Layout { rows }
 }
 
@@ -97,12 +97,15 @@ fn plan_rows(rows: &mut Vec<Visible>, plan: &Plan, width: usize) {
     for item in &plan.items { push(rows, &[span(item, Role::Text)], width); }
 }
 
-fn file_rows(rows: &mut Vec<Visible>, files: &[FileChange], width: usize) {
+fn file_rows(rows: &mut Vec<Visible>, source: &Turn, open: &HashSet<String>, width: usize) {
     rows.push(Visible::new(Vec::new(), None));
-    push(rows, &[bold(&format!("Changed {} {}", files.len(), if files.len() == 1 { "file" } else { "files" }), Role::Muted)], width);
-    for file in files {
-        let path = format!("{}{}", file.dir, file.name);
-        push(rows, &[span(&path, Role::Text), span(&format!("  +{} −{}", file.added, file.removed), Role::Muted)], width);
+    let card_width = crate::turn_cards::size(width);
+    let left = width.saturating_sub(card_width) / 2;
+    for cells in crate::turn_changes::rows(source, open, card_width) {
+        let mut line = Vec::new();
+        if left > 0 { line.push(span(&" ".repeat(left), Role::Muted)); }
+        line.extend(cells);
+        rows.push(Visible::new(line, None));
     }
 }
 
