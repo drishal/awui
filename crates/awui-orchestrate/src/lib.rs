@@ -9,6 +9,7 @@ pub mod model_policy;
 pub mod plans;
 pub mod results;
 pub mod roles;
+pub mod scope;
 pub mod store;
 pub mod types;
 pub mod wait;
