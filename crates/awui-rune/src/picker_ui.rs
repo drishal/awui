@@ -883,6 +883,41 @@ pub fn scene_model_empty(s: &mut State) {
     }
 }
 
+/// `model-picker-chat`: an open chat hosts the picker, its chip driven by the session's own config.
+/// The recorded session has no live stream; its snapshot is exactly what a chat's GET answers.
+pub fn scene_model_chat(s: &mut State) {
+    crate::start_ui::scene(s);
+    s.start.catalog = picker_catalog();
+    let catalog = picker_catalog();
+    let value = serde_json::json!({
+        "chatId": "picker-chat",
+        "harnessId": "pi",
+        "title": "Picker chat",
+        "workspace": {"id": "fixture-project", "name": "awui", "path": "/projects/awui"},
+        "status": "idle",
+        "items": [],
+        "config": {
+            "model": "anthropic/claude-opus-4.6",
+            "thinkingLevel": "high",
+            "models": catalog.models,
+            "thinkingLevels": catalog.thinking_levels,
+            "agents": catalog.agents,
+            "agent": "build",
+            "permissionModes": catalog.permission_modes,
+        },
+        "capabilities": {},
+        "pending": [],
+    });
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:9", "picker-chat", value));
+    s.model_prefs.insert("pi".into(), ModelPrefs { favorites: vec!["anthropic/claude-opus-4.6".into()], hidden: vec![], custom: vec![] });
+    s.prefs = crate::prefs::Prefs::memory();
+    s.tabs = vec!["Picker chat".into()];
+    s.tab_ids = vec!["picker-chat".into()];
+    s.active_tab = 0;
+    s.apply_session();
+    s.open_model_picker("");
+}
+
 // The prefs edit codes a row can make live on `PrefEdit` above.
 
 #[cfg(test)]

@@ -2570,6 +2570,7 @@ fn main() {
             ("model-picker-search", picker_ui::scene_model_search),
             ("agent-picker", picker_ui::scene_agent_picker),
             ("model-picker-empty", picker_ui::scene_model_empty),
+            ("model-picker-chat", picker_ui::scene_model_chat),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("team", |s| { crate::team_ui::open_sidebar(s); }),
