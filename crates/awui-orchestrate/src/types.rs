@@ -71,7 +71,7 @@ identifier!(RoleId, "role id", 64);
 identifier!(SessionId, "session id", 512);
 identifier!(RequestId, "request id", 128);
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
     #[default]
@@ -144,6 +144,10 @@ pub struct TaskScope {
 #[serde(rename_all = "camelCase", default)]
 pub struct TaskResult {
     pub final_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_chars: Option<usize>,
     pub error: Option<String>,
     pub usage: Option<Value>,
 }
@@ -156,6 +160,8 @@ pub struct ReportPreview {
     pub text: String,
     pub total_chars: usize,
     pub next_offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_chars: Option<usize>,
 }
 impl ReportPreview {
     pub fn is_cut(&self) -> bool { self.next_offset.is_some() }
@@ -327,7 +333,7 @@ mod tests {
     fn report_storage_outlives_the_preview_and_a_cut_preview_is_marked_for_paging() {
         assert_eq!(MAX_STORED_RESULT_CHARS, 20_000);
         assert_eq!(MAX_RESULT_CHARS, 12_000);
-        let preview = ReportPreview { task_id: TaskId::parse("abcdefgh").expect("id"), text: "Answer prefix".into(), total_chars: MAX_STORED_RESULT_CHARS, next_offset: Some(MAX_RESULT_CHARS) };
+        let preview = ReportPreview { task_id: TaskId::parse("abcdefgh").expect("id"), text: "Answer prefix".into(), total_chars: MAX_STORED_RESULT_CHARS, next_offset: Some(MAX_RESULT_CHARS), omitted_chars: None };
         let json = serde_json::to_value(preview).expect("preview wire");
         assert_eq!(json["nextOffset"], 12_000);
         assert_eq!(json["totalChars"], 20_000);
@@ -348,7 +354,7 @@ mod tests {
 
     #[test]
     fn previews_keep_the_paging_identity_and_endposition() {
-        let preview = ReportPreview { task_id: TaskId::parse("abcdefgh").expect("id"), text: "A response".into(), total_chars: 20_000, next_offset: Some(12_000) };
+        let preview = ReportPreview { task_id: TaskId::parse("abcdefgh").expect("id"), text: "A response".into(), total_chars: 20_000, next_offset: Some(12_000), omitted_chars: None };
         assert!(preview.is_cut());
         let decoded: ReportPreview = serde_json::from_value(serde_json::to_value(&preview).expect("preview JSON")).expect("preview round-trip");
         assert_eq!(decoded, preview);

@@ -1,0 +1,30 @@
+# Findings
+
+The parser inventory is complete. This opening remains available in the stored report.
+
+| Area | Observation | Evidence |
+|---|---|---|
+| input | trailing commas reach the token reader | src/input.ts:42 |
+| output | snapshots preserve the source order | tests/output.ts:18 |
+
+## First section
+
+The first section explains the delegation result in enough detail that a parent need not ask the child to write a second copy somewhere else. Each sentence belongs to the same final response, even when another assistant item follows it.
+
+## Second section
+
+A table is one indivisible preview block. The continuation points before its first row, not between its cells. Fenced blocks receive the same treatment so the parent can page past one without opening invalid Markdown.
+
+```text
+This fence illustrates report content. It is deliberately followed by many assistant paragraphs.
+```
+
+## Detailed analysis
+
+The original prompt requested an unusually long answer. This section fills that answer with useful repeated evidence rather than generating random bytes in each test. Stable fixture text makes the expected 20000-character storage prefix and the two following read pages deterministic.
+
+Every paragraph is ASCII. This matters because the offsets contract counts characters. Other unit tests separately exercise non-ASCII text and reject byte slicing.
+
+The continuation must never drop a final numeric assistant item after this analysis. Numeric results often follow a longer explanation and should not replace it.
+
+The concluding section follows after enough repeated lines to take the complete response above thirty thousand characters.
