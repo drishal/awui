@@ -20,11 +20,8 @@ import {
 } from "./rooms.js";
 import { forgetStarterTeam, recordStarterTeam, removeStarterTeam, type StarterCreated } from "./starter-team.js";
 import { isLiveTurn, liveInvocations, oldestSeq } from "./room-state.js";
-import { BotEditor } from "./components/BotEditor.js";
 import { ActionSheet } from "./components/ActionSheet.js";
 import { HarnessMark } from "./components/HarnessMark.js";
-import { RoomEditor } from "./components/RoomEditor.js";
-import { StarterTeamDialog } from "./components/StarterTeamDialog.js";
 import { RoomHeadActions, RoomHeadSub } from "./components/RoomHeader.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -89,11 +86,7 @@ import { TabStrip } from "./components/TabStrip.js";
 import { SwitchSplash, type SplashTarget } from "./components/SwitchSplash.js";
 import { ProjectSearch } from "./components/ProjectSearch.js";
 import { ShortcutSheet } from "./components/ShortcutSheet.js";
-import { ChatSearch } from "./components/ChatSearch.js";
-import { FileViewer } from "./components/FileViewer.js";
-import { DocumentReader } from "./components/DocumentReader.js";
 import { useDocumentRequests } from "./document-bus.js";
-import { SavedPromptsDialog } from "./components/SavedPromptsDialog.js";
 import { SidePane } from "./components/SidePane.js";
 import { LineageChip } from "./components/LineageChip.js";
 import { BotGlyph } from "./components/BotGlyph.js";
@@ -108,12 +101,6 @@ import { useOverviewStream } from "./overview-stream.js";
 import { ToastStack, useToasts } from "./components/ToastStack.js";
 import { WorkspacePicker } from "./components/WorkspacePicker.js";
 import { PairDialog, RenameDialog } from "./dialogs.js";
-import { ReviewPanel } from "./components/ReviewPanel.js";
-import { RestoreDialog } from "./components/RestoreDialog.js";
-import { SecondOpinionDialog } from "./components/SecondOpinionDialog.js";
-import { SideThreadDialog } from "./components/SideThreadDialog.js";
-import { HerdrDialog } from "./components/HerdrDialog.js";
-import { HandoverDialog } from "./components/HandoverDialog.js";
 import { collectChanges } from "./review.js";
 import { copyResumeCommand, useResumeCommand } from "./resume-command.js";
 import { chatMarkdown, downloadText, exportFileName } from "./export.js";
@@ -162,6 +149,19 @@ const GitHubPanel = lazy(() => import("./components/GitHubPanel.js").then((m) =>
 const Dashboard = lazy(() => import("./components/Dashboard.js").then((m) => ({ default: m.Dashboard })));
 const ContextPanel = lazy(() => import("./components/ContextPanel.js").then((module) => ({ default: module.ContextPanel })));
 const WorkerPlanEditor = lazy(() => import("./components/WorkerPlanEditor.js").then((m) => ({ default: m.WorkerPlanEditor })));
+const RoomEditor = lazy(() => import("./components/RoomEditor.js").then((m) => ({ default: m.RoomEditor })));
+const BotEditor = lazy(() => import("./components/BotEditor.js").then((m) => ({ default: m.BotEditor })));
+const StarterTeamDialog = lazy(() => import("./components/StarterTeamDialog.js").then((m) => ({ default: m.StarterTeamDialog })));
+const ReviewPanel = lazy(() => import("./components/ReviewPanel.js").then((m) => ({ default: m.ReviewPanel })));
+const FileViewer = lazy(() => import("./components/FileViewer.js").then((m) => ({ default: m.FileViewer })));
+const DocumentReader = lazy(() => import("./components/DocumentReader.js").then((m) => ({ default: m.DocumentReader })));
+const ChatSearch = lazy(() => import("./components/ChatSearch.js").then((m) => ({ default: m.ChatSearch })));
+const SavedPromptsDialog = lazy(() => import("./components/SavedPromptsDialog.js").then((m) => ({ default: m.SavedPromptsDialog })));
+const SecondOpinionDialog = lazy(() => import("./components/SecondOpinionDialog.js").then((m) => ({ default: m.SecondOpinionDialog })));
+const SideThreadDialog = lazy(() => import("./components/SideThreadDialog.js").then((m) => ({ default: m.SideThreadDialog })));
+const HerdrDialog = lazy(() => import("./components/HerdrDialog.js").then((m) => ({ default: m.HerdrDialog })));
+const HandoverDialog = lazy(() => import("./components/HandoverDialog.js").then((m) => ({ default: m.HandoverDialog })));
+const RestoreDialog = lazy(() => import("./components/RestoreDialog.js").then((m) => ({ default: m.RestoreDialog })));
 
 // Panels on-demand: a desktop with a dozen idle tabs doesn't need code for every
 // project workflow unless someone actually opens one of these dialogs.
@@ -3422,7 +3422,7 @@ export function App() {
             // new chat's folder must not be asked for the old document while it slides out.
             const doc = documentPane.value;
             const where = doc ? overview.workspaces.find((w) => w.id === doc.workspaceId) ?? workspace : null;
-            return doc && where ? <DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion={documentPane.motion} resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /> : null;
+            return doc && where ? <Suspense fallback={<Loader label="Opening the document…" overlay />}><DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion={documentPane.motion} resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /></Suspense> : null;
           })()}
           {sidePane.value ? (
             <SidePane
@@ -3511,6 +3511,7 @@ export function App() {
       {racesOpen ? <LazyPanel><RacePanel initialRaceId={racesOpen.raceId} harnesses={boot.harnesses} breakdown={boot.breakdown} onOpenChat={(chatId) => void openChatById(chatId)} onClose={() => setRacesOpen(null)} /></LazyPanel> : null}
 
       {roomEditor ? (
+        <Suspense fallback={<Loader label="Opening the room editor…" overlay />}>
         <RoomEditor
           room={roomEditor.mode === "edit" ? room.state?.room ?? null : null}
           bots={botsList}
@@ -3533,8 +3534,10 @@ export function App() {
           }}
           onClose={() => setRoomEditor(null)}
         />
+        </Suspense>
       ) : null}
       {starterTeamOpen ? (
+        <Suspense fallback={<Loader label="Opening the starter team…" overlay />}>
         <StarterTeamDialog
           harnesses={offered}
           workspaces={boardWorkspaces}
@@ -3548,6 +3551,7 @@ export function App() {
           onNotice={(text) => setBanner({ level: "info", text })}
           onClose={() => setStarterTeamOpen(false)}
         />
+        </Suspense>
       ) : null}
       {pageDialog ? (
         <PinnedPageDialog
@@ -3562,6 +3566,7 @@ export function App() {
         />
       ) : null}
       {botEditor ? (
+        <Suspense fallback={<Loader label="Opening the bot editor…" overlay />}>
         <BotEditor
           bot={botEditor.botId ? botsList?.find((b) => b.id === botEditor.botId) ?? null : null}
           focus={botEditor.focus ?? null}
@@ -3575,6 +3580,7 @@ export function App() {
           onNotice={(text) => setBanner({ level: "info", text })}
           onClose={() => setBotEditor(null)}
         />
+        </Suspense>
       ) : null}
       {/* Which bot starts the task the palette asked for: one row per profile, with its harness's mark. */}
       {botTaskOpen ? (
@@ -3619,6 +3625,7 @@ export function App() {
         </Dialog>
       ) : null}
       {herdrAsk ? (
+        <Suspense fallback={<Loader label="Opening the herdr dialog…" overlay />}>
         <HerdrDialog
           session={herdrAsk.s}
           harnessName={boot.harnesses.find((h) => h.id === herdrAsk.s.harnessId)?.displayName ?? herdrAsk.s.harnessId}
@@ -3629,8 +3636,10 @@ export function App() {
             void refreshSessions();
           }}
         />
+        </Suspense>
       ) : null}
       {handoverAsk ? (
+        <Suspense fallback={<Loader label="Opening the handover dialog…" overlay />}>
         <HandoverDialog
           session={handoverAsk.s}
           harnessName={boot.harnesses.find((h) => h.id === handoverAsk.s.harnessId)?.displayName ?? handoverAsk.s.harnessId}
@@ -3641,9 +3650,11 @@ export function App() {
             void refreshSessions();
           }}
         />
+        </Suspense>
       ) : null}
-      {sideThreadTurn !== null && chat ? <SideThreadDialog turn={sideThreadTurn} enforcedReadOnly={chat.capabilities.supportsReadOnlyOpen === true} onSubmit={askSideThread} onClose={() => setSideThreadTurn(null)} /> : null}
+      {sideThreadTurn !== null && chat ? <Suspense fallback={<Loader label="Opening the side thread…" overlay />}><SideThreadDialog turn={sideThreadTurn} enforcedReadOnly={chat.capabilities.supportsReadOnlyOpen === true} onSubmit={askSideThread} onClose={() => setSideThreadTurn(null)} /></Suspense> : null}
       {opinionTurn !== null && chat ? (
+        <Suspense fallback={<Loader label="Opening the second opinion…" overlay />}>
         <SecondOpinionDialog
           turn={opinionTurn}
           from={chat.harnessId}
@@ -3651,6 +3662,7 @@ export function App() {
           onSubmit={askOpinion}
           onClose={() => setOpinionTurn(null)}
         />
+        </Suspense>
       ) : null}
       {restoreTurn !== null && chat ? (
         <RestoreDialog
@@ -3662,6 +3674,7 @@ export function App() {
         />
       ) : null}
       {reviewOpen && chat ? (
+        <Suspense fallback={<Loader label="Opening the review panel…" overlay />}>
         <ReviewPanel
           key={chat.chatId}
           chatId={chat.chatId}
@@ -3681,10 +3694,11 @@ export function App() {
           }}
           onClose={() => setReviewOpen(false)}
         />
+        </Suspense>
       ) : null}
       {paletteOpen ? <CommandPalette items={paletteItems()} onClose={() => setPaletteOpen(false)} onPreviewEnd={endPreview} /> : null}
       {shortcutsOpen ? <ShortcutSheet onClose={() => setShortcutsOpen(false)} /> : null}
-      {promptsOpen ? <SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /> : null}
+      {promptsOpen ? <Suspense fallback={<Loader label="Opening saved prompts…" overlay />}><SavedPromptsDialog {...promptsOpen} onClose={() => setPromptsOpen(null)} /></Suspense> : null}
       {timelineOpen && chat ? (
         <Suspense fallback={<Loader label="Opening file timeline…" overlay />}>
         <TimelineDialog
@@ -3724,8 +3738,9 @@ export function App() {
         />
         </Suspense>
       ) : null}
-      {viewer && searchWorkspace ? <FileViewer workspace={searchWorkspace} request={viewer.request} changes={chat ? changes : []} onClose={() => setViewer(null)} /> : null}
+      {viewer && searchWorkspace ? <Suspense fallback={<Loader label="Opening the file viewer…" overlay />}><FileViewer workspace={searchWorkspace} request={viewer.request} changes={chat ? changes : []} onClose={() => setViewer(null)} /></Suspense> : null}
       {chatSearch !== null ? (
+        <Suspense fallback={<Loader label="Opening chat search…" overlay />}>
         <ChatSearch
           harnesses={available}
           initialQuery={chatSearch}
@@ -3736,6 +3751,7 @@ export function App() {
           }}
           onClose={() => setChatSearch(null)}
         />
+        </Suspense>
       ) : null}
       {searchOpen && searchWorkspace ? <ProjectSearch workspace={searchWorkspace} onClose={() => setSearchOpen(false)} /> : null}
       {pairOpen ? <PairDialog urls={boot.pairing.urls} username={boot.auth.username} onClose={() => setPairOpen(false)} /> : null}
