@@ -172,3 +172,4 @@ pub mod theme_scheme;
 pub mod unified_diff;
 pub mod terminal_limits;
 pub mod desktop;
+pub mod qr;
