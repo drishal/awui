@@ -9,6 +9,19 @@ use serde_json::{Value, json};
 
 pub fn health() -> Req { Req::get("/api/health") }
 pub fn sessions() -> Req { Req::get("/api/sessions") }
+/// Read prompts and replies from the live transcript or the harness's own file, never by starting a harness.
+pub fn session_search(query: &str, harness_id: Option<&str>) -> Req {
+    let req = Req::get("/api/sessions/search").with_query("q", query);
+    match harness_id.filter(|id| !id.is_empty()) { Some(id) => req.with_query("harnessId", id), None => req }
+}
+/// Search the current project's tracked and untracked files with a literal, case-sensitive server query.
+pub fn project_search(workspace_id: &str, query: &str, case_sensitive: bool) -> Req {
+    Req::get(format!("/api/workspaces/{}/search", path_segment(workspace_id))).with_query("q", query).with_query("case", if case_sensitive { "1" } else { "0" })
+}
+/// The read-only last prompt and answer behind a sidebar hover card.
+pub fn session_preview(harness_id: &str, workspace_id: &str, session_id: &str) -> Req {
+    Req::get("/api/sessions/preview").with_query("harnessId", harness_id).with_query("workspaceId", workspace_id).with_query("sessionId", session_id)
+}
 pub fn bootstrap() -> Req { Req::get("/api/bootstrap") }
 
 /// Read the server's saved Settings document; device-local switches are not in this route.
@@ -152,6 +165,24 @@ pub fn fork_chat(chat_id: &str, through: u64) -> Result<Req, ApiError> {
 /// An exact shell line, provided by the adapter rather than guessed by a client.
 pub fn resume_command(harness_id: &str, workspace_id: &str, session_id: &str) -> Req {
     Req::get("/api/sessions/resume-command").with_query("harnessId", harness_id).with_query("workspaceId", workspace_id).with_query("sessionId", session_id)
+}
+/// Change only the person-owned marks in `change`; server-owned data stays out of the type.
+pub fn session_marks(session_id: &str, change: &crate::SessionMarkChange) -> Result<Req, ApiError> {
+    let mut body = serde_json::to_value(change).map_err(|error| ApiError::Decode(error.to_string()))?;
+    body["sessionId"] = Value::String(session_id.to_string());
+    Req::json(Method::Post, "/api/sessions/marks", &body)
+}
+/// One write and one inverse for the same change over the selected sessions, capped by the route at 500.
+pub fn bulk_session_marks(ids: &[String], change: &crate::SessionMarkChange) -> Result<Req, ApiError> {
+    if ids.is_empty() || ids.len() > 500 { return Err(ApiError::Decode("bulk session marks require 1 to 500 ids".into())); }
+    let mut body = serde_json::to_value(change).map_err(|error| ApiError::Decode(error.to_string()))?;
+    body["ids"] = json!(ids);
+    Req::json(Method::Post, "/api/sessions/marks/bulk", &body)
+}
+/// The whole order for one harness in one workspace, not just the dragged row.
+pub fn session_order(harness_id: &str, workspace_id: &str, ids: &[String]) -> Result<Req, ApiError> {
+    if ids.len() > 500 { return Err(ApiError::Decode("session order accepts at most 500 ids".into())); }
+    Req::json(Method::Post, "/api/sessions/order", &json!({"harnessId": harness_id, "workspaceId": workspace_id, "ids": ids}))
 }
 /// Usage windows used to choose a written summary's author.
 pub fn limits() -> Req { Req::get("/api/limits") }
@@ -310,6 +341,9 @@ pub fn terminal_close(workspace_id: &str, terminal_id: &str) -> Result<Req, ApiE
 #[cfg(test)]
 #[path = "stack_tests.rs"]
 mod stack_tests;
+#[cfg(test)]
+#[path = "endpoints_search_tests.rs"]
+mod search_tests;
 
 #[cfg(test)]
 #[path = "pr_tests.rs"]

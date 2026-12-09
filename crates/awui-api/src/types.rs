@@ -34,6 +34,99 @@ pub struct ResumeCommand {
 }
 use std::collections::BTreeMap;
 
+/// The person's mark change. A nested snooze option distinguishes absent from an explicit JSON null.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMarkChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+}
+
+/// The server's mark response, including read-only marks the next listing also carries.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionMarkState {
+    pub pinned: Option<bool>,
+    pub archived: Option<bool>,
+    pub settled: Option<bool>,
+    pub snoozed_until: Option<i64>,
+    pub unread: Option<bool>,
+    pub replace: Option<bool>,
+    pub parked: Option<bool>,
+    pub inbox: Option<bool>,
+}
+
+/// The read-only preview for a hover card. The server never starts a harness for it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionPreview {
+    pub prompt: Option<String>,
+    pub answer: Option<String>,
+    pub turns: f64,
+    pub model: Option<String>,
+    pub files: Vec<String>,
+}
+
+/// One transcript hit and its kind, with the server's precomputed UTF-16 highlight span.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSearchHit {
+    pub kind: String,
+    pub turn: Option<u32>,
+    pub snippet: String,
+    pub ranges: Vec<[u16; 2]>,
+}
+
+/// A session and its matching transcript fragments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSearchResult {
+    pub session: Value,
+    pub hits: Vec<ChatSearchHit>,
+    pub more: usize,
+    pub content_available: Option<bool>,
+}
+
+/// The bounded search answer. An unread transcript is distinct from no match.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatSearch {
+    pub results: Vec<ChatSearchResult>,
+    pub workspaces: Vec<Workspace>,
+    pub scanned: usize,
+    pub total: usize,
+    pub truncated: bool,
+    pub titular_only: usize,
+    pub failed: usize,
+    pub content: usize,
+}
+
+/// One fixed-string source match.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSearchMatch {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectSearch {
+    pub matches: Vec<ProjectSearchMatch>,
+    pub truncated: bool,
+}
+
 /// An epoch timestamp in milliseconds, or the time of an item's completion.
 pub type Timestamp = i64;
 

@@ -484,6 +484,40 @@ impl Client {
         self.sessions()
     }
 
+    /// Cross-session message hits and their honest transcript availability.
+    pub fn search_sessions(&self, query: &str, harness_id: Option<&str>) -> Result<api::ChatSearch, ClientError> {
+        self.decode(self.execute(api::endpoints::session_search(query, harness_id), None))
+    }
+
+    /// Literal text search inside a known project.
+    pub fn search_project(&self, workspace_id: &str, query: &str, case_sensitive: bool) -> Result<api::ProjectSearch, ClientError> {
+        self.decode(self.execute(api::endpoints::project_search(workspace_id, query, case_sensitive), None))
+    }
+
+    /// Read one preview without starting its harness.
+    pub fn session_preview(&self, harness_id: &str, workspace_id: &str, session_id: &str) -> Result<api::SessionPreview, ClientError> {
+        self.decode(self.execute(api::endpoints::session_preview(harness_id, workspace_id, session_id), None))
+    }
+
+    /// Change a session's marks; the answer is authoritative, with no local state fabricated.
+    pub fn set_session_marks(&self, session_id: &str, change: &api::SessionMarkChange) -> Result<api::SessionMarkState, ClientError> {
+        self.decode(self.execute(api::endpoints::session_marks(session_id, change)?, None))
+    }
+
+    /// Apply one reversible change to the selected sessions.
+    pub fn bulk_session_marks(&self, ids: &[String], change: &api::SessionMarkChange) -> Result<std::collections::BTreeMap<String, api::SessionMarkState>, ClientError> {
+        #[derive(serde::Deserialize)] struct Marks { marks: std::collections::BTreeMap<String, api::SessionMarkState> }
+        let response: Marks = self.decode(self.execute(api::endpoints::bulk_session_marks(ids, change)?, None))?;
+        Ok(response.marks)
+    }
+
+    /// Save the complete order the server returned, not a guessed local order.
+    pub fn set_session_order(&self, harness_id: &str, workspace_id: &str, ids: &[String]) -> Result<Vec<String>, ClientError> {
+        #[derive(serde::Deserialize)] struct Order { ids: Vec<String> }
+        let response: Order = self.decode(self.execute(api::endpoints::session_order(harness_id, workspace_id, ids)?, None))?;
+        Ok(response.ids)
+    }
+
     /// Read harness capabilities and the server's initial UI data.
     pub fn bootstrap(&self) -> Result<Bootstrap, ClientError> {
         self.decode(self.execute(api::endpoints::bootstrap(), None))
