@@ -653,6 +653,27 @@ impl Client {
         self.discard(self.execute(api::endpoints::send_message(chat_id, text)?, idempotency_key))
     }
 
+    /// Send with an explicit mode (normal/steer/followUp/stopAndSend), prepared images, server-side paste
+    /// attachments, and the compact-first flag, matching `sendMessageSchema`.
+    pub fn send_message_body(&self, chat_id: &str, body: &api::endpoints::SendBody<'_>, idempotency_key: Option<&str>) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::send_message_body(chat_id, body)?, idempotency_key))
+    }
+
+    /// Park a long paste as a file; the returned id is what the next send's `attachments` names.
+    pub fn create_paste(&self, chat_id: &str, text: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::create_paste(chat_id, text)?, None))
+    }
+
+    /// Drop a paste that was chipped but never sent.
+    pub fn delete_paste(&self, chat_id: &str, paste_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::delete_paste(chat_id, paste_id), None))
+    }
+
+    /// Saved prompts (`{prompts: [SavedPrompt]}`), shared with the web and atui menus.
+    pub fn saved_prompts(&self) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::saved_prompts(), None))
+    }
+
     /// Ask the harness to stop. This acknowledgement is not a settled status.
     pub fn stop(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::stop(chat_id)?, None))

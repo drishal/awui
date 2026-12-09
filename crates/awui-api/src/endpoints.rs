@@ -56,9 +56,50 @@ pub fn resume_chat(harness_id: &str, workspace_id: &str, session_id: &str, optio
 pub fn get_chat(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}", path_segment(chat_id))) }
 /// The harness's slash commands for this chat, not the app-owned fixed list.
 pub fn chat_commands(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/commands", path_segment(chat_id))) }
-pub fn send_message(chat_id: &str, text: &str) -> Result<Req, ApiError> {
-    Req::json(Method::Post, format!("/api/chats/{}/messages", path_segment(chat_id)), &json!({ "text": text }))
+/// One prepared image (already resized inside the caps), as the harness's provider accepts it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingImage {
+    pub mime_type: String,
+    pub data: String,
 }
+
+/// What a send carries (`sendMessageSchema`): the mode steers, queues or stops-then-sends, and a big
+/// pasted blob already parked on the server goes as its paste id rather than inline text.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SendBody<'a> {
+    pub text: &'a str,
+    pub mode: &'a str,
+    pub images: &'a [OutgoingImage],
+    pub attachments: &'a [String],
+    pub compact_first: bool,
+}
+
+pub fn send_message(chat_id: &str, text: &str) -> Result<Req, ApiError> {
+    send_message_body(chat_id, &SendBody { text, mode: "normal", images: &[], attachments: &[], compact_first: false })
+}
+
+pub fn send_message_body(chat_id: &str, body: &SendBody<'_>) -> Result<Req, ApiError> {
+    let mut value = json!({ "text": body.text });
+    if body.mode != "normal" { value["mode"] = json!(body.mode); }
+    if !body.images.is_empty() { value["images"] = json!(body.images); }
+    if !body.attachments.is_empty() { value["attachments"] = json!(body.attachments); }
+    if body.compact_first { value["compactFirst"] = json!(true); }
+    Req::json(Method::Post, format!("/api/chats/{}/messages", path_segment(chat_id)), &value)
+}
+
+/// Park an oversized paste as a file on the server; the composer then chips it as an attachment id.
+pub fn create_paste(chat_id: &str, text: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/pastes", path_segment(chat_id)), &json!({ "text": text }))
+}
+
+/// Drop a paste that was never actually sent (delete-on-unsent, as the web composer does).
+pub fn delete_paste(chat_id: &str, paste_id: &str) -> Req {
+    Req::delete(format!("/api/chats/{}/pastes/{}", path_segment(chat_id), path_segment(paste_id)))
+}
+
+/// The device's saved prompts for the `#` menu (saved-prompts.ts on the server).
+pub fn saved_prompts() -> Req { Req::get("/api/prompts") }
 pub fn stop(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/abort", path_segment(chat_id)), &json!({})) }
 /// An explicit run mode reaches the same send route: ordinary prompts stay default normal sends.
 pub fn send_message_mode(chat_id: &str, text: &str, mode: &str) -> Result<Req, ApiError> {
@@ -462,7 +503,40 @@ mod tests {
     }
 
     #[test]
-    fn compact_posts_to_the_chat_with_optional_instructions() {        let plain = compact("chat/1", None).unwrap();
+    fn a_send_carries_mode_images_attachments_and_compact_first_only_when_set() {
+        let plain = send_message("c", "hello").unwrap();
+        let value: Value = serde_json::from_str(&plain.body.unwrap()).unwrap();
+        assert_eq!(value, json!({"text":"hello"}));
+        let images = [OutgoingImage { mime_type: "image/png".into(), data: "abc".into() }];
+        let attachments = ["pasteid_12345".to_string()];
+        let body = SendBody { text: "wait", mode: "steer", images: &images, attachments: &attachments, compact_first: true };
+        let request = send_message_body("chat/one?#", &body).unwrap();
+        assert_eq!(request.path, "/api/chats/chat%2Fone%3F%23/messages");
+        let value: Value = serde_json::from_str(&request.body.unwrap()).unwrap();
+        assert_eq!(value["mode"], "steer");
+        assert_eq!(value["compactFirst"], true);
+        assert_eq!(value["images"][0]["mimeType"], "image/png");
+        assert_eq!(value["images"][0]["data"], "abc");
+        assert_eq!(value["attachments"][0], "pasteid_12345");
+        // The default normal mode never spells itself out, so an older server sees no difference.
+        let normal = SendBody { text: "hi", mode: "normal", images: &[], attachments: &[], compact_first: false };
+        let plain_again: Value = serde_json::from_str(&send_message_body("c", &normal).unwrap().body.unwrap()).unwrap();
+        assert_eq!(plain_again, json!({"text":"hi"}));
+    }
+
+    #[test]
+    fn paste_upload_and_delete_and_prompt_routes() {
+        let create = create_paste("chat/1", "big").unwrap();
+        assert_eq!(create.path, "/api/chats/chat%2F1/pastes");
+        assert_eq!(create.body.as_deref(), Some(r#"{"text":"big"}"#));
+        assert_get_without_body(&saved_prompts(), "/api/prompts");
+        assert_eq!(delete_paste("c", "paste_1").path, "/api/chats/c/pastes/paste_1");
+        assert_eq!(delete_paste("c", "paste_1").method, Method::Delete);
+    }
+
+    #[test]
+    fn compact_posts_to_the_chat_with_optional_instructions() {
+        let plain = compact("chat/1", None).unwrap();
         assert_eq!((plain.method, plain.path.as_str(), plain.body.as_deref()), (Method::Post, "/api/chats/chat%2F1/compact", Some("{}")));
         assert_eq!(compact("c", Some("  ")).unwrap().body.as_deref(), Some("{}"));
         assert_eq!(compact("c", Some("keep the plan")).unwrap().body.as_deref(), Some(r#"{"instructions":"keep the plan"}"#));

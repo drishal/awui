@@ -109,6 +109,33 @@ impl Session {
         self.value.get("capabilities").and_then(|caps| caps.get("supportsQueueEdit")).and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// Send with the composer's full body: mode, prepared images, paste attachments, compact-first.
+    /// Web `Composer.tsx` behaviour: the same words + mode + attachments after a failure reuse the idempotency
+    /// key, so a lost response never double-sends the prompt; any edit starts a fresh key.
+    pub fn send_with(&self, body: &awui_client::endpoints::SendBody<'_>, idempotency_key: Option<&str>) -> Result<(), String> {
+        self.client.send_message_body(&self.chat_id, body, idempotency_key).map_err(|e| e.to_string())
+    }
+
+    /// Park a long paste server-side for the composer chips. The chat id is a path segment, never the text.
+    pub fn create_paste(&self, text: &str) -> Result<Value, String> {
+        self.client.create_paste(&self.chat_id, text).map_err(|e| e.to_string())
+    }
+
+    /// Delete a paste whose chip the composer dropped before sending.
+    pub fn delete_paste(&self, paste_id: &str) -> Result<(), String> {
+        self.client.delete_paste(&self.chat_id, paste_id).map_err(|e| e.to_string())
+    }
+
+    /// Read the device's saved prompts (the `#` menu).
+    pub fn saved_prompts(&self) -> Result<Value, String> {
+        self.client.saved_prompts().map_err(|e| e.to_string())
+    }
+
+    /// The harness's declared capabilities from the latest snapshot (`supportsSteer`, `supportsFollowUp`, …).
+    pub fn capability(&self, name: &str) -> bool {
+        self.value.get("capabilities").and_then(|c| c.get(name)).and_then(Value::as_bool).unwrap_or(false)
+    }
+
     /// Change the chat's model, thinking level or permission mode; the config event echoes the result back.
     pub fn patch_config(&self, patch: Value) -> Result<(), String> {
         self.client.patch_config(&self.chat_id, &patch).map(|_| ()).map_err(|e| e.to_string())
