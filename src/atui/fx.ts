@@ -85,7 +85,7 @@ export function revealCut(text: string, n: number): string {
   const space = text.lastIndexOf(" ", n);
   const newline = text.lastIndexOf("\n", n);
   const at = Math.max(space, newline);
-  return text.slice(0, at > n - 12 ? at : n);
+  return text.slice(0, at > 0 && at > n - 12 ? at : n);
 }
 
 const BLOCKS = "▁▂▃▄▅▆▇█";

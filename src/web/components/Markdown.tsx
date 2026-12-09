@@ -4,12 +4,14 @@
 // load (their alt text and URL show instead). Code blocks get a header (language,
 // Wrap, Copy), and Run on a one-line shell block in a finished answer; a mermaid
 // fence is drawn as a diagram instead (MermaidDiagram.tsx).
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import type { PluggableList } from "unified";
 import remarkGfm from "remark-gfm";
 import { isMermaidFence } from "../mermaid.js";
 import { streamTail } from "../stream-tail.js";
+import { revealCut, revealStep } from "../stream-pace.js";
+import { motionOff } from "../morph.js";
 import { CodeBlock } from "./CodeBlock.js";
 import { MermaidDiagram } from "./MermaidDiagram.js";
 
@@ -82,11 +84,43 @@ function withCode(allowRun: boolean, streaming: boolean): Components {
   };
 }
 
+/**
+ * The streaming text at a steady typing pace: chunks the harness sends in bursts are drawn as a smooth flow
+ * (stream-pace.ts), two frames a tick so a long answer is not re-parsed sixty times a second. A settled answer,
+ * reduced motion, or a stream opened part-way (a reopened running chat) shows everything at once.
+ */
+function usePacedText(text: string, streaming: boolean): string {
+  const [shown, setShown] = useState(text.length);
+  const latest = useRef(text);
+  latest.current = text;
+  const paced = streaming && !motionOff();
+  useEffect(() => {
+    if (!paced) { setShown(latest.current.length); return; }
+    let last = performance.now();
+    let timer = 0;
+    const tick = () => {
+      const now = performance.now();
+      const dt = now - last;
+      last = now;
+      setShown((current) => {
+        const target = latest.current.length;
+        return current > target ? target : revealStep(current, target, dt);
+      });
+      timer = window.setTimeout(tick, 32);
+    };
+    timer = window.setTimeout(tick, 32);
+    return () => window.clearTimeout(timer);
+  }, [paced]);
+  if (!paced || shown >= text.length) return text;
+  return revealCut(text, shown);
+}
+
 function MarkdownImpl({ text, allowRun = false, streaming = false }: { text: string; allowRun?: boolean; streaming?: boolean }) {
   const parts = useMemo(() => withCode(allowRun, streaming), [allowRun, streaming]);
   // While it streams, the frame holds back (or closes) the marker it is part-way through: a token of a bold
   // span must not draw its "**", and a bold word should arrive bold rather than plain until the closer comes.
-  const shown = streaming ? streamTail(text) : text;
+  const paced = usePacedText(text, streaming);
+  const shown = streaming ? streamTail(paced) : paced;
   return (
     <div className="md">
       {/* No rehype-raw: without it react-markdown has no path from markdown to
