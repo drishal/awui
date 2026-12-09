@@ -65,11 +65,14 @@ pub fn bar(s: &State) -> Option<El> {
     let th = &s.theme;
     let key = format!("sticky-prompt-{id}");
     let click = id.clone();
-    Some(row().key(key).role("button").label(awui_view::sticky_prompt::sticky_label(ordinal as f64 + 1.0, &line))
-        .focusable(true).w_full().max_w(crate::ui::CHAT_COL).h(32.0).px(20.0).gap(8.0).center_y().fill(th.bg).hover(th.hover())
+    // A rounded pill on the chat column (never a square strip), centred in a transparent wrapper so the transcript scrolls visibly beside it.
+    let pill = row().key(key).role("button").label(awui_view::sticky_prompt::sticky_label(ordinal as f64 + 1.0, &line))
+        .focusable(true).w_full().max_w(crate::ui::CHAT_COL).h(32.0).px(12.0).gap(8.0).center_y().radius(16.0).fill(th.dock()).border(1.0, th.hairline_strong()).hover(th.hover())
         .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_into_view_in("transcript", format!("turn-{click}")))
-        .child(row().px(6.0).py(1.0).radius(4.0).fill(th.surface).child(text(format!("#{}", ordinal + 1)).font(theme::label()).color(th.muted)))
-        .child(text(line).font(theme::small()).color(th.text_2).truncate().grow(1.0).min_w(0.0))
+        .child(row().px(6.0).py(1.0).radius(8.0).fill(th.surface).child(text(format!("#{}", ordinal + 1)).font(theme::label()).color(th.muted)))
+        .child(text(line).font(theme::small()).color(th.text_2).truncate().grow(1.0).min_w(0.0));
+    Some(row().key(format!("sticky-wrap-{id}")).w_full().justify_center().pt(6.0).px(12.0)
+        .child(pill)
         .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE))
 }
 

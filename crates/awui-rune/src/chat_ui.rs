@@ -477,7 +477,7 @@ fn call_body(s: &State, c: &ToolCall) -> El {
 pub(crate) fn copy_text_button(s: &State, key: String, label: &str, done: &str, content: String) -> El {
     let t = &s.theme;
     let shown = s.copy_button_label(&key, label, done);
-    row().key(format!("text-{key}")).role("button").label(shown.clone()).focusable(true).min_h(26.0).px(7.0).radius(8.0).center_y().hover(t.hover())
+    row().key(format!("text-{key}")).role("button").label(shown.clone()).focusable(true).h(28.0).px(12.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
         .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| {
             let key = key.clone();
             tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
@@ -504,7 +504,7 @@ pub(crate) fn output_block_with_action(s: &State, c: &ToolCall, out: &str) -> El
     let id = c.id.clone();
     wrap = wrap.child(row().gap(8.0).center_y()
         .child(copy_text_button(s, format!("output-copy-{}", c.id), "Copy output", "Copied", out.to_string()))
-        .child(row().key(format!("output-open-{}", c.id)).role("button").label("Show full output").focusable(true).min_h(26.0).px(7.0).radius(8.0).center_y().hover(t.hover())
+        .child(row().key(format!("output-open-{}", c.id)).role("button").label("Show full output").focusable(true).h(28.0).px(12.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
             .on_press(move |s: &mut State| s.output_full = Some(id.clone()))
             .child(text("Show full output").font(theme::small()).color(t.muted))));
     let boxed = col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(1.0).child(wrap);
