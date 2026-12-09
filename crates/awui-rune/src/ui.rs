@@ -442,6 +442,7 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
         .min_h(0.0)
         .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.stage_hover = inside)
         .child(transcript(s, dock_h))
+        .children(crate::transcript_nav::bar(s).map(|sticky| sticky.absolute(0.0, 0.0).w_full()))
         .child(dock.absolute(0.0, top));
 
     if s.opening.is_some() {
@@ -678,31 +679,16 @@ pub(crate) fn rail_label(prompt: &str) -> String {
     }
 }
 
-/// The turn rail: a thin column of ticks for a long chat, one per prompt, the newest lit.
-fn turn_rail(s: &State, prompts: &[String]) -> El {
-    let t = &s.theme;
+/// The turn rail: a thin column of ticks for a long chat, one per prompt, the viewport's current one lit.
+fn turn_rail(s: &State) -> El {
     // The web rail is the chat column's right gutter, centred vertically with 4 px gaps
     // (`conversation.css`: absolute, right 8px, top 50%, translateY(-50%), gap 4px).
     // `.rail-mark` is a 26 px column ending at the tick's right edge; the marks stack on 12 px
     // rows with a 4 px gap.
     let mut rail = col().key("turn-rail").w(26.0).h_full().gap(4.0).items_start().justify_center().pr(4.0);
-    let last = prompts.len().saturating_sub(1);
-    for (at, message) in prompts.iter().enumerate() {
-        let label = rail_label(message);
-        // A tick, not a dot: `.rail-tick` is 12x3 and grows to 18 wide when it is the active
-        // turn (`conversation.css`).
-        let active = at == last;
-        let width = if active { 18.0 } else { 12.0 };
-        rail = rail.child(
-            el()
-                .key(format!("rail-{at}"))
-                .w(width)
-                .h(3.0)
-                .radius(2.0)
-                .role("button")
-                .label(format!("Turn {}: {label}", at + 1))
-                .fill(if active { t.accent } else { t.hairline() }),
-        );
+    let latest = crate::transcript_nav::active_chapter(s);
+    for (at, turn) in s.turns.iter().enumerate() {
+        rail = rail.child(crate::transcript_nav::tick(s, at, turn, latest.as_deref() == Some(turn.id.as_str())));
     }
     rail
 }
@@ -805,6 +791,7 @@ fn transcript(s: &State, reserve: f32) -> El {
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(|pos| {
             SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
+            crate::TRANSCRIPT_OFFSET_Y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
             crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
         })
         .child(turns);
@@ -821,7 +808,7 @@ fn transcript(s: &State, reserve: f32) -> El {
         .min_h(0.0)
         .items_center()
         .child(scroll)
-        .child(turn_rail(s, &old_prompts))
+        .child(turn_rail(s))
 }
 
 /// The chat drawn from the view model (`chat_ui`), in the same scroller and with the same rail.
@@ -840,17 +827,17 @@ fn real_transcript(s: &State, reserve: f32) -> El {
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(|pos| {
             SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
+            crate::TRANSCRIPT_OFFSET_Y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
             crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
         })
         .child(crate::chat_ui::turns(s));
     // A column, so the scroller's `grow` is a share of a bounded height and it clips to it.
     let stage = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).items_center().child(scroll);
-    let prompts: Vec<String> = s.turns.iter().map(|t| t.prompt.clone()).collect();
-    if prompts.len() < RAIL_MIN_PROMPTS {
+    if s.turns.len() < RAIL_MIN_PROMPTS {
         return stage;
     }
     // The rail sits outside the scroller so it does not scroll away; centring the pair keeps the column put.
-    row().w_full().grow(1.0).min_h(0.0).items_center().child(stage.h_full()).child(turn_rail(s, &prompts))
+    row().w_full().grow(1.0).min_h(0.0).items_center().child(stage.h_full()).child(turn_rail(s))
 }
 
 fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {

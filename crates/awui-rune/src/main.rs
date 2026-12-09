@@ -64,6 +64,7 @@ mod prompt_actions;
 mod tool_body;
 mod output_ui;
 mod code_ui_actions;
+mod transcript_nav;
 mod restore_notice;
 
 use awui_view::settings::SettingsDraft;
@@ -83,6 +84,9 @@ use crate::theme::Theme;
 static SCROLL_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// How far the transcript is from its end, in points (an `f32`'s bits): the scroll handler has no state, so it leaves this for the tick.
 static FROM_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The transcript's current vertical scroll offset in points, separate from the distance to its tail.
+/// `memo::window_layout_in` keeps laid-out content coordinates, so sticky navigation subtracts this.
+pub(crate) static TRANSCRIPT_OFFSET_Y: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The wall clock in epoch ms: the inbox's ages and snoozes are read against it.
 /// The chat facts the cold-resume hint weighs: when it last did anything, its cache usage, the context its next prompt
@@ -2651,6 +2655,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     // The transcript's distance from its end, read once a frame from what the scroll handler left.
+    // Read the offset on the same tick: a static mid-scroll scene can then settle with its prompt stuck.
     let up = f32::from_bits(FROM_END.load(Ordering::Relaxed)) > 160.0;
     if up != s.scrolled_up {
         s.scrolled_up = up;
@@ -2985,6 +2990,43 @@ fn main() {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/scenes/output-head-tail.json")));
                 if let Some(process) = &s.turns[0].process { let process = process.id.clone(); s.open.insert(format!("proc-{process}")); }
                 s.open.insert("call-fake-long-1".into());
+            }),
+            ("sticky-prompt", |s| {
+                let rich = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json"));
+                s.load_record(rich);
+                // A long ordinary record: the earlier asks have left the frame's top in the still below.
+                for i in 0..8 {
+                    if let Some(turn) = s.turns.first().cloned() {
+                        let mut turn = turn;
+                        turn.id = format!("extra-{i}");
+                        turn.prompt = format!("Inspect the transcript's working surface, part {}", i + 1);
+                        turn.time = "9:40 am".into();
+                        s.turns.splice(0..0, [turn]);
+                    }
+                }
+                s.source.clear();
+                s.chat_items.clear();
+                s.messages.clear();
+                s.session = Some(session::Session::recorded("http://127.0.0.1:9", "sticky-fixture", serde_json::json!({"chatId":"sticky-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{"supportsFork":true}})));
+                crate::TRANSCRIPT_OFFSET_Y.store(400.0f32.to_bits(), Ordering::Relaxed);
+                s.scrolled_up = true;
+            }),
+            ("sticky-prompt-scrolled", |s| {
+                let rich = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json"));
+                s.load_record(rich);
+                for i in 0..8 {
+                    if let Some(turn) = s.turns.first().cloned() {
+                        let mut turn = turn;
+                        turn.id = format!("extra-{i}");
+                        turn.prompt = format!("Inspect the transcript's working surface, part {}", i + 1);
+                        turn.time = "9:40 am".into();
+                        s.turns.splice(0..0, [turn]);
+                    }
+                }
+                s.source.clear();
+                s.chat_items.clear();
+                s.messages.clear();
+                s.session = Some(session::Session::recorded("http://127.0.0.1:9", "sticky-fixture", serde_json::json!({"chatId":"sticky-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{"supportsFork":true}})));
             }),
             ("prompt-actions-base16", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));

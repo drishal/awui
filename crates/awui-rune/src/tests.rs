@@ -274,6 +274,36 @@ fn transcript_data_allows_a_tool_family_dispatch() {
 }
 
 #[test]
+fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
+    let former = crate::TRANSCRIPT_OFFSET_Y.swap(350.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    struct OffsetGuard(u32);
+    impl Drop for OffsetGuard {
+        fn drop(&mut self) { crate::TRANSCRIPT_OFFSET_Y.store(self.0, std::sync::atomic::Ordering::Relaxed); }
+    }
+    let _guard = OffsetGuard(former);
+    let mut s = State::new();
+    s.turns = (0..4).map(|i| crate::model::Turn {
+        id: format!("u{i}"), prompt: format!("Question {i}"), time: "9:40".into(), answer: "Reply".into(), process: None, files: Vec::new(), plan: None, running: false,
+    }).collect();
+    let layout = |key: &str| match key {
+        "transcript" => Some([0.0, 90.0, 900.0, 720.0]),
+        key if key.starts_with("turn-") => {
+            let index = key.strip_prefix("turn-u")?.parse::<usize>().ok()?;
+            Some([0.0, (index as f32 * 240.0) + 200.0, 700.0, 200.0])
+        }
+        _ => None,
+    };
+    // The first two turns have crossed the reading offset now, so the later one is current.
+    assert_eq!(crate::transcript_nav::active_id_for_test(&s, &layout).as_deref(), Some("u1"));
+    let sticky = |key: &str| {
+        let turn = key.strip_prefix("turn-u").or_else(|| key.strip_prefix("prompt-bubble-row-u"))?.parse::<usize>().ok()?;
+        Some([0.0, turn as f32 * 240.0 + 200.0, 700.0, if key.starts_with("prompt-bubble-") { 84.0 } else { 200.0 }])
+    };
+    // u0's bubble is above the view, its end is beyond the 32 px bar, and u1's bubble is still below it.
+    assert_eq!(crate::transcript_nav::sticky_for_test(&s, &sticky), Some((0, "u0".into(), "Question 0".into())));
+}
+
+#[test]
 fn base16_scenes_use_a_server_palette_without_changing_session_facts() {
     let context = context_details::ContextData::from_value(&serde_json::json!({"context":{"window":10000,"tokens":2400,"percent":24}}),"",0.0);
     assert_eq!(context.context.window,10000.0);
