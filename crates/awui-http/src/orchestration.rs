@@ -484,6 +484,13 @@ impl OrchestrationService {
         let mut plans=self.inner.plans.lock().await;
         let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),statuses:self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner()).clone(),..Default::default()};
         let mut engine = self.inner.engine.lock().await;
+        for task in &mut engine.ledger.tasks {
+            if let Some(computer)=&task.computer
+                && task.state.is_live()
+                && let Ok(host)=self.inner.router.select_computer_public(&computer.id) {
+                task.activity=host.activity_text();
+            }
+        }
         let result = tools::dispatch(ToolCall { name, arguments }, &mut *engine, &context, &mut services).await;
         let effects = engine.take_effects();
         if result.is_ok() { let output=std::mem::take(&mut services.plans); *plans=output;plans.persist(&context.caller).await?; }
@@ -687,7 +694,15 @@ impl OrchestrationService {
     pub async fn tasks_json(&self, chat: &Arc<Chat>) -> Vec<Value> {
         let context = self.context(chat.clone()).await;
         let engine = self.inner.engine.lock().await;
-        engine.caller_owned_tasks(&context.caller).into_iter().map(|task| serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect()
+        engine.caller_owned_tasks(&context.caller).into_iter().map(|task| {
+            let mut value=serde_json::to_value(task.view()).unwrap_or(Value::Null);
+            if let Some(computer)=task.computer.as_ref() {
+                if let Ok(host)=self.inner.router.select_computer_public(&computer.id) {
+                    value["activity"]=json!(host.activity_text());
+                }
+            }
+            value
+        }).collect()
     }
     fn pr(&self)->Result<&crate::pr_tools::PrOperationTools,OrchestrationError>{
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","PR tools are not wired on this server"))?;

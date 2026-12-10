@@ -223,6 +223,39 @@ async fn link_origin_hop_guard_local_fanout_decision_and_dedup() {
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn offline_mid_run_shows_waiting_then_yields_one_result() {
+    let computers=Box::new(TwoComputers::start("offline-task").await);
+    computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let parent=computers.parent(&computers.a).await;
+    let args=json!({"computer":"B","folder":computers.root.join("b/allowed").to_string_lossy(),"clientRequestId":"offline-result","brief":"slow offline report"});
+    let delegated=computers.tool(&computers.a,parent.clone(),"delegate_task",args).await;
+    let id=delegated.data["id"].as_str().unwrap().to_string();
+    let b_fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    computers.a.app_state().computers().unwrap().manager.disconnect(&b_fp);
+    let address=computers.b.app_state().computers().unwrap().manager.stop_listener().await.unwrap();
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Offline)),Duration::from_secs(10)).await;
+    let status=computers.tool(&computers.a,parent.clone(),"task_status",json!({"taskId":id})).await;
+    if status.data["tasks"][0]["state"]!="result_available" {
+        assert_eq!(status.data["tasks"][0]["activity"],"Waiting for B");
+    }
+    computers.b.app_state().computers().unwrap().manager.listen(address).await.unwrap();
+    computers.b.app_state().computers().unwrap().manager.start().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(10)).await;
+    let deadline=Instant::now()+Duration::from_secs(15);
+    loop {
+        let tasks=computers.a.app_state().orchestration().unwrap().tasks_json(&parent).await;
+        if tasks[0]["state"]=="result_available"{break}
+        assert!(Instant::now()<deadline,"the remote task never reconnects: {tasks:?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let read=computers.tool(&computers.a,parent.clone(),"thread_read",json!({"taskId":id})).await;
+    assert!(read.text.contains("slow offline report"),"{read:?}");
+    let report_wake=parent.items().into_iter().filter(|item|item["kind"]=="user"&&item["text"].as_str().is_some_and(|text|text.contains("slow offline report"))).count();
+    assert_eq!(report_wake,1,"result arrived more than once: {:?}",parent.items());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn dropped_listener_reconnects_and_replays_and_pause_is_reversible() {
     let computers=Box::new(TwoComputers::start("reconnect").await);
     let created=computers.session("b/allowed","Before link loss").await;let(id,_)=computers.link().await;
