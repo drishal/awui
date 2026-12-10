@@ -853,10 +853,10 @@ impl FakeChat {
                     let Some(answer)=wait_for_answer(&answers,id,generation,&run_gen).await else{return;};
                     Some(format!("Submitted: {}",answer["data"]))
                 } else if word(&task,"slow") {
-                    for _ in 0..40 {
-                        if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
-                        tokio::time::sleep(Duration::from_millis(2)).await;
-                    }
+                    // A test can see Working and queue behind this run before it settles.
+                    if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
                     Some(format!("Echo from {name}: {task}"))
                 } else if word(&task,"roomtwice") {
                     Some(format!("Answer from {name} (@{handle}) about: {}",task.chars().take(80).collect::<String>()))
