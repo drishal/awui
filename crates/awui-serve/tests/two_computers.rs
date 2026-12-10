@@ -50,10 +50,12 @@ impl TwoComputers {
         assert_eq!(linked.name,"B");
         (id,code.code)
     }
-    async fn session(&self,project:&str,text:&str)->Value{
+    async fn session(&self,project:&str,text:&str)->Value{self.session_optional_settle(project,text,true).await}
+    async fn session_optional_settle(&self,project:&str,text:&str,wait:bool)->Value{
         let folder=self.root.join(project);let response=self.b_client.async_create_chat_with_message(&folder.to_string_lossy(),&json!({"harnessId":"fake"}),text).await.unwrap();
         let native=response.session_id.as_deref().and_then(|id|id.split_once(':').map(|(_,native)|native.to_string())).expect("fake session");
-        let chat=self.b.app_state().chats().live_for("fake",&native).expect("live fake chat");settled(&chat).await;
+        let chat=self.b.app_state().chats().live_for("fake",&native).expect("live fake chat");
+        if wait { settled_with_being_held(&chat,text).await; }
         serde_json::to_value(response).unwrap()
     }
     async fn parent(&self,side:&Server)->std::sync::Arc<awui_harness::chats::Chat>{
@@ -102,10 +104,10 @@ async fn linked_sessions_stream_read_only_and_apply_folder_grants() {
     let row=remote.first().expect("one remote row");let session=row.id.strip_prefix(&format!("@{id}/")).unwrap().to_string();
     let opened=computers.a_client.async_open_remote_session(&id,&session).await.unwrap();
     let proxy=opened["chatId"].as_str().unwrap().to_string();
-    assert_eq!(opened["snapshot"]["readOnly"],json!(true), "{opened}");
+    assert_eq!(opened["snapshot"]["readOnly"],Value::Null, "{opened}");
     assert_eq!(opened["snapshot"]["sessionId"],json!(format!("@{id}/{session}")));
-    let refused=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"a remote write"}))).await;
-    assert_eq!(refused.0,403,"{refused:?}");assert_eq!(refused.1["code"],"remote_chat_read_only");
+    let accepted=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"a remote write"}))).await;
+    assert_eq!(accepted.0,202,"{accepted:?}");assert_eq!(accepted.1["accepted"],true);settled(&session_handle(&computers.b,&session)).await;
     let b=session_handle(&computers.b,&session);
     let (events,mut stop1)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
     let deadline=Instant::now()+Duration::from_secs(5);let mut streamed=String::new();let mut cursor=None;
@@ -318,6 +320,117 @@ async fn invalid_codes_grant_patch_and_overview_delta_are_enforced() {
 
     assert!(stream.contains("computer"),"{stream}");assert!(stream.contains("fake:"),"{stream}");
 }
+async fn remote_proxy(computers:&TwoComputers,text:&str)->(String,String,String){
+    let session=computers.session_optional_settle("b/allowed",text,!text.contains("halfdone")).await;
+    let sid=session["sessionId"].as_str().unwrap().to_string();
+    let (cid,_)=computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let opened=computers.a_client.async_open_remote_session(&cid,&sid).await.unwrap();
+    let proxy=opened["chatId"].as_str().unwrap().to_string();
+    assert_eq!(opened["snapshot"]["readOnly"],Value::Null,"{opened}");
+    (cid,sid,proxy)
+}
+async fn until_local(mut predicate:impl FnMut()->bool,what:&str){let deadline=Instant::now()+Duration::from_secs(6);while !predicate(){assert!(Instant::now()<deadline,"{what}");tokio::time::sleep(Duration::from_millis(20)).await;}}
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_session_open_uses_the_target_catalogue(){
+    let computers=Box::new(TwoComputers::start("open").await);
+    let (cid,_)=computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let workspace=adapter_workspace(&computers.root,"b/allowed");
+    let path=workspace.path.clone();
+    let body=json!({"harnessId":"fake","workspaceId":workspace.id,"workspacePath":path,"prompt":"start on the linked computer","readOnly":false,"clientRequestId":"open-on-b-1"});
+    let created=http(&computers.a,"POST",&format!("/api/computers/{cid}/workspaces/ignored/chats"),Some(body.clone())).await;
+    assert_eq!(created.0,201,"{created:?}");
+    let proxy=created.1["chatId"].as_str().unwrap();
+    assert!(proxy.starts_with("r-"));
+    let same=http(&computers.a,"POST",&format!("/api/computers/{cid}/workspaces/ignored/chats"),Some(body)).await;
+    assert_eq!(same.1["chatId"],created.1["chatId"],"a retry spawned another writer");
+    assert_eq!(computers.b.app_state().chats().list().iter().filter(|chat|chat.items().iter().any(|item|item["text"]=="start on the linked computer")).count(),1);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_session_send_and_approvals_share_the_target_writer(){
+    let computers=Box::new(TwoComputers::start("writes").await);
+    let (_cid,sid,proxy)=remote_proxy(&computers,"Before linked writes").await;
+    let b=session_handle(&computers.b,&sid);
+    assert_eq!(http(&computers.a,"POST",&format!("/api/chats/{proxy}/fork"),Some(json!({}))).await.0,403);
+    assert_eq!(http(&computers.a,"POST",&format!("/api/chats/{proxy}/rewind"),Some(json!({"turn":1,"text":"rewound"}))).await.0,403);
+    assert_eq!(http(&computers.a,"POST",&format!("/api/chats/{proxy}/handoff"),Some(json!({}))).await.0,403);
+    let (agents,mut guard)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
+    let sent=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"ask from linked computer"}))).await;
+    assert_eq!(sent.0,202,"{sent:?}");
+    until_local(||b.pending_requests().iter().any(|request|request["id"]=="fake-ask-1"),"no shared target approval").await;
+    let got=http(&computers.a,"POST",&format!("/api/chats/{proxy}/requests/fake-ask-1"),Some(json!({"answer":{"kind":"confirm","confirmed":true}}))).await;
+    assert!(got.0==200,"{got:?}");settled(&b).await;
+    assert!(b.pending_requests().is_empty());
+    assert!(b.items().iter().any(|item|item["text"].as_str().is_some_and(|text|text.starts_with("Echo: ask from linked computer"))),"no target answer: {}",serde_json::to_string(&b.items()).unwrap());
+                    eprintln!("THE_APPROVAL_RESULT_FETCH mock a fields {}",serde_json::to_string(&b.items()).unwrap());
+    assert!(b.pending_requests().is_empty());
+    assert_proxy_resolution(&agents,"first remote answer");
+    guard.shutdown();
+    b.send("ask again");until_local(||b.pending_requests().len()==1,"second target approval").await;
+    b.answer("fake-ask-1",json!({"kind":"confirm","confirmed":true}),None).unwrap();
+    settled(&b).await;
+    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
+    assert_proxy_resolution(&events,"target-first answer");
+    stop.shutdown();
+}
+fn assert_proxy_resolution(events:&std::sync::mpsc::Receiver<StreamEvent>,what:&str){
+    let deadline=Instant::now()+Duration::from_secs(6);
+    loop {assert!(Instant::now()<deadline,"{what}: no ordinary request_resolved frame");match events.recv_timeout(Duration::from_secs(2)){Ok(StreamEvent::Event{event,..}) if matches!(*event,awui_api::ChatEvent::RequestResolved{..})=>break,Ok(StreamEvent::Finished)=>panic!("{what}: stream finished"),Err(_)=>{},_=>{}}}
+}
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_images_chunk_then_reject_nine_mib(){
+    use base64::Engine as _;
+    let computers=Box::new(TwoComputers::start("attachments").await);
+    let (_cid,sid,proxy)=remote_proxy(&computers,"Attachment base").await;
+    let bytes=(0..900_000).map(|index|index as u8).collect::<Vec<_>>();
+    let encoded=base64::engine::general_purpose::STANDARD.encode(bytes);
+    let response=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"one chunked image","images":[{"name":"large.png","mimeType":"image/png","data":encoded}]}))).await;
+    assert_eq!(response.0,202,"{response:?}");
+    let b=session_handle(&computers.b,&sid);settled(&b).await;
+    let item=b.items().into_iter().find(|item|item["text"]=="one chunked image").expect("image prompt");
+    let id=item["images"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(id.len(),32);
+    let origin=computers.a.local_addr();let url=format!("http://{origin}/api/images/{proxy}/{id}");
+    let uploaded=computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionUploadResponse>(&fp_of_b(&computers).await,awui_link::protocol::LinkMethod::SessionUpload,&awui_link::protocol::SessionUploadRequest{remote_chat_id:b.chat_id.clone(),name:"bits.png".into(),mime:"image/png".into(),bytes:"AA==".into(),upload_id:"cross-session".into(),index:0,total_bytes:1,last_chunk:true}).await.unwrap();
+    let other=computers.session("b/allowed","Another chat for scope").await;
+    let remote=session_handle(&computers.b,other["sessionId"].as_str().unwrap());
+    let wrong=awui_link::protocol::SessionCommandRequest{remote_chat_id:remote.chat_id.clone(),command:awui_link::protocol::SessionCommand::Send{text:"reject this cross-session token".into(),images:vec![uploaded.id],mode:awui_link::protocol::SendMode::Normal},idempotency_key:"wrong-chat-token".into()};
+    let a_fingerprint=computers.a_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let rejected=computers.b.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionCommandResponse>(&a_fingerprint,awui_link::protocol::LinkMethod::SessionCommand,&wrong).await;
+    assert!(rejected.unwrap_err().message().contains("forbidden:"));
+    let fetched=call(move||ureq::get(url).call().unwrap().into_body().read_to_vec().unwrap()).await;
+    assert_eq!(fetched.len(),900_000);
+    let huge=vec![0u8;9*1024*1024];
+    let encoded=base64::engine::general_purpose::STANDARD.encode(huge);
+    let refused=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"oversized","images":[{"mimeType":"image/png","data":encoded}]}))).await;
+    assert_eq!(refused.0,413,"{refused:?}");
+    assert!(b.items().iter().all(|item|item["text"]!="oversized"));
+    let oversized=awui_link::protocol::SessionUploadRequest{remote_chat_id:b.chat_id.clone(),name:"too-big.png".into(),mime:"image/png".into(),bytes:"AA==".into(),upload_id:"too-big".into(),index:0,total_bytes:9*1024*1024,last_chunk:true};
+    let refused=computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionUploadResponse>(&fp_of_b(&computers).await,awui_link::protocol::LinkMethod::SessionUpload,&oversized).await;
+    assert!(refused.is_err(),"target accepted a 9 MiB image");
+    let _=fp_of_b(&computers).await;
+}
+async fn fp_of_b(computers:&TwoComputers)->String{computers.b_client.async_computers().await.unwrap().this_computer.fingerprint
+}
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn remote_link_loss_is_snapshot_data_not_a_settled_run(){
+    let computers=Box::new(TwoComputers::start("loss-data").await);
+    let (_cid,sid,proxy)=remote_proxy(&computers,"halfdone while offline").await;
+    let b=session_handle(&computers.b,&sid);
+    until_local(||b.items().iter().any(|item|item["text"]=="halfdone while offline"),"halfdone command streamed").await;
+    assert!(matches!(b.status(),awui_harness::chats::Status::Running));
+    b.abort();
+    let fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    computers.a.app_state().computers().unwrap().manager.disconnect(&fp);
+    computers.b.app_state().computers().unwrap().manager.stop_listener().await.unwrap();
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Offline)),Duration::from_secs(10)).await;
+    let (_,snapshot)=get(&computers.a,&format!("/api/chats/{proxy}")).await;
+    assert_eq!(snapshot["link"]["online"],false,"{snapshot}");
+    assert!(snapshot["link"]["lastUpdateAt"].as_u64().is_some());
+    assert!(snapshot["capabilities"]["readOnly"].as_bool().unwrap_or(false));
+}
 async fn overview_stream(server:&Server)->String {
     let origin=server.local_addr();
     tokio::task::spawn_blocking(move|| {
@@ -343,6 +456,11 @@ fn session_handle(server:&Server,session:&str)->std::sync::Arc<awui_harness::cha
     server.app_state().chats().live_for("fake",native).expect("target live chat")
 }
 async fn settled(chat:&std::sync::Arc<awui_harness::chats::Chat>){let until=Instant::now()+Duration::from_secs(5);while chat.status()!=awui_harness::chats::Status::Idle{assert!(Instant::now()<until);tokio::time::sleep(Duration::from_millis(10)).await;}}
+async fn settled_with_being_held(chat:&std::sync::Arc<awui_harness::chats::Chat>,text:&str){
+    if text.contains("halfdone") {
+        until_local(||chat.items().iter().any(|item|item["text"]==text),"halfdone tool").await;
+    } else {settled(chat).await;}
+}
 fn item_text(item:&awui_client::ChatItem)->Option<String>{match item{awui_client::ChatItem::User(user)=>Some(user.text.clone()),_=>None}}
 fn encoded_text(value:&str)->Option<String>{let value:Value=serde_json::from_str(value).ok()?;value.pointer("/item/text").or_else(||value.pointer("/text")).and_then(Value::as_str).map(str::to_string)}
 async fn wait_for(mut predicate:impl FnMut()->Result<bool,awui_client::ClientError>,timeout:Duration){let deadline=Instant::now()+timeout;loop{if predicate().unwrap_or(false){return;}assert!(Instant::now()<deadline,"condition did not settle");tokio::time::sleep(Duration::from_millis(20)).await;}}

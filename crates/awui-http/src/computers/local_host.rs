@@ -3,7 +3,7 @@
 //! `LocalHost` trait deliberately receives no grant. There is no networking or transcript store here;
 //! live chats and harness adapters remain the only sources of sessions and their events.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -52,6 +52,20 @@ pub struct OverviewAttachment {
     pub response: OverviewSubscribeResponse,
     pub live: broadcast::Receiver<Frame>,
 }
+
+/// Target-owned receipts and in-flight images. Each authenticated caller has its own
+/// command and upload namespace.
+#[derive(Clone, Default)]
+pub struct SharedWrites {
+    commands: Arc<std::sync::Mutex<HashMap<String, CachedCommand>>>,
+    opens: Arc<std::sync::Mutex<HashMap<String, (String, String, SessionOpenResponse)>>>,
+    uploads: Arc<std::sync::Mutex<HashMap<(String, String), PartialUpload>>>,
+    image_tokens: Arc<std::sync::Mutex<HashMap<String,(String,String,String)>>>,
+}
+struct CachedCommand { caller: String, chat: String, command: SessionCommand, result: SessionCommandResponse }
+struct PartialUpload { owner:String, name: String, mime: String, bytes: Vec<u8>, next: u32, total: u64 }
+const EMPTY_CHAT_UPLOAD: &str = "__new__";
+const MAX_UPLOAD_PARTS: usize = 32;
 
 struct SessionRecord {
     adapter: Arc<dyn Adapter>,
@@ -187,7 +201,7 @@ impl LocalComputerHost {
         // An absolute path on a recognised file field is reduced to a project-relative label, never a host path.
         let root = source.get("workspace").and_then(|w|w.get("path")).and_then(Value::as_str).map(str::to_string);
         if let Some(items) = source.get_mut("items").and_then(Value::as_array_mut) {
-            for item in items { redact_paths(item, root.as_deref()); }
+            for item in items { redact_paths(item, root.as_deref()); include_image_bytes(item); }
         }
         let workspace = source.get("workspace").cloned().unwrap_or_else(|| json!({}));
         source["workspace"] = json!({"id":workspace.get("id").cloned().unwrap_or(Value::Null),"name":workspace.get("name").cloned().unwrap_or(Value::Null)});
@@ -208,7 +222,7 @@ impl LocalComputerHost {
         snapshot.items = items;
         if truncated { snapshot.extra.insert("truncated".into(), json!(true)); }
         let capabilities = Self::permitted_capabilities(source.get("capabilities").cloned().unwrap_or_else(||json!({})), writable, handed);
-        if handed { snapshot.extra.insert("readOnly".into(), json!(true)); }
+        if !writable||handed { snapshot.extra.insert("readOnly".into(), json!(true)); }
         snapshot.capabilities = capabilities;
         if serde_json::to_vec(&snapshot).map_err(|_| internal())?.len() > MAX_HISTORY_BYTES { return Err(refusal(ErrorCode::Limit,"History payload exceeds its 8 MiB bound")); }
         Ok(snapshot)
@@ -319,6 +333,7 @@ impl LocalComputerHost {
             Self::read_snapshot(chat.chat_id.clone(), &record.workspace, &request.session_id, chat.status().as_str())
         } else {
             let mut raw = chat.snapshot();
+            raw["chatId"] = json!(chat.chat_id);
             // Fresh attaches use the snapshot's coherent event cursor, acquired before its item
             // serialization. Replay never shares this snapshot with a subsequently appended event.
             raw["lastEventId"] = json!(live_head);
@@ -332,6 +347,64 @@ impl LocalComputerHost {
         let seq = live_head;
 
         Ok(ChatAttachment { response: SessionAttachResponse { remote_chat_id: chat.chat_id.clone(), snapshot, seq, reset: !resumed }, replay, live, read_only: handed || !self.grant.allows(Capability::SessionsWrite) })
+    }
+
+    fn shared_writes(&self)->Result<SharedWrites,LinkError>{self.state.computers().map(|service|service.writes.clone()).ok_or_else(||refusal(ErrorCode::Conflict,"Linked-computer writes are unavailable"))}
+
+    fn chats_announce(&self,chat:&Arc<Chat>){self.state.chats().announce(chat);}
+
+    async fn writable_chat(&self,id:&str)->Result<Arc<Chat>,LinkError>{
+        // The home registry resolves an exact chat id, never a fabricated harness prefix. A target
+        // restart may invalidate that id; the native session id is the durable identity in that case.
+        if let Some(chat)=self.state.orchestration().and_then(|service|service.link_chat(id)).or_else(||self.state.chats().get(id))
+            .or_else(||self.state.chats().list().into_iter().find(|chat|chat.session_id().as_deref()==Some(id)))
+        {
+            if !self.visible_chat(&chat) {return Err(refusal(ErrorCode::Forbidden,"This chat is outside the granted folder or harness"));}
+            if self.state.handovers().has(&chat.session_id().unwrap_or_default()) {return Err(refusal(ErrorCode::Conflict,"This session is handed to a terminal"));}
+            if chat.read_only_harness() {return Err(refusal(ErrorCode::Forbidden,"This harness is read-only"));}
+            return Ok(chat)
+        }
+        if id.contains(':') {
+            let record=self.find_record(id).await?;
+            let chat=self.open_record(&record).await.map_err(|_|refusal(ErrorCode::Conflict,"This session cannot accept a linked command right now"))?;
+            return Ok(chat)
+        }
+        Err(refusal(ErrorCode::NotFound,"Linked chat not found"))
+    }
+
+    fn require_permission_mode(&self,mode:Option<&str>)->Result<(),LinkError>{
+        let Some(mode)=mode else{return Ok(())};
+        if matches!(mode,"full-access"|"bypass"|"bypassPermissions"){return Err(refusal(ErrorCode::Forbidden,"Full-access permission never crosses a linked computer"));}
+        match self.grant.ceiling.unwrap_or(PermissionCeiling::ReadOnly) {
+            PermissionCeiling::ReadOnly if matches!(mode,"default"|"plan"|"read-only")=>Ok(()),
+            PermissionCeiling::ReadOnly=>Err(refusal(ErrorCode::Forbidden,"The linked permission ceiling allows only the target's default read-only mode")),
+            PermissionCeiling::AutoEdit if mode=="auto-edit"||mode=="acceptEdits"||mode=="default"||mode=="plan"||mode=="read-only"=>Ok(()),
+            PermissionCeiling::AutoEdit=>Err(refusal(ErrorCode::Forbidden,"This permission mode exceeds the linked auto-edit ceiling")),
+            PermissionCeiling::FullAccess=>Err(refusal(ErrorCode::Forbidden,"A linked computer cannot be granted full access")),
+        }
+    }
+
+    fn upload_id(&self,token:&str,chat:&Chat)->Result<String,LinkError>{
+        let shared=self.shared_writes()?;
+        let tokens=shared.image_tokens.lock().unwrap_or_else(|error|error.into_inner());
+        match tokens.get(token) {
+            Some((caller,owner,id)) if caller==&self.caller.clone().unwrap_or_default() && owner==&chat.chat_id=>Ok(id.clone()),
+            Some(_) => Err(refusal(ErrorCode::Forbidden,"That image belongs to another linked chat or computer")),
+            None => Err(refusal(ErrorCode::NotFound,"An uploaded image is unknown")),
+        }
+    }
+
+    fn uploaded_images(&self,chat:&Chat,tokens:&[String])->Result<Vec<Value>,LinkError>{
+        if tokens.len()>MAX_IMAGES_PER_MESSAGE {return Err(refusal(ErrorCode::Limit,"A linked message may carry at most four images"));}
+        let mut images=Vec::new();
+        for token in tokens {
+            if images.iter().any(|image: &Value|image["token"]==json!(token)){return Err(refusal(ErrorCode::InvalidParams,"An image id may occur only once in a message"));}
+            let id=self.upload_id(token,chat)?;
+            let image=awui_core::image_store::stored_image(&id).ok_or_else(||refusal(ErrorCode::NotFound,"An uploaded image is unknown or no longer held"))?;
+            let data=base64::Engine::encode(&base64::engine::general_purpose::STANDARD,image.bytes);
+            images.push(json!({"id":id,"token":token,"mimeType":image.mime_type,"data":data}));
+        }
+        Ok(images)
     }
 
     pub fn project_overview(&self, event: &Value) -> Option<OverviewEvent> { overview_event(event, self) }
@@ -426,6 +499,13 @@ fn new_detached_receiver() -> broadcast::Receiver<Frame> {
 }
 
 fn bounded_text(text: &str, count: usize) -> String { text.chars().take(count).collect() }
+fn bounded_required(text: &str,count:usize,field:&str)->Result<String,LinkError>{if text.is_empty()||text.chars().count()>count{return Err(refusal(ErrorCode::InvalidParams,format!("{field} must have 1-{count} characters")));}Ok(text.to_string())}
+fn command_error(error:(u16,&'static str,&'static str))->LinkError {
+    let (_,code,message)=error;
+    let kind=match code {"not_found"=>ErrorCode::NotFound,"unsupported"=>ErrorCode::Unsupported,"busy"|"request_resolved"|"not_running"=>ErrorCode::Conflict,_=>ErrorCode::InvalidParams};
+    refusal(kind,message)
+}
+fn command_error_short(error:(u16,&'static str))->LinkError {command_error((error.0,error.1,error.1))}
 
 fn relative_path(raw: &str, workspace: Option<&str>) -> String {
     let path = Path::new(raw);
@@ -436,6 +516,34 @@ fn relative_path(raw: &str, workspace: Option<&str>) -> String {
         return relative.to_string_lossy().into_owned();
     }
     path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_else(||"external path".into())
+}
+
+/// Remote attachments are opaque raster bytes, not prompt text. Include them for the viewer's
+/// own image store; the snapshot still stays below its item-page and 8 MiB payload bounds.
+pub(crate) fn materialize_frame_images(value:&mut Value) {
+    // The outer frame's event/item tree owns the images; never treat the frame's own id as an image.
+    for key in ["event","item","snapshot"] {
+        if let Some(value)=value.get_mut(key){include_image_bytes(value);}
+    }
+}
+
+fn include_image_bytes(value:&mut Value){
+    match value {
+        Value::Array(items)=>for item in items{include_image_bytes(item)},
+        Value::Object(fields)=>{
+            for key in ["id","imageId"] {
+                let Some(id)=fields.get(key).and_then(Value::as_str).map(str::to_string)else{continue};
+                let mime=fields.get("mimeType").and_then(Value::as_str).unwrap_or("");
+                if !matches!(mime,"image/png"|"image/jpeg"|"image/gif"|"image/webp")||fields.contains_key("data"){continue}
+                if let Some(stored)=awui_core::image_store::stored_image(&id) {
+                    fields.insert("data".into(),json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD,stored.bytes)));
+                    fields.insert("mimeType".into(),json!(stored.mime_type));
+                }
+            }
+            for value in fields.values_mut(){include_image_bytes(value)}
+        },
+        _=>{},
+    }
 }
 
 fn redact_paths(value: &mut Value, workspace: Option<&str>) {
@@ -534,28 +642,147 @@ impl LocalHost for LocalComputerHost {
     unimplemented_method!(link_request, LinkRequest, LinkRequestResponse);
     unimplemented_method!(link_revoke, LinkRevoke, EmptyResponse);
     unimplemented_method!(ping, PingResponse);
-    unimplemented_method!(session_open, SessionOpenRequest, SessionOpenResponse);
-
-    fn session_command(&self,request:SessionCommandRequest)->HostFuture<'_,SessionCommandResponse>{
+    fn session_open(&self,request:SessionOpenRequest)->HostFuture<'_,SessionOpenResponse>{
         Box::pin(async move{
-            self.require(Capability::TaskRun)?;
-            if request.idempotency_key.is_empty()||request.idempotency_key.len()>128{return Err(refusal(ErrorCode::InvalidParams,"idempotencyKey must be 1-128 characters"));}
-            let id=request.remote_chat_id.clone();
-            let chat=self.state.orchestration().and_then(|service|service.link_chat(&id)).or_else(||self.state.chats().get(&id)).or_else(||self.state.chats().live_for("fake",id.strip_prefix("fake:").unwrap_or(&id))).ok_or_else(||refusal(ErrorCode::NotFound,"Linked delegated chat not found"))?;
-            if !self.visible_chat(&chat){return Err(refusal(ErrorCode::Forbidden,"This chat is not in the granted task"));}
-            match request.command {
-                SessionCommand::Send{text,images,mode}=>{
-                    if text.trim().is_empty()||text.chars().count()>MAX_BRIEF_CHARS{return Err(refusal(ErrorCode::InvalidParams,"Command text must have 1-32000 characters"));}
-                    if !images.is_empty()||mode!=SendMode::Normal{return Err(unsupported("session.command images and other modes are L6"));}
-                    chat.send_mode(&text,"normal").await.map_err(|(_,message)|refusal(ErrorCode::Conflict,message))?;
-                    Ok(SessionCommandResponse{accepted:true})
-                },
-                _=>Err(unsupported("session.command beyond Send is implemented in L6")),
+            self.require(Capability::SessionsWrite)?;
+            let key=request.client_request_id.clone().unwrap_or_default();
+            let caller=self.caller.clone().unwrap_or_default();
+            if key.len()>128||!key.is_empty()&&!crate::idempotency::key_ok(&key){return Err(refusal(ErrorCode::InvalidParams,"clientRequestId must be 8-128 letters, digits, or _ . : -"));}
+            let writes=self.shared_writes()?;
+            if !key.is_empty() {
+                let cached=writes.opens.lock().unwrap_or_else(|error|error.into_inner()).get(&key).cloned();
+                if let Some((caller,prior,response))=cached {
+                    if caller!=self.caller.clone().unwrap_or_default()||prior!=serde_json::to_string(&request).unwrap_or_default(){return Err(refusal(ErrorCode::Conflict,"This clientRequestId was used for a different session"));}
+                    return Ok(response);
+                }
             }
+            let adapter=self.state.adapter_for(&request.harness_id).filter(|adapter|self.harness_granted(adapter.as_ref())).ok_or_else(||refusal(ErrorCode::NotFound,"The selected harness is not granted on this computer"))?;
+            let folder=super::asks::require_path(&self.state,&self.grant,self.caller.as_deref(),Capability::SessionsWrite,"session.open",Path::new(&request.workspace_path)).await?;
+            let workspace=self.adapter_workspace(folder.clone());
+            if workspace.id!=request.workspace_id{return Err(refusal(ErrorCode::InvalidParams,"workspaceId does not name the granted folder"));}
+            if request.read_only&&!adapter.capabilities().supports_read_only_open{return Err(refusal(ErrorCode::Unsupported,"This harness cannot open read-only"));}
+            if let Some(prompt)=request.prompt.as_deref() {bounded_required(prompt,MAX_BRIEF_CHARS,"prompt")?;}
+            self.require_permission_mode(request.permission_mode.as_deref())?;
+            let mut options=adapter.open_options(&folder);options.read_only=request.read_only;
+            let chat=self.state.chats().create_with_options(adapter.as_ref(),workspace,None,Vec::new(),Some(options));
+            let mut patch=serde_json::Map::new();
+            for (field,entry) in [("model",request.model.clone()),("thinkingLevel",request.thinking_level.clone()),("permissionMode",request.permission_mode.clone())] {if let Some(value)=entry{patch.insert(field.into(),json!(value));}}
+            if !patch.is_empty() {chat.set_config(&Value::Object(patch)).map_err(|(_,code)|refusal(ErrorCode::InvalidParams,code))?;}
+            if let Some(own)=self.state.orchestration() {own.attach_chat(&chat).await;}
+            if let Some(caller)=self.caller.as_deref() {
+                let mut lineage=chat.lineage().unwrap_or_else(||json!({}));lineage["origin"]=json!(format!("link:{caller}"));chat.set_lineage(lineage);
+            }
+            if let Some(prompt)=request.prompt.as_deref() {chat.send_mode(prompt,"normal").await.map_err(command_error_short)?;}
+            let attached=self.attach_stream(SessionAttachRequest{session_id:chat.session_id().ok_or_else(||refusal(ErrorCode::Conflict,"The harness has not assigned a session yet"))?,after_seq:None,stream:None}).await?;
+            let response=SessionOpenResponse{chat_id:chat.chat_id.clone(),session_id:chat.session_id(),isolated:None,attach:attached.response};
+            if !key.is_empty()&&!caller.is_empty() {
+                let mut opens=writes.opens.lock().unwrap_or_else(|error|error.into_inner());
+                opens.retain(|_,(owner,_,_)|*owner==caller);
+                if opens.len()>=128 {if let Some(oldest)=opens.keys().next().cloned(){opens.remove(&oldest);}}
+                opens.insert(key,(caller,serde_json::to_string(&request).unwrap_or_default(),response.clone()));
+            }
+            Ok(response)
         })
     }
 
-    unimplemented_method!(session_upload, SessionUploadRequest, SessionUploadResponse);
+    fn session_command(&self,request:SessionCommandRequest)->HostFuture<'_,SessionCommandResponse>{
+        Box::pin(async move{
+            self.require(Capability::SessionsWrite)?;
+            let writes=self.shared_writes()?;
+            if request.idempotency_key.len()>128 || !crate::idempotency::key_ok(&request.idempotency_key) {return Err(refusal(ErrorCode::InvalidParams,"idempotencyKey must be 8-128 letters, digits, or _ . : -"));}
+            let caller=self.caller.clone().unwrap_or_default();
+            match writes.commands.lock() {
+                Ok(mut commands) => {
+                    commands.retain(|_,cached|!caller.is_empty()&&cached.caller==caller);
+                    match commands.get(&request.idempotency_key) {
+                        Some(cached) if cached.chat==request.remote_chat_id && cached.command==request.command => return Ok(cached.result.clone()),
+                        Some(_) => return Err(refusal(ErrorCode::Conflict,"This idempotency key was used for a different linked command")),
+                        None => {},
+                    }
+                },
+                Err(_) => {},
+            }
+            let chat=self.writable_chat(&request.remote_chat_id).await?;
+            match request.command.clone() {
+                SessionCommand::Send{text,images,mode}=>{
+                    let mode=match mode {SendMode::Normal=>"normal",SendMode::Steer=>"steer",SendMode::FollowUp=>"followUp",SendMode::StopAndSend=>"stopAndSend"};
+                    chat.send_mode_with_images(&text,mode,self.uploaded_images(&chat,&images)?).await.map_err(command_error_short)?;
+                    self.chats_announce(&chat);
+                    Ok(SessionCommandResponse::Send(SendAccepted{accepted:true,mode:match mode{"normal"=>SendMode::Normal,"steer"=>SendMode::Steer,"followUp"=>SendMode::FollowUp,_=>SendMode::StopAndSend}}))
+                },
+                SessionCommand::Steer{text}=>{chat.send_mode(&text,"steer").await.map_err(command_error_short)?;Ok(SessionCommandResponse::Steer(Accepted{accepted:true}))},
+                SessionCommand::FollowUp{text}=>{chat.send_mode(&text,"followUp").await.map_err(command_error_short)?;Ok(SessionCommandResponse::FollowUp(Accepted{accepted:true}))},
+                SessionCommand::Stop=>{chat.abort();Ok(SessionCommandResponse::Stop(Accepted{accepted:true}))},
+                SessionCommand::Answer{request_id,answer,denial_reason}=>{
+                    let request_id=bounded_required(&request_id,256,"requestId")?;
+                    let answer=serde_json::to_value(answer).map_err(|_|internal())?;
+                    let outcome=chat.answer(&request_id,answer,denial_reason.as_deref()).map_err(command_error)?;
+                    Ok(SessionCommandResponse::Answer(AnswerAccepted{outcome:json!(outcome)}))
+                },
+                SessionCommand::Configure{model,thinking_level,permission_mode,agent}=>{
+                    self.require_permission_mode(permission_mode.as_deref())?;
+                    let mut patch=serde_json::Map::new();
+                    for (key,value) in [("model",model),("thinkingLevel",thinking_level),("permissionMode",permission_mode),("agent",agent)] { if let Some(value)=value {patch.insert(key.into(),json!(value));} }
+                    let config=chat.set_config(&Value::Object(patch)).map_err(command_error_short)?;
+                    Ok(SessionCommandResponse::Configure(config))
+                },
+                SessionCommand::Rename{name}=>{let name=bounded_required(&name,MAX_TITLE_CHARS,"name")?.trim().to_string();if name.is_empty(){return Err(refusal(ErrorCode::InvalidParams,"name must be non-empty"));}chat.rename(&name);self.chats_announce(&chat);Ok(SessionCommandResponse::Rename(RenameAccepted{title:name}))},
+                SessionCommand::QueueEdit{steering,follow_up}=>{chat.replace_queue(steering,follow_up).map_err(command_error_short)?;Ok(SessionCommandResponse::QueueEdit(Accepted{accepted:true}))},
+            }.map(|response|{
+                if let Ok(mut commands)=writes.commands.lock() {
+                    if commands.len()>=1000 { if let Some(key)=commands.keys().next().cloned(){commands.remove(&key);} }
+                    commands.insert(request.idempotency_key.clone(),CachedCommand{caller,chat:request.remote_chat_id.clone(),command:request.command.clone(),result:response.clone()});
+                }
+                response
+            })
+        })
+    }
+
+    fn session_upload(&self,request:SessionUploadRequest)->HostFuture<'_,SessionUploadResponse>{
+        Box::pin(async move{
+            self.require(Capability::SessionsWrite)?;
+            use base64::Engine as _;
+            let caller=self.caller.clone().ok_or_else(||refusal(ErrorCode::Forbidden,"A linked upload needs an authenticated caller"))?;
+            if request.upload_id.is_empty()||request.upload_id.len()>128||!request.upload_id.chars().all(|ch|ch.is_ascii_alphanumeric()||matches!(ch,'_'|'.'|':'|'-')){return Err(refusal(ErrorCode::InvalidParams,"uploadId must be a bounded stable id"));}
+            // Refuse before storing a chunk, including a caller who never started an upload.
+            if request.remote_chat_id!=EMPTY_CHAT_UPLOAD { self.writable_chat(&request.remote_chat_id).await?; }
+            let writes=self.shared_writes()?;
+            if request.total_bytes==0||request.total_bytes as usize>MAX_IMAGE_BYTES{return Err(refusal(ErrorCode::Limit,"An image must contain 1-8 MiB"));}
+            if request.bytes.len()>UPLOAD_CHUNK_BYTES.div_ceil(3)*4+4{return Err(refusal(ErrorCode::Limit,"An image chunk must contain 1-512 KiB"));}
+            let data=base64::engine::general_purpose::STANDARD.decode(&request.bytes).map_err(|_|refusal(ErrorCode::InvalidParams,"Image chunks must be standard base64"))?;
+            if data.is_empty()||data.len()>UPLOAD_CHUNK_BYTES{return Err(refusal(ErrorCode::Limit,"An image chunk must contain 1-512 KiB"));}
+            if request.name.is_empty()||request.name.chars().count()>256||!matches!(request.mime.as_str(),"image/png"|"image/jpeg"|"image/gif"|"image/webp"){return Err(refusal(ErrorCode::InvalidParams,"Only PNG, JPEG, GIF, or WebP images are accepted"));}
+            let chat_for_token=request.remote_chat_id.clone();
+            let part={
+                let mut pending=writes.uploads.lock().unwrap_or_else(|error|error.into_inner());
+                pending.retain(|(owner,_),_|owner==&caller);
+                let key=(caller.clone(),request.upload_id.clone());
+                if request.index==0 {
+                    if pending.contains_key(&key){return Err(refusal(ErrorCode::Conflict,"This upload is already in progress; retry its next chunk"));}
+                    if pending.len()>=MAX_UPLOAD_PARTS{return Err(refusal(ErrorCode::Limit,"Too many unfinished linked image uploads"));}
+                    pending.insert(key.clone(),PartialUpload{owner:caller.clone(),name:request.name.clone(),mime:request.mime.clone(),bytes:Vec::with_capacity(request.total_bytes as usize),next:0,total:request.total_bytes});
+                }
+                let Some(part)=pending.get_mut(&key)else{return Err(refusal(ErrorCode::InvalidParams,"A resumed upload is unknown or already completed"))};
+                if part.name!=request.name||part.mime!=request.mime||part.total!=request.total_bytes||part.next!=request.index{return Err(refusal(ErrorCode::InvalidParams,"Image chunks must arrive in order with unchanged metadata"));}
+                if part.bytes.len().saturating_add(data.len()) as u64>part.total{return Err(refusal(ErrorCode::Limit,"The image exceeds its declared size"));}
+                part.bytes.extend_from_slice(&data);part.next+=1;
+                if !request.last_chunk {
+                    if part.bytes.len() as u64>=part.total{return Err(refusal(ErrorCode::InvalidParams,"The image needs another chunk after its declared size"));}
+                    return Ok(SessionUploadResponse{id:String::new(),mime_type:part.mime.clone()});
+                }
+                if part.bytes.len() as u64!=part.total{return Err(refusal(ErrorCode::InvalidParams,"The final image chunk does not match the declared size"));}
+                pending.remove(&key).expect("present upload")
+            };
+            let owner=part.owner.clone();
+            let chat=if chat_for_token==EMPTY_CHAT_UPLOAD { chat_for_token } else { self.writable_chat(&chat_for_token).await?.chat_id.clone() };
+            let encoded=base64::engine::general_purpose::STANDARD.encode(&part.bytes);
+            let image=awui_core::image_store::remember_image(&part.mime,&encoded).ok_or_else(||refusal(ErrorCode::InvalidParams,"The attachment is not a supported raster image"))?;
+            let id=image["id"].as_str().ok_or_else(||internal())?.to_string();
+            let token=format!("image-{}-{}",awui_harness::chats::uuid_v4(),id);
+            self.shared_writes()?.image_tokens.lock().unwrap_or_else(|error|error.into_inner()).insert(token.clone(),(owner,chat,id));
+            Ok(SessionUploadResponse{id:token,mime_type:part.mime})
+        })
+    }
     unimplemented_method!(fs_stat, FsStatRequest, FsStatResponse);
     unimplemented_method!(fs_list, FsListRequest, FsListResponse);
     unimplemented_method!(fs_read, FsReadRequest, FsReadResponse);

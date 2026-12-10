@@ -875,16 +875,17 @@ pub fn build_app(
         )
         .route("/api/chats/{id}/review-threads/reanchor", post(reanchor_review_threads))
         .route("/api/chats/{id}/review-threads/send", post(send_review_threads))
+        .route("/api/images/{cid}/{id}", get(crate::computers::remote_chats::image))
         .route("/api/images/{id}", get(image))
         .route(
             "/api/chats/{id}/handoff",
             post(handoff_chat).delete(cancel_handoff),
         )
-        .route("/api/chats/{id}/requests/{requestId}", post(answer_request))
+        .route("/api/chats/{id}/requests/{requestId}", post(crate::computers::remote_chats::answer_request))
         .route("/api/chats/{id}/requests/{requestId}/form", get(chat_form_document))
-        .route("/api/chats/{id}/config", axum::routing::patch(patch_chat_config))
-        .route("/api/chats/{id}/queue", axum::routing::put(change_chat_queue))
-        .route("/api/chats/{id}/rename", post(rename_chat))
+        .route("/api/chats/{id}/config", axum::routing::patch(crate::computers::remote_chats::patch_chat_config))
+        .route("/api/chats/{id}/queue", axum::routing::put(crate::computers::remote_chats::change_chat_queue))
+        .route("/api/chats/{id}/rename", post(crate::computers::remote_chats::rename_chat))
         .route("/api/chats/{id}/run", post(run_block))
         .route("/api/sessions/order", post(set_session_order))
         .route("/api/presets", get(list_presets).put(replace_presets))
@@ -909,13 +910,13 @@ pub fn build_app(
         .route("/api/chats/{id}/pastes", post(create_paste))
         .route("/api/chats/{id}/pastes/{pasteId}", axum::routing::delete(delete_paste))
         .route("/api/chats/{id}/attribution", get(chat_attribution))
-        .route("/api/chats/{id}", get(get_chat))
+        .route("/api/chats/{id}", get(crate::computers::remote_chats::get))
         .route("/api/chats/{id}/events", get(chat_events))
         .route("/api/presence", post(presence))
         .route("/api/render", post(render_document))
         .route("/api/render/action", post(crate::render_routes::action))
         .route("/api/render/{id}", post(render_document))
-        .route("/api/chats/{id}/messages", post(send_message))
+        .route("/api/chats/{id}/messages", post(crate::computers::remote_chats::send_message))
         .route("/api/chats/{id}/fork",post(fork_chat))
         .route("/api/chats/{id}/branches",get(chat_branches))
         .route("/api/chats/{id}/branch",post(fork_branch))
@@ -936,7 +937,7 @@ pub fn build_app(
             "/api/workspaces/{id}/terminal/{termId}",
             axum::routing::delete(close_terminal),
         )
-        .route("/api/chats/{id}/abort", post(abort_chat))
+        .route("/api/chats/{id}/abort", post(crate::computers::remote_chats::abort_chat))
         .route("/api/chats/{id}/continue-at", post(continue_at_chat))
         .route("/api/chats/{id}/dispose", post(dispose_chat))
         .route("/api/guests/redeem", post(redeem_guest))
@@ -2862,7 +2863,7 @@ pub(crate) fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Respo
 }
 
 /// `GET /api/chats/{id}`: the whole chat as the page draws it.
-async fn get_chat(
+pub(crate) async fn get_chat(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
@@ -2923,7 +2924,7 @@ async fn render_document(State(state):State<AppState>,path:Option<axum::extract:
     Json(json!({"id":reference["id"],"url":format!("/api/chats/{}/html-render/{}",chat.chat_id,reference["id"].as_str().unwrap_or(""))})).into_response()
 }
 
-async fn send_message(
+pub(crate) async fn send_message(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
@@ -3056,7 +3057,7 @@ async fn send_message(
 }
 
 /// `POST /api/chats/{id}/abort`: stop the run.
-async fn abort_chat(
+pub(crate) async fn abort_chat(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
@@ -4077,7 +4078,7 @@ async fn subagent_transcript(
 /// `PATCH /api/chats/{id}/config`: what the composer may change — a permission mode mid-run, a
 /// model, thinking level or agent only at rest. Answers the chat's whole config, as the reference
 /// does, so a client never has to merge the patch itself.
-async fn patch_chat_config(
+pub(crate) async fn patch_chat_config(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
@@ -4111,7 +4112,7 @@ async fn patch_chat_config(
 ///
 /// The answer is the protocol's own shape (`{kind:"select", value}` or `{kind:"confirm",
 /// confirmed}`); the adapter maps it onto its harness's wire, so this route never learns one.
-async fn answer_request(
+pub(crate) async fn answer_request(
     State(state): State<AppState>,
     axum::extract::Path((id, request_id)): axum::extract::Path<(String, String)>,
     req: Request,
@@ -4481,6 +4482,11 @@ async fn idempotent_run(
 ) -> Result<Response, Response> {
     let method = req.method().as_str().to_string();
     if !idempotency::mutating(&method) || !req.uri().path().starts_with("/api") {
+        return Ok(next.run(req).await);
+    }
+    // The target's closed command receipt deduplicates a linked retry. Reading a normal HTTP
+    // idempotency body here would also reject a legitimate four-image upload before it crosses.
+    if req.uri().path().strip_prefix("/api/chats/").and_then(|rest|rest.split('/').next()).is_some_and(|id|state.computers().is_some_and(|computers|computers.remotes.contains(id))) {
         return Ok(next.run(req).await);
     }
     let Some(key) = req
@@ -6835,7 +6841,7 @@ async fn send_review_threads(
 
 /// `GET /api/images/{id}`: one picture the transcript holds, by the hash of its bytes.
 /// Served with a year's cache and `nosniff`: the id never names different bytes.
-async fn image(
+pub(crate) async fn image(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
@@ -6843,7 +6849,7 @@ async fn image(
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    let Some(stored) = awui_core::image_store::stored_image(&id) else {
+    let Some(stored) = image_bytes_including_remote(&state,&id).await else {
         return error_response(
             StatusCode::NOT_FOUND,
             "no_image",
@@ -6864,6 +6870,19 @@ async fn image(
         HeaderValue::from_static("nosniff"),
     );
     response
+}
+
+async fn image_bytes_including_remote(state:&AppState,id:&str)->Option<awui_core::image_store::StoredImage>{
+    if let Some(image)=awui_core::image_store::stored_image(id){return Some(image)}
+    let service=state.computers()?.clone();
+    let (computer,session)=service.remotes.snapshot_images(id).await?;
+    let attachment=service.call::<_,awui_link::protocol::SessionAttachResponse>(&computer,awui_link::protocol::LinkMethod::SessionAttach,&awui_link::protocol::SessionAttachRequest{session_id:session,after_seq:None,stream:None}).await.ok()?;
+    for item in &attachment.snapshot.items {crate::computers::remote_chats::remember_materialized_images(item); }
+    if let Some(image)=awui_core::image_store::stored_image(id){return Some(image)}
+    // A truncated snapshot may omit data; a bounded history read still stays under 8 MiB.
+    let history=service.call::<_,awui_link::protocol::SessionHistoryResponse>(&computer,awui_link::protocol::LinkMethod::SessionHistory,&awui_link::protocol::SessionHistoryRequest{session_id:attachment.snapshot.session_id?,tail:false,head_chars:None,tail_chars:None}).await.ok()?;
+    for item in &history.snapshot.items {crate::computers::remote_chats::remember_materialized_images(item);}
+    awui_core::image_store::stored_image(id)
 }
 
 /// `DELETE /api/chats/{id}/handoff`: stop the writer before a target is created.
@@ -7902,7 +7921,7 @@ async fn compact_chat(
 
 /// `POST /api/chats/{id}/rename { name }`: the title a person gives a chat. The harness's
 /// own session name is not touched; the reducer's title and the sidebar row are.
-async fn rename_chat(
+pub(crate) async fn rename_chat(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
@@ -7930,7 +7949,7 @@ async fn rename_chat(
     Json(json!({ "title": name })).into_response()
 }
 
-async fn change_chat_queue(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
+pub(crate) async fn change_chat_queue(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
     let body = match object_body(req, 4 * 1024 * 1024 + 4096).await {
         Ok(body) => body,
