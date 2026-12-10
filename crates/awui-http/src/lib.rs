@@ -31,6 +31,7 @@ pub mod project_icons;
 pub mod races;
 pub mod review_threads;
 pub mod route_table;
+pub mod render_browser;
 pub mod render_routes;
 pub mod normalizer;
 pub mod page_routes;

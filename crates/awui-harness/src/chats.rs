@@ -2803,6 +2803,7 @@ pub struct Chats {
     delegate_hook: std::sync::OnceLock<DelegateHook>,
     tool_env_hook: std::sync::OnceLock<ToolEnvHook>,
     render_env_hook:std::sync::OnceLock<RenderEnvHook>,
+    dispose_hook: std::sync::OnceLock<ChatOpenHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
     structural_hook: Mutex<Option<ChatStructuralHook>>,
 }
@@ -2842,6 +2843,7 @@ impl Chats {
             delegate_hook: std::sync::OnceLock::new(),
             tool_env_hook: std::sync::OnceLock::new(),
             render_env_hook:std::sync::OnceLock::new(),
+            dispose_hook: std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
             structural_hook: Mutex::new(None),
         }
@@ -2884,6 +2886,9 @@ impl Chats {
     /// Mint credentials for an ordinary open; a bare internal open never invokes this hook.
     pub fn set_tool_env_hook(&self, hook: ToolEnvHook) { let _ = self.tool_env_hook.set(hook); }
     pub fn set_render_env_hook(&self, hook: RenderEnvHook) { let _=self.render_env_hook.set(hook); }
+    /// Relinquish per-chat server state (a live browser page) wherever the chat dies:
+    /// the dispose route, the idle reaper and an orchestrated close all call `dispose`.
+    pub fn set_dispose_hook(&self, hook: ChatOpenHook) { let _ = self.dispose_hook.set(hook); }
     /// Attach the exact reserved token to its just-created chat, rather than guessing a caller.
     pub fn set_chat_open_hook(&self, hook: ChatOpenHook) { let _ = self.chat_open_hook.set(hook); }
     /// Side metadata is attached only when a harness announces structure, never transcript text.
@@ -3129,6 +3134,7 @@ impl Chats {
             .unwrap_or_default();
         let count = doomed.len();
         for chat in doomed {
+            if let Some(hook) = self.dispose_hook.get() { hook(&chat.chat_id); }
             chat.dispose("Closed after being idle with no viewers");
             if let Ok(mut chats) = self.by_id.lock() {
                 chats.retain(|held| held.chat_id != chat.chat_id);
@@ -3191,6 +3197,7 @@ impl Chats {
 
     /// Drop a chat a client closed.
     pub fn remove(&self, chat_id: &str) {
+        if let Some(hook) = self.dispose_hook.get() { hook(chat_id); }
         let removed = if let Ok(mut chats) = self.by_id.lock() {
             let before = chats.len();
             chats.retain(|chat| chat.chat_id != chat_id);
