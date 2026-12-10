@@ -393,6 +393,13 @@ async fn linked_images_chunk_then_reject_nine_mib(){
     let id=item["images"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(id.len(),32);
     let origin=computers.a.local_addr();let url=format!("http://{origin}/api/images/{proxy}/{id}");
+    let uploaded=computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionUploadResponse>(&fp_of_b(&computers).await,awui_link::protocol::LinkMethod::SessionUpload,&awui_link::protocol::SessionUploadRequest{remote_chat_id:b.chat_id.clone(),name:"bits.png".into(),mime:"image/png".into(),bytes:"AA==".into(),upload_id:"cross-session".into(),index:0,total_bytes:1,last_chunk:true}).await.unwrap();
+    let other=computers.session("b/allowed","Another chat for scope").await;
+    let remote=session_handle(&computers.b,other["sessionId"].as_str().unwrap());
+    let wrong=awui_link::protocol::SessionCommandRequest{remote_chat_id:remote.chat_id.clone(),command:awui_link::protocol::SessionCommand::Send{text:"reject this cross-session token".into(),images:vec![uploaded.id],mode:awui_link::protocol::SendMode::Normal},idempotency_key:"wrong-chat-token".into()};
+    let a_fingerprint=computers.a_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let rejected=computers.b.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionCommandResponse>(&a_fingerprint,awui_link::protocol::LinkMethod::SessionCommand,&wrong).await;
+    assert!(rejected.unwrap_err().message().contains("forbidden:"));
     let fetched=call(move||ureq::get(url).call().unwrap().into_body().read_to_vec().unwrap()).await;
     assert_eq!(fetched.len(),900_000);
     let huge=vec![0u8;9*1024*1024];

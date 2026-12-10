@@ -22,7 +22,9 @@ pub struct Ask {
     pub created_at: i64,
     pub expires_at: i64,
 }
-struct Pending { card: Ask, answer: tokio::sync::watch::Sender<Option<bool>> }
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Answer{Allowed,Denied,Expired}
+struct Pending { card: Ask, answer: tokio::sync::watch::Sender<Option<Answer>> }
 struct Inner { pending: BTreeMap<String, Pending>, next: u64, clock: Clock }
 /// The one target-side queue shared by all links to this application.
 #[derive(Clone)]
@@ -36,7 +38,7 @@ impl AskQueue {
         let now = Self::now(inner);
         inner.pending.retain(|_, pending| {
             if pending.card.expires_at > now { return true; }
-            let _ = pending.answer.send(Some(false));
+            let _ = pending.answer.send(Some(Answer::Expired));
             false
         });
     }
@@ -49,7 +51,7 @@ impl AskQueue {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         Self::prune(&mut inner);
         let Some(pending) = inner.pending.remove(id) else { return false; };
-        let _ = pending.answer.send(Some(allowed));
+        let _ = pending.answer.send(Some(if allowed {Answer::Allowed}else{Answer::Denied}));
         true
     }
     /// Wait for the local target owner, never for the linked caller.
@@ -75,8 +77,11 @@ impl AskQueue {
         // A periodic expiry is deliberate: a card fails closed even if nobody lists it again.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ASK_TTL_MS as u64 + 100);
         loop {
-            if let Some(allowed) = *answer.borrow_and_update() {
-                return if allowed { Ok(()) } else { Err(LinkError::new(ErrorCode::Forbidden, "The target owner did not approve this request")) };
+            match *answer.borrow_and_update() {
+                Some(Answer::Allowed)=>return Ok(()),
+                Some(Answer::Denied)=>return Err(LinkError::new(ErrorCode::Forbidden,"The target owner did not approve this request")),
+                Some(Answer::Expired)=>return Err(LinkError::new(ErrorCode::Timeout,"The approval expired after five minutes")),
+                None=>{},
             }
             if tokio::time::timeout_at(deadline, answer.changed()).await.is_err() { self.prune_now(); return Err(LinkError::new(ErrorCode::Timeout, "The approval expired after five minutes")); }
         }
@@ -103,10 +108,13 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn an_unanswered_ask_expires_and_a_decision_is_first_answer_wins() {
+
+        tokio::time::pause();
         let now = Arc::new(std::sync::atomic::AtomicI64::new(100));
         let clock = now.clone();
         let queue = AskQueue::with_clock(Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst)));
         let wait = tokio::spawn({ let queue = queue.clone(); async move { queue.ask("computer-a", Capability::FsWrite, "fs.write", "/work/file").await } });
+        tokio::task::yield_now().await;
         let cards = queue.cards();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].expires_at - cards[0].created_at, ASK_TTL_MS);
@@ -115,9 +123,15 @@ mod tests {
         assert!(wait.await.unwrap().is_ok());
         assert!(!queue.decide(&cards[0].id, false));
         let wait = tokio::spawn({ let queue = queue.clone(); async move { queue.ask("computer-a", Capability::TermOpen, "term.open", "/work").await } });
+        tokio::task::yield_now().await;
         now.store(100 + ASK_TTL_MS, std::sync::atomic::Ordering::SeqCst);
         assert!(queue.cards().is_empty());
-        assert!(wait.await.unwrap().is_err());
+        let before=tokio::time::Instant::now();
+        tokio::time::advance(std::time::Duration::from_millis(ASK_TTL_MS as u64 + 101)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(tokio::time::Instant::now().saturating_duration_since(before),std::time::Duration::from_millis(ASK_TTL_MS as u64 + 101));
+        tokio::time::resume();
+        assert_eq!(wait.await.unwrap().unwrap_err().code, ErrorCode::Timeout);
         assert!(queue.cards().is_empty());
     }
 
@@ -125,6 +139,7 @@ mod tests {
     async fn a_linked_computer_cannot_flood_the_owner_cards() {
         let queue = AskQueue::new();
         for index in 0..MAX_PER_COMPUTER { drop(tokio::spawn({ let queue = queue.clone(); async move { queue.ask("a", Capability::FsWrite, "fs.write", &format!("/{index}")).await } })); }
+        tokio::task::yield_now().await;
         assert_eq!(queue.ask("a", Capability::FsWrite, "fs.write", "/limit").await.unwrap_err().code, ErrorCode::Limit);
     }
 }

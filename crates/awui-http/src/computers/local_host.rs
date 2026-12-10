@@ -60,9 +60,10 @@ pub struct SharedWrites {
     commands: Arc<std::sync::Mutex<HashMap<String, CachedCommand>>>,
     opens: Arc<std::sync::Mutex<HashMap<String, (String, String, SessionOpenResponse)>>>,
     uploads: Arc<std::sync::Mutex<HashMap<(String, String), PartialUpload>>>,
+    image_tokens: Arc<std::sync::Mutex<HashMap<String,(String,String,String)>>>,
 }
 struct CachedCommand { caller: String, chat: String, command: SessionCommand, result: SessionCommandResponse }
-struct PartialUpload { name: String, mime: String, bytes: Vec<u8>, next: u32, total: u64 }
+struct PartialUpload { owner:String, name: String, mime: String, bytes: Vec<u8>, next: u32, total: u64 }
 const EMPTY_CHAT_UPLOAD: &str = "__new__";
 const MAX_UPLOAD_PARTS: usize = 32;
 
@@ -383,14 +384,25 @@ impl LocalComputerHost {
         }
     }
 
-    fn uploaded_images(ids:&[String])->Result<Vec<Value>,LinkError>{
-        if ids.len()>MAX_IMAGES_PER_MESSAGE {return Err(refusal(ErrorCode::Limit,"A linked message may carry at most four images"));}
+    fn upload_id(&self,token:&str,chat:&Chat)->Result<String,LinkError>{
+        let shared=self.shared_writes()?;
+        let tokens=shared.image_tokens.lock().unwrap_or_else(|error|error.into_inner());
+        match tokens.get(token) {
+            Some((caller,owner,id)) if caller==&self.caller.clone().unwrap_or_default() && owner==&chat.chat_id=>Ok(id.clone()),
+            Some(_) => Err(refusal(ErrorCode::Forbidden,"That image belongs to another linked chat or computer")),
+            None => Err(refusal(ErrorCode::NotFound,"An uploaded image is unknown")),
+        }
+    }
+
+    fn uploaded_images(&self,chat:&Chat,tokens:&[String])->Result<Vec<Value>,LinkError>{
+        if tokens.len()>MAX_IMAGES_PER_MESSAGE {return Err(refusal(ErrorCode::Limit,"A linked message may carry at most four images"));}
         let mut images=Vec::new();
-        for id in ids {
-            if images.iter().any(|image: &Value|image["id"]==json!(id)){return Err(refusal(ErrorCode::InvalidParams,"An image id may occur only once in a message"));}
-            let image=awui_core::image_store::stored_image(id).ok_or_else(||refusal(ErrorCode::NotFound,"An uploaded image is unknown or no longer held"))?;
+        for token in tokens {
+            if images.iter().any(|image: &Value|image["token"]==json!(token)){return Err(refusal(ErrorCode::InvalidParams,"An image id may occur only once in a message"));}
+            let id=self.upload_id(token,chat)?;
+            let image=awui_core::image_store::stored_image(&id).ok_or_else(||refusal(ErrorCode::NotFound,"An uploaded image is unknown or no longer held"))?;
             let data=base64::Engine::encode(&base64::engine::general_purpose::STANDARD,image.bytes);
-            images.push(json!({"id":id,"mimeType":image.mime_type,"data":data}));
+            images.push(json!({"id":id,"token":token,"mimeType":image.mime_type,"data":data}));
         }
         Ok(images)
     }
@@ -694,7 +706,7 @@ impl LocalHost for LocalComputerHost {
             match request.command.clone() {
                 SessionCommand::Send{text,images,mode}=>{
                     let mode=match mode {SendMode::Normal=>"normal",SendMode::Steer=>"steer",SendMode::FollowUp=>"followUp",SendMode::StopAndSend=>"stopAndSend"};
-                    chat.send_mode_with_images(&text,mode,Self::uploaded_images(&images)?).await.map_err(command_error_short)?;
+                    chat.send_mode_with_images(&text,mode,self.uploaded_images(&chat,&images)?).await.map_err(command_error_short)?;
                     self.chats_announce(&chat);
                     Ok(SessionCommandResponse::Send(SendAccepted{accepted:true,mode:match mode{"normal"=>SendMode::Normal,"steer"=>SendMode::Steer,"followUp"=>SendMode::FollowUp,_=>SendMode::StopAndSend}}))
                 },
@@ -740,29 +752,35 @@ impl LocalHost for LocalComputerHost {
             let data=base64::engine::general_purpose::STANDARD.decode(&request.bytes).map_err(|_|refusal(ErrorCode::InvalidParams,"Image chunks must be standard base64"))?;
             if data.is_empty()||data.len()>UPLOAD_CHUNK_BYTES{return Err(refusal(ErrorCode::Limit,"An image chunk must contain 1-512 KiB"));}
             if request.name.is_empty()||request.name.chars().count()>256||!matches!(request.mime.as_str(),"image/png"|"image/jpeg"|"image/gif"|"image/webp"){return Err(refusal(ErrorCode::InvalidParams,"Only PNG, JPEG, GIF, or WebP images are accepted"));}
-            let mut pending=writes.uploads.lock().unwrap_or_else(|error|error.into_inner());
-            pending.retain(|(owner,_),_|owner==&caller);
-            let key=(caller,request.upload_id.clone());
-            if request.index==0 {
-                if pending.contains_key(&key){return Err(refusal(ErrorCode::Conflict,"This upload is already in progress; retry its next chunk"));}
-                if pending.len()>=MAX_UPLOAD_PARTS{return Err(refusal(ErrorCode::Limit,"Too many unfinished linked image uploads"));}
-                pending.insert(key.clone(),PartialUpload{name:request.name.clone(),mime:request.mime.clone(),bytes:Vec::with_capacity(request.total_bytes as usize),next:0,total:request.total_bytes});
-            }
-            let Some(part)=pending.get_mut(&key)else{return Err(refusal(ErrorCode::InvalidParams,"A resumed upload is unknown or already completed"))};
-            if part.name!=request.name||part.mime!=request.mime||part.total!=request.total_bytes||part.next!=request.index{return Err(refusal(ErrorCode::InvalidParams,"Image chunks must arrive in order with unchanged metadata"));}
-            if part.bytes.len().saturating_add(data.len()) as u64>part.total{return Err(refusal(ErrorCode::Limit,"The image exceeds its declared size"));}
-            part.bytes.extend_from_slice(&data);part.next+=1;
-            if !request.last_chunk {
-                if part.bytes.len() as u64>=part.total{return Err(refusal(ErrorCode::InvalidParams,"The image needs another chunk after its declared size"));}
-                return Ok(SessionUploadResponse{id:String::new(),mime_type:part.mime.clone()});
-            }
-            if part.bytes.len() as u64!=part.total{return Err(refusal(ErrorCode::InvalidParams,"The final image chunk does not match the declared size"));}
-            let part=pending.remove(&key).expect("present upload");
-            drop(pending);
+            let chat_for_token=request.remote_chat_id.clone();
+            let part={
+                let mut pending=writes.uploads.lock().unwrap_or_else(|error|error.into_inner());
+                pending.retain(|(owner,_),_|owner==&caller);
+                let key=(caller.clone(),request.upload_id.clone());
+                if request.index==0 {
+                    if pending.contains_key(&key){return Err(refusal(ErrorCode::Conflict,"This upload is already in progress; retry its next chunk"));}
+                    if pending.len()>=MAX_UPLOAD_PARTS{return Err(refusal(ErrorCode::Limit,"Too many unfinished linked image uploads"));}
+                    pending.insert(key.clone(),PartialUpload{owner:caller.clone(),name:request.name.clone(),mime:request.mime.clone(),bytes:Vec::with_capacity(request.total_bytes as usize),next:0,total:request.total_bytes});
+                }
+                let Some(part)=pending.get_mut(&key)else{return Err(refusal(ErrorCode::InvalidParams,"A resumed upload is unknown or already completed"))};
+                if part.name!=request.name||part.mime!=request.mime||part.total!=request.total_bytes||part.next!=request.index{return Err(refusal(ErrorCode::InvalidParams,"Image chunks must arrive in order with unchanged metadata"));}
+                if part.bytes.len().saturating_add(data.len()) as u64>part.total{return Err(refusal(ErrorCode::Limit,"The image exceeds its declared size"));}
+                part.bytes.extend_from_slice(&data);part.next+=1;
+                if !request.last_chunk {
+                    if part.bytes.len() as u64>=part.total{return Err(refusal(ErrorCode::InvalidParams,"The image needs another chunk after its declared size"));}
+                    return Ok(SessionUploadResponse{id:String::new(),mime_type:part.mime.clone()});
+                }
+                if part.bytes.len() as u64!=part.total{return Err(refusal(ErrorCode::InvalidParams,"The final image chunk does not match the declared size"));}
+                pending.remove(&key).expect("present upload")
+            };
+            let owner=part.owner.clone();
+            let chat=if chat_for_token==EMPTY_CHAT_UPLOAD { chat_for_token } else { self.writable_chat(&chat_for_token).await?.chat_id.clone() };
             let encoded=base64::engine::general_purpose::STANDARD.encode(&part.bytes);
             let image=awui_core::image_store::remember_image(&part.mime,&encoded).ok_or_else(||refusal(ErrorCode::InvalidParams,"The attachment is not a supported raster image"))?;
             let id=image["id"].as_str().ok_or_else(||internal())?.to_string();
-            Ok(SessionUploadResponse{id,mime_type:part.mime})
+            let token=format!("image-{}-{}",awui_harness::chats::uuid_v4(),id);
+            self.shared_writes()?.image_tokens.lock().unwrap_or_else(|error|error.into_inner()).insert(token.clone(),(owner,chat,id));
+            Ok(SessionUploadResponse{id:token,mime_type:part.mime})
         })
     }
     unimplemented_method!(fs_stat, FsStatRequest, FsStatResponse);

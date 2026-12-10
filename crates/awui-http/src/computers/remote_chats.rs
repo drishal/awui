@@ -1,6 +1,8 @@
 //! A linked chat's proxy. The target remains its only writer; permitted commands cross a
 //! closed RPC and a bounded local ring serves browser reconnects without forced polling.
 use std::{collections::{HashMap,VecDeque},sync::{Arc,atomic::{AtomicU64,Ordering}},time::Duration};
+#[derive(Clone)]
+struct ComputerErrorString(String);
 use axum::{Json,body::Body,extract::{Path,Request,State},http::{HeaderValue,StatusCode,header},response::{IntoResponse,Response}};
 use serde_json::{Value,json};
 use tokio::sync::{Mutex,broadcast};
@@ -16,7 +18,7 @@ struct Proxy {
     /// The target's live registry id, distinct from this viewer's stable proxy id.
     remote_id:Mutex<String>,
     last_update:Mutex<String>,
-    receipts:Mutex<std::collections::BTreeMap<String,(String,SessionCommandResponse)>>,
+    receipts:Mutex<std::collections::BTreeMap<String,(String,tokio::sync::watch::Sender<Option<Result<SessionCommandResponse,ComputerErrorString>>>)>>,
     seq:AtomicU64,
     bytes:Mutex<usize>,
     snapshot:Mutex<Option<Value>>,
@@ -65,21 +67,42 @@ impl RemoteChats {
     pub async fn publish_overview(&self,event:Value) { let _=self.overview.send(event); }
     pub async fn stop(&self) { self.stopping.send_replace(true); }
     async fn command(&self,service:&Computers,chat:&Proxy,command:SessionCommand,retry:Option<&str>,hash:&str)->Result<SessionCommandResponse,ComputerError>{
-        let key=format!("cmd-{}",retry.map(str::to_string).unwrap_or_else(awui_harness::chats::uuid_v4));
+        let Some(key) = retry else {return service.call(&chat.computer,LinkMethod::SessionCommand,&SessionCommandRequest{remote_chat_id:chat.remote_id.lock().await.clone(),command,idempotency_key:awui_harness::chats::uuid_v4()}).await};
+        crate::idempotency::key_ok(key);
+        let receipt_key=key.to_string();
+        let (receiver,first)=self.receipt(chat,key,hash).await?;
+        if !first {
+            let mut receiver=receiver;
+            let _=receiver.changed().await;
+            return receiver.borrow().clone().expect("a finished command receipt").map_err(|message|ComputerError::new(StatusCode::BAD_GATEWAY,"link_call_failed",message.0));
+        }
+        let key=format!("cmd-{key}");
         if key.len()>128{return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_idempotency_key","The linked command key is too long"));}
-        if let Some(key)=retry {
-            let mut receipts=chat.receipts.lock().await;
-            if receipts.get(key).is_some_and(|prior|prior.0!=hash){return Err(ComputerError::new(StatusCode::UNPROCESSABLE_ENTITY,"idempotency_key_reused","That idempotency key was used for a different linked command"));}
-            if let Some((_,answer))=receipts.get(key){return Ok(answer.clone())}
-            if receipts.len()>=1000 {if let Some(oldest)=receipts.keys().next().cloned(){receipts.remove(&oldest);}}
-            receipts.insert(key.into(),(hash.into(),SessionCommandResponse::Stop(Accepted{accepted:false})));
+        let call=SessionCommandRequest{remote_chat_id:chat.remote_id.lock().await.clone(),command,idempotency_key:key};
+        let response=service.call::<_,SessionCommandResponse>(&chat.computer,LinkMethod::SessionCommand,&call).await;
+        let result=response.as_ref().map(Clone::clone).map_err(|error|ComputerErrorString(error.message.clone()));
+        self.finish_receipt(chat,receipt_key,result).await;
+        response
+    }
+    async fn finish_receipt(&self,chat:&Proxy,key:String,result:Result<SessionCommandResponse,ComputerErrorString>) {
+        if let Some((_,sender))=chat.receipts.lock().await.get(&key){let _=sender.send(Some(result));}
+    }
+    async fn receipt(&self,chat:&Proxy,key:&str,hash:&str)->Result<(tokio::sync::watch::Receiver<Option<Result<SessionCommandResponse,ComputerErrorString>>>,bool),ComputerError>{
+        let mut receipts=chat.receipts.lock().await;
+        if let Some((prior,sender))=receipts.get(key) {
+            if prior!=hash{return Err(ComputerError::new(StatusCode::UNPROCESSABLE_ENTITY,"idempotency_key_reused","That idempotency key was used for a different linked command"));}
+            if let Some(answer)=sender.borrow().clone() {
+                return match answer {
+                    Ok(answer)=>Ok(answer).map(|answer|(tokio::sync::watch::channel(Some(Ok(answer))).1,false)),
+                    Err(error)=>Err(ComputerError::new(StatusCode::BAD_GATEWAY,"link_call_failed",error.0)),
+                }
+            }
+            return Ok((sender.subscribe(),false))
         }
-        let remote=chat.remote_id.lock().await.clone();
-        let call=SessionCommandRequest{remote_chat_id:remote,command,idempotency_key:key};
-        match service.call::<_,SessionCommandResponse>(&chat.computer,LinkMethod::SessionCommand,&call).await {
-            Ok(answer)=>{if let Some(key)=retry{chat.receipts.lock().await.insert(key.into(),(hash.into(),answer.clone()));}Ok(answer)},
-            Err(error)=>{if let Some(key)=retry{chat.receipts.lock().await.remove(key);}Err(error)},
-        }
+        if receipts.len()>=1000 {if let Some(oldest)=receipts.keys().next().cloned(){receipts.remove(&oldest);}}
+        let (sender,receiver)=tokio::sync::watch::channel(None);
+        receipts.insert(key.into(),(hash.into(),sender));
+        Ok((receiver,true))
     }
     pub async fn remove_computer(&self,id:&str) {
         let mut map=self.inner.lock().await;

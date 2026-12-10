@@ -36,6 +36,7 @@ p256 = { version = "0.13", features = ["ecdsa"] }
 url = "2"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 awui-view.workspace = true
 awui-api.workspace = true
